@@ -49,4 +49,15 @@ export const UK_WORDING: RequestWording = {
     heading: "{lawyer} approved your case",
     message: "{lawyer} has approved your case and can now see what you shared. You can message them from your case. Agree their fees with them directly; ilovelawyer takes no part in it.",
   },
+
+  // Wren's consent text, section 7. DRAFT, NOT APPROVED. Needs a UK solicitor's review.
+  directConsent: {
+    version: "2026-11-29-direct-approve-draft-1",
+    text: [
+      "We'll share a short summary of your case with the solicitor you chose, and only them. It leaves out names and documents.",
+      "If they accept to look at it, they'll see your name and the names of the people and organisations in your case. This is only so they can check for a conflict of interest. They have 24 hours to reply.",
+      "If they find no conflict and approve your case, they can read your full case, its documents and your chat with the AI. If they don't approve or don't reply, they lose sight of the names, your request closes and it isn't passed to anyone else. You can ask another solicitor.",
+      "ilovelawyer doesn't set, collect or take any part of the solicitor's fee. If you hire them, you agree their fees and pay them directly. Either of you can end this at any time. After you hire them, they may keep a copy of your case, as solicitors are required to keep their files.",
+    ].join("\n\n"),
+  },
 };

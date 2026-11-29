@@ -300,8 +300,9 @@ describe("client request conflict check, release and quote", () => {
       expect(body.quote).to.deep.include({ type: "FIRST_CONSULTATION", amount: { amountMinor: 0, currency: "GBP" }, message: "Free first call this week." });
       expect(body.referralDisclosure).to.equal(CLIENT_REQUEST_REFERRAL_DISCLOSURE);
       expect(body.sharingNotice).to.equal(CLIENT_REQUEST_SHARING_NOTICE);
-      // Said in the same words as what the client agreed to when asking.
-      for (const text of [CLIENT_REQUEST_CONSENT_TEXT, CLIENT_REQUEST_DIRECT_CONSENT_TEXT]) expect(text).to.include(WHAT_HIRING_SHARES).and.to.include(LAWYER_KEEPS_COPY);
+      // The consent now has its own, three-stage wording (Wren's draft); it and the quote notice agree on when the lawyer can read the case.
+      for (const text of [CLIENT_REQUEST_CONSENT_TEXT, CLIENT_REQUEST_DIRECT_CONSENT_TEXT]) expect(text).to.include("approve your case, they can read your full case");
+      expect(WHAT_HIRING_SHARES).to.include("approve your case, they can read your case");
       expect(CLIENT_REQUEST_SHARING_NOTICE).to.equal(`${WHAT_HIRING_SHARES} ${LAWYER_KEEPS_COPY}`);
       expect(body.lawyer).to.deep.equal({
         id: lawyerId,

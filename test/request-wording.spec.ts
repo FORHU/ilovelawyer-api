@@ -19,7 +19,7 @@ const MONEY = /£|₩|\bfee\b|수수료|결제|지불/i;
 function strings(value: unknown, skip = "removalNotice", key = ""): string[] {
   if (typeof value === "string") return [value];
   if (!value || typeof value !== "object") return [];
-  return Object.entries(value as Record<string, unknown>).flatMap(([k, v]) => (k === skip && key === "" ? [] : strings(v, skip, k)));
+  return Object.entries(value as Record<string, unknown>).flatMap(([k, v]) => (k === "version" || (k === skip && key === "") ? [] : strings(v, skip, k)));
 }
 
 describe("request wording (all markets)", () => {

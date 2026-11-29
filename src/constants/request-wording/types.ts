@@ -54,6 +54,18 @@ export interface RequestWording {
 
   /** The client's bell and email when the lawyer approves. {lawyer} */
   approved: { heading: string; message: string };
+
+  /**
+   * What a client agrees to before asking one lawyer by name: the three stages of sharing (a summary,
+   * then the names to check for a conflict, then the whole case once the lawyer approves), one lawyer,
+   * no fee through ilovelawyer, and the client chooses. `version` changes whenever `text` does: a client
+   * who agreed to an older one is asked again (CONSENT_VERSION_STALE). Paragraphs are joined by a blank line.
+   */
+  directConsent: { version: string; text: string };
+
+  /** PH only: the fee line and the sharing notice shown with a quote that already exists. UK and KR keep
+   * theirs in client-request.constants.ts, because the old paid tail still shows them. */
+  quoteNotices?: { referralDisclosure: string; sharingNotice: string };
 }
 
 /** Replaces each {name} with its value; a name with no value is left as it is, so a typo shows. */

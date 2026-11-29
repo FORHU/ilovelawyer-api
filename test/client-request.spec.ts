@@ -130,8 +130,10 @@ describe("Client lawyer requests", () => {
 
     it("offers the direct consent, with its own version", () => {
       expect(ClientRequestSvc.consent(true).version).to.equal(CLIENT_REQUEST_DIRECT_CONSENT_VERSION);
-      expect(ClientRequestSvc.consent(true).consentText).to.include("only them at first");
+      expect(ClientRequestSvc.consent(true).consentText).to.include("and only them");
+      // With nobody named the request is refused, so there is one text: the same one.
       expect(ClientRequestSvc.consent().version).to.equal(CLIENT_REQUEST_CONSENT_VERSION);
+      expect(ClientRequestSvc.consent().consentText).to.equal(ClientRequestSvc.consent(true).consentText);
     });
 
     it("sends it to that lawyer only, for their 24h", async () => {
@@ -141,8 +143,9 @@ describe("Client lawyer requests", () => {
       expect(dto.requestedLawyer).to.deep.equal({ id: LAWYER_ID, name: "Priya Natarajan" });
     });
 
-    it("needs the direct consent's version, not the one for every lawyer", async () => {
-      expect(await errorOf(askLawyer({ consentVersion: CLIENT_REQUEST_CONSENT_VERSION }))).to.deep.equal({ status: 409, code: "CONSENT_VERSION_STALE" });
+    it("needs the current consent's version: a client who agreed to the quote wording is asked again", async () => {
+      expect(await errorOf(askLawyer({ consentVersion: "2026-11-24-direct-draft-4" }))).to.deep.equal({ status: 409, code: "CONSENT_VERSION_STALE" });
+      expect(await errorOf(askLawyer({ consentVersion: "2026-11-24-draft" }))).to.deep.equal({ status: 409, code: "CONSENT_VERSION_STALE" });
     });
 
     it("refuses a lawyer who isn't listed, isn't taking requests, or doesn't take this case", async () => {
