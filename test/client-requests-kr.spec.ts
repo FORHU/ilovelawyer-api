@@ -88,17 +88,18 @@ describe("Client requests on the KR site", () => {
     });
 
     it("refuses a KR client's request agreed on the UK's wording", async () => {
-      const uk = ClientRequestSvc.consent(false, "UK");
+      const uk = ClientRequestSvc.consent(true, "UK");
       try {
         await ClientRequestSvc.create({ id: "org-kr", role: "OWNER", tenantCode: "KR" }, "client-1", {
           caseId: "case-1",
           consentAccepted: true,
           consentVersion: uk.version,
+          lawyerId: "lawyer-1", // a request names its lawyer; without one it's LAWYER_REQUIRED before the consent is looked at
         } as any);
         expect.fail("should have refused");
       } catch (e: any) {
         expect(e.code).to.equal("CONSENT_VERSION_STALE");
-        expect(e.details.version).to.equal(ClientRequestSvc.consent(false, "KR").version);
+        expect(e.details.version).to.equal(ClientRequestSvc.consent(true, "KR").version);
       }
     });
   });
