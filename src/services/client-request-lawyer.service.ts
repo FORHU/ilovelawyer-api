@@ -322,6 +322,11 @@ export default class ClientRequestLawyerSvc {
     const request = await ClientRequestRepo.findForLawyer(id);
     // Whatever its status, so a lawyer who lost the race hears why rather than "not found".
     if (!request || !ClientRequestLawyerSvc.isFor(request, lawyer.userId, profile)) throw NOT_FOUND();
+    // Only the lawyer the client named may join (and so see the names). Requests from before direct-only
+    // went to many lawyers: nobody new joins those; a lawyer already on one gets it back as it is.
+    if (!request.claims.some((c) => c.lawyerId === lawyer.userId) && !ClientRequestLawyerSvc.isDirectTo(request, lawyer.userId)) {
+      throw new HttpError("The client didn't choose you for this request, so you can't accept it.", 403, "NOT_CHOSEN_LAWYER");
+    }
     // Their plan: a trial that's over, or this month's client requests already taken.
     await AccountLimitsSvc.assertCanTakeClientRequest(lawyer.userId);
 
@@ -377,7 +382,13 @@ export default class ClientRequestLawyerSvc {
     if (!ClientRequestLawyerSvc.isDirectTo(request, lawyer.userId)) {
       throw new HttpError("The client didn't choose you for this request, so you can't approve it.", 409, "DIRECT_ONLY");
     }
-    const approved = await ClientRequestClaimRepo.approve({ id: claim.id, requestId: id, lawyerId: lawyer.userId }, new Date());
+    const payload = { requestId: id, claimId: claim.id, noConflictConfirmed: true };
+    // The tick goes into the case feed inside the approval's own transaction: no approval without it.
+    const approved = await ClientRequestClaimRepo.approve({ id: claim.id, requestId: id, lawyerId: lawyer.userId }, new Date(), {
+      caseId: request.caseId,
+      action: "client_request.approved",
+      payload,
+    });
     if ("refused" in approved) {
       if (approved.refused === "HAS_OPEN_QUOTE") {
         throw new HttpError("A quote from before is still open on this request. It has to end before you can approve.", 409, "HAS_OPEN_QUOTE");
@@ -386,9 +397,8 @@ export default class ClientRequestLawyerSvc {
       throw new HttpError("This request can't be approved now.", 409, "INVALID_REQUEST_STATUS", { status: current?.status ?? request.status });
     }
 
-    const payload = { requestId: id, claimId: claim.id, noConflictConfirmed: true };
-    await OrganizationRepo.writeAudit({ caseId: request.caseId, actorId: lawyer.userId, action: "client_request.approved", payload });
-    // The moment the case is shared with the lawyer.
+    // The moment the case is shared with the lawyer. (record() logs and swallows its own failures, so
+    // it can't stop the case being seeded; the case feed row above is the one that must not be lost.)
     await SecurityAuditSvc.record({
       action: "client_request.approved",
       actorId: lawyer.userId,

@@ -391,10 +391,12 @@ export default class ClientRequestRepo {
   }
 
   /** Routed requests with a brief that nobody has been told about yet, still inside their 48h: the
-   * brief landed before routing, a send failed, or a claim ended and put it back in the pool. */
+   * brief landed before routing or a send failed. Only requests sent to a lawyer by name: one from
+   * before direct-only that a claim ended put back in the pool has no inbox to open it from, so
+   * announcing it would be a dead-end email. */
   static async findUnannounced(now: Date) {
     return prisma.clientRequest.findMany({
-      where: { status: "ROUTED", announcedAt: null, briefGeneratedAt: { not: null }, routingExpiresAt: { gt: now } },
+      where: { status: "ROUTED", requestedOnly: true, announcedAt: null, briefGeneratedAt: { not: null }, routingExpiresAt: { gt: now } },
       select: { id: true },
       orderBy: { routedAt: "asc" },
     });

@@ -206,6 +206,20 @@ describe("the lawyer approves the case", function () {
       expect((await row()).status).to.equal("ROUTED");
     });
 
+    it("doesn't let a lawyer the client didn't choose accept the request, so they never see the names", async () => {
+      // Matching already hides a direct request from every other lawyer: 404, as for one that doesn't exist.
+      await claim(otherLawyerId, otherOrgId).expect(404);
+      expect((await row()).claims).to.have.length(0);
+      await request(app).get(`/api/client-requests/${requestId}/parties`).set(asLawyer(otherLawyerId, otherOrgId)).expect(404);
+    });
+
+    it("refuses to let any lawyer accept a request that wasn't sent to a lawyer by name (one from before)", async () => {
+      requestId = await directRequest(null, { routingExpiresAt: new Date(Date.now() + 47 * HOUR_MS) });
+      await claim().expect(403);
+      await claim(otherLawyerId, otherOrgId).expect(403);
+      expect((await row()).claims).to.have.length(0);
+    });
+
     it("is a 404 for a lawyer who never held the request, and for a lawyer the client didn't choose", async () => {
       await claim().expect(200);
       await approve({ noConflict: true }, otherLawyerId, otherOrgId).expect(404);
@@ -215,12 +229,44 @@ describe("the lawyer approves the case", function () {
     it("is refused on a request that wasn't sent to this lawyer alone (one from before)", async () => {
       await prisma.clientRequest.delete({ where: { id: requestId } });
       requestId = await directRequest(null, { routingExpiresAt: new Date(Date.now() + 47 * HOUR_MS) });
-      await claim().expect(200);
+      // Nobody can join one over the route any more; a lawyer who held it before the change still does.
+      await prisma.clientRequestClaim.create({ data: { requestId, lawyerId, organizationId: orgId, claimedAt: new Date(), expiresAt: new Date(Date.now() + HOUR_MS) } });
       const res = await approve().expect(409);
       expect(res.body.code).to.equal("DIRECT_ONLY");
       const after = await row();
       expect(after.status).to.equal("ROUTED");
       expect(after.claims[0]!.outcome).to.equal(null);
+    });
+
+    it("keeps the conflict tick in the same transaction: if the case-feed record can't be written, nothing is approved", async () => {
+      await claim().expect(200);
+      // A trigger that refuses the approved row, standing in for any failed write of it.
+      await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION pixel_refuse_approved() RETURNS trigger AS $$ BEGIN IF NEW.action = 'client_request.approved' AND NEW."caseId" = '${caseId}' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql`);
+      await prisma.$executeRawUnsafe(`CREATE TRIGGER pixel_refuse_approved BEFORE INSERT ON "AuditEvent" FOR EACH ROW EXECUTE FUNCTION pixel_refuse_approved()`);
+      try {
+        await approve().expect(500);
+      } finally {
+        await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS pixel_refuse_approved ON "AuditEvent"`);
+        await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS pixel_refuse_approved()`);
+      }
+      const after = await row();
+      expect(after.status).to.equal("ROUTED");
+      expect(after.claims[0]!.outcome).to.equal(null);
+      expect(await prisma.case.count({ where: { copiedFromCaseId: caseId } })).to.equal(0);
+      expect(emails).to.have.length(0);
+      // Nothing was lost: with the write working again, the same approval goes through with its record.
+      await approve().expect(200);
+      expect(await prisma.auditEvent.count({ where: { caseId, action: "client_request.approved" } })).to.equal(1);
+    });
+
+    it("still seeds the case when the security audit write fails (it logs and never throws), the case-feed record being already saved", async () => {
+      await claim().expect(200);
+      (SecurityAuditRepo as any).create = async () => {
+        throw new Error("audit store down");
+      };
+      await approve().expect(200);
+      expect(await prisma.case.count({ where: { copiedFromCaseId: caseId } })).to.equal(1);
+      expect(await prisma.auditEvent.count({ where: { caseId, action: "client_request.approved" } })).to.equal(1);
     });
 
     it("is refused while a quote from before is still live on the request, so there are never two ways to engage", async () => {

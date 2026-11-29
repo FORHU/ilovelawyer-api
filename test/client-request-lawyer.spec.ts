@@ -65,9 +65,12 @@ describe("ClientRequestLawyerSvc", () => {
   let audits: any[];
   let securityAudits: any[];
 
-  /** A request routed 1h ago to the case's practice area and jurisdiction. */
+  /** A request routed 1h ago to the case's practice area and jurisdiction, sent by the client to
+   * "lawyer-me" by name (every new request names one lawyer; only that lawyer may join it). */
   function routed(id: string, overrides: Record<string, unknown> = {}) {
     const row = {
+      requestedOnly: true,
+      requestedLawyerId: "lawyer-me",
       id,
       caseId: `case-${id}`,
       clientId: `client-${id}`,
@@ -233,23 +236,27 @@ describe("ClientRequestLawyerSvc", () => {
       const dto = await ClientRequestLawyerSvc.claim(me, "req-1");
 
       expect(requests.get("req-1")!.status).to.equal("ROUTED");
-      expect(dto).to.deep.include({ lawyersOn: 1, maxLawyers: 3 });
+      expect(dto).to.deep.include({ lawyersOn: 1, maxLawyers: 1 });
       expect(emitted.filter(([, event]) => event === "client-request:taken")).to.deep.equal([]);
       const updated = emitted.filter(([, event]) => event === "client-request:updated");
       expect(updated.map(([userId]) => userId)).to.deep.equal(["client-req-1"]);
       expect(updated[0]![2]).to.deep.include({ requestId: "req-1", status: "CLAIMED" });
     });
 
-    it("tells the matching lawyers not on it that it's gone once the third lawyer joins", async () => {
-      routed("req-1");
-      await ClientRequestLawyerSvc.claim({ ...me, userId: "lawyer-other" }, "req-1");
-      await ClientRequestLawyerSvc.claim({ ...me, userId: "lawyer-third" }, "req-1");
-      expect(emitted.filter(([, event]) => event === "client-request:taken")).to.deep.equal([]);
+    it("answers 404 to a lawyer the client didn't choose, and holds nothing, audits nothing", async () => {
+      routed("req-1", { requestedLawyerId: "lawyer-other" });
+      expect(await errorOf(ClientRequestLawyerSvc.claim(me, "req-1"))).to.deep.include({ status: 404 });
+      expect(claims).to.have.length(0);
+      expect(audits).to.have.length(0);
+      expect(emitted).to.deep.equal([]);
+    });
 
-      await ClientRequestLawyerSvc.claim(me, "req-1");
-      const taken = emitted.filter(([, event]) => event === "client-request:taken");
-      expect(taken.map(([userId]) => userId)).to.deep.equal(["lawyer-fourth"]);
-      expect(taken[0]![2]).to.deep.equal({ requestId: "req-1" });
+    it("refuses a request that wasn't sent to a lawyer by name (one from before), to every lawyer", async () => {
+      routed("req-1", { requestedOnly: false, requestedLawyerId: null });
+      for (const userId of ["lawyer-me", "lawyer-other"]) {
+        expect(await errorOf(ClientRequestLawyerSvc.claim({ ...me, userId }, "req-1"))).to.deep.include({ status: 403, code: "NOT_CHOSEN_LAWYER" });
+      }
+      expect(claims).to.have.length(0);
     });
 
     it("records the claim on the client's case and in the security audit log", async () => {
@@ -260,14 +267,6 @@ describe("ClientRequestLawyerSvc", () => {
       expect(audits[0]).to.deep.include({ caseId: "case-req-1", actorId: "lawyer-me", action: "client_request.claimed" });
       expect(securityAudits).to.have.length(1);
       expect(securityAudits[0]).to.deep.include({ action: "client_request.claimed", actorId: "lawyer-me", organizationId: "org-me", caseId: "case-req-1" });
-    });
-
-    it("lets up to 3 lawyers join, then answers REQUEST_FULL", async () => {
-      routed("req-1");
-      for (const userId of ["lawyer-other", "lawyer-third", "lawyer-fourth"]) await ClientRequestLawyerSvc.claim({ ...me, userId }, "req-1");
-
-      expect(await errorOf(ClientRequestLawyerSvc.claim(me, "req-1"))).to.deep.include({ status: 409, code: "REQUEST_FULL" });
-      expect(claims.filter((c) => c.requestId === "req-1")).to.have.length(3);
     });
 
     it("returns the request when a lawyer already on it joins again", async () => {
@@ -332,7 +331,7 @@ describe("ClientRequestLawyerSvc", () => {
       await ClientRequestLawyerSvc.pass(me, "req-1");
 
       expect(await inboxIds(me)).to.deep.equal([]);
-      expect(await inboxIds({ ...me, userId: "lawyer-other" })).to.deep.equal(["req-1"]);
+      expect(await inboxIds({ ...me, userId: "lawyer-other" })).to.deep.equal([]);
       expect(requests.get("req-1")!.status).to.equal("ROUTED");
     });
 
@@ -373,7 +372,7 @@ describe("ClientRequestLawyerSvc", () => {
       });
 
       it("still passes with nothing said, and stores nothing", async () => {
-        routed("req-1");
+        routed("req-1", { requestedOnly: false, requestedLawyerId: null });
         await ClientRequestLawyerSvc.pass(me, "req-1");
         await ClientRequestLawyerSvc.pass({ ...me, userId: "lawyer-other" }, "req-1", { note: " " });
         expect(requests.get("req-1")!.excludedLawyerIds).to.deep.equal(["lawyer-me", "lawyer-other"]);
@@ -428,7 +427,7 @@ describe("ClientRequestLawyerSvc", () => {
     });
 
     it("doesn't open a request to everyone when someone else passes on an open one", async () => {
-      routed("req-2");
+      routed("req-2", { requestedOnly: false, requestedLawyerId: null });
       await ClientRequestLawyerSvc.pass(me, "req-2");
       expect(ended).to.deep.equal([]);
     });
@@ -444,8 +443,6 @@ describe("ClientRequestLawyerSvc", () => {
       routed("no-brief-yet", { brief: null });
       routed("window-over", { routingExpiresAt: new Date(Date.now() - 1000) });
       routed("claimed", { status: "CLAIMED" });
-      routed("full");
-      for (const userId of ["lawyer-other", "lawyer-third", "lawyer-fourth"]) await ClientRequestLawyerSvc.claim({ ...me, userId }, "full");
 
       const inbox = await view("inbox");
       expect(inbox.data.map((r) => r.id)).to.deep.equal(["newer", "older"]);
@@ -493,18 +490,6 @@ describe("ClientRequestLawyerSvc", () => {
       routed("req-1");
       await ClientRequestLawyerSvc.claim(me, "req-1");
       expect((await ClientRequestLawyerSvc.get(me, "req-1")).status).to.equal("CLAIMED");
-    });
-
-    it("shows a request another lawyer is on while a place is free", async () => {
-      routed("req-1");
-      await ClientRequestLawyerSvc.claim({ ...me, userId: "lawyer-other" }, "req-1");
-      expect(await ClientRequestLawyerSvc.get(me, "req-1")).to.deep.include({ status: "ROUTED", claim: null, lawyersOn: 1 });
-    });
-
-    it("answers 404 for a full request they're not on", async () => {
-      routed("req-1");
-      for (const userId of ["lawyer-other", "lawyer-third", "lawyer-fourth"]) await ClientRequestLawyerSvc.claim({ ...me, userId }, "req-1");
-      expect(await errorOf(ClientRequestLawyerSvc.get(me, "req-1"))).to.deep.include({ status: 404 });
     });
 
     it("answers 404 for a request they passed on", async () => {

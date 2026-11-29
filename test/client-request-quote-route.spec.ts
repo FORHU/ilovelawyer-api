@@ -118,6 +118,9 @@ describe("client request conflict check, release and quote", () => {
         status: "ROUTED",
         routedAt: new Date(),
         routingExpiresAt: new Date(Date.now() + 48 * HOUR_MS),
+        // Sent to one lawyer by name: the only way a request is made now, and only that lawyer may join it.
+        requestedOnly: true,
+        requestedLawyerId: lawyerId,
         brief: { summary: "Dismissed after raising a grievance.", caseAreas: ["Employment"], ukJurisdiction: "England and Wales", urgency: "SOON" },
         briefGeneratedAt: new Date(),
       },
@@ -175,7 +178,7 @@ describe("client request conflict check, release and quote", () => {
   });
 
   describe("release", () => {
-    it("ends the claim RELEASED, routes the request again without this lawyer, and audits it", async () => {
+    it("ends the claim RELEASED, ends the request's window (it goes to nobody else), and audits it", async () => {
       await claim().expect(200);
       const before = Date.now();
       const { body } = await release({ reason: "CONFLICT", note: "  Acts for Acme already.  " }).expect(200);
@@ -185,7 +188,8 @@ describe("client request conflict check, release and quote", () => {
       expect(row.status).to.equal("ROUTED");
       expect(row.excludedLawyerIds).to.include(lawyerId);
       expect(row.announcedAt).to.equal(null);
-      expect(row.routingExpiresAt!.getTime()).to.be.at.least(before + 48 * HOUR_MS - 5000);
+      // Sent to this lawyer alone: the window ends now and the sweep expires it, so the client can ask another.
+      expect(row.routingExpiresAt!.getTime()).to.be.within(before - 5000, Date.now());
       expect(row.claims[0]).to.deep.include({ outcome: "RELEASED", releaseReason: "CONFLICT", releaseNote: "Acts for Acme already.", openRequestId: null });
 
       const released = auditRows.filter((r) => r.action === "client_request.released");
@@ -196,11 +200,11 @@ describe("client request conflict check, release and quote", () => {
       expect(JSON.stringify([released, feed])).to.not.contain("Acme already");
     });
 
-    it("lets another lawyer claim it next, but not the one who released it", async () => {
+    it("ends a request sent to one lawyer when they release it: it doesn't go to another lawyer, and they can't take it back", async () => {
       await claim().expect(200);
       await release({ reason: "CAPACITY" }).expect(200);
       expect((await claim().expect(409)).body.code).to.equal("INVALID_REQUEST_STATUS");
-      await claim(otherLawyerId, otherOrgId).expect(200);
+      await claim(otherLawyerId, otherOrgId).expect(404);
     });
 
     it("works from QUOTED too, and the client no longer sees the quote", async () => {
@@ -264,6 +268,8 @@ describe("client request conflict check, release and quote", () => {
     });
 
     it("keeps one row for each lawyer who passes", async () => {
+      // A request from before direct-only, sent to every matching lawyer.
+      await prisma.clientRequest.update({ where: { id: requestId }, data: { requestedOnly: false, requestedLawyerId: null } });
       await pass({ reason: "CAPACITY" }).expect(204);
       await pass({ reason: "FEE_MISMATCH" }, otherLawyerId, otherOrgId).expect(204);
       const rows = await passRows();

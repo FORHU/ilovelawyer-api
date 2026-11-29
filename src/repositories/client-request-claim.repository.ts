@@ -124,8 +124,14 @@ export default class ClientRequestClaimRepo {
    * still live (DRAFT, SENT or ACCEPTED) on the request, so a request never has two ways to engage.
    * The request row's lock is taken first (REQUEST_ROW_FIRST), so two approvals, or one racing the
    * lapse sweep, are counted one after another: whoever comes second finds it moved on.
+   * `audit` is written in the same transaction (the case feed row with the lawyer's "no conflict"
+   * tick), so an approval never commits without its record: if the write fails, nothing changes.
    */
-  static async approve(claim: { id: string; requestId: string; lawyerId: string }, now: Date = new Date()): Promise<{ approved: true } | { refused: ApproveRefusal }> {
+  static async approve(
+    claim: { id: string; requestId: string; lawyerId: string },
+    now: Date = new Date(),
+    audit?: { caseId: string; action: string; payload: object },
+  ): Promise<{ approved: true } | { refused: ApproveRefusal }> {
     try {
       await prisma.$transaction(async (tx) => {
         const engaged = await tx.clientRequest.updateMany({
@@ -140,6 +146,7 @@ export default class ClientRequestClaimRepo {
           data: { outcome: "ENGAGED", openRequestId: null },
         });
         if (ended.count !== 1) throw new RequestMovedOn();
+        if (audit) await tx.auditEvent.create({ data: { caseId: audit.caseId, actorId: claim.lawyerId, action: audit.action, payload: audit.payload } });
       });
       return { approved: true };
     } catch (err) {

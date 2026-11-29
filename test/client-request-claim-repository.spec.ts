@@ -320,7 +320,8 @@ describe("ClientRequestClaimRepo", () => {
   });
 
   describe("the #510 guards: nothing is sent twice", () => {
-    const withBrief = () => prisma.clientRequest.update({ where: { id: requestId }, data: { brief: { summary: "x" }, briefGeneratedAt: new Date() } });
+    // A request sent to a lawyer by name: the only kind that is announced.
+    const withBrief = () => prisma.clientRequest.update({ where: { id: requestId }, data: { brief: { summary: "x" }, briefGeneratedAt: new Date(), requestedOnly: true } });
 
     it("claims a routed request's announcement once, and only once it has a brief", async () => {
       expect(await ClientRequestRepo.claimAnnouncement(requestId, new Date())).to.equal(false);
@@ -329,6 +330,17 @@ describe("ClientRequestClaimRepo", () => {
 
       const [first, second] = await Promise.all([ClientRequestRepo.claimAnnouncement(requestId, new Date()), ClientRequestRepo.claimAnnouncement(requestId, new Date())]);
       expect([first, second].filter(Boolean)).to.have.length(1);
+      expect((await ClientRequestRepo.findUnannounced(new Date())).map((r) => r.id)).to.not.include(requestId);
+    });
+
+    it("never announces a request from before direct-only, even when a claim ends and puts it back in the pool", async () => {
+      // Sent to everyone (requestedOnly false), a lawyer joined and then gave it back: it returns to
+      // ROUTED with announcedAt cleared, but there is no inbox to open it from, so no email goes out.
+      await prisma.clientRequest.update({ where: { id: requestId }, data: { brief: { summary: "x" }, briefGeneratedAt: new Date(), announcedAt: new Date() } });
+      const a = await join(lawyerIds[0]!);
+      expect(await ClientRequestClaimRepo.release(a, { reason: "CONFLICT", note: null })).to.equal(true);
+      const back = await request();
+      expect(back).to.deep.include({ status: "ROUTED", announcedAt: null });
       expect((await ClientRequestRepo.findUnannounced(new Date())).map((r) => r.id)).to.not.include(requestId);
     });
 
