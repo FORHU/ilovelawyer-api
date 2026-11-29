@@ -22,4 +22,34 @@ export const PH_WORDING: RequestWording = {
       button: "Go to your case",
     },
   },
+
+  // From Tala's 2026-11-29 draft (tala/2026-11-29-e2e-ph-requirements.md, sections 5.3 and 5.4), except where marked.
+  announceNamed:
+    "A client asked for you: {area}, {jurisdiction}. Urgency: {urgency}. Yours to accept until {closes}. If you don't, the request ends and the client can ask another lawyer.",
+  announceNamedParagraph:
+    "It's yours to accept until {closes}. If you pass or don't answer, the request ends. Once you accept, you have 24 hours to check for a conflict and approve it.",
+  reminder: {
+    subject: "Your hold on a client request ends in 2 hours",
+    text: "Your 24-hour hold on a client request ends at {ends}. Approve the case before then, or the request ends.",
+    paragraph: "Approve the case before then, or the request ends and you won't see it again.",
+  },
+  holdLapsed: {
+    // Tala gave the message only; the title is Pixel's, in step with the UK one.
+    title: "A client request closed",
+    message: "The 24 hours ran out before you approved the case, so the request has ended.",
+  },
+  // PLACEHOLDER: not in any draft. Tala to write.
+  requestClosedForLawyer: {
+    title: "A client request closed",
+    message: "The request closed before it was approved, so you can no longer see it.",
+  },
+  clientExpired: {
+    heading: "Your lawyer request has closed",
+    reason: "The lawyer you asked didn't accept your request within 24 hours, so it has closed. Your case is still here.",
+  },
+  approved: {
+    heading: "Your lawyer approved your case",
+    message:
+      "{lawyer} checked for conflicts and approved your case. They can now read your case, its documents and your chat with the AI. You and {lawyer} agree any fee between yourselves; ilovelawyer does not take part in it.",
+  },
 };

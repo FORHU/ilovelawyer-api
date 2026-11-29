@@ -21,4 +21,32 @@ export const UK_WORDING: RequestWording = {
       button: "Go to your case",
     },
   },
+
+  // From Wren's 2026-11-29 draft (wren/2026-11-29-e2e-uk-requirements.md, section 7), except where marked.
+  announceNamed:
+    "A client asked for you: {area}, {jurisdiction}. Urgency: {urgency}. Please accept or pass by {closes}. If you do neither, the request closes and the client may ask someone else.",
+  announceNamedParagraph:
+    "It's yours to accept until {closes}. If you pass or don't reply, the request closes. Once you accept, you'll see the names so you can check for a conflict, and you have 24 hours to approve.",
+  reminder: {
+    subject: "Your hold on a client request ends in 2 hours",
+    text: "Your 24-hour hold on a client request ends at {ends}. Check for conflicts and approve it before then, or the request closes.",
+    paragraph: "Check for conflicts and approve the request before then, or it closes and you won't see it again.",
+  },
+  holdLapsed: {
+    title: "A client request closed",
+    message: "The 24 hours ran out before you approved the request, so it has closed. You can no longer see the names.",
+  },
+  // PLACEHOLDER: not in any draft. Wren to write.
+  requestClosedForLawyer: {
+    title: "A client request closed",
+    message: "The request closed before it was approved, so you can no longer see it.",
+  },
+  clientExpired: {
+    heading: "Your lawyer request has closed",
+    reason: "The solicitor you chose didn't take on your request within 24 hours, so it has closed. They no longer have access to it.",
+  },
+  approved: {
+    heading: "{lawyer} approved your case",
+    message: "{lawyer} has approved your case and can now see what you shared. You can message them from your case. Agree their fees with them directly; ilovelawyer takes no part in it.",
+  },
 };

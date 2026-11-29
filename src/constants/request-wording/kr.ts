@@ -20,4 +20,32 @@ export const KR_WORDING: RequestWording = {
       button: "사건 화면으로 이동",
     },
   },
+
+  // From Hana's 2026-11-29 draft (hana/2026-11-29-e2e-kr-requirements.md, section 5C and 5D), except where marked.
+  announceNamed: "의뢰인이 변호사님께 의뢰를 요청했습니다: {area}. 긴급도: {urgency}. {closes}까지 수락할 수 있으며, 그 시간이 지나면 요청은 종료됩니다.",
+  announceNamedParagraph: "", // unused: KR email is text only
+  reminder: {
+    subject: "의뢰 요청 수락 시간이 2시간 후 끝납니다",
+    text: "의뢰 요청의 24시간 검토 시간이 {ends}에 끝납니다. 그 전에 사건을 승인하지 않으면 요청이 종료되고 변호사님은 이름 등 정보를 더 이상 볼 수 없습니다.",
+    paragraph: "", // unused: KR email is text only
+  },
+  holdLapsed: {
+    title: "검토 시간이 끝났습니다",
+    message: "24시간 안에 사건을 승인하지 않아 요청이 종료되었습니다.",
+  },
+  // PLACEHOLDER: not in any draft. Hana to write. Built from her own phrases.
+  requestClosedForLawyer: {
+    title: "의뢰 요청이 종료되었습니다",
+    message: "사건이 승인되지 않은 채 요청이 종료되어 더 이상 사건 정보를 볼 수 없습니다.",
+  },
+  clientExpired: {
+    heading: "이번 요청이 종료되었습니다",
+    reason:
+      "선택하신 변호사가 24시간 안에 사건을 승인하지 않아 요청이 종료되었습니다. 변호사는 더 이상 사건 정보와 이름을 볼 수 없습니다. 사건 화면에서 다른 변호사를 직접 선택해 다시 요청하실 수 있습니다.",
+  },
+  approved: {
+    heading: "{lawyer}가 사건을 승인했습니다",
+    message:
+      "{lawyer}가 이해충돌이 없음을 확인하고 사건을 승인했습니다. 이제 이 변호사가 사건 내용, 서류, AI와의 대화 내용을 볼 수 있습니다. 사건 화면에서 변호사와 메시지를 주고받을 수 있습니다. 선임 조건은 변호사와 직접 정하세요.",
+  },
 };

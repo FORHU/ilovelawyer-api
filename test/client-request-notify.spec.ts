@@ -164,6 +164,27 @@ describe("ClientRequestNotifySvc", () => {
       expect(notifications[0]).to.deep.include({ title: "A client asked for you" });
     });
 
+    it("tells the lawyer what happens at the deadline: it closes, it does not go to other lawyers, and nothing about a quote", async () => {
+      (ClientRequestRepo as any).findForAnnouncement = async (id: string) => request(id, { requestedOnly: true, routingExpiresAt: new Date(NOW.getTime() + 23 * HOUR_MS) });
+      eligible = ["lawyer-a"];
+      await ClientRequestNotifySvc.announce("req-1", NOW);
+      const text = (emails[0] as any).text as string;
+      expect(text).to.include("Please accept or pass by").and.to.include("the request closes and the client may ask someone else");
+      expect(text).to.not.match(/quote|other lawyers/i);
+      expect(String(rendered[0]!.vars.namedParagraph)).to.include("you have 24 hours to approve").and.to.not.match(/quote|other lawyers/i);
+    });
+
+    it("KR: the same, in Korean, text only", async () => {
+      (ClientRequestRepo as any).findForAnnouncement = async (id: string) =>
+        request(id, { requestedOnly: true, routingExpiresAt: new Date(NOW.getTime() + 23 * HOUR_MS), client: { email: "c@example.com", tenant: { code: "KR" } } });
+      eligible = ["lawyer-a"];
+      await ClientRequestNotifySvc.announce("req-1", NOW);
+      const mail = emails[0] as any;
+      expect(mail.text).to.include("그 시간이 지나면 요청은 종료됩니다");
+      expect(mail.text).to.not.match(/견적|다른 변호사/);
+      expect(mail.html).to.equal(undefined);
+    });
+
     it("endDirect ends it when the lawyer passes: it is not announced to every matching lawyer, and the sweep expires it", async () => {
       expect(await ClientRequestNotifySvc.endDirect("req-1", NOW)).to.equal(true);
       expect(emitted).to.deep.equal([]);
@@ -198,7 +219,9 @@ describe("ClientRequestNotifySvc", () => {
       expect(rendered.map((r) => r.name)).to.deep.equal(["client-request-approved-client"]);
       expect(emails).to.have.length(1);
       expect(emails[0]).to.deep.include({ to: "client-1@example.com", subject: "Lena Lawyer approved your case" });
-      expect(JSON.stringify([notifications, emails])).to.not.match(/fee|quote|pay/i);
+      expect(JSON.stringify([notifications, emails])).to.not.match(/quote|quotation|estimate|platform fee|introduction fee|intro fee|£50|through ilovelawyer|via ilovelawyer|\bpay (them )?(here|on ilovelawyer)|up to (3|three)|other matching lawyers|goes? (back )?to other lawyers|48 ?(h|hr|hours)|wallet|payout|earnings|escrow|referral fee/i);
+      // The draft (Wren) says the fee is between lawyer and client, and that ilovelawyer takes no part.
+      expect(notifications[0].message).to.include("directly").and.to.include("takes no part");
     });
 
     it("KR: in Korean, text only", async () => {
@@ -229,7 +252,7 @@ describe("ClientRequestNotifySvc", () => {
       (ClientRequestRepo as any).expire = async (id: string) => (expirable.delete(id) ? [] : null);
     });
 
-    it("tells each lawyer who was on it when the client didn't pick a quote in time", async () => {
+    it("tells each lawyer who was on it that the request closed, with no word of a quote", async () => {
       (ClientRequestRepo as any).findExpired = async () => [request("req-1", { pickByAt: new Date(NOW.getTime() - 1000) })];
       (ClientRequestRepo as any).expire = async () => ["lawyer-quoted", "lawyer-a"];
 
@@ -238,7 +261,8 @@ describe("ClientRequestNotifySvc", () => {
       expect(toLawyers.map(([userId]) => userId)).to.deep.equal(["lawyer-quoted", "lawyer-a"]);
       expect(toLawyers[0]![2]).to.deep.include({ requestId: "req-1", status: "EXPIRED" });
       expect(notifications.map((n) => n.userId)).to.deep.equal(["lawyer-quoted", "lawyer-a"]);
-      expect(notifications[0]).to.deep.include({ title: "The client didn't choose a quote" });
+      expect(notifications[0]).to.deep.include({ title: "A client request closed" });
+      expect(JSON.stringify(notifications.map((n) => [n.title, n.message]))).to.not.match(/quote|quotation|estimate|platform fee|introduction fee|intro fee|£50|through ilovelawyer|via ilovelawyer|\bpay (them )?(here|on ilovelawyer)|up to (3|three)|other matching lawyers|goes? (back )?to other lawyers|48 ?(h|hr|hours)|wallet|payout|earnings|escrow|referral fee/i);
     });
 
     it("expires a request nobody claimed in 48h, and tells its lawyers and the client", async () => {
@@ -252,6 +276,21 @@ describe("ClientRequestNotifySvc", () => {
       expect(toClient).to.not.equal(undefined);
       const clientMail = rendered.find((r) => r.name === "client-request-expired-client")!;
       expect(String(clientMail.vars.caseLink)).to.match(/\/cases\/case-req-1$/);
+    });
+
+    it("tells the client the lawyer they chose didn't take it on in 24 hours, with no 48 hours and no quote; a KR client in Korean", async () => {
+      await ClientRequestNotifySvc.expireDue(NOW);
+      const uk = emails.find((e) => e.to === "client-req-1@example.com") as any;
+      expect(uk.subject).to.equal("Your lawyer request has closed");
+      expect(uk.text).to.include("The solicitor you chose didn't take on your request within 24 hours, so it has closed.").and.to.not.match(/48|quote/i);
+
+      emails.length = 0;
+      (ClientRequestRepo as any).findExpired = async () => [request("req-1", { client: { email: "kr-client@example.com", tenant: { code: "KR" } } })];
+      expirable.add("req-1");
+      await ClientRequestNotifySvc.expireDue(NOW);
+      const kr = emails.find((e) => e.to === "kr-client@example.com") as any;
+      expect(kr.subject).to.equal("이번 요청이 종료되었습니다");
+      expect(kr.text).to.include("24시간 안에 사건을 승인하지 않아 요청이 종료되었습니다").and.to.not.match(/48시간|견적/);
     });
 
     it("sends ops one digest for the run, listing each expired request", async () => {
@@ -315,6 +354,27 @@ describe("ClientRequestNotifySvc", () => {
       unsent = new Set(["claim-1"]);
       (ClientRequestClaimRepo as any).findDueReminders = async () => [DUE];
       (ClientRequestClaimRepo as any).markReminderSent = async (id: string) => unsent.delete(id);
+    });
+
+    it("tells a UK lawyer to approve before the hold ends or the request closes, and a KR lawyer the same in Korean", async () => {
+      await ClientRequestNotifySvc.remindDue(NOW);
+      const uk = emails[0] as any;
+      expect(uk.text).to.include("Check for conflicts and approve it before then, or the request closes.");
+      expect(uk.text).to.not.match(/quote|other lawyers/i);
+      expect(String(rendered[0]!.vars.reminderParagraph)).to.include("approve").and.to.not.match(/quote|other lawyers/i);
+
+      emails.length = 0;
+      unsent = new Set(["claim-1"]);
+      const realTenant = LawyerProfileRepo.findLawyerTenant;
+      (LawyerProfileRepo as any).findLawyerTenant = async () => ({ role: "LAWYER", tenantCode: "KR" });
+      try {
+        await ClientRequestNotifySvc.remindDue(NOW);
+      } finally {
+        (LawyerProfileRepo as any).findLawyerTenant = realTenant;
+      }
+      const kr = emails[0] as any;
+      expect(kr.subject).to.equal("의뢰 요청 수락 시간이 2시간 후 끝납니다");
+      expect(kr.text).to.include("그 전에 사건을 승인하지 않으면 요청이 종료되고").and.to.not.match(/견적|다른 변호사/);
     });
 
     it("reminds the lawyer holding it, live and by email, 2h before their hold ends", async () => {

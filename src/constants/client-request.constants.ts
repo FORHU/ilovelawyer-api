@@ -17,7 +17,8 @@ export const CLIENT_REQUEST_CONSENT_VERSION = "2026-11-24-draft";
 
 // What hiring a lawyer hands over, in the consent text and again on the quote and payment screens
 // (CLIENT_REQUEST_SHARING_NOTICE, #922), so the two can't drift apart.
-export const WHAT_HIRING_SHARES = "Once paid, they can read your case, its documents and your chat with the AI. Either of you can end this at any time.";
+// DRAFT wording (Wren, Tala): sharing now starts when the lawyer approves the case, not when a quote is paid.
+export const WHAT_HIRING_SHARES = "Once they approve your case, they can read your case, its documents and your chat with the AI. Either of you can end this at any time.";
 export const LAWYER_KEEPS_COPY = "The lawyer may keep a copy of your case afterwards, as solicitors are required to keep their files.";
 
 /** Shown with every quote and on the payment screen, where the lawyer is actually given the case. */

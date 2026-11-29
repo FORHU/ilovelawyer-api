@@ -34,6 +34,26 @@ export interface RemovalNoticeWording {
 
 export interface RequestWording {
   removalNotice: RemovalNoticeWording;
+
+  /** Email text to the lawyer the client chose, when the request reaches them. {area} {jurisdiction} {urgency} {closes} */
+  announceNamed: string;
+  /** The "yours to accept until" paragraph of the same email as HTML (client-request-new.mjml). {closes}
+   * KR sends text only, so its paragraph is unused. */
+  announceNamedParagraph: string;
+
+  /** The email 2 hours before the lawyer's hold ends: subject, text ({ends}) and the HTML paragraph. */
+  reminder: { subject: string; text: string; paragraph: string };
+
+  /** The bell to the lawyer when their hold ran out without an approval. */
+  holdLapsed: { title: string; message: string };
+  /** The bell to a lawyer still on a request when it expires. PLACEHOLDER in every market: no draft exists. */
+  requestClosedForLawyer: { title: string; message: string };
+
+  /** The client's email when the request closes with nobody having taken it on. */
+  clientExpired: { heading: string; reason: string };
+
+  /** The client's bell and email when the lawyer approves. {lawyer} */
+  approved: { heading: string; message: string };
 }
 
 /** Replaces each {name} with its value; a name with no value is left as it is, so a typo shows. */
