@@ -7,7 +7,7 @@ import ClientCaseRepo from "../repositories/client-case.repository";
 import ClientRequestBriefSvc from "./client-request-brief.service";
 import ClientRequestMatchingSvc from "./client-request-matching.service";
 import EngagementAccessSvc from "./engagement-access.service";
-import QuotationPaymentSvc from "./quotation-payment.service";
+import EngagementStartSvc from "./engagement-start.service";
 import EngagementCompletionSvc, { completionDto } from "./engagement-completion.service";
 import QuotationRepo from "../repositories/quotation.repository";
 import QuotationPaymentRepo from "../repositories/quotation-payment.repository";
@@ -402,7 +402,7 @@ export default class ClientRequestSvc {
     }
 
     if ((free || paidDirectly) && (await QuotationRepo.engageUnpaid(accepted.quotation, { paidDirectly }))) {
-      await QuotationPaymentSvc.afterEngaged(accepted.quotation, accepted.claim, 0, null, undefined, { paidDirectly });
+      await EngagementStartSvc.afterEngaged(accepted.quotation, accepted.claim, 0, null, undefined, { paidDirectly });
     }
     return ClientRequestSvc.view(clientId, id);
   }

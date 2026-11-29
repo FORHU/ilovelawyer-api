@@ -1,5 +1,5 @@
 /** Task 10's load-bearing fix: a client-invite redemption (CaseLawyerInviteSvc.redeem, Task 7) and a
- * marketplace engagement reaching ENGAGED (QuotationPaymentSvc.afterEngaged / OrganizationChargeSvc's
+ * marketplace engagement reaching ENGAGED (EngagementStartSvc.afterEngaged / OrganizationChargeSvc's
  * equivalent, Task 10) both take the identical `SELECT ... FOR UPDATE` lock on the case's `Case` row
  * before seeding a lawyer-owned Case and recording it, so a case is never left with two different
  * lawyers' Cases pointing at it. This races the two paths against each other directly (not just
@@ -14,7 +14,7 @@ import prisma from "../src/lib/prisma";
 import CaseLawyerInviteRepo from "../src/repositories/case-lawyer-invite.repository";
 import CaseLawyerInviteSvc from "../src/services/case-lawyer-invite.service";
 import CaseSeedSvc from "../src/services/case-seed.service";
-import QuotationPaymentSvc from "../src/services/quotation-payment.service";
+import EngagementStartSvc from "../src/services/engagement-start.service";
 import ClientRequestRepo from "../src/repositories/client-request.repository";
 
 describe("ClientRequestRepo.findEngagedLawyerForCase's excludeRequestId (Task 10, Critical #1 fix)", function () {
@@ -139,7 +139,7 @@ describe("a client invite and a marketplace engagement racing for the same case 
         const { marketRequest, marketClaim, quotation } = await marketplaceRequest("CONFIRMED", "ACCEPTED");
         await prisma.clientRequest.update({ where: { id: marketRequest.id }, data: { status: "ENGAGED", engagedAt: new Date() } });
         await prisma.clientRequestClaim.update({ where: { id: marketClaim.id }, data: { outcome: "ENGAGED" } });
-        await QuotationPaymentSvc.afterEngaged(quotation, { organizationId: null, lawyerId: marketLawyerId }, 0, null, "GBP");
+        await EngagementStartSvc.afterEngaged(quotation, { organizationId: null, lawyerId: marketLawyerId }, 0, null, "GBP");
         const marketClaimAfter = await prisma.clientRequestClaim.findUniqueOrThrow({ where: { id: marketClaim.id } });
         marketplaceSeededCaseId = marketClaimAfter.lawyerCaseId ?? undefined;
       }
@@ -193,7 +193,7 @@ describe("a client invite and a marketplace engagement racing for the same case 
     // and the real afterEngaged seeds that lawyer their Case, unopposed.
     await prisma.clientRequest.update({ where: { id: marketRequest.id }, data: { status: "ENGAGED", engagedAt: new Date() } });
     await prisma.clientRequestClaim.update({ where: { id: marketClaim.id }, data: { outcome: "ENGAGED" } });
-    await QuotationPaymentSvc.afterEngaged(quotation, { organizationId: null, lawyerId: marketLawyerId }, 0, null, "GBP");
+    await EngagementStartSvc.afterEngaged(quotation, { organizationId: null, lawyerId: marketLawyerId }, 0, null, "GBP");
 
     expect(await prisma.clientRequest.count({ where: { caseId, status: "ENGAGED" } })).to.equal(1);
     const marketClaimAfter = await prisma.clientRequestClaim.findUniqueOrThrow({ where: { id: marketClaim.id } });
@@ -224,7 +224,7 @@ describe("a client invite and a marketplace engagement racing for the same case 
     const { marketClaim, quotation } = await marketplaceRequest("CONFIRMED", "PAID");
     await prisma.clientRequest.update({ where: { id: quotation.requestId }, data: { status: "ENGAGED", engagedAt: new Date() } });
     await prisma.clientRequestClaim.update({ where: { id: marketClaim.id }, data: { outcome: "ENGAGED" } });
-    await QuotationPaymentSvc.afterEngaged(quotation, { organizationId: null, lawyerId: marketLawyerId }, 0, null, "GBP");
+    await EngagementStartSvc.afterEngaged(quotation, { organizationId: null, lawyerId: marketLawyerId }, 0, null, "GBP");
 
     const inviteCase = await prisma.case.findUniqueOrThrow({ where: { id: inviteCaseId } });
     expect(inviteCase).to.deep.include({ userId: inviteLawyerId, copiedFromCaseId: caseId });
