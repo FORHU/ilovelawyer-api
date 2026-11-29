@@ -85,8 +85,15 @@ describe("request wording (all markets)", () => {
     }
   });
 
-  it("the ops digest says 24 hours", async () => {
-    const html = await renderTemplate("client-request-expired-ops", { count: "1", requests: [{ id: "r", practiceArea: "A", ukJurisdiction: "B", routedAt: "C", matchingLawyers: 0 }] });
-    expect(html).to.include("within 24 hours").and.to.not.include("48 hours");
+  it("the ops digest gives each request its own time allowed: 24 hours to one lawyer, 48 for an old one sent to several", async () => {
+    const html = await renderTemplate("client-request-expired-ops", {
+      count: "2",
+      requests: [
+        { id: "direct-1", practiceArea: "A", ukJurisdiction: "B", routedAt: "C", window: "24 hours", matchingLawyers: 0 },
+        { id: "old-1", practiceArea: "A", ukJurisdiction: "B", routedAt: "C", window: "48 hours", matchingLawyers: 0 },
+      ],
+    });
+    expect(html).to.include("time allowed 24 hours").and.to.include("time allowed 48 hours");
+    expect(html).to.not.match(/within 24 hours of routing/);
   });
 });

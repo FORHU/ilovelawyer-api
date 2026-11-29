@@ -51,6 +51,8 @@ export interface RequestWording {
 
   /** The client's email when the request closes with nobody having taken it on. */
   clientExpired: { heading: string; reason: string };
+  /** The same, for an old request that went to several lawyers (the client never chose one). PLACEHOLDER: no draft exists. */
+  clientExpiredBroadcast: { heading: string; reason: string };
 
   /** The client's bell and email when the lawyer approves. {lawyer} */
   approved: { heading: string; message: string };

@@ -293,6 +293,29 @@ describe("ClientRequestNotifySvc", () => {
       expect(kr.text).to.include("24시간 안에 사건을 승인하지 않아 요청이 종료되었습니다").and.to.not.match(/48시간|견적/);
     });
 
+    it("does not say 'you chose' to a client of an old broadcast request, and tells ops the right hours for each kind", async () => {
+      const mails = (to: string) => emails.find((e) => e.to === to) as any;
+      (ClientRequestRepo as any).findExpired = async () => [
+        request("req-1", { requestedOnly: true }),
+        request("req-2", { requestedOnly: false, client: { email: "old-broadcast@example.com" } }),
+        request("req-3", { requestedOnly: false, client: { email: "kr-old@example.com", tenant: { code: "KR" } } }),
+      ];
+      expirable.add("req-1");
+      expirable.add("req-2");
+      expirable.add("req-3");
+      await ClientRequestNotifySvc.expireDue(NOW);
+
+      expect(mails("client-req-1@example.com").text).to.include("The solicitor you chose didn't take on your request within 24 hours");
+      const old = mails("old-broadcast@example.com");
+      expect(old.text).to.include("No lawyer took on your request in time").and.to.not.match(/you chose|you asked|24 hours|48/i);
+      const krOld = mails("kr-old@example.com");
+      expect(krOld.text).to.match(/[가-힣]/).and.to.not.match(/선택하신|24시간|48시간|견적/);
+
+      const digest = rendered.filter((r) => r.name === "client-request-expired-ops").pop()!;
+      const windows = (digest.vars.requests as { id: string; window: string }[]).map((r) => `${r.id}:${r.window}`).sort();
+      expect(windows).to.deep.equal(["req-1:24 hours", "req-2:48 hours", "req-3:48 hours"]);
+    });
+
     it("sends ops one digest for the run, listing each expired request", async () => {
       await ClientRequestNotifySvc.expireDue(NOW);
 

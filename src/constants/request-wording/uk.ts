@@ -45,6 +45,11 @@ export const UK_WORDING: RequestWording = {
     heading: "Your lawyer request has closed",
     reason: "The solicitor you chose didn't take on your request within 24 hours, so it has closed. They no longer have access to it.",
   },
+  // PLACEHOLDER: no draft exists for an old request that went to several lawyers. Wren to write; Pixel's stand-in only.
+  clientExpiredBroadcast: {
+    heading: "Your lawyer request has closed",
+    reason: "No lawyer took on your request in time, so it has closed.",
+  },
   approved: {
     heading: "{lawyer} approved your case",
     message: "{lawyer} has approved your case and can now see what you shared. You can message them from your case. Agree their fees with them directly; ilovelawyer takes no part in it.",

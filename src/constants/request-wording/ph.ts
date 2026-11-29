@@ -47,6 +47,11 @@ export const PH_WORDING: RequestWording = {
     heading: "Your lawyer request has closed",
     reason: "The lawyer you asked didn't accept your request within 24 hours, so it has closed. Your case is still here.",
   },
+  // PLACEHOLDER: no draft exists for an old request that went to several lawyers. Tala to write; Pixel's stand-in only.
+  clientExpiredBroadcast: {
+    heading: "Your lawyer request has closed",
+    reason: "No lawyer accepted your request in time, so it has closed. Your case is still here.",
+  },
   approved: {
     heading: "Your lawyer approved your case",
     message:

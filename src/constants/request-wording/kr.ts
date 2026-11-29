@@ -43,6 +43,11 @@ export const KR_WORDING: RequestWording = {
     reason:
       "선택하신 변호사가 24시간 안에 사건을 승인하지 않아 요청이 종료되었습니다. 변호사는 더 이상 사건 정보와 이름을 볼 수 없습니다. 사건 화면에서 다른 변호사를 직접 선택해 다시 요청하실 수 있습니다.",
   },
+  // PLACEHOLDER: no draft exists for an old request that went to several lawyers. Hana to write; Pixel's stand-in only.
+  clientExpiredBroadcast: {
+    heading: "이번 요청이 종료되었습니다",
+    reason: "정해진 시간 안에 사건을 맡은 변호사가 없어 요청이 종료되었습니다. 사건 화면에서 변호사를 직접 선택해 다시 요청하실 수 있습니다.",
+  },
   approved: {
     heading: "{lawyer}가 사건을 승인했습니다",
     message:

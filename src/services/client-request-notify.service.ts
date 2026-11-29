@@ -228,7 +228,7 @@ export default class ClientRequestNotifySvc {
   /** Routed requests nobody claimed within 48h become EXPIRED. Their lawyers drop them, the
    * client is told they can ask again, and ops get one digest for the run. How many expired. */
   static async expireDue(now: Date): Promise<number> {
-    const expired: { id: string; practiceArea: string; ukJurisdiction: string; routedAt: string; matchingLawyers: number }[] = [];
+    const expired: { id: string; practiceArea: string; ukJurisdiction: string; routedAt: string; window: string; matchingLawyers: number }[] = [];
     const label = await CaseAreaSvc.labeller();
     for (const request of await ClientRequestRepo.findExpired(now)) {
       try {
@@ -254,7 +254,7 @@ export default class ClientRequestNotifySvc {
             link: `${LAWYER_INBOX_PATH}?view=history`,
           }).catch((err) => logger.error("Client request: failed to create notification", { err, requestId: request.id }));
         }
-        await ClientRequestNotifySvc.tellClientExpired(request.client.email, request.caseId, request.client?.tenant?.code ?? "UK").catch((err) =>
+        await ClientRequestNotifySvc.tellClientExpired(request.client.email, request.caseId, request.client?.tenant?.code ?? "UK", request.requestedOnly).catch((err) =>
           logger.error("Client request: expiry email to the client failed", { err, requestId: request.id }),
         );
         // Ops hear about requests no lawyer took up, not ones the client let lapse.
@@ -264,6 +264,8 @@ export default class ClientRequestNotifySvc {
           practiceArea: areasLabel(label(request.case.caseAreas).map((a) => a.name)),
           ukJurisdiction: request.case.ukJurisdiction ?? "",
           routedAt: request.routedAt ? formatUk(request.routedAt) : "unknown",
+          // A request to one lawyer lasts 24 hours; an old one that went to several was given a fresh 48.
+          window: request.requestedOnly ? "24 hours" : "48 hours",
           matchingLawyers: lawyerIds.length,
         });
       } catch (err) {
@@ -480,8 +482,10 @@ ${caseLink}`, html });
 
   /** The request closed with nobody having taken it on (the lawyer the client chose passed, gave it
    * back, or didn't answer in time). A KR client hears in Korean, with a link to the KR site. */
-  private static async tellClientExpired(email: string, caseId: string, site: string = "UK") {
-    const { heading, reason } = wordingFor(site).clientExpired;
+  private static async tellClientExpired(email: string, caseId: string, site: string = "UK", direct: boolean = true) {
+    // Only a client who chose a lawyer is told "the lawyer you chose"; an old request to several lawyers has no such lawyer.
+    const wording = wordingFor(site);
+    const { heading, reason } = direct ? wording.clientExpired : wording.clientExpiredBroadcast;
     if (site === "KR") {
       await sendEmail({ to: email, subject: heading, text: `${reason}\n\n${clientCaseLink(caseId, "KR")}` });
       return;
@@ -493,7 +497,7 @@ ${caseLink}`, html });
   }
 
   /** One email per run to OPS_ALERT_EMAILS. Always logged, so an unset address still leaves a trace. */
-  private static async alertOps(expired: { id: string; practiceArea: string; ukJurisdiction: string; routedAt: string; matchingLawyers: number }[]) {
+  private static async alertOps(expired: { id: string; practiceArea: string; ukJurisdiction: string; routedAt: string; window: string; matchingLawyers: number }[]) {
     logger.warn("Client requests expired unclaimed", { count: expired.length, requestIds: expired.map((r) => r.id) });
     if (OPS_ALERT_EMAILS.length === 0) return;
     const subject = expired.length === 1 ? "1 client request expired unclaimed" : `${expired.length} client requests expired unclaimed`;
