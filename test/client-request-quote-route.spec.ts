@@ -8,6 +8,7 @@ import { expect } from "chai";
 import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import app from "../src/app";
+import legacyQuoteApp from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import { givePracticeArea } from "./support/practice-area-fixture";
 import loginToken from "../src/utils/loginToken";
@@ -35,7 +36,7 @@ describe("client request conflict check, release and quote", () => {
   const claim = (id = lawyerId, org = orgId) => request(app).post(`/api/client-requests/${requestId}/claim`).set(asLawyer(id, org));
   const parties = (id = lawyerId, org = orgId) => request(app).get(`/api/client-requests/${requestId}/parties`).set(asLawyer(id, org));
   const release = (body: object, id = lawyerId, org = orgId) => request(app).post(`/api/client-requests/${requestId}/release`).set(asLawyer(id, org)).send(body);
-  const quote = (body: object, id = lawyerId, org = orgId) => request(app).post(`/api/client-requests/${requestId}/quote`).set(asLawyer(id, org)).send(body);
+  const quote = (body: object, id = lawyerId, org = orgId) => request(legacyQuoteApp).post(`/api/client-requests/${requestId}/quote`).set(asLawyer(id, org)).send(body);
   const clientView = () => request(app).get(`/api/client/lawyer-requests/${requestId}`).set(auth(clientId));
 
   // The lawyer's own expiry: the client accepts and pays before it.

@@ -56,4 +56,12 @@ describe("client request email templates", () => {
     const html = await renderTemplate("client-request-expired-client", { caseLink: "https://ilovelawyer.com/cases/case-1" });
     expect(html).to.include("https://ilovelawyer.com/cases/case-1");
   });
+  it("approved, for the client: who approved, and a link to the case", async () => {
+    const html = await renderTemplate("client-request-approved-client", {
+      heading: "Lena Lawyer approved your case",
+      message: "Lena Lawyer has approved your case and can now see what you shared. You can message them from your case.",
+      caseLink: "https://ilovelawyer.com/cases/case-1",
+    });
+    for (const text of ["Lena Lawyer approved your case", "message them from your case", "https://ilovelawyer.com/cases/case-1"]) expect(html).to.include(text);
+  });
 });

@@ -68,6 +68,22 @@ export default class EngagementStartSvc {
   }
 
   /**
+   * The request is ENGAGED because the lawyer the client chose approved the case
+   * (ClientRequestLawyerSvc.approve): no quotation, payment or earning. The lawyer gets their own
+   * seeded Case, as after a paid quotation, and both apps are told live. The client's bell and email
+   * are ClientRequestNotifySvc.tellClientApproved; the lawyer did this themselves, so they get no bell.
+   */
+  static async afterApproved(requestId: string, claim: { id: string; organizationId: string | null; lawyerId: string }) {
+    const request = await ClientRequestRepo.findForLawyer(requestId);
+    if (!request) return;
+    await OrganizationRepo.writeAudit({ caseId: request.caseId, actorId: claim.lawyerId, action: "client_request.engaged", payload: { requestId: request.id, claimId: claim.id } });
+    await EngagementStartSvc.seedLawyerCase(request.id, request.caseId, claim.id, claim.lawyerId, claim.organizationId);
+    const updated: ClientRequestUpdatedEvent = { requestId: request.id, status: "ENGAGED", updatedAt: new Date().toISOString() };
+    emitToUser(request.clientId, "client-request:updated", updated);
+    emitToUser(claim.lawyerId, "client-request:updated", updated);
+  }
+
+  /**
    * Seeds the lawyer their own Case from the client's (CaseSeedSvc.seed, Task 10 — the marketplace
    * path's equivalent of `CaseLawyerInviteSvc.redeem`'s seed-then-lock pattern), and records it on
    * the claim. `QuotationPaymentRepo.settle` already committed this *request* ENGAGED in its own

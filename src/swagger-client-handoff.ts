@@ -982,7 +982,7 @@ export const clientHandoffPaths: Paths = {
     post: op({
       tag: CLIENT_TAG,
       issue: "ilovelawyer-api#513", built: true,
-      summary: "Confirm one lawyer's quote",
+      summary: "Removed, always 409 QUOTATIONS_REMOVED: Confirm one lawyer's quote",
       description:
         "Accepts one lawyer's quotation, while it's open and before its expiry (409 QUOTATION_EXPIRED), once. Several lawyers (phase 5): claimId (or quotationId) names it (400 QUOTE_REQUIRED when there are several and none is named); the other lawyers on the request end NOT_CHOSEN and are notified. Moves to CONFIRMED with the quotation ACCEPTED and its total fixed (acceptedAmount); the client then pays it (POST .../quotations/{quotationId}/payment), and paying engages the request. A quotation with nothing to pay (a free first consultation) engages it at once. Nothing is charged to the lawyer.",
       parameters: requestId,
@@ -998,7 +998,7 @@ export const clientHandoffPaths: Paths = {
     post: op({
       tag: CLIENT_TAG,
       issue: "quotation payments", built: true,
-      summary: "Accept a lawyer's quotation",
+      summary: "Removed, always 409 QUOTATIONS_REMOVED: Accept a lawyer's quotation",
       description: "POST .../confirm by the quotation's id.",
       parameters: [...requestId, idParam("quotationId")],
       body: { type: "object", required: ["disclosureAcknowledged"], properties: { disclosureAcknowledged: { type: "boolean", enum: [true] } } },
@@ -1009,7 +1009,7 @@ export const clientHandoffPaths: Paths = {
     post: op({
       tag: CLIENT_TAG,
       issue: "quotation payments", built: true,
-      summary: "Reject a lawyer's quotation",
+      summary: "Removed, always 409 QUOTATIONS_REMOVED: Reject a lawyer's quotation",
       description: "POST .../decline by the quotation's id. The quotation is REJECTED with the reason.",
       parameters: [...requestId, idParam("quotationId")],
       body: { type: "object", properties: { reason: { type: "string", maxLength: 500 } } },
@@ -1053,7 +1053,7 @@ export const clientHandoffPaths: Paths = {
     post: op({
       tag: CLIENT_TAG,
       issue: "ilovelawyer-api#513", built: true,
-      summary: "Decline one lawyer's quote",
+      summary: "Removed, always 409 QUOTATIONS_REMOVED: Decline one lawyer's quote",
       description:
         "While that quote is open. Nothing is charged. The claim ends DECLINED (the reason stays on it), the lawyer is notified and doesn't see the request again, and their place frees up; the other lawyers carry on. claimId names the quote (400 QUOTE_REQUIRED when there are several and none is named). With nobody left on it, the request is routed again for 48h.",
       parameters: requestId,
@@ -1231,6 +1231,24 @@ export const clientHandoffPaths: Paths = {
       },
     }),
   },
+  "/client-requests/{id}/approve": {
+    post: op({
+      tag: LAWYER_TAG,
+      issue: "quotation removal (R-2)", built: true,
+      summary: "Approve the case: the lawyer the client chose engages it",
+      description:
+        "Only the lawyer the client sent the request to, after accepting it (CLAIMED) and inside the 24h hold. Needs `noConflict: true`, the lawyer's tick that they checked for a conflict; it is recorded in the audit log (client_request.approved) and nowhere else. The request and the claim become ENGAGED in one step, the lawyer is given their own seeded Case, and the client is told (bell and email). No quote, payment or earning. 409 DIRECT_ONLY when the client didn't choose this lawyer, HAS_OPEN_QUOTE while a quote from before is still live, CLAIM_EXPIRED after the hold.",
+      parameters: requestId,
+      body: { type: "object", required: ["noConflict"], properties: { noConflict: { type: "boolean", enum: [true] } } },
+      responses: {
+        200: ok("Engaged (ENGAGED)", ref("ClientRequestForLawyer")),
+        400: err("Validation error: noConflict missing or not true"),
+        403: LAWYER_ONLY,
+        404: NOT_FOUND,
+        409: err("DIRECT_ONLY, HAS_OPEN_QUOTE, CLAIM_EXPIRED or INVALID_REQUEST_STATUS"),
+      },
+    }),
+  },
   "/client-requests/{id}/pass": {
     post: op({
       tag: LAWYER_TAG,
@@ -1282,7 +1300,7 @@ export const clientHandoffPaths: Paths = {
     post: op({
       tag: LAWYER_TAG,
       issue: "ilovelawyer-api#512", built: true,
-      summary: "Send your quote to the client (draft and send in one)",
+      summary: "Removed, always 409 QUOTATIONS_REMOVED: Send your quote to the client (draft and send in one)",
       description:
         "Allowed while CLAIMED and inside the 24h hold (409 CLAIM_EXPIRED after it). Moves to QUOTED, once. GBP only. `amount` is what the client pays; the tenant's platform fee (QuoteTerms) is deducted from it and the lawyer receives the rest, fixed when the quote is sent. `expiresAt` is the lawyer's: the client accepts and pays before it (at most 90 days away). A FIXED_FEE needs an amount above 0; a FIRST_CONSULTATION may be free (no platform fee, nothing to pay). Nothing is charged to the lawyer, so no card on file is needed.",
       parameters: requestId,
@@ -1298,7 +1316,7 @@ export const clientHandoffPaths: Paths = {
     put: op({
       tag: LAWYER_TAG,
       issue: "quotation payments", built: true,
-      summary: "Save your quotation as a draft",
+      summary: "Removed, always 409 QUOTATIONS_REMOVED: Save your quotation as a draft",
       description: "Same body as POST .../quote. Priced with the tenant's platform fee as it is now, so the app can show what the lawyer receives. Only the lawyer sees a draft. Inside the 24h hold, until sent (409 once sent).",
       parameters: requestId,
       body: {
@@ -1313,7 +1331,7 @@ export const clientHandoffPaths: Paths = {
     post: op({
       tag: LAWYER_TAG,
       issue: "quotation payments", built: true,
-      summary: "Send the draft quotation to the client",
+      summary: "Removed, always 409 QUOTATIONS_REMOVED: Send the draft quotation to the client",
       description: "DRAFT -> SENT, once, priced again with the tenant's terms now and fixed from here on. Inside the 24h hold and before the quotation's own expiry (409 QUOTATION_EXPIRED). The request's pick-by date moves out to this expiry if it's later.",
       parameters: requestId,
       responses: { 200: ok("Quoted (QUOTED)", ref("ClientRequestForLawyer")), 403: LAWYER_ONLY, 404: NOT_FOUND, 409: err("CLAIM_EXPIRED, QUOTATION_EXPIRED or INVALID_REQUEST_STATUS") },
@@ -1323,7 +1341,7 @@ export const clientHandoffPaths: Paths = {
     post: op({
       tag: LAWYER_TAG,
       issue: "quotation payments", built: true,
-      summary: "Withdraw your sent quotation",
+      summary: "Removed, always 409 QUOTATIONS_REMOVED: Withdraw your sent quotation",
       description: "Before the client accepts it. The quotation is WITHDRAWN and the lawyer's claim ends RELEASED, as giving the request back does (audited as client_request.released).",
       parameters: requestId,
       responses: { 200: ok("Withdrawn", ref("ClientRequestForLawyer")), 403: LAWYER_ONLY, 404: NOT_FOUND, 409: BAD_STATUS },

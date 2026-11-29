@@ -398,14 +398,14 @@ describe("ClientRequestLawyerSvc", () => {
   });
 
   describe("a request the client sent to one lawyer by name", () => {
-    let opened: [string, string][];
+    let ended: string[];
     const other: LawyerContext = { ...me, userId: "lawyer-other" };
     const inboxIds = async (lawyer: LawyerContext) => (await ClientRequestLawyerSvc.list(lawyer, { view: "inbox", page: 1, limit: 20 })).data.map((r) => r.id);
 
     beforeEach(() => {
-      restore.push(stash(ClientRequestNotifySvc, ["openToAll"]));
-      opened = [];
-      (ClientRequestNotifySvc as any).openToAll = async (id: string, clientId: string) => (opened.push([id, clientId]), true);
+      restore.push(stash(ClientRequestNotifySvc, ["endDirect"]));
+      ended = [];
+      (ClientRequestNotifySvc as any).endDirect = async (id: string) => (ended.push(id), true);
       routed("req-1", { requestedOnly: true, requestedLawyerId: "lawyer-me", routingExpiresAt: new Date(Date.now() + 23 * HOUR_MS) });
     });
 
@@ -421,23 +421,16 @@ describe("ClientRequestLawyerSvc", () => {
       expect((await ClientRequestLawyerSvc.claim(me, "req-1")).status).to.equal("CLAIMED");
     });
 
-    it("goes to every matching lawyer straight away when that lawyer passes", async () => {
+    it("ends, and goes to nobody else, when that lawyer passes", async () => {
       await ClientRequestLawyerSvc.pass(me, "req-1");
       expect(requests.get("req-1")!.excludedLawyerIds).to.deep.equal(["lawyer-me"]);
-      expect(opened).to.deep.equal([["req-1", "client-req-1"]]);
-    });
-
-    it("is offered to everyone once it has gone wider, still showing it was asked for them", async () => {
-      requests.get("req-1")!.requestedOnly = false;
-      expect(await inboxIds(other)).to.deep.equal(["req-1"]);
-      const [mine] = (await ClientRequestLawyerSvc.list(me, { view: "inbox", page: 1, limit: 20 })).data;
-      expect(mine).to.deep.include({ askedForYou: true, onlyForYou: false, maxLawyers: 3 });
+      expect(ended).to.deep.equal(["req-1"]);
     });
 
     it("doesn't open a request to everyone when someone else passes on an open one", async () => {
       routed("req-2");
       await ClientRequestLawyerSvc.pass(me, "req-2");
-      expect(opened).to.deep.equal([]);
+      expect(ended).to.deep.equal([]);
     });
   });
 

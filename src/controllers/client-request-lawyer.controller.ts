@@ -4,7 +4,7 @@ import ClientRequestLawyerSvc, { type LawyerContext } from "../services/client-r
 import EngagementMessageSvc from "../services/engagement-message.service";
 import HttpError from "../utils/http-error";
 import { getTenantContext } from "../utils/tenant-context";
-import { aiTopUpSchema, closeClientRequestSchema, listEngagementMessagesSchema, postEngagementMessageSchema, legacyQuoteClientRequestSchema, listLawyerClientRequestsSchema, passClientRequestSchema, quoteClientRequestSchema, releaseClientRequestSchema } from "../validation/client-request.validation";
+import { aiTopUpSchema, approveClientRequestSchema, closeClientRequestSchema, listEngagementMessagesSchema, postEngagementMessageSchema, legacyQuoteClientRequestSchema, listLawyerClientRequestsSchema, passClientRequestSchema, quoteClientRequestSchema, releaseClientRequestSchema } from "../validation/client-request.validation";
 
 function validate<T>(schema: ObjectSchema<T>, input: unknown): T {
   const { error, value } = schema.validate(input, { stripUnknown: true, convert: true });
@@ -32,6 +32,12 @@ export default class ClientRequestLawyerCtrl {
 
   static async claim(req: Request, res: Response) {
     res.status(200).json(await ClientRequestLawyerSvc.claim(lawyerOf(req), req.params.id));
+  }
+
+  /** POST /client-requests/:id/approve: the lawyer the client chose approves the case. */
+  static async approve(req: Request, res: Response) {
+    const body = validate(approveClientRequestSchema, req.body ?? {});
+    res.status(200).json(await ClientRequestLawyerSvc.approve(lawyerOf(req), req.params.id, body));
   }
 
   static async parties(req: Request, res: Response) {

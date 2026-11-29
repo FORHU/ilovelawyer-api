@@ -8,6 +8,7 @@ import { expect } from "chai";
 import { describe, it, before, after, beforeEach } from "mocha";
 import request from "supertest";
 import app from "../src/app";
+import legacyQuoteApp from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import loginToken from "../src/utils/loginToken";
 import { givePracticeArea } from "./support/practice-area-fixture";
@@ -26,7 +27,7 @@ describe("KR: the client pays the lawyer directly", () => {
   let quotationId: string;
 
   const auth = (id: string) => ({ Authorization: `Bearer ${loginToken(id, false).accessToken}` });
-  const confirm = () => request(app).post(`/api/client/lawyer-requests/${requestId}/confirm`).set(auth(clientId)).send({ disclosureAcknowledged: true });
+  const confirm = () => request(legacyQuoteApp).post(`/api/client/lawyer-requests/${requestId}/confirm`).set(auth(clientId)).send({ disclosureAcknowledged: true });
   const pay = () => request(app).post(`/api/client/lawyer-requests/${requestId}/quotations/${quotationId}/payment`).set(auth(clientId)).send({});
   const clientView = () => request(app).get(`/api/client/lawyer-requests/${requestId}`).set(auth(clientId));
   const lawyerView = () => request(app).get(`/api/client-requests/${requestId}`).set({ ...auth(lawyerId), "X-Organization-Id": orgId });

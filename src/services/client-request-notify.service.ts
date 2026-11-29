@@ -183,30 +183,12 @@ export default class ClientRequestNotifySvc {
   }
 
   /**
-   * A request the client sent to one lawyer by name goes to every matching lawyer: the lawyer passed,
-   * or their 24h ended with nobody on it. The client's app is told, and the matching lawyers are told
-   * now rather than on the next sweep. False when it had already gone wider or a lawyer got on it first.
+   * The lawyer the client named passed on the request: it ends now instead of going to every matching
+   * lawyer. The sweep expires it within a minute (expireDue), which tells the client. False when a
+   * lawyer was already on it or it had ended.
    */
-  static async openToAll(requestId: string, clientId: string, now: Date = new Date()): Promise<boolean> {
-    if (!(await ClientRequestRepo.openToAll(requestId, now))) return false;
-    const updated: ClientRequestUpdatedEvent = { requestId, status: "ROUTED", updatedAt: now.toISOString() };
-    emitToUser(clientId, "client-request:updated", updated);
-    ClientRequestNotifySvc.announceInBackground(requestId);
-    return true;
-  }
-
-  /** The sweep: requests sent to one lawyer by name whose 24h ended with nobody on them go to every
-   * matching lawyer. How many went wider. */
-  static async openDirectDue(now: Date): Promise<number> {
-    let opened = 0;
-    for (const request of await ClientRequestRepo.findDirectDue(now)) {
-      try {
-        if (await ClientRequestNotifySvc.openToAll(request.id, request.clientId, now)) opened++;
-      } catch (err) {
-        logger.error("Client request: opening a direct request to every lawyer failed", { requestId: request.id, err });
-      }
-    }
-    return opened;
+  static async endDirect(requestId: string, now: Date = new Date()): Promise<boolean> {
+    return ClientRequestRepo.endDirect(requestId, now);
   }
 
   /**
@@ -420,6 +402,41 @@ export default class ClientRequestNotifySvc {
       await sendEmail({ to: client.email, subject: heading, text, html });
     } catch (err) {
       logger.error("Client request: close email failed", { err, requestId: input.requestId });
+    }
+  }
+
+  /**
+   * The lawyer the client chose approved the case: the client is told, in the bell and by email, with a
+   * link to the case. A KR client hears in Korean, text only. The wording is a working text, to be
+   * checked by Wren (UK) and Hana (KR). Best effort: a failure is logged, never thrown.
+   */
+  static async tellClientApproved(input: { requestId: string; caseId: string; clientId: string; lawyerName: string }) {
+    const kr = (await siteOfUser(input.clientId)) === "KR";
+    const lawyer = kr ? (input.lawyerName ? `${input.lawyerName} 변호사` : "선택하신 변호사") : input.lawyerName || "Your lawyer";
+    const heading = kr ? `${lawyer}가 사건을 승인했습니다` : `${lawyer} approved your case`;
+    const message = kr
+      ? `${lawyer}가 사건을 맡기로 했습니다. 이제 사건 화면에서 변호사와 메시지를 주고받을 수 있습니다.`
+      : `${lawyer} has approved your case and can now see what you shared. You can message them from your case.`;
+    const caseLink = clientCaseLink(input.caseId, kr ? "KR" : "UK");
+
+    await NotificationSvc.create({ userId: input.clientId, type: "CLIENT_REQUEST", title: heading, message, link: `/cases/${input.caseId}` }).catch((err) =>
+      logger.error("Client request: failed to create notification", { err, requestId: input.requestId }),
+    );
+    try {
+      const client = await prisma.user.findUnique({ where: { id: input.clientId }, select: { email: true } });
+      if (!client?.email) return;
+      if (kr) {
+        await sendEmail({ to: client.email, subject: heading, text: `${message}
+
+${caseLink}` });
+        return;
+      }
+      const html = await renderTemplate("client-request-approved-client", { heading, message, caseLink });
+      await sendEmail({ to: client.email, subject: heading, text: `${message}
+
+${caseLink}`, html });
+    } catch (err) {
+      logger.error("Client request: approval email failed", { err, requestId: input.requestId });
     }
   }
 

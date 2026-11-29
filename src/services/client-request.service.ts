@@ -252,6 +252,8 @@ export default class ClientRequestSvc {
     if (input.consentVersion !== consent.version) {
       throw new HttpError("The consent text has changed. Read it again before sending.", 409, "CONSENT_VERSION_STALE", { version: consent.version });
     }
+    // A request goes to one lawyer, the one the client chooses: there is no quote to pick between lawyers.
+    if (!input.lawyerId) throw new HttpError("Choose the lawyer you want to ask.", 400, "LAWYER_REQUIRED");
     const check = await ClientRequestSvc.eligibility(workspace, input.caseId);
     if (check.reason) {
       const refusal = REFUSALS[check.reason];
@@ -274,10 +276,9 @@ export default class ClientRequestSvc {
     });
     // The anonymised brief lawyers will see (#508). Written in the background: the AI takes a while.
     ClientRequestBriefSvc.generateInBackground(created.id);
-    // Routed (#509) straight away, even with zero current matches — the client just sees "Finding
-    // a lawyer" either way; EXPIRED (#510) is what ends that wait. Asked by name: only that lawyer,
-    // for their 24h, then every matching lawyer (ClientRequestNotifySvc.openDirectDue).
-    const routed = await ClientRequestMatchingSvc.route(created.id, requestedLawyer ? CLIENT_REQUEST_DIRECT_WINDOW_MS : undefined);
+    // Routed (#509) straight away: only the lawyer the client chose is offered it, for their 24h.
+    // EXPIRED (#510) is what ends that wait, and the client asks another lawyer.
+    const routed = await ClientRequestMatchingSvc.route(created.id, CLIENT_REQUEST_DIRECT_WINDOW_MS);
     // Brand new, so nobody has claimed or quoted it.
     return toDto({ ...routed, claims: [], feedback: null, requestedLawyer }, null, workspace.tenantCode);
   }
