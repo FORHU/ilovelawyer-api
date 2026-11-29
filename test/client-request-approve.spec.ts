@@ -185,8 +185,8 @@ describe("the lawyer approves the case", function () {
 
     it("needs the conflict tick: without it nothing changes", async () => {
       await claim().expect(200);
-      await approve({}).expect(400);
-      await approve({ noConflict: false }).expect(400);
+      expect((await approve({}).expect(400)).body.code).to.equal("CONFLICT_CHECK_REQUIRED");
+      expect((await approve({ noConflict: false }).expect(400)).body.code).to.equal("CONFLICT_CHECK_REQUIRED");
       const after = await row();
       expect(after.status).to.equal("ROUTED");
       expect(after.claims[0]!.outcome).to.equal(null);

@@ -158,6 +158,11 @@ describe("Client lawyer requests", () => {
       expect(requests.size).to.equal(0);
     });
 
+    it("answers LAWYER_REQUIRED, not a stale consent, when nobody is named but the direct consent version is sent", async () => {
+      expect(await errorOf(ask({ lawyerId: undefined, consentVersion: CLIENT_REQUEST_DIRECT_CONSENT_VERSION }))).to.deep.equal({ status: 400, code: "LAWYER_REQUIRED" });
+      expect(requests.size).to.equal(0);
+    });
+
     it("refuses a request with nobody named: it goes to one lawyer, the client's choice", async () => {
       expect(await errorOf(ask({ lawyerId: undefined, consentVersion: CLIENT_REQUEST_CONSENT_VERSION }))).to.deep.equal({ status: 400, code: "LAWYER_REQUIRED" });
       expect(requests.size).to.equal(0);

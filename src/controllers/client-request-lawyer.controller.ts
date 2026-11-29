@@ -6,9 +6,9 @@ import HttpError from "../utils/http-error";
 import { getTenantContext } from "../utils/tenant-context";
 import { aiTopUpSchema, approveClientRequestSchema, closeClientRequestSchema, listEngagementMessagesSchema, postEngagementMessageSchema, legacyQuoteClientRequestSchema, listLawyerClientRequestsSchema, passClientRequestSchema, quoteClientRequestSchema, releaseClientRequestSchema } from "../validation/client-request.validation";
 
-function validate<T>(schema: ObjectSchema<T>, input: unknown): T {
+function validate<T>(schema: ObjectSchema<T>, input: unknown, code?: string): T {
   const { error, value } = schema.validate(input, { stripUnknown: true, convert: true });
-  if (error) throw new HttpError(error.message, 400);
+  if (error) throw new HttpError(error.message, 400, code);
   return value;
 }
 
@@ -36,7 +36,7 @@ export default class ClientRequestLawyerCtrl {
 
   /** POST /client-requests/:id/approve: the lawyer the client chose approves the case. */
   static async approve(req: Request, res: Response) {
-    const body = validate(approveClientRequestSchema, req.body ?? {});
+    const body = validate(approveClientRequestSchema, req.body ?? {}, "CONFLICT_CHECK_REQUIRED");
     res.status(200).json(await ClientRequestLawyerSvc.approve(lawyerOf(req), req.params.id, body));
   }
 

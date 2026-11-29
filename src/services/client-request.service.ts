@@ -248,12 +248,13 @@ export default class ClientRequestSvc {
 
   static async create(workspace: ClientWorkspace, clientId: string, input: NewClientRequest) {
     if (!input.consentAccepted) throw new HttpError("Agree to the consent to ask for a lawyer.", 400, "CONSENT_REQUIRED");
+    // A request goes to one lawyer, the one the client chooses: there is no quote to pick between lawyers.
+    // Checked before the consent version, so a missing lawyer isn't reported as a stale consent.
+    if (!input.lawyerId) throw new HttpError("Choose the lawyer you want to ask.", 400, "LAWYER_REQUIRED");
     const consent = ClientRequestSvc.consent(!!input.lawyerId, workspace.tenantCode);
     if (input.consentVersion !== consent.version) {
       throw new HttpError("The consent text has changed. Read it again before sending.", 409, "CONSENT_VERSION_STALE", { version: consent.version });
     }
-    // A request goes to one lawyer, the one the client chooses: there is no quote to pick between lawyers.
-    if (!input.lawyerId) throw new HttpError("Choose the lawyer you want to ask.", 400, "LAWYER_REQUIRED");
     const check = await ClientRequestSvc.eligibility(workspace, input.caseId);
     if (check.reason) {
       const refusal = REFUSALS[check.reason];
