@@ -15,6 +15,7 @@ import { givePracticeArea } from "./support/practice-area-fixture";
 import loginToken from "../src/utils/loginToken";
 import ClientRequestSweepQueue from "../src/queues/client-request-sweep.queue";
 import QuotationRemovalSvc from "../src/services/quotation-removal.service";
+import { databaseTarget } from "../src/utils/database-host";
 import QuotationRemovalRepo, { NOTICE_ACTION, WITHDRAWN_ACTION, stateOf } from "../src/repositories/quotation-removal.repository";
 import * as mailerModule from "../src/utils/mailer";
 
@@ -458,6 +459,84 @@ describe("the quotation removal job (withdraw every DRAFT and SENT quote)", func
     expect(stateOf(["FAILED", "CLAIMED"])).to.equal("FAILED");
     expect(stateOf(["CLAIMED", "FAILED", "CLAIMED"])).to.equal("CLAIMED");
     expect(stateOf(["CLAIMED", "FAILED", "CLAIMED", "SENT"])).to.equal("SENT");
+  });
+
+  it("a direct quote whose claim has already ended tells the lawyer there is nothing more to do, never 'until .'", async () => {
+    const q = await seed({ clientId: uk.client, lawyerId: uk.lawB, status: "SENT" });
+    const base = { quotationId: q.quotationId, requestId: q.requestId, claimId: q.claimId, caseId: q.caseId, lawyerId: uk.lawB, clientId: uk.client, kind: "direct" as const };
+    const deliver = (w: object, party: "LAWYER" | "CLIENT") => (QuotationRemovalSvc as any).deliver(w, party) as Promise<boolean>;
+
+    expect(await deliver({ ...base, holdEndsAt: null }, "LAWYER")).to.equal(true);
+    const ended = emails.pop()!;
+    expect(ended.text).to.include("nothing more for you to do").and.to.not.match(/until\s*[.:]/);
+    expect(ended.html).to.not.match(/until\s*\./);
+    expect(ended.text).to.not.include("approve the case");
+
+    // The client of a claim that has ended is not told the lawyer can still approve either.
+    await deliver({ ...base, holdEndsAt: null }, "CLIENT");
+    expect(emails.pop()!.text).to.not.include("can still approve");
+
+    // With a hold still running the lawyer is still told when it ends.
+    await deliver({ ...base, holdEndsAt: new Date(Date.now() + 24 * HOUR_MS).toISOString() }, "LAWYER");
+    expect(emails.pop()!.text).to.match(/approve the case until \S+/);
+  });
+
+  it("a notice with nobody to send it to is recorded as skipped, not sent, and counted apart", async () => {
+    const q = await seed({ clientId: uk.client, lawyerId: uk.lawB, status: "SENT" });
+    const realFind = prisma.user.findUnique.bind(prisma.user);
+    (prisma.user as any).findUnique = (args: any) => (args?.where?.id === uk.lawB ? Promise.resolve(null) : realFind(args));
+    let first;
+    try {
+      first = await QuotationRemovalSvc.run({ apply: true });
+    } finally {
+      (prisma.user as any).findUnique = realFind;
+    }
+    expect(first.notices).to.deep.include({ sent: 1, skipped: 1, failed: 0 });
+    expect(emails.map((m) => m.to)).to.deep.equal([`removal-${uk.client}@example.com`]);
+    const rows = (await noticeRows()).filter((r) => (r.payload as any).quotationId === q.quotationId).map((r) => `${(r.payload as any).party}:${(r.payload as any).state}`).sort();
+    expect(rows).to.deep.equal(["CLIENT:CLAIMED", "CLIENT:SENT", "LAWYER:CLAIMED", "LAWYER:SKIPPED"]);
+
+    // A later run does not try again and still reports it apart.
+    const second = await QuotationRemovalSvc.run({ apply: true });
+    expect(second.notices).to.deep.include({ sent: 0, skipped: 1, failed: 0, alreadySent: 1 });
+    expect(emails).to.have.length(1);
+  });
+
+  it("notice state: skipped is final", () => {
+    expect(stateOf(["CLAIMED", "SKIPPED"])).to.equal("SKIPPED");
+    expect(stateOf(["CLAIMED", "FAILED", "CLAIMED", "SKIPPED"])).to.equal("SKIPPED");
+  });
+
+  it("reads only the host and the database name out of the database URL, and only a host on this machine is local", () => {
+    expect(databaseTarget("postgresql://app:s3cretpw@db.prod.example.com:5432/ilovelawyer?sslmode=require")).to.deep.equal({ host: "db.prod.example.com", name: "ilovelawyer", local: false });
+    expect(databaseTarget("postgresql://postgres:pw@localhost:5432/r1r2")).to.deep.equal({ host: "localhost", name: "r1r2", local: true });
+    expect(databaseTarget("postgresql://postgres:pw@127.0.0.1:55432/r1r2").local).to.equal(true);
+    expect(databaseTarget("postgresql://postgres:pw@[::1]:5432/r1r2").local).to.equal(true);
+    expect(databaseTarget("postgresql://u:pw@localhost.evil.example.com/x").local).to.equal(false);
+    expect(databaseTarget(undefined)).to.deep.equal({ host: "unknown", name: "unknown", local: false });
+    expect(databaseTarget("not a url").local).to.equal(false);
+  });
+
+  it("the script prints the database host (never the password) and refuses --apply on a host that is not this machine, even without NODE_ENV=production", (done) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, DATABASE_URL: "postgresql://app:Sup3rS3cretPw@db.prod.example.com:5432/ilovelawyer" };
+    delete env.NODE_ENV;
+    execFile(
+      process.execPath,
+      [path.join(process.cwd(), "node_modules/ts-node/dist/bin.js"), "--files", "scripts/withdraw-open-quotations.ts", "--apply"],
+      { env, cwd: process.cwd(), timeout: 50_000 },
+      (err, stdout, stderr) => {
+        try {
+          expect(err, "should exit with an error").to.not.equal(null);
+          expect(stdout).to.include("host db.prod.example.com").and.to.include("NOT this machine");
+          expect(stderr).to.include("--allow-production").and.to.include("db.prod.example.com");
+          expect(`${stdout}${stderr}`).to.not.include("Sup3rS3cretPw");
+          expect(stdout).to.not.include("APPLY");
+          done();
+        } catch (e) {
+          done(e);
+        }
+      },
+    );
   });
 
   it("the script refuses to write on production without the second flag", (done) => {

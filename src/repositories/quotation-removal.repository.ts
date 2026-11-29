@@ -15,11 +15,11 @@ type Tx = Prisma.TransactionClient;
 export const REMOVAL_REASON = "QUOTATIONS_REMOVED";
 /** The case feed row the job writes, in the same transaction as the withdrawal. */
 export const WITHDRAWN_ACTION = "client_request.quote_withdrawn";
-/** One row per step of one notice: CLAIMED (about to send), then SENT or FAILED. */
+/** One row per step of one notice: CLAIMED (about to send), then SENT, FAILED or SKIPPED (nobody to tell). */
 export const NOTICE_ACTION = "client_request.quotation_removed_notice";
 
 export type NoticeParty = "LAWYER" | "CLIENT";
-export type NoticeState = "CLAIMED" | "SENT" | "FAILED";
+export type NoticeState = "CLAIMED" | "SENT" | "FAILED" | "SKIPPED";
 /** direct: the client chose this lawyer alone, who can still approve. broadcast: a request from before
  * direct-only, with several lawyers on it. */
 export type RemovalKind = "direct" | "broadcast";
@@ -63,6 +63,7 @@ const noticeKey = (quotationId: string, party: NoticeParty) => `quotation-remove
 export function stateOf(steps: NoticeState[]): NoticeState | undefined {
   if (steps.length === 0) return undefined;
   if (steps.includes("SENT")) return "SENT";
+  if (steps.includes("SKIPPED")) return "SKIPPED";
   const count = (s: NoticeState) => steps.filter((x) => x === s).length;
   return count("CLAIMED") > count("FAILED") ? "CLAIMED" : "FAILED";
 }
@@ -199,14 +200,14 @@ export default class QuotationRemovalRepo {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
       const rows = await tx.auditEvent.findMany({ where: { action: NOTICE_ACTION, payload: { path: ["key"], equals: key } }, select: { payload: true } });
       const state = stateOf(rows.map((r) => (r.payload as { state: NoticeState }).state));
-      if (state === "CLAIMED" || state === "SENT") return false;
+      if (state === "CLAIMED" || state === "SENT" || state === "SKIPPED") return false;
       await tx.auditEvent.create({ data: { caseId, actorId: null, action: NOTICE_ACTION, payload: { key, quotationId, party, state: "CLAIMED" } } });
       return true;
     });
   }
 
-  /** Records how a claimed notice ended: SENT, or FAILED (so a later run may try again). */
-  static async recordNotice(quotationId: string, party: NoticeParty, caseId: string, state: "SENT" | "FAILED", error?: string): Promise<void> {
+  /** Records how a claimed notice ended: SENT, SKIPPED (no recipient: never retried), or FAILED (so a later run may try again). */
+  static async recordNotice(quotationId: string, party: NoticeParty, caseId: string, state: "SENT" | "FAILED" | "SKIPPED", error?: string): Promise<void> {
     await prisma.auditEvent.create({
       data: { caseId, actorId: null, action: NOTICE_ACTION, payload: { key: noticeKey(quotationId, party), quotationId, party, state, ...(error ? { error: error.slice(0, 200) } : {}) } },
     });
