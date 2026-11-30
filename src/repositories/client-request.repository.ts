@@ -10,18 +10,18 @@ export const CLOSED_REQUEST_STATUSES: ClientRequestStatus[] = ["CLOSED", "EXPIRE
 /** How long a routed request stays open to lawyers joining it before EXPIRED (#510) acts on it. */
 export const ROUTING_WINDOW_MS = 48 * 60 * 60 * 1000;
 
-/** A routed request has run out when its 48h are over with no lawyer on it, or when the client
- * hasn't picked a quote by its pick-by date (several lawyers, phase 5). One still limited to the
- * lawyer the client named doesn't run out when its window ends: it goes to every matching lawyer
- * instead (findDirectDue, openToAll). */
+/** A routed request has run out when its window is over with no lawyer on it (the 24h of the lawyer
+ * the client named, or the 48h of one from before requests went to one lawyer only), or when the
+ * client hasn't picked a quote by its pick-by date (several lawyers, phase 5). A request limited to
+ * the lawyer the client named no longer goes wider: it expires, and the client asks another lawyer. */
 function expiredWhere(now: Date): Prisma.ClientRequestWhereInput {
   return {
     status: "ROUTED",
-    OR: [{ requestedOnly: false, routingExpiresAt: { lte: now }, claims: { none: { outcome: null } } }, { pickByAt: { lte: now } }],
+    OR: [{ routingExpiresAt: { lte: now }, claims: { none: { outcome: null } } }, { pickByAt: { lte: now } }],
   };
 }
 
-/** A request limited to the client's named lawyer that nobody is on: what openToAll acts on. */
+/** A request limited to the client's named lawyer that nobody is on: what endDirect acts on. */
 function directWhere(): Prisma.ClientRequestWhereInput {
   return { status: "ROUTED", requestedOnly: true, claims: { none: { outcome: null } } };
 }
@@ -327,25 +327,11 @@ export default class ClientRequestRepo {
     });
   }
 
-  /** Requests limited to the client's named lawyer whose window ended with nobody on them: due to go
-   * to every matching lawyer (openToAll). */
-  static async findDirectDue(now: Date) {
-    return prisma.clientRequest.findMany({
-      where: { ...directWhere(), routingExpiresAt: { lte: now } },
-      select: { id: true, clientId: true, requestedLawyerId: true },
-      orderBy: { routingExpiresAt: "asc" },
-    });
-  }
-
-  /** A request limited to the client's named lawyer goes to every matching lawyer, as the client
-   * agreed: open for a fresh 48h, to be announced again (ClientRequestNotifySvc.announceDue). Only
-   * while it's still limited and nobody is on it, so a lawyer who joined first wins. True when this
-   * call opened it. */
-  static async openToAll(id: string, now: Date): Promise<boolean> {
-    const { count } = await prisma.clientRequest.updateMany({
-      where: { id, ...directWhere() },
-      data: { requestedOnly: false, routedAt: now, routingExpiresAt: new Date(now.getTime() + ROUTING_WINDOW_MS), announcedAt: null, pickByAt: null },
-    });
+  /** The lawyer the client named passed on the request: its window is over now, so the sweep expires
+   * it (ClientRequestNotifySvc.expireDue) and the client can ask another lawyer. Only while it's still
+   * limited and nobody is on it. True when this call ended it. */
+  static async endDirect(id: string, now: Date): Promise<boolean> {
+    const { count } = await prisma.clientRequest.updateMany({ where: { id, ...directWhere() }, data: { routingExpiresAt: now, pickByAt: null } });
     return count === 1;
   }
 
@@ -364,8 +350,9 @@ export default class ClientRequestRepo {
         routingExpiresAt: { gt: now },
         briefGeneratedAt: { not: null },
         NOT: { excludedLawyerIds: { has: lawyerId } },
-        // One the client sent to a lawyer by name is only theirs until it goes wider.
-        OR: [{ requestedOnly: false }, { requestedLawyerId: lawyerId }],
+        // Requests go to one lawyer, the one the client named: only theirs.
+        requestedOnly: true,
+        requestedLawyerId: lawyerId,
         client: { tenant: { code: areas.country } },
         case:
           areas.country === "UK"
@@ -404,10 +391,12 @@ export default class ClientRequestRepo {
   }
 
   /** Routed requests with a brief that nobody has been told about yet, still inside their 48h: the
-   * brief landed before routing, a send failed, or a claim ended and put it back in the pool. */
+   * brief landed before routing or a send failed. Only requests sent to a lawyer by name: one from
+   * before direct-only that a claim ended put back in the pool has no inbox to open it from, so
+   * announcing it would be a dead-end email. */
   static async findUnannounced(now: Date) {
     return prisma.clientRequest.findMany({
-      where: { status: "ROUTED", announcedAt: null, briefGeneratedAt: { not: null }, routingExpiresAt: { gt: now } },
+      where: { status: "ROUTED", requestedOnly: true, announcedAt: null, briefGeneratedAt: { not: null }, routingExpiresAt: { gt: now } },
       select: { id: true },
       orderBy: { routedAt: "asc" },
     });

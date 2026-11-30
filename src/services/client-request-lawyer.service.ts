@@ -21,6 +21,7 @@ import WalletRepo from "../repositories/wallet.repository";
 import { quotationDto } from "./quotation.dto";
 import { QUOTATION_DEFAULT_VALIDITY_DAYS, QUOTATION_MAX_VALIDITY_DAYS } from "../constants/payout.constants";
 import EngagementAccessSvc from "./engagement-access.service";
+import EngagementStartSvc from "./engagement-start.service";
 import EngagementAiBudgetSvc, { meteredCaseIdOf } from "./engagement-ai-budget.service";
 import SecurityAuditSvc from "./security-audit.service";
 import AccountLimitsSvc from "./account-limits.service";
@@ -321,6 +322,11 @@ export default class ClientRequestLawyerSvc {
     const request = await ClientRequestRepo.findForLawyer(id);
     // Whatever its status, so a lawyer who lost the race hears why rather than "not found".
     if (!request || !ClientRequestLawyerSvc.isFor(request, lawyer.userId, profile)) throw NOT_FOUND();
+    // Only the lawyer the client named may join (and so see the names). Requests from before direct-only
+    // went to many lawyers: nobody new joins those; a lawyer already on one gets it back as it is.
+    if (!request.claims.some((c) => c.lawyerId === lawyer.userId) && !ClientRequestLawyerSvc.isDirectTo(request, lawyer.userId)) {
+      throw new HttpError("The client didn't choose you for this request, so you can't accept it.", 403, "NOT_CHOSEN_LAWYER");
+    }
     // Their plan: a trial that's over, or this month's client requests already taken.
     await AccountLimitsSvc.assertCanTakeClientRequest(lawyer.userId);
 
@@ -357,6 +363,61 @@ export default class ClientRequestLawyerSvc {
 
     const after = (await ClientRequestRepo.findForLawyer(id))!;
     return toDto(after, lawyer.userId, await feeOf(lawyer));
+  }
+
+  /**
+   * The lawyer the client chose approves the case: the request is ENGAGED and the lawyer gets their own
+   * seeded Case, with no quotation, payment or earning (EngagementStartSvc.afterApproved). Only the
+   * lawyer the client sent it to, while they hold it (inside their 24h), and only after ticking that
+   * they checked for a conflict: the tick is recorded in the audit log with who approved, nowhere else.
+   * The client is told (bell and email). 400 CONFLICT_CHECK_REQUIRED without the tick; 409 DIRECT_ONLY
+   * when the client didn't choose this lawyer, HAS_OPEN_QUOTE while a quote from before is still live,
+   * CLAIM_EXPIRED after the hold, INVALID_REQUEST_STATUS when the request has moved on.
+   */
+  static async approve(lawyer: LawyerContext, id: string, input: { noConflict: boolean }) {
+    if (input.noConflict !== true) {
+      throw new HttpError("Confirm you have checked for a conflict before approving.", 400, "CONFLICT_CHECK_REQUIRED");
+    }
+    const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
+    if (!ClientRequestLawyerSvc.isDirectTo(request, lawyer.userId)) {
+      throw new HttpError("The client didn't choose you for this request, so you can't approve it.", 409, "DIRECT_ONLY");
+    }
+    const payload = { requestId: id, claimId: claim.id, noConflictConfirmed: true };
+    // The tick goes into the case feed inside the approval's own transaction: no approval without it.
+    const approved = await ClientRequestClaimRepo.approve({ id: claim.id, requestId: id, lawyerId: lawyer.userId }, new Date(), {
+      caseId: request.caseId,
+      action: "client_request.approved",
+      payload,
+    });
+    if ("refused" in approved) {
+      if (approved.refused === "HAS_OPEN_QUOTE") {
+        throw new HttpError("A quote from before is still open on this request. It has to end before you can approve.", 409, "HAS_OPEN_QUOTE");
+      }
+      const current = await ClientRequestRepo.findForLawyer(id);
+      throw new HttpError("This request can't be approved now.", 409, "INVALID_REQUEST_STATUS", { status: current?.status ?? request.status });
+    }
+
+    // The moment the case is shared with the lawyer. (record() logs and swallows its own failures, so
+    // it can't stop the case being seeded; the case feed row above is the one that must not be lost.)
+    await SecurityAuditSvc.record({
+      action: "client_request.approved",
+      actorId: lawyer.userId,
+      organizationId: lawyer.organizationId,
+      targetType: "case",
+      targetId: request.caseId,
+      caseId: request.caseId,
+      payload,
+    });
+    await EngagementStartSvc.afterApproved(id, claim);
+    const lawyerName = request.claims.find((c) => c.id === claim.id)?.lawyer.name ?? "";
+    await ClientRequestNotifySvc.tellClientApproved({ requestId: id, caseId: request.caseId, clientId: request.clientId, lawyerName });
+    const after = (await ClientRequestRepo.findForLawyer(id))!;
+    return toDto(after, lawyer.userId, await feeOf(lawyer), after.brief, await engagementMoneyOf(after, lawyer.userId));
+  }
+
+  /** Whether the client sent this request to this lawyer, and to nobody else. */
+  private static isDirectTo(r: LawyerRequest, lawyerId: string) {
+    return r.requestedOnly && r.requestedLawyerId === lawyerId;
   }
 
   /**
@@ -819,8 +880,8 @@ export default class ClientRequestLawyerSvc {
   }
 
   /** Pass: the lawyer stops seeing the request. Nothing else about it changes, unless the client sent
-   * it to them by name: then it goes to every matching lawyer straight away, as the client agreed. A
-   * lawyer holding it releases it instead (#512), which also puts it back in the pool. The reason
+   * it to them by name (every request now): then it ends, and the client is told to ask another lawyer.
+   * A lawyer holding it releases it instead (#512). The reason
    * and note they give are kept for ilovelawyer staff and never shown to the client; a pass with
    * neither stores nothing. */
   static async pass(lawyer: LawyerContext, id: string, input: { reason?: PassReason; note?: string } = {}) {
@@ -832,7 +893,8 @@ export default class ClientRequestLawyerSvc {
     }
     const said = { reason: input.reason ?? null, note: input.note?.trim() || null };
     await ClientRequestRepo.exclude(id, lawyer.userId, said.reason || said.note ? said : undefined);
-    if (request.requestedOnly && request.requestedLawyerId === lawyer.userId) await ClientRequestNotifySvc.openToAll(id, request.clientId);
+    // One the client sent to them by name doesn't go to anyone else: it ends, and the client asks another lawyer.
+    if (request.requestedOnly && request.requestedLawyerId === lawyer.userId) await ClientRequestNotifySvc.endDirect(id);
   }
 
   /**

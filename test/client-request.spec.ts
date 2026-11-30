@@ -42,6 +42,9 @@ describe("Client lawyer requests", () => {
   let requests: Map<string, any>;
   let claims: any[];
   let emitted: [string, string, any][];
+  const LAWYER_ID = "22222222-2222-4222-8222-222222222222";
+  let lawyer: any;
+  let routedFor: number | undefined;
 
   beforeEach(() => {
     restore = [
@@ -50,6 +53,7 @@ describe("Client lawyer requests", () => {
       stash(ClientRequestBriefSvc, ["generateInBackground"]),
       stash(ClientRequestMatchingSvc, ["eligibleLawyerIds"]),
       stash(socket, ["emitToUser"]),
+      stash(LawyerProfileRepo, ["findVerifiedById", "findForMarketplace"]),
     ];
     claims = [];
     emitted = [];
@@ -63,7 +67,22 @@ describe("Client lawyer requests", () => {
       Object.assign(r, { status: "WITHDRAWN", withdrawnAt: now });
       return { moved: true, heldBy: open.map((c) => c.lawyerId) };
     };
-    caseRow = { id: CASE_ID, ukJurisdiction: "England and Wales", outsideUk: false, lawyerReadiness: null };
+    // Every request goes to one lawyer, the one the client names (ask() below).
+    caseRow = { id: CASE_ID, ukJurisdiction: "England and Wales", outsideUk: false, lawyerReadiness: null, caseAreas: ["EMPLOYMENT"] };
+    lawyer = {
+      userId: LAWYER_ID,
+      acceptingRequests: true,
+      enabledByOrganization: true,
+      pausedUntil: null,
+      capacityLimit: null,
+      openCount: 0,
+      firstConsultationFeeMinor: null,
+      practiceAreas: [{ caseArea: "EMPLOYMENT", isActive: true }],
+      qualifiedJurisdictions: ["England and Wales"],
+    };
+    (LawyerProfileRepo as any).findVerifiedById = async (id: string) => (lawyer && id === LAWYER_ID ? lawyer : null);
+    (LawyerProfileRepo as any).findForMarketplace = async () => [{ user: { name: "Priya Natarajan" } }];
+    routedFor = undefined;
     open = null;
     requests = new Map();
     briefsStarted = [];
@@ -86,48 +105,28 @@ describe("Client lawyer requests", () => {
       Object.assign(r, data);
       return true;
     };
-    (ClientRequestRepo as any).route = async (id: string) => {
+    (ClientRequestRepo as any).route = async (id: string, windowMs?: number) => {
+      routedFor = windowMs;
       const r = requests.get(id);
-      Object.assign(r, { status: "ROUTED", routingExpiresAt: new Date() });
+      Object.assign(r, { status: "ROUTED", routingExpiresAt: new Date(Date.now() + (windowMs ?? 0)) });
       return r;
     };
   });
   afterEach(() => restore.forEach((r) => r()));
 
+  // A request goes to one lawyer, the one the client names, with the direct consent.
   const ask = (overrides: Record<string, unknown> = {}) =>
-    ClientRequestSvc.create(workspace, "client-1", { caseId: CASE_ID, note: "  Prefer a fixed fee. ", consentVersion: CLIENT_REQUEST_CONSENT_VERSION, consentAccepted: true, ...overrides });
-
-  describe("asking one lawyer by name (the marketplace's Request)", () => {
-    const LAWYER_ID = "22222222-2222-4222-8222-222222222222";
-    let lawyer: any;
-    let routedFor: number | undefined;
-
-    beforeEach(() => {
-      restore.push(stash(LawyerProfileRepo, ["findVerifiedById", "findForMarketplace"]));
-      caseRow.caseAreas = ["EMPLOYMENT"];
-      lawyer = {
-        userId: LAWYER_ID,
-        acceptingRequests: true,
-        enabledByOrganization: true,
-        pausedUntil: null,
-        capacityLimit: null,
-        openCount: 0,
-        firstConsultationFeeMinor: null,
-        practiceAreas: [{ caseArea: "EMPLOYMENT", isActive: true }],
-        qualifiedJurisdictions: ["England and Wales"],
-      };
-      (LawyerProfileRepo as any).findVerifiedById = async (id: string) => (lawyer && id === LAWYER_ID ? lawyer : null);
-      (LawyerProfileRepo as any).findForMarketplace = async () => [{ user: { name: "Priya Natarajan" } }];
-      routedFor = undefined;
-      (ClientRequestRepo as any).route = async (id: string, windowMs?: number) => {
-        routedFor = windowMs;
-        const r = requests.get(id);
-        Object.assign(r, { status: "ROUTED", routingExpiresAt: new Date(Date.now() + (windowMs ?? 0)) });
-        return r;
-      };
+    ClientRequestSvc.create(workspace, "client-1", {
+      caseId: CASE_ID,
+      note: "  Prefer a fixed fee. ",
+      consentVersion: CLIENT_REQUEST_DIRECT_CONSENT_VERSION,
+      consentAccepted: true,
+      lawyerId: LAWYER_ID,
+      ...overrides,
     });
 
-    const askLawyer = (overrides: Record<string, unknown> = {}) => ask({ lawyerId: LAWYER_ID, consentVersion: CLIENT_REQUEST_DIRECT_CONSENT_VERSION, ...overrides });
+  describe("asking one lawyer by name (the marketplace's Request)", () => {
+    const askLawyer = ask;
 
     it("offers the direct consent, with its own version", () => {
       expect(ClientRequestSvc.consent(true).version).to.equal(CLIENT_REQUEST_DIRECT_CONSENT_VERSION);
@@ -159,11 +158,15 @@ describe("Client lawyer requests", () => {
       expect(requests.size).to.equal(0);
     });
 
-    it("leaves a request to every lawyer with its 48h and nobody named", async () => {
-      const dto = await ask();
-      expect(routedFor).to.equal(undefined);
-      expect(requests.get(dto.id).requestedLawyerId).to.equal(null);
-      expect(dto.requestedLawyer).to.equal(null);
+    it("answers LAWYER_REQUIRED, not a stale consent, when nobody is named but the direct consent version is sent", async () => {
+      expect(await errorOf(ask({ lawyerId: undefined, consentVersion: CLIENT_REQUEST_DIRECT_CONSENT_VERSION }))).to.deep.equal({ status: 400, code: "LAWYER_REQUIRED" });
+      expect(requests.size).to.equal(0);
+    });
+
+    it("refuses a request with nobody named: it goes to one lawyer, the client's choice", async () => {
+      expect(await errorOf(ask({ lawyerId: undefined, consentVersion: CLIENT_REQUEST_CONSENT_VERSION }))).to.deep.equal({ status: 400, code: "LAWYER_REQUIRED" });
+      expect(requests.size).to.equal(0);
+      expect(briefsStarted).to.deep.equal([]);
     });
   });
 
@@ -196,7 +199,7 @@ describe("Client lawyer requests", () => {
     it("records the request with the consent version and time, and the trimmed note", async () => {
       const before = Date.now();
       const dto = await ask();
-      expect(dto).to.include({ caseId: CASE_ID, status: "ROUTED", note: "Prefer a fixed fee.", consentVersion: CLIENT_REQUEST_CONSENT_VERSION, lawyer: null, quote: null });
+      expect(dto).to.include({ caseId: CASE_ID, status: "ROUTED", note: "Prefer a fixed fee.", consentVersion: CLIENT_REQUEST_DIRECT_CONSENT_VERSION, lawyer: null, quote: null });
       expect(new Date(dto.consentAcceptedAt).getTime()).to.be.at.least(before);
       expect(briefsStarted).to.deep.equal([dto.id]);
     });

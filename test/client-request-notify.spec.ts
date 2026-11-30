@@ -15,6 +15,7 @@ import NotificationSvc from "../src/services/notification.service";
 import * as socket from "../src/lib/socket";
 import * as mailerModule from "../src/utils/mailer";
 import * as templateModule from "../src/utils/template";
+import prisma from "../src/lib/prisma";
 import { OPS_ALERT_EMAILS } from "../src/config";
 
 /** Saves the named statics so afterEach can put them back. Spreading a class copies none of its
@@ -146,15 +147,12 @@ describe("ClientRequestNotifySvc", () => {
   });
 
   describe("a request the client sent to one lawyer by name", () => {
-    let opens: boolean;
-    let announcedInBackground: string[];
+    let ends: boolean;
 
     beforeEach(() => {
-      restore.push(stash(ClientRequestRepo, ["openToAll", "findDirectDue"]), stash(ClientRequestNotifySvc, ["announceInBackground"]));
-      opens = true;
-      announcedInBackground = [];
-      (ClientRequestRepo as any).openToAll = async () => opens;
-      (ClientRequestNotifySvc as any).announceInBackground = (id: string) => announcedInBackground.push(id);
+      restore.push(stash(ClientRequestRepo, ["endDirect"]));
+      ends = true;
+      (ClientRequestRepo as any).endDirect = async () => ends;
     });
 
     it("is announced to that lawyer as asked for them", async () => {
@@ -166,27 +164,59 @@ describe("ClientRequestNotifySvc", () => {
       expect(notifications[0]).to.deep.include({ title: "A client asked for you" });
     });
 
-    it("goes to every matching lawyer: the client's app is told, and the lawyers now", async () => {
-      expect(await ClientRequestNotifySvc.openToAll("req-1", "client-req-1", NOW)).to.equal(true);
-      expect(emitted).to.deep.equal([["client-req-1", "client-request:updated", { requestId: "req-1", status: "ROUTED", updatedAt: NOW.toISOString() }]]);
-      expect(announcedInBackground).to.deep.equal(["req-1"]);
-    });
-
-    it("tells nobody when it had already gone wider or a lawyer got on it first", async () => {
-      opens = false;
-      expect(await ClientRequestNotifySvc.openToAll("req-1", "client-req-1", NOW)).to.equal(false);
+    it("endDirect ends it when the lawyer passes: it is not announced to every matching lawyer, and the sweep expires it", async () => {
+      expect(await ClientRequestNotifySvc.endDirect("req-1", NOW)).to.equal(true);
       expect(emitted).to.deep.equal([]);
-      expect(announcedInBackground).to.deep.equal([]);
+      expect(emails).to.deep.equal([]);
     });
 
-    it("openDirectDue opens each whose 24h ended, and counts the ones it opened", async () => {
-      (ClientRequestRepo as any).findDirectDue = async () => [
-        { id: "req-1", clientId: "client-req-1", requestedLawyerId: "lawyer-a" },
-        { id: "req-2", clientId: "client-req-2", requestedLawyerId: "lawyer-b" },
-      ];
-      (ClientRequestRepo as any).openToAll = async (id: string) => id === "req-1";
-      expect(await ClientRequestNotifySvc.openDirectDue(NOW)).to.equal(1);
-      expect(announcedInBackground).to.deep.equal(["req-1"]);
+    it("endDirect does nothing when a lawyer got on it first or it had already ended", async () => {
+      ends = false;
+      expect(await ClientRequestNotifySvc.endDirect("req-1", NOW)).to.equal(false);
+    });
+  });
+
+  describe("tellClientApproved", () => {
+    let site: string;
+    let realFindUnique: unknown;
+    const input = { requestId: "req-1", caseId: "case-1", clientId: "client-1", lawyerName: "Lena Lawyer" };
+
+    beforeEach(() => {
+      restore.push(stash(LawyerProfileRepo, ["findLawyerTenant"]));
+      site = "UK";
+      (LawyerProfileRepo as any).findLawyerTenant = async () => ({ role: "USER", tenantCode: site });
+      realFindUnique = (prisma.user as any).findUnique;
+      (prisma.user as any).findUnique = async () => ({ email: "client-1@example.com" });
+    });
+    afterEach(() => {
+      (prisma.user as any).findUnique = realFindUnique;
+    });
+
+    it("UK: a bell and an email with the lawyer's name and a link to the case, and no fee or quote wording", async () => {
+      await ClientRequestNotifySvc.tellClientApproved(input);
+      expect(notifications).to.deep.equal([{ userId: "client-1", type: "CLIENT_REQUEST", title: "Lena Lawyer approved your case", message: notifications[0].message, link: "/cases/case-1" }]);
+      expect(rendered.map((r) => r.name)).to.deep.equal(["client-request-approved-client"]);
+      expect(emails).to.have.length(1);
+      expect(emails[0]).to.deep.include({ to: "client-1@example.com", subject: "Lena Lawyer approved your case" });
+      expect(JSON.stringify([notifications, emails])).to.not.match(/fee|quote|pay/i);
+    });
+
+    it("KR: in Korean, text only", async () => {
+      site = "KR";
+      await ClientRequestNotifySvc.tellClientApproved(input);
+      expect(notifications[0].title).to.match(/[가-힣]/);
+      expect(rendered).to.deep.equal([]);
+      expect(emails).to.have.length(1);
+      expect(emails[0]!.subject).to.match(/[가-힣]/);
+      expect((emails[0] as any).html).to.equal(undefined);
+    });
+
+    it("doesn't throw when the email can't be sent", async () => {
+      (mailerModule as any).sendEmail = async () => {
+        throw new Error("mailbox unavailable");
+      };
+      await ClientRequestNotifySvc.tellClientApproved(input);
+      expect(notifications).to.have.length(1);
     });
   });
 

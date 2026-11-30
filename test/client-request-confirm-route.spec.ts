@@ -10,6 +10,7 @@ import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import type Stripe from "stripe";
 import app from "../src/app";
+import legacyQuoteApp from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import { givePracticeArea } from "./support/practice-area-fixture";
 import loginToken from "../src/utils/loginToken";
@@ -78,14 +79,14 @@ describe("client confirms and pays, and the engagement", () => {
   const processing = (pi: string): CardChargeResult => ({ status: "PENDING", paymentIntentId: pi, receiptUrl: null, failureReason: null });
 
   const auth = (id: string) => ({ Authorization: `Bearer ${loginToken(id, false).accessToken}` });
-  const confirm = (body: object = { disclosureAcknowledged: true }) => request(app).post(`/api/client/lawyer-requests/${requestId}/confirm`).set(auth(clientId)).send(body);
+  const confirm = (body: object = { disclosureAcknowledged: true }) => request(legacyQuoteApp).post(`/api/client/lawyer-requests/${requestId}/confirm`).set(auth(clientId)).send(body);
   const pay = (id = quotationId) => request(app).post(`/api/client/lawyer-requests/${requestId}/quotations/${id}/payment`).set(auth(clientId)).send({});
   /** Accepted and paid: ENGAGED. */
   const engage = async () => {
     await confirm().expect(200);
     return (await pay().expect(200)).body;
   };
-  const decline = (body: object = {}) => request(app).post(`/api/client/lawyer-requests/${requestId}/decline`).set(auth(clientId)).send(body);
+  const decline = (body: object = {}) => request(legacyQuoteApp).post(`/api/client/lawyer-requests/${requestId}/decline`).set(auth(clientId)).send(body);
   const clientView = () => request(app).get(`/api/client/lawyer-requests/${requestId}`).set(auth(clientId));
   const retry = (id = lawyerId, org = orgId) => request(app).post(`/api/client-requests/${requestId}/charge/retry`).set({ ...auth(id), "X-Organization-Id": org });
   const lawyerView = () => request(app).get(`/api/client-requests/${requestId}`).set({ ...auth(lawyerId), "X-Organization-Id": orgId });
