@@ -1,6 +1,7 @@
 import cron, { type ScheduledTask } from "node-cron";
 import ClientRequestClaimRepo from "../repositories/client-request-claim.repository";
 import ClientRequestRepo from "../repositories/client-request.repository";
+import LawyerProfileRepo from "../repositories/lawyer-profile.repository";
 import OrganizationRepo from "../repositories/organization.repository";
 import NotificationSvc from "../services/notification.service";
 import ClientRequestNotifySvc from "../services/client-request-notify.service";
@@ -10,6 +11,7 @@ import WalletSvc from "../services/wallet.service";
 import EngagementCompletionSvc from "../services/engagement-completion.service";
 import { emitToUser } from "../lib/socket";
 import { withCronLock } from "../lib/cron-lock";
+import { wordingFor } from "../constants/request-wording";
 import logger from "../utils/logger";
 import type { ClientRequestUpdatedEvent } from "../types/client-handoff";
 
@@ -171,11 +173,12 @@ export default class ClientRequestSweepQueue {
     // Several lawyers: others may still be on it, one with a quote, so the client hears what they'd see.
     emitToUser(clientId, "client-request:updated", { ...updated, status: (await ClientRequestRepo.shownStatus(claim.requestId)) ?? "ROUTED" });
     // No organizationId: the inbox is the lawyer's own, so this shows in whichever workspace they're in.
+    const lapsedWording = wordingFor((await LawyerProfileRepo.findLawyerTenant(claim.lawyerId))?.tenantCode ?? "UK").holdLapsed;
     await NotificationSvc.create({
       userId: claim.lawyerId,
       type: "CLIENT_REQUEST",
-      title: "Your hold on a client request ended",
-      message: "The 24 hours ran out before a quote was sent, so the request went back to other lawyers.",
+      title: lapsedWording.title,
+      message: lapsedWording.message,
       // ilovelawyer-app's Client Requests page; it opens on the inbox (no tab in the URL yet).
       link: "/homepage/client-requests",
     }).catch((err) => logger.error("Client request sweep: failed to create notification", { err, claimId: claim.id }));

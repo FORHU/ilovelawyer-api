@@ -9,6 +9,7 @@ import { describe, it, beforeEach, afterEach } from "mocha";
 import ClientRequestSweepQueue from "../src/queues/client-request-sweep.queue";
 import ClientRequestClaimRepo from "../src/repositories/client-request-claim.repository";
 import ClientRequestRepo from "../src/repositories/client-request.repository";
+import LawyerProfileRepo from "../src/repositories/lawyer-profile.repository";
 import OrganizationRepo from "../src/repositories/organization.repository";
 import NotificationSvc from "../src/services/notification.service";
 import ClientRequestNotifySvc from "../src/services/client-request-notify.service";
@@ -59,6 +60,7 @@ describe("ClientRequestSweepQueue.tick", () => {
   let securityAudits: any[];
   let audits: any[];
   let steps: string[];
+  let lawyerSite: string;
 
   beforeEach(() => {
     restore = [
@@ -70,6 +72,7 @@ describe("ClientRequestSweepQueue.tick", () => {
       stash(socket, ["emitToUser"]),
       stash(ClientRequestNotifySvc, ["expireDue", "remindDue", "announceDue"]),
       stash(QuotationPaymentSvc, ["expireDue"]),
+      stash(LawyerProfileRepo, ["findLawyerTenant"]),
       stash(WalletSvc, ["releaseDue", "resumeStalledPayouts"]),
       stash(EngagementCompletionSvc, ["closeDue"]),
     ];
@@ -82,6 +85,9 @@ describe("ClientRequestSweepQueue.tick", () => {
     (ClientRequestNotifySvc as any).expireDue = async () => (steps.push("expire"), 0);
     (ClientRequestNotifySvc as any).remindDue = async () => (steps.push("remind"), 0);
     (ClientRequestNotifySvc as any).announceDue = async () => (steps.push("announce"), 0);
+    // The lawyer's site decides the language of the lapse bell.
+    lawyerSite = "UK";
+    (LawyerProfileRepo as any).findLawyerTenant = async () => ({ role: "LAWYER", tenantCode: lawyerSite });
     due = [LAPSED];
     lapseWins = true;
     lapsed = [];
@@ -113,6 +119,16 @@ describe("ClientRequestSweepQueue.tick", () => {
     const result = await ClientRequestSweepQueue.tick(NOW);
     expect(result).to.deep.include({ lapsed: 1 });
     expect(lapsed).to.deep.equal([{ claimId: "claim-1", now: NOW }]);
+  });
+
+  it("tells a UK lawyer the request closed, with nothing about a quote or other lawyers; a KR lawyer in Korean", async () => {
+    await ClientRequestSweepQueue.tick(NOW);
+    expect(notifications[0]).to.deep.include({ title: "A client request closed", message: "The 24 hours ran out before you approved the request, so it has closed. You can no longer see the names." });
+
+    notifications = [];
+    lawyerSite = "KR";
+    await ClientRequestSweepQueue.tick(NOW);
+    expect(notifications[0]).to.deep.include({ title: "검토 시간이 끝났습니다", message: "24시간 안에 사건을 승인하지 않아 요청이 종료되었습니다." });
   });
 
   it("tells the lawyer their hold ended, in the bell and live, and the client the request moved", async () => {

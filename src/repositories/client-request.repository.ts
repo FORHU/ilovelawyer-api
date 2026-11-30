@@ -428,6 +428,7 @@ export default class ClientRequestRepo {
         clientId: true,
         routedAt: true,
         pickByAt: true,
+        requestedOnly: true,
         case: { select: { caseAreas: true, ukJurisdiction: true } },
         client: { select: { email: true, tenant: { select: { code: true } } } },
       },

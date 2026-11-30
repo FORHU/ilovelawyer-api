@@ -166,7 +166,7 @@ describe("the lawyer approves the case", function () {
       expect(bells[0]!.link).to.equal(`/cases/${caseId}`);
       expect(emails).to.have.length(1);
       expect(emails[0]).to.deep.include({ to: `approve-client-${clientId}@example.com`, subject: "Lena Lawyer approved your case" });
-      expect(JSON.stringify(emails[0])).to.not.match(/fee|quote|pay/i);
+      expect(JSON.stringify(emails[0])).to.not.match(/quote|quotation|estimate|platform fee|introduction fee|intro fee|£50|through ilovelawyer|via ilovelawyer|\bpay (them )?(here|on ilovelawyer)|up to (3|three)|other matching lawyers|goes? (back )?to other lawyers|48 ?(h|hr|hours)|wallet|payout|earnings|escrow|referral fee/i);
       expect((await clientView().expect(200)).body.status).to.equal("ENGAGED");
     });
 

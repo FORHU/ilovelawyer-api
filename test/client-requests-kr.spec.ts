@@ -82,9 +82,9 @@ describe("Client requests on the KR site", () => {
         expect(kr.version).to.not.equal(uk.version);
         expect(kr.consentText).to.match(/[가-힣]/).and.not.include("UK");
         expect(kr.referralDisclosure).to.match(/[가-힣]/);
-        if (!direct) expect(uk.consentText).to.include("UK");
+        expect(uk.consentText).to.not.match(/[가-힣]/);
       }
-      expect(ClientRequestSvc.consent(false, "KR").consentText).to.include("검증된 한국 변호사");
+      expect(ClientRequestSvc.consent(true, "KR").consentText).to.include("선택한 변호사 1명");
     });
 
     it("refuses a KR client's request agreed on the UK's wording", async () => {

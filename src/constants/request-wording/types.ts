@@ -34,6 +34,40 @@ export interface RemovalNoticeWording {
 
 export interface RequestWording {
   removalNotice: RemovalNoticeWording;
+
+  /** Email text to the lawyer the client chose, when the request reaches them. {area} {jurisdiction} {urgency} {closes} */
+  announceNamed: string;
+  /** The "yours to accept until" paragraph of the same email as HTML (client-request-new.mjml). {closes}
+   * KR sends text only, so its paragraph is unused. */
+  announceNamedParagraph: string;
+
+  /** The email 2 hours before the lawyer's hold ends: subject, text ({ends}) and the HTML paragraph. */
+  reminder: { subject: string; text: string; paragraph: string };
+
+  /** The bell to the lawyer when their hold ran out without an approval. */
+  holdLapsed: { title: string; message: string };
+  /** The bell to a lawyer still on a request when it expires. PLACEHOLDER in every market: no draft exists. */
+  requestClosedForLawyer: { title: string; message: string };
+
+  /** The client's email when the request closes with nobody having taken it on. */
+  clientExpired: { heading: string; reason: string };
+  /** The same, for an old request that went to several lawyers (the client never chose one). PLACEHOLDER: no draft exists. */
+  clientExpiredBroadcast: { heading: string; reason: string };
+
+  /** The client's bell and email when the lawyer approves. {lawyer} */
+  approved: { heading: string; message: string };
+
+  /**
+   * What a client agrees to before asking one lawyer by name: the three stages of sharing (a summary,
+   * then the names to check for a conflict, then the whole case once the lawyer approves), one lawyer,
+   * no fee through ilovelawyer, and the client chooses. `version` changes whenever `text` does: a client
+   * who agreed to an older one is asked again (CONSENT_VERSION_STALE). Paragraphs are joined by a blank line.
+   */
+  directConsent: { version: string; text: string };
+
+  /** PH only: the fee line and the sharing notice shown with a quote that already exists. UK and KR keep
+   * theirs in client-request.constants.ts, because the old paid tail still shows them. */
+  quoteNotices?: { referralDisclosure: string; sharingNotice: string };
 }
 
 /** Replaces each {name} with its value; a name with no value is left as it is, so a typo shows. */
