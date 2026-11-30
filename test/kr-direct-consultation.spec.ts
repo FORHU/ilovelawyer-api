@@ -1,0 +1,382 @@
+import { randomUUID } from "node:crypto";
+import { expect } from "chai";
+import { before, after, describe, it } from "mocha";
+import prisma from "../src/lib/prisma";
+import { KR_CONSULTATION_VERSION } from "../src/markets/kr/consultation";
+import Requests from "../src/services/client-request.service";
+import Lawyers, {
+  LawyerContext,
+} from "../src/services/client-request-lawyer.service";
+import Briefs from "../src/services/client-request-brief.service";
+import Notifications from "../src/services/client-request-notify.service";
+import RequestRepo from "../src/repositories/client-request.repository";
+import Documents from "../src/services/document.service";
+import { firmScope, ownScope } from "../src/utils/workspace";
+import HttpError from "../src/utils/http-error";
+
+async function refused(
+  action: Promise<unknown>,
+  status: number,
+  code?: string,
+) {
+  let error: unknown;
+  try {
+    await action;
+  } catch (caught) {
+    error = caught;
+  }
+  expect(error).to.be.instanceOf(HttpError);
+  expect((error as HttpError).statusCode).to.equal(status);
+  if (code) expect((error as HttpError).code).to.equal(code);
+}
+
+describe("Korean selected-lawyer consultation", () => {
+  const suffix = randomUUID();
+  const participantIds: string[] = [];
+  let client: string;
+  let lawyer: LawyerContext;
+  let other: LawyerContext;
+  let org: string;
+  let area: string;
+  let plan: string;
+  let id: string;
+  let sourceCase: string;
+  let fileId: string;
+  const workspace = () => ({
+    id: org,
+    role: "OWNER" as const,
+    tenantCode: "KR" as const,
+  });
+  const note = `Private free text ${suffix}`;
+  async function createCase() {
+    const row = await prisma.case.create({
+      data: {
+        userId: client,
+        organizationId: org,
+        caseName: `Private title ${suffix}`,
+        caseAreas: ["EMPLOYMENT"],
+        clientCaseAreas: ["EMPLOYMENT"],
+        notes: note,
+        parties: {
+          create: {
+            name: `Private party ${suffix}`,
+            designation: "Respondent",
+          },
+        },
+      },
+    });
+    return row.id;
+  }
+  const submit = (caseId: string) =>
+    Requests.create(workspace(), client, {
+      caseId,
+      note,
+      lawyerId: lawyer.userId,
+      consentVersion: KR_CONSULTATION_VERSION,
+      consentAccepted: true,
+    });
+  const announce = Notifications.announceInBackground;
+  const generate = Briefs.generateInBackground;
+  let generationCalls = 0;
+  before(async () => {
+    const tenant = await prisma.tenant.upsert({
+      where: { code: "KR" },
+      create: { code: "KR", name: "대한민국" },
+      update: {},
+    });
+    const tier = await prisma.paymentPlan.create({
+      data: {
+        tenantId: tenant.id,
+        code: suffix,
+        name: "KR integration test",
+        feeUsd: 0,
+        includedAllowanceUsd: 0,
+      },
+    });
+    plan = tier.id;
+    const practice = await prisma.practiceArea.create({
+      data: { name: `KR ${suffix}`, country: "KR", caseArea: "EMPLOYMENT" },
+    });
+    area = practice.id;
+    await prisma.caseArea.upsert({
+      where: { country_code: { country: "KR", code: "EMPLOYMENT" } },
+      create: {
+        country: "KR",
+        code: "EMPLOYMENT",
+        name: "노동",
+        description: "노동",
+      },
+      update: {},
+    });
+    for (const role of ["USER", "LAWYER", "LAWYER"] as const) {
+      const key = randomUUID();
+      const user = await prisma.user.create({
+        data: {
+          email: `kr-${key}@example.test`,
+          username: key,
+          name: `Private name ${key}`,
+          tenantId: tenant.id,
+          role,
+          approvalStatus: "ACTIVE",
+          isEmailVerified: true,
+          paymentPlanId: role === "LAWYER" ? plan : null,
+          planTrialEndsAt: new Date(Date.now() + 86400000),
+          onboardingCompleted: true,
+          planChosenAt: new Date(),
+        },
+      });
+      participantIds.push(user.id);
+      if (role === "LAWYER")
+        await prisma.lawyerClientProfile.create({
+          data: {
+            userId: user.id,
+            country: "KR",
+            acceptingRequests: true,
+            verificationStatus: "VERIFIED",
+            practiceAreas: { create: { practiceAreaId: area } },
+          },
+        });
+    }
+    client = participantIds[0];
+    lawyer = {
+      userId: participantIds[1],
+      organizationId: null,
+      tenantCode: "KR",
+    };
+    other = { ...lawyer, userId: participantIds[2] };
+    const organization = await prisma.organization.create({
+      data: {
+        name: suffix,
+        slug: suffix,
+        tenantId: tenant.id,
+        createdById: client,
+        isPersonal: true,
+        packageSku: "SOLO",
+        members: {
+          create: { userId: client, role: "OWNER", status: "ACCEPTED" },
+        },
+      },
+    });
+    org = organization.id;
+    Notifications.announceInBackground = () => {};
+    Briefs.generateInBackground = () => {
+      generationCalls++;
+    };
+    sourceCase = await createCase();
+  });
+  after(async () => {
+    Notifications.announceInBackground = announce;
+    Briefs.generateInBackground = generate;
+    await prisma.auditEvent.deleteMany({
+      where: { actorId: { in: participantIds } },
+    });
+    await prisma.case.deleteMany({ where: { userId: { in: participantIds } } });
+    if (fileId) await prisma.file.deleteMany({ where: { id: fileId } });
+    if (org) await prisma.organization.deleteMany({ where: { id: org } });
+    await prisma.user.deleteMany({ where: { id: { in: participantIds } } });
+    if (area) await prisma.practiceArea.deleteMany({ where: { id: area } });
+    if (plan) await prisma.paymentPlan.deleteMany({ where: { id: plan } });
+  });
+  it("requires a selected lawyer, fresh consent and an explicit decision", async () => {
+    const consent = {
+      caseId: sourceCase,
+      consentVersion: KR_CONSULTATION_VERSION,
+      consentAccepted: true,
+    };
+    await refused(
+      Requests.create(workspace(), client, consent),
+      400,
+      "LAWYER_REQUIRED",
+    );
+    await refused(
+      Requests.create(workspace(), client, {
+        ...consent,
+        lawyerId: lawyer.userId,
+        consentAccepted: false,
+      }),
+      400,
+      "CONSENT_REQUIRED",
+    );
+    await refused(
+      Requests.create(workspace(), client, {
+        ...consent,
+        lawyerId: lawyer.userId,
+        consentVersion: "old",
+      }),
+      409,
+      "CONSENT_VERSION_STALE",
+    );
+  });
+  it("saves a provider-free catalogue brief and keeps identities/notes inaccessible at the first stage", async () => {
+    const result = await submit(sourceCase);
+    id = result.id;
+    expect(result).to.include({
+      workflow: "KR_DIRECT",
+      status: "ROUTED",
+      consentVersion: KR_CONSULTATION_VERSION,
+    });
+    expect(result.requestedLawyer?.id).to.equal(lawyer.userId);
+    expect(result.consentAcceptedAt).to.be.instanceOf(Date);
+    const before = await Lawyers.get(lawyer, id);
+    expect(JSON.stringify(before)).not.to.include("Private");
+    const brief = await Briefs.generate(id);
+    expect(brief).to.deep.equal(await Briefs.current(id));
+    expect(brief?.caseAreas).to.have.length(1);
+    expect(generationCalls).to.equal(0);
+    await refused(Lawyers.get(other, id), 404);
+    await refused(Lawyers.parties(lawyer, id), 404);
+    await refused(Lawyers.intakePackage(lawyer, id), 404);
+    expect(await RequestRepo.openToAll(id, new Date())).to.equal(false);
+    await refused(submit(sourceCase), 409, "REQUEST_ALREADY_OPEN");
+  });
+  it("opens only conflict names after claim and rejects old quotation-writing routes", async () => {
+    await Lawyers.claim(lawyer, id);
+    expect((await Requests.get(client, id)).status).to.equal("CLAIMED");
+    const parties = await Lawyers.parties(lawyer, id);
+    expect(parties.parties.map((p) => p.name)).to.include(
+      `Private party ${suffix}`,
+    );
+    expect(
+      parties.parties.every((person) => Object.keys(person).length === 1),
+    ).to.equal(true);
+    await refused(Lawyers.parties(other, id), 404);
+    await refused(Lawyers.intakePackage(lawyer, id), 409);
+    await refused(
+      Lawyers.approve(lawyer, id, false),
+      400,
+      "CONFLICT_CHECK_REQUIRED",
+    );
+    const quote = {
+      type: "FIRST_CONSULTATION" as const,
+      amount: { currency: "KRW", amountMinor: 0 },
+      message: "test",
+      expiresAt: new Date(Date.now() + 86400000),
+    };
+    await refused(
+      Lawyers.saveQuotation(lawyer, id, quote),
+      410,
+      "QUOTATIONS_REMOVED",
+    );
+    await refused(Lawyers.sendQuotation(lawyer, id), 410, "QUOTATIONS_REMOVED");
+    await refused(Lawyers.quote(lawyer, id, quote), 410, "QUOTATIONS_REMOVED");
+    expect(await prisma.quotation.count({ where: { requestId: id } })).to.equal(
+      0,
+    );
+  });
+  it("persists an owned matter and one conflict confirmation across reads and approval retries", async () => {
+    await refused(Lawyers.approve(other, id, true), 404);
+    const file = await prisma.file.create({
+      data: { filename: "private.pdf", s3Key: `kr-test/${suffix}.pdf` },
+    });
+    fileId = file.id;
+    const original = await prisma.document.create({
+      data: {
+        name: "Private document",
+        caseId: sourceCase,
+        userId: client,
+        organizationId: org,
+        fileId,
+      },
+    });
+    const unavailable = await prisma.document.create({
+      data: {
+        name: "Missing file",
+        caseId: sourceCase,
+        userId: client,
+        organizationId: org,
+      },
+    });
+    await refused(
+      Lawyers.approve(lawyer, id, true),
+      409,
+      "CASE_DOCUMENT_UNAVAILABLE",
+    );
+    expect(
+      await prisma.case.count({ where: { copiedFromCaseId: sourceCase } }),
+    ).to.equal(0);
+    expect((await Requests.get(client, id)).status).to.equal("CLAIMED");
+    await Documents.delete(unavailable.id, firmScope(org), client);
+    const results = await Promise.allSettled([
+      Lawyers.approve(lawyer, id, true),
+      Lawyers.approve(lawyer, id, true),
+    ]);
+    const successful = results.filter((entry) => entry.status === "fulfilled");
+    expect(successful.length).to.be.at.least(1);
+    const engaged = await Lawyers.get(lawyer, id);
+    const owned = engaged.engagement?.lawyerCaseId;
+    expect(owned).to.be.a("string").and.not.equal(sourceCase);
+    expect(
+      (await Lawyers.approve(lawyer, id, true)).engagement?.lawyerCaseId,
+    ).to.equal(owned);
+    expect((await Requests.get(client, id)).status).to.equal("ENGAGED");
+    expect(
+      await prisma.case.findUniqueOrThrow({ where: { id: owned! } }),
+    ).to.include({
+      userId: lawyer.userId,
+      copiedFromCaseId: sourceCase,
+      notes: note,
+    });
+    expect(
+      await prisma.auditEvent.count({
+        where: { caseId: sourceCase, action: "client_request.approved" },
+      }),
+    ).to.equal(1);
+    for (const result of results) {
+      if (result.status === "fulfilled")
+        expect(result.value.engagement?.lawyerCaseId).to.equal(owned);
+      else expect(result.reason).to.have.property("statusCode", 409);
+    }
+    const copied = await prisma.document.findFirstOrThrow({
+      where: { caseId: owned!, copiedFromId: original.id },
+    });
+    expect(copied.id).not.to.equal(original.id);
+    expect(copied).to.include({
+      userId: lawyer.userId,
+      organizationId: null,
+      fileId,
+    });
+    await refused(
+      Documents.getById(copied.id, ownScope(other.userId), other.userId),
+      404,
+    );
+    await refused(Documents.getById(copied.id, firmScope(org), client), 404);
+    await Documents.delete(original.id, firmScope(org), client);
+    expect(
+      await prisma.file.findUniqueOrThrow({ where: { id: fileId } }),
+    ).to.have.property("fileStatus", "ACTIVE");
+    const readable = await Documents.getById(
+      copied.id,
+      ownScope(lawyer.userId),
+      lawyer.userId,
+    );
+    expect(readable.fileUrl).to.be.a("string");
+    expect(
+      await prisma.document.findUnique({ where: { id: original.id } }),
+    ).to.equal(null);
+    expect(
+      await prisma.case.count({ where: { copiedFromCaseId: sourceCase } }),
+    ).to.equal(1);
+  });
+  it("never widens the KR recipient at expiry and keeps the legacy direct routing rule", async () => {
+    const another = await createCase();
+    const expiry = await submit(another);
+    const later = new Date(Date.now() + 3 * 86400000);
+    expect(await RequestRepo.openToAll(expiry.id, later)).to.equal(false);
+    expect(await RequestRepo.expire(expiry.id, later)).to.deep.equal([]);
+    expect((await Requests.get(client, expiry.id)).status).to.equal("EXPIRED");
+    const old = await prisma.clientRequest.create({
+      data: {
+        caseId: another,
+        clientId: client,
+        status: "ROUTED",
+        requestedLawyerId: lawyer.userId,
+        requestedOnly: true,
+        consentVersion: "legacy",
+        consentAcceptedAt: new Date(),
+        routingExpiresAt: later,
+      },
+    });
+    expect(await RequestRepo.openToAll(old.id, later)).to.equal(true);
+    expect((await Requests.get(client, old.id)).workflow).to.equal("LEGACY");
+  });
+});

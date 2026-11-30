@@ -34,6 +34,10 @@ export default class ClientRequestLawyerCtrl {
     res.status(200).json(await ClientRequestLawyerSvc.claim(lawyerOf(req), req.params.id));
   }
 
+  static async approve(req: Request, res: Response) {
+    res.status(200).json(await ClientRequestLawyerSvc.approve(lawyerOf(req), req.params.id, req.body?.noConflict));
+  }
+
   static async parties(req: Request, res: Response) {
     res.status(200).json(await ClientRequestLawyerSvc.parties(lawyerOf(req), req.params.id));
   }

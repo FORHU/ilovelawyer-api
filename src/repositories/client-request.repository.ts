@@ -1,3 +1,6 @@
+import { CLIENT_REQUEST_DIRECT_WINDOW_MS } from "../constants/client-request.constants";
+import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
+import HttpError from "../utils/http-error";
 import { ClaimOutcome, ClientRequestStatus, PassReason, Prisma, type CompletionConfirmedBy, type LawyerExit } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { shownStatus } from "../utils/client-request-status";
@@ -17,13 +20,13 @@ export const ROUTING_WINDOW_MS = 48 * 60 * 60 * 1000;
 function expiredWhere(now: Date): Prisma.ClientRequestWhereInput {
   return {
     status: "ROUTED",
-    OR: [{ requestedOnly: false, routingExpiresAt: { lte: now }, claims: { none: { outcome: null } } }, { pickByAt: { lte: now } }],
+    OR: [{ OR: [{ requestedOnly: false }, { consentVersion: KR_CONSULTATION_VERSION }], routingExpiresAt: { lte: now }, claims: { none: { outcome: null } } }, { pickByAt: { lte: now } }],
   };
 }
 
 /** A request limited to the client's named lawyer that nobody is on: what openToAll acts on. */
 function directWhere(): Prisma.ClientRequestWhereInput {
-  return { status: "ROUTED", requestedOnly: true, claims: { none: { outcome: null } } };
+  return { status: "ROUTED", requestedOnly: true, consentVersion: { not: KR_CONSULTATION_VERSION }, claims: { none: { outcome: null } } };
 }
 
 /** How a claim ends without an engagement: these show in the lawyer's history straight away. */
@@ -78,7 +81,18 @@ export default class ClientRequestRepo {
     consentAcceptedAt: Date;
     requestedLawyerId?: string | null;
     excludedLawyerIds?: string[];
+    brief?: Prisma.InputJsonValue;
+    briefGeneratedAt?: Date;
   }) {
+    if (data.consentVersion === KR_CONSULTATION_VERSION) {
+      return prisma.$transaction(async (tx) => {
+        await tx.$queryRaw(Prisma.sql`SELECT id FROM "Case" WHERE id = ${data.caseId} FOR UPDATE`);
+        if (await ClientRequestRepo.findOpenForCase(data.caseId, tx)) throw new HttpError("이미 진행 중인 요청이 있습니다.", 409, "REQUEST_ALREADY_OPEN");
+        const routedAt = new Date();
+        return tx.clientRequest.create({ data: { ...data, requestedOnly: true, status: "ROUTED", routedAt,
+          routingExpiresAt: new Date(routedAt.getTime() + CLIENT_REQUEST_DIRECT_WINDOW_MS) } });
+      });
+    }
     return prisma.clientRequest.create({ data: { ...data, requestedOnly: !!data.requestedLawyerId } });
   }
 
@@ -349,6 +363,13 @@ export default class ClientRequestRepo {
     return count === 1;
   }
 
+  static async endKrDirect(id: string, lawyerId: string) {
+    return prisma.clientRequest.updateMany({
+      where: { id, consentVersion: KR_CONSULTATION_VERSION, requestedLawyerId: lawyerId, status: "ROUTED", claims: { none: { outcome: null } } },
+      data: { status: "EXPIRED", routingExpiresAt: new Date() },
+    });
+  }
+
   static async findForLawyer(id: string) {
     return prisma.clientRequest.findUnique({ where: { id }, include: FOR_LAWYER });
   }
@@ -420,6 +441,7 @@ export default class ClientRequestRepo {
       where: { id },
       select: {
         id: true,
+        consentVersion: true,
         brief: true,
         routingExpiresAt: true,
         requestedOnly: true,
@@ -437,6 +459,7 @@ export default class ClientRequestRepo {
         id: true,
         caseId: true,
         clientId: true,
+        consentVersion: true,
         routedAt: true,
         pickByAt: true,
         case: { select: { caseAreas: true, ukJurisdiction: true } },
