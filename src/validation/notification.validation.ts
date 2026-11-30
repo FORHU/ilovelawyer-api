@@ -7,6 +7,7 @@ export const NOTIFICATION_TYPES = ["EVENT_REMINDER", "CASE_UPDATE", "SYSTEM"] as
 export const listNotificationsSchema = Joi.object({
   limit: Joi.number().integer().min(1).max(100).optional(),
   cursor: Joi.string().optional(),
+  type: Joi.string().max(100).optional(),
   unreadOnly: Joi.boolean().truthy("true").falsy("false").optional(),
 });
 

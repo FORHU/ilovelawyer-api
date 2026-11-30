@@ -1,4 +1,6 @@
 import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
+import logger from "../utils/logger";
+import KrApprovalEmail from "../markets/kr/approval-alert";
 import approveKrConsultation from "../markets/kr/approve-consultation";
 import type { ClientRequestStatus, LawyerExit, PassReason, Quotation, QuoteType, ReleaseReason } from "@prisma/client";
 import ClientRequestRepo from "../repositories/client-request.repository";
@@ -367,15 +369,21 @@ export default class ClientRequestLawyerSvc {
   static async approve(lawyer: LawyerContext, id: string, noConflict: unknown) {
     if (lawyer.tenantCode !== "KR") throw NOT_FOUND();
     if (noConflict !== true) throw new HttpError("이해충돌 확인이 필요합니다.", 400, "CONFLICT_CHECK_REQUIRED");
-    const detail = await ClientRequestLawyerSvc.get(lawyer, id);
-    if (detail.workflow !== "KR_DIRECT" || !detail.askedForYou) throw NOT_FOUND();
-    if (detail.engagement?.lawyerCaseId) return detail;
-    const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
-    await approveKrConsultation({ requestId: id, caseId: request.caseId, claimId: claim.id,
-      lawyerId: lawyer.userId, organizationId: claim.organizationId });
-    const updated: ClientRequestUpdatedEvent = { requestId: id, status: "ENGAGED", updatedAt: new Date().toISOString() };
-    emitToUser(request.clientId, "client-request:updated", updated);
-    emitToUser(lawyer.userId, "client-request:updated", updated);
+    await ClientRequestLawyerSvc.assertVerifiedLawyer(lawyer);
+    const request = await ClientRequestRepo.findForLawyer(id);
+    if (!request || request.consentVersion !== KR_CONSULTATION_VERSION || request.requestedLawyerId !== lawyer.userId) throw NOT_FOUND();
+    const claim = request.claims.find((held) => held.lawyerId === lawyer.userId);
+    if (!claim || (claim.outcome !== null && claim.outcome !== "ENGAGED")) throw new HttpError("상담 요청 상태를 다시 확인하세요.", 409, "INVALID_REQUEST_STATUS");
+    if (!claim.outcome && claim.expiresAt <= new Date()) throw ClientRequestLawyerSvc.claimExpired();
+    const notification = await approveKrConsultation({ requestId: id, caseId: request.caseId, claimId: claim.id,
+      clientId: request.clientId, lawyerId: lawyer.userId, organizationId: claim.organizationId });
+    if (notification) {
+      const updated: ClientRequestUpdatedEvent = { requestId: id, status: "ENGAGED", updatedAt: new Date().toISOString() };
+      emitToUser(request.clientId, "notification:new", notification);
+      emitToUser(request.clientId, "client-request:updated", updated);
+      emitToUser(lawyer.userId, "client-request:updated", updated);
+      void KrApprovalEmail.deliver(notification.id).catch((err) => logger.error("Korean approval email dispatch failed", { err, notificationId: notification.id }));
+    }
     return ClientRequestLawyerSvc.get(lawyer, id);
   }
 

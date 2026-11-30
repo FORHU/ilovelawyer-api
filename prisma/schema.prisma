@@ -2493,10 +2493,25 @@ model Notification {
   user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
 
+  krApprovalEmail KrApprovalEmail?
+
   @@index([userId, isRead])
   @@index([userId, createdAt])
   @@index([organizationId])
   @@map("notifications")
+}
+
+// A committed Korean approval queues one email for its client bell. The same row claims
+// a dispatch, backs off on failure, and records successful delivery without a second send.
+model KrApprovalEmail {
+  notificationId String       @id @map("notification_id")
+  nextAttemptAt  DateTime     @default(now()) @map("next_attempt_at")
+  attempts       Int          @default(0)
+  sentAt         DateTime?    @map("sent_at")
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@index([sentAt, nextAttemptAt])
+  @@map("kr_approval_emails")
 }
 
 // ── Transcription ─────────────────────────────────────────────────────────────

@@ -209,7 +209,7 @@ export default class ClientRequestClaimRepo {
   static async findLapsed(now: Date) {
     return prisma.clientRequestClaim.findMany({
       where: { outcome: null, quotedAt: null, expiresAt: { lte: now }, request: { status: "ROUTED" } },
-      select: { id: true, requestId: true, lawyerId: true, organizationId: true, expiresAt: true, request: { select: { caseId: true, clientId: true } } },
+      select: { id: true, requestId: true, lawyerId: true, organizationId: true, expiresAt: true, request: { select: { caseId: true, clientId: true, consentVersion: true } } },
       orderBy: { expiresAt: "asc" },
     });
   }

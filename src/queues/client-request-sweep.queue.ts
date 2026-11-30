@@ -1,3 +1,5 @@
+import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
+import KrApprovalEmail from "../markets/kr/approval-alert";
 import cron, { type ScheduledTask } from "node-cron";
 import ClientRequestClaimRepo from "../repositories/client-request-claim.repository";
 import ClientRequestRepo from "../repositories/client-request.repository";
@@ -78,6 +80,7 @@ export default class ClientRequestSweepQueue {
       result.completed = await this.step("complete", () => EngagementCompletionSvc.closeDue(now));
       result.released = await this.step("release", () => WalletSvc.releaseDue(now));
       result.payoutsResumed = await this.step("resume-payouts", () => WalletSvc.resumeStalledPayouts(now));
+      await this.step("kr-approval-email", () => KrApprovalEmail.retryDue(now));
     } finally {
       this.ticking = false;
     }
@@ -153,7 +156,7 @@ export default class ClientRequestSweepQueue {
     return true;
   }
 
-  /** The hold ran out: the request goes back to the pool without this lawyer, who's told. */
+  /** A named Korean review ends at expiry. Legacy holds return to the pool. */
   private static async lapse(claim: LapsedClaim, now: Date): Promise<boolean> {
     if (!(await ClientRequestClaimRepo.lapse(claim, now))) return false;
     const { caseId, clientId } = claim.request;
@@ -169,16 +172,17 @@ export default class ClientRequestSweepQueue {
       payload: { requestId: claim.requestId, claimId: claim.id },
     });
 
-    const updated: ClientRequestUpdatedEvent = { requestId: claim.requestId, status: "ROUTED", updatedAt: now.toISOString() };
+    const direct = claim.request.consentVersion === KR_CONSULTATION_VERSION;
+    const updated: ClientRequestUpdatedEvent = { requestId: claim.requestId, status: direct ? "EXPIRED" : "ROUTED", updatedAt: now.toISOString() };
     emitToUser(claim.lawyerId, "client-request:updated", updated);
     // Several lawyers: others may still be on it, one with a quote, so the client hears what they'd see.
-    emitToUser(clientId, "client-request:updated", { ...updated, status: (await ClientRequestRepo.shownStatus(claim.requestId)) ?? "ROUTED" });
+    emitToUser(clientId, "client-request:updated", { ...updated, status: direct ? "EXPIRED" : (await ClientRequestRepo.shownStatus(claim.requestId)) ?? "ROUTED" });
     // No organizationId: the inbox is the lawyer's own, so this shows in whichever workspace they're in.
     await NotificationSvc.create({
       userId: claim.lawyerId,
       type: "CLIENT_REQUEST",
-      title: "Your hold on a client request ended",
-      message: "The 24 hours ran out before a quote was sent, so the request went back to other lawyers.",
+      title: direct ? "지정 상담 요청 검토 기한이 만료되었습니다" : "Your hold on a client request ended",
+      message: direct ? "24시간 안에 검토가 완료되지 않아 지정 상담 요청이 종료되었습니다." : "The 24 hours ran out before a quote was sent, so the request went back to other lawyers.",
       // ilovelawyer-app's Client Requests page; it opens on the inbox (no tab in the URL yet).
       link: "/homepage/client-requests",
     }).catch((err) => logger.error("Client request sweep: failed to create notification", { err, claimId: claim.id }));
