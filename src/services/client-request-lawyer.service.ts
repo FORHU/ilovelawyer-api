@@ -1,3 +1,5 @@
+import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
+import approveKrConsultation from "../markets/kr/approve-consultation";
 import type { ClientRequestStatus, LawyerExit, PassReason, Quotation, QuoteType, ReleaseReason } from "@prisma/client";
 import ClientRequestRepo from "../repositories/client-request.repository";
 import ClientRequestClaimRepo from "../repositories/client-request-claim.repository";
@@ -164,6 +166,7 @@ function toDto(r: LawyerRequest, lawyerId: string, terms: LawyerTerms, brief: un
   const mine = r.claims.find((c) => c.lawyerId === lawyerId);
   return {
     id: r.id,
+    workflow: r.consentVersion === KR_CONSULTATION_VERSION ? "KR_DIRECT" : "LEGACY",
     status: statusFor(r, mine),
     brief,
     routedAt: r.routedAt,
@@ -204,6 +207,7 @@ function toDto(r: LawyerRequest, lawyerId: string, terms: LawyerTerms, brief: un
             // work in. A snapshot as of that moment, not a live view of the client's case. Null
             // only if seeding failed (logged for ops) or on an engagement from before seeding.
             lawyerCaseId: mine.lawyerCaseId,
+            lawyerCaseOrganizationId: mine.organizationId,
             // The client's workspace the case lives in, as for any case shared to view
             // (CaseShareRepo's workspaceId: the case's organization, else the owner's own). Only
             // meaningful for a legacy engagement that still holds CaseAccess.
@@ -359,6 +363,22 @@ export default class ClientRequestLawyerSvc {
     return toDto(after, lawyer.userId, await feeOf(lawyer));
   }
 
+  /** Approves direct Korean intake after the selected lawyer confirms no conflict. */
+  static async approve(lawyer: LawyerContext, id: string, noConflict: unknown) {
+    if (lawyer.tenantCode !== "KR") throw NOT_FOUND();
+    if (noConflict !== true) throw new HttpError("이해충돌 확인이 필요합니다.", 400, "CONFLICT_CHECK_REQUIRED");
+    const detail = await ClientRequestLawyerSvc.get(lawyer, id);
+    if (detail.workflow !== "KR_DIRECT" || !detail.askedForYou) throw NOT_FOUND();
+    if (detail.engagement?.lawyerCaseId) return detail;
+    const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
+    await approveKrConsultation({ requestId: id, caseId: request.caseId, claimId: claim.id,
+      lawyerId: lawyer.userId, organizationId: claim.organizationId });
+    const updated: ClientRequestUpdatedEvent = { requestId: id, status: "ENGAGED", updatedAt: new Date().toISOString() };
+    emitToUser(request.clientId, "client-request:updated", updated);
+    emitToUser(lawyer.userId, "client-request:updated", updated);
+    return ClientRequestLawyerSvc.get(lawyer, id);
+  }
+
   /**
    * The names behind the brief, for the conflict check (#512): the client and the case's other
    * parties. Only for a lawyer on the request (an open claim: inside the 24h, or quoted) until the
@@ -382,7 +402,7 @@ export default class ClientRequestLawyerSvc {
       caseId: request.caseId,
       payload: { requestId: id, claimId: claim.id, parties: parties.length },
     });
-    return { parties };
+    return { parties: request.consentVersion === KR_CONSULTATION_VERSION ? parties.map(({ name }) => ({ name })) : parties };
   }
 
   /**
@@ -508,6 +528,7 @@ export default class ClientRequestLawyerSvc {
     const now = new Date();
     const draft = ClientRequestLawyerSvc.draftOf(input, now, lawyer.tenantCode);
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
+    if (request.consentVersion === KR_CONSULTATION_VERSION) throw new HttpError("이 요청에서는 견적을 사용할 수 없습니다.", 410, "QUOTATIONS_REMOVED");
     const terms = await PayoutSettingsSvc.forTenantCode(lawyer.tenantCode);
     const saved = await QuotationRepo.saveDraft({ id: claim.id, requestId: id, lawyerId: lawyer.userId }, draft, terms, now);
     if ("refused" in saved) throw await ClientRequestLawyerSvc.quotationRefused(saved.refused, id, request.status, claim.expiresAt, now);
@@ -549,6 +570,7 @@ export default class ClientRequestLawyerSvc {
    */
   static async sendQuotation(lawyer: LawyerContext, id: string) {
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
+    if (request.consentVersion === KR_CONSULTATION_VERSION) throw new HttpError("이 요청에서는 견적을 사용할 수 없습니다.", 410, "QUOTATIONS_REMOVED");
     const now = new Date();
     const sent = await QuotationRepo.send({ id: claim.id, requestId: id }, await PayoutSettingsSvc.forTenantCode(lawyer.tenantCode), now);
     if ("refused" in sent) throw await ClientRequestLawyerSvc.quotationRefused(sent.refused, id, request.status, claim.expiresAt, now);
@@ -565,6 +587,7 @@ export default class ClientRequestLawyerSvc {
     const now = new Date();
     const draft = ClientRequestLawyerSvc.draftOf({ ...input, expiresAt: input.expiresAt ?? new Date(now.getTime() + QUOTATION_DEFAULT_VALIDITY_DAYS * DAY_MS) }, now, lawyer.tenantCode);
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
+    if (request.consentVersion === KR_CONSULTATION_VERSION) throw new HttpError("이 요청에서는 견적을 사용할 수 없습니다.", 410, "QUOTATIONS_REMOVED");
     const sent = await QuotationRepo.saveAndSend({ id: claim.id, requestId: id, lawyerId: lawyer.userId }, draft, await PayoutSettingsSvc.forTenantCode(lawyer.tenantCode), now);
     if ("refused" in sent) throw await ClientRequestLawyerSvc.quotationRefused(sent.refused, id, request.status, claim.expiresAt, now);
     await ClientRequestLawyerSvc.quoted(lawyer, request, claim.id, sent, now);
@@ -832,7 +855,13 @@ export default class ClientRequestLawyerSvc {
     }
     const said = { reason: input.reason ?? null, note: input.note?.trim() || null };
     await ClientRequestRepo.exclude(id, lawyer.userId, said.reason || said.note ? said : undefined);
-    if (request.requestedOnly && request.requestedLawyerId === lawyer.userId) await ClientRequestNotifySvc.openToAll(id, request.clientId);
+    if (request.requestedOnly && request.requestedLawyerId === lawyer.userId) {
+      if (request.consentVersion === KR_CONSULTATION_VERSION) {
+        await ClientRequestRepo.endKrDirect(id, lawyer.userId);
+      } else {
+        await ClientRequestNotifySvc.openToAll(id, request.clientId);
+      }
+    }
   }
 
   /**

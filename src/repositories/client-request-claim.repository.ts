@@ -1,3 +1,4 @@
+import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
 import type { ClaimOutcome, Prisma, ReleaseReason } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { ROUTING_WINDOW_MS } from "./client-request.repository";
@@ -42,11 +43,14 @@ export async function lockRouted(tx: Tx, requestId: string, now: Date, where: Pr
  */
 export async function afterClaimEnded(tx: Tx, requestId: string, lawyerId: string, now: Date) {
   const open = await tx.clientRequestClaim.findMany({ where: { requestId, outcome: null }, select: { quotedAt: true } });
+  const request = await tx.clientRequest.findUniqueOrThrow({ where: { id: requestId }, select: { consentVersion: true } });
+  const endDirect = request.consentVersion === KR_CONSULTATION_VERSION;
   await tx.clientRequest.update({
     where: { id: requestId },
     data: {
       excludedLawyerIds: { push: lawyerId },
-      ...(open.length === 0 ? { routedAt: now, routingExpiresAt: new Date(now.getTime() + ROUTING_WINDOW_MS), announcedAt: null, requestedOnly: false } : {}),
+      ...(open.length === 0 && !endDirect ? { routedAt: now, routingExpiresAt: new Date(now.getTime() + ROUTING_WINDOW_MS), announcedAt: null, requestedOnly: false } : {}),
+      ...(endDirect && open.length === 0 ? { status: "EXPIRED" as const, routingExpiresAt: now } : {}),
       ...(open.every((c) => !c.quotedAt) ? { pickByAt: null } : {}),
     },
   });

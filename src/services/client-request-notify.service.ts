@@ -1,3 +1,4 @@
+import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
 import ClientRequestRepo from "../repositories/client-request.repository";
 import ClientRequestClaimRepo from "../repositories/client-request-claim.repository";
 import LawyerProfileRepo from "../repositories/lawyer-profile.repository";
@@ -125,11 +126,12 @@ export default class ClientRequestNotifySvc {
   /** announce() for a KR request: KR lawyers, in Korean, with KR's area names and Korea's time, and
    * no part of the UK. Text-only email: the templates are English. */
   private static async announceKr(
-    request: { id: string; brief: unknown; routingExpiresAt: Date | null; requestedOnly: boolean; case: { caseAreas: string[] } },
+    request: { id: string; brief: unknown; consentVersion: string; routingExpiresAt: Date | null; requestedOnly: boolean; case: { caseAreas: string[] } },
     lawyerIds: string[],
   ): Promise<number> {
     const urgency = (request.brief as { urgency?: RequestUrgency } | null)?.urgency ?? "ROUTINE";
-    const caseAreas = (await CaseAreaSvc.refsOf(request.case.caseAreas, "KR")).map((a) => a.name);
+    const direct = request.consentVersion === KR_CONSULTATION_VERSION;
+    const caseAreas = direct ? (request.brief as { caseAreas: string[] }).caseAreas : (await CaseAreaSvc.refsOf(request.case.caseAreas, "KR")).map((a) => a.name);
     const event: ClientRequestNewEvent = {
       requestId: request.id,
       caseAreas,
@@ -142,8 +144,8 @@ export default class ClientRequestNotifySvc {
     const askedForYou = request.requestedOnly;
     const link = lawyerInboxLink("KR");
     const subject = askedForYou ? `의뢰인이 변호사님을 지정했습니다: ${practiceArea}` : `새 의뢰 요청: ${practiceArea}`;
-    const text = askedForYou
-      ? `의뢰인이 변호사님께 의뢰를 요청했습니다: ${practiceArea}. 긴급도: ${URGENCY_LABELS_KO[urgency]}. ${closes}까지 수락할 수 있으며, 그 후에는 다른 변호사에게 전달됩니다.\n\n${link}`
+    const text = direct ? `지정 상담 요청이 도착했습니다. 상담 분야: ${practiceArea}. ${closes}까지 요청을 확인하세요.\n\n${link}` : askedForYou
+      ? `의뢰인이 변호사님께 의뢰를 요청했습니다: ${practiceArea}. 긴급도: ${URGENCY_LABELS_KO[urgency]}. ${closes}까지 수락할 수 있으며, 이후에는 요청 상태를 다시 확인하세요.\n\n${link}`
       : `조건에 맞는 새 의뢰 요청이 있습니다: ${practiceArea}. 긴급도: ${URGENCY_LABELS_KO[urgency]}. ${closes}까지 수락할 수 있습니다.\n\n${link}`;
     const emails = new Map((await LawyerProfileRepo.findEmails(lawyerIds)).map((u) => [u.id, u.email]));
     const results = await Promise.allSettled(
@@ -153,7 +155,7 @@ export default class ClientRequestNotifySvc {
           userId,
           type: "CLIENT_REQUEST",
           title: askedForYou ? "의뢰인이 변호사님을 지정했습니다" : "새 의뢰 요청",
-          message: `${practiceArea}. ${URGENCY_LABELS_KO[urgency]}.`,
+          message: direct ? practiceArea : `${practiceArea}. ${URGENCY_LABELS_KO[urgency]}.`,
           link: LAWYER_INBOX_PATH,
         }).catch((err) => logger.error("Client request: failed to create notification", { err, requestId: request.id, userId }));
         const to = emails.get(userId);
@@ -264,7 +266,7 @@ export default class ClientRequestNotifySvc {
             link: `${LAWYER_INBOX_PATH}?view=history`,
           }).catch((err) => logger.error("Client request: failed to create notification", { err, requestId: request.id }));
         }
-        await ClientRequestNotifySvc.tellClientExpired(request.client.email, request.caseId, unpicked, request.client?.tenant?.code ?? "UK").catch((err) =>
+        await ClientRequestNotifySvc.tellClientExpired(request.client.email, request.caseId, unpicked, request.client?.tenant?.code ?? "UK", request.consentVersion).catch((err) =>
           logger.error("Client request: expiry email to the client failed", { err, requestId: request.id }),
         );
         // Ops hear about requests no lawyer took up, not ones the client let lapse.
@@ -298,7 +300,7 @@ export default class ClientRequestNotifySvc {
             ? sendEmail({
                 to: claim.lawyer.email,
                 subject: "의뢰 요청 보류 시간이 2시간 후 끝납니다",
-                text: `의뢰 요청에 대한 24시간 보류가 ${formatKr(claim.expiresAt)}에 끝납니다. 그 전에 견적을 보내지 않으면 다른 변호사에게 돌아갑니다.\n\n${lawyerInboxLink("KR")}`,
+                text: `의뢰 요청에 대한 24시간 보류가 ${formatKr(claim.expiresAt)}에 끝납니다. 그 전에 요청 화면에서 다음 단계를 확인하세요.\n\n${lawyerInboxLink("KR")}`,
               })
             : (async () => {
                 const ends = formatUk(claim.expiresAt);
@@ -454,7 +456,11 @@ export default class ClientRequestNotifySvc {
 
   /** `unpicked`: lawyers quoted, but the client didn't pick one in time (several lawyers, phase 5).
    * A KR client hears in Korean, with a link to the KR site. */
-  private static async tellClientExpired(email: string, caseId: string, unpicked: boolean, site: string = "UK") {
+  private static async tellClientExpired(email: string, caseId: string, unpicked: boolean, site: string = "UK", consentVersion?: string) {
+    if (site === "KR" && consentVersion === KR_CONSULTATION_VERSION) {
+      await sendEmail({ to: email, subject: "지정 상담 요청이 종료되었습니다", text: `선택한 변호사가 상담 요청을 수락하지 않아 요청이 종료되었습니다. 사건 화면에서 다른 변호사를 선택해 다시 요청할 수 있습니다.\n\n${clientCaseLink(caseId, "KR")}` });
+      return;
+    }
     if (site === "KR") {
       const heading = unpicked ? "변호사 요청이 종료되었습니다" : "이번에는 변호사를 찾지 못했습니다";
       const reason = unpicked ? "7일 이내에 견적을 선택하지 않아 요청이 종료되었습니다." : "48시간 이내에 요청을 수락한 변호사가 없어 요청이 종료되었습니다.";

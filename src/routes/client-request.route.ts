@@ -13,6 +13,7 @@ router.use(validSession, asyncHandler(resolveOrganization));
 router.get("/", asyncHandler(ClientRequestLawyerCtrl.list));
 router.get("/:id", asyncHandler(ClientRequestLawyerCtrl.get));
 router.post("/:id/claim", asyncHandler(ClientRequestLawyerCtrl.claim));
+router.post("/:id/approve", asyncHandler(ClientRequestLawyerCtrl.approve));
 router.post("/:id/pass", asyncHandler(ClientRequestLawyerCtrl.pass));
 // The conflict check, giving it back, and the quote (#512).
 router.get("/:id/parties", asyncHandler(ClientRequestLawyerCtrl.parties));

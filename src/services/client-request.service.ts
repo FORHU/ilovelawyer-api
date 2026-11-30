@@ -1,3 +1,6 @@
+import ClientRequestNotifySvc from "./client-request-notify.service";
+import { KR_CONSULTATION_VERSION, krConsultationConsent } from "../markets/kr/consultation";
+import CaseAreaSvc from "./case-area.service";
 import type { ClientRequestStatus, LawyerExit, QuotationPayment, QuotationRefund } from "@prisma/client";
 import { needsUkRegion } from "../constants/client-sites.constants";
 import { FEE_CURRENCY_BY_COUNTRY } from "../constants/lawyer-application.constants";
@@ -172,6 +175,7 @@ function toDto(r: ClientRequestForClient, refund: ClientRefundSummary | null = n
   const direct = paysLawyerDirectly(site);
   return {
     id: r.id,
+    workflow: r.consentVersion === KR_CONSULTATION_VERSION ? "KR_DIRECT" : "LEGACY",
     caseId: r.caseId,
     status: statusForClient(r),
     note: r.note,
@@ -221,6 +225,7 @@ export default class ClientRequestSvc {
   /** What the client agrees to: asking every matching lawyer, or (`direct`) one lawyer by name first.
    * In their site's words (`site`): a KR client agrees to the Korean, with its own version. */
   static consent(direct = false, site: string = "UK") {
+    if (site === "KR") return krConsultationConsent;
     const wording = requestWordingFor(site);
     const chosen = direct ? wording.directConsent : wording.consent;
     return { version: chosen.version, consentText: chosen.consentText, referralDisclosure: wording.referralDisclosure };
@@ -248,6 +253,8 @@ export default class ClientRequestSvc {
 
   static async create(workspace: ClientWorkspace, clientId: string, input: NewClientRequest) {
     if (!input.consentAccepted) throw new HttpError("Agree to the consent to ask for a lawyer.", 400, "CONSENT_REQUIRED");
+    const korean = workspace.tenantCode === "KR";
+    if (korean && !input.lawyerId) throw new HttpError("상담을 요청할 변호사를 선택하세요.", 400, "LAWYER_REQUIRED");
     const consent = ClientRequestSvc.consent(!!input.lawyerId, workspace.tenantCode);
     if (input.consentVersion !== consent.version) {
       throw new HttpError("The consent text has changed. Read it again before sending.", 409, "CONSENT_VERSION_STALE", { version: consent.version });
@@ -263,7 +270,23 @@ export default class ClientRequestSvc {
       throw new HttpError("This lawyer stopped acting on this case, so they can't be asked to take it again. Ask another lawyer.", 422, "LAWYER_LEFT_CASE");
     }
     const requestedLawyer = input.lawyerId ? await ClientRequestSvc.assertLawyerTakes(workspace, input.caseId, input.lawyerId) : null;
+    // Copy only tenant-controlled catalogue labels into a Korean first-stage brief.
+    // User-authored titles, notes, filenames, parties and chat never cross this boundary.
+    let manual;
+    if (korean) {
+      const owned = await ClientCaseRepo.findById(input.caseId, workspace.id);
+      if (!owned) throw new HttpError("Case not found", 404);
+      const allowed = await CaseAreaSvc.listActive("KR");
+      const labels = allowed.filter((area) => owned.caseAreas.includes(area.code)).map((area) => area.name);
+      const generated = new Date();
+      manual = {
+        briefGeneratedAt: generated,
+        brief: { summary: "선택한 분야에 대한 상담 요청입니다.", caseAreas: labels, ukJurisdiction: null,
+          urgency: "ROUTINE", knownDeadline: null, clientNote: "", generatedAt: generated.toISOString(), intake: null },
+      };
+    }
     const created = await ClientRequestRepo.create({
+      ...manual,
       caseId: input.caseId,
       clientId,
       note: input.note?.trim() ?? "",
@@ -273,11 +296,12 @@ export default class ClientRequestSvc {
       excludedLawyerIds: leftCase,
     });
     // The anonymised brief lawyers will see (#508). Written in the background: the AI takes a while.
-    ClientRequestBriefSvc.generateInBackground(created.id);
+    if (!korean) ClientRequestBriefSvc.generateInBackground(created.id);
     // Routed (#509) straight away, even with zero current matches — the client just sees "Finding
     // a lawyer" either way; EXPIRED (#510) is what ends that wait. Asked by name: only that lawyer,
     // for their 24h, then every matching lawyer (ClientRequestNotifySvc.openDirectDue).
-    const routed = await ClientRequestMatchingSvc.route(created.id, requestedLawyer ? CLIENT_REQUEST_DIRECT_WINDOW_MS : undefined);
+    const routed = korean ? created : await ClientRequestMatchingSvc.route(created.id, requestedLawyer ? CLIENT_REQUEST_DIRECT_WINDOW_MS : undefined);
+    if (korean) ClientRequestNotifySvc.announceInBackground(created.id);
     // Brand new, so nobody has claimed or quoted it.
     return toDto({ ...routed, claims: [], feedback: null, requestedLawyer }, null, workspace.tenantCode);
   }

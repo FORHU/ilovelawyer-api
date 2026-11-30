@@ -1,3 +1,4 @@
+import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
 import crypto from "crypto";
 import type { ClientRequestStatus, Prisma } from "@prisma/client";
 import ClientRequestRepo from "../repositories/client-request.repository";
@@ -215,6 +216,7 @@ export default class ClientRequestBriefSvc {
   static async generate(requestId: string): Promise<CaseBrief | null> {
     const source = await ClientRequestRepo.findForBrief(requestId);
     if (!source) return null;
+    if (source.consentVersion === KR_CONSULTATION_VERSION) return source.brief as unknown as CaseBrief;
     try {
       const { conversation, latestMessageId } = await ClientRequestBriefSvc.conversationOf(source);
       const session = await getChatWonderSessionId();
@@ -272,6 +274,7 @@ export default class ClientRequestBriefSvc {
     const source = await ClientRequestRepo.findForBrief(requestId);
     if (!source) return null;
     const stored = source.brief as unknown as CaseBrief | null;
+    if (source.consentVersion === KR_CONSULTATION_VERSION) return stored;
     if (!BRIEF_REFRESH_STATUSES.includes(source.status) || source.claims.length > 0) return stored;
     const { latestMessageId } = await ClientRequestBriefSvc.conversationOf(source);
     const intakeFingerprint = (await ClientIntakeRepo.find(source.caseId))?.fingerprint;

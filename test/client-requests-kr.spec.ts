@@ -81,10 +81,10 @@ describe("Client requests on the KR site", () => {
         const uk = ClientRequestSvc.consent(direct, "UK");
         expect(kr.version).to.not.equal(uk.version);
         expect(kr.consentText).to.match(/[가-힣]/).and.not.include("UK");
-        expect(kr.referralDisclosure).to.match(/[가-힣]/);
+        expect(kr).to.include({ workflow: "KR_DIRECT", referralDisclosure: "" });
         if (!direct) expect(uk.consentText).to.include("UK");
       }
-      expect(ClientRequestSvc.consent(false, "KR").consentText).to.include("검증된 한국 변호사");
+      expect(ClientRequestSvc.consent(false, "KR").consentText).to.include("변호사 한 명에게만");
     });
 
     it("refuses a KR client's request agreed on the UK's wording", async () => {
@@ -94,6 +94,7 @@ describe("Client requests on the KR site", () => {
           caseId: "case-1",
           consentAccepted: true,
           consentVersion: uk.version,
+          lawyerId: "selected-lawyer",
         } as any);
         expect.fail("should have refused");
       } catch (e: any) {
