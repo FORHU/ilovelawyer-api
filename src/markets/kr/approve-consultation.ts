@@ -3,12 +3,14 @@ import prisma from "../../lib/prisma";
 import ClientRequestRepo from "../../repositories/client-request.repository";
 import HttpError from "../../utils/http-error";
 import { caseScope, scopeWhere } from "../../utils/workspace";
+import { saveApprovalAlert } from "./approval-alert";
 import { KR_CONSULTATION_VERSION } from "./consultation";
 
 type Approval = {
   requestId: string;
   caseId: string;
   lawyerId: string;
+  clientId: string;
   organizationId: string | null;
   claimId: string;
 };
@@ -22,10 +24,11 @@ export default async function approveKrConsultation(a: Approval) {
     );
     const ownClaim = await tx.clientRequestClaim.findFirst({
       where: { id: a.claimId, requestId: a.requestId, lawyerId: a.lawyerId },
-      select: { outcome: true, lawyerCaseId: true },
+      select: { outcome: true, lawyerCaseId: true, lawyer: { select: { name: true, username: true } } },
     });
     if (ownClaim?.outcome === "ENGAGED" && ownClaim.lawyerCaseId)
-      return { caseId: ownClaim.lawyerCaseId };
+      return null;
+    if (!ownClaim) throw new HttpError("상담 요청 상태를 다시 확인하세요.", 409, "INVALID_REQUEST_STATUS");
     const conflict = await ClientRequestRepo.findEngagedLawyerForCase(
       a.caseId,
       tx,
@@ -146,6 +149,6 @@ export default async function approveKrConsultation(a: Approval) {
         },
       },
     });
-    return { caseId: owned.id };
+    return saveApprovalAlert(tx, a.clientId, a.caseId, ownClaim.lawyer.name?.trim() || ownClaim.lawyer.username);
   });
 }

@@ -185,7 +185,7 @@ describe("ClientRequestClaimRepo", () => {
 
       const due = (await ClientRequestClaimRepo.findLapsed(new Date())).filter((c) => c.requestId === requestId);
       expect(due).to.have.length(1);
-      expect(due[0]!.request).to.deep.equal({ caseId, clientId });
+      expect(due[0]!.request).to.deep.equal({ caseId, clientId, consentVersion: "test" });
       expect((await ClientRequestClaimRepo.findLapsed(joinedAt)).filter((c) => c.requestId === requestId)).to.deep.equal([]);
     });
 

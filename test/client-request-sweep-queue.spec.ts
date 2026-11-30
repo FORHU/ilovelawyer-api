@@ -6,6 +6,8 @@
  * test/client-request-claim-repository.spec.ts. */
 import { expect } from "chai";
 import { describe, it, beforeEach, afterEach } from "mocha";
+import KrApprovalEmail from "../src/markets/kr/approval-alert";
+import { KR_CONSULTATION_VERSION } from "../src/markets/kr/consultation";
 import ClientRequestSweepQueue from "../src/queues/client-request-sweep.queue";
 import ClientRequestClaimRepo from "../src/repositories/client-request-claim.repository";
 import ClientRequestRepo from "../src/repositories/client-request.repository";
@@ -33,7 +35,7 @@ const LAPSED = {
   lawyerId: "lawyer-1",
   organizationId: "org-1",
   expiresAt: new Date(NOW.getTime() - 60_000),
-  request: { caseId: "case-1", clientId: "client-1" },
+  request: { caseId: "case-1", clientId: "client-1", consentVersion: "legacy" },
 };
 
 const UNPAID = {
@@ -63,6 +65,7 @@ describe("ClientRequestSweepQueue.tick", () => {
   beforeEach(() => {
     restore = [
       stash(ClientRequestClaimRepo, ["findLapsed", "lapse", "findUnpaid", "lapseUnpaid"]),
+      stash(KrApprovalEmail, ["retryDue"]),
       stash(ClientRequestRepo, ["shownStatus"]),
       stash(OrganizationRepo, ["writeAudit"]),
       stash(NotificationSvc, ["create"]),
@@ -74,6 +77,7 @@ describe("ClientRequestSweepQueue.tick", () => {
       stash(EngagementCompletionSvc, ["closeDue"]),
     ];
     steps = [];
+    KrApprovalEmail.retryDue = async () => 0;
     // Tested against the database in test/quotation-payments.spec.ts.
     (QuotationPaymentSvc as any).expireDue = async () => (steps.push("quote-expiry"), 0);
     (EngagementCompletionSvc as any).closeDue = async () => (steps.push("complete"), 0);
@@ -125,6 +129,19 @@ describe("ClientRequestSweepQueue.tick", () => {
     const updates = emitted.filter(([, event]) => event === "client-request:updated");
     expect(updates.map(([userId]) => userId).sort()).to.deep.equal(["client-1", "lawyer-1"]);
     expect(updates[0]![2]).to.deep.equal({ requestId: "req-1", status: "ROUTED", updatedAt: NOW.toISOString() });
+  });
+
+  it("sends EXPIRED to both Korean participants and records the selected lawyer’s timeout in Korean", async () => {
+    due = [{ ...LAPSED, request: { ...LAPSED.request, consentVersion: KR_CONSULTATION_VERSION } }];
+    await ClientRequestSweepQueue.tick(NOW);
+    expect(notifications).to.have.length(1);
+    expect(notifications[0]).to.include({ userId: "lawyer-1", link: "/homepage/client-requests" });
+    expect(notifications[0].title).to.contain("만료");
+    expect(notifications[0].message).to.contain("지정 상담 요청이 종료되었습니다.");
+    expect(notifications[0].message).not.to.match(/다른 변호사|견적/);
+    const updates = emitted.filter(([, event]) => event === "client-request:updated");
+    expect(updates.map(([user]) => user)).to.have.members(["client-1", "lawyer-1"]);
+    expect(updates.map(([, , data]) => data.status)).to.deep.equal(["EXPIRED", "EXPIRED"]);
   });
 
   it("tells the client QUOTED, not ROUTED, when another lawyer's quote is still on it (several lawyers)", async () => {

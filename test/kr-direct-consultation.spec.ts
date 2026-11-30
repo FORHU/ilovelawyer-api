@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { expect } from "chai";
 import { before, after, describe, it } from "mocha";
+import * as mailer from "../src/utils/mailer";
+import { USER_APP_URL } from "../src/config";
+import KrApprovalEmail from "../src/markets/kr/approval-alert";
+import Bell from "../src/services/notification.service";
+import { listNotificationsSchema } from "../src/validation/notification.validation";
 import prisma from "../src/lib/prisma";
 import { KR_CONSULTATION_VERSION } from "../src/markets/kr/consultation";
 import Requests from "../src/services/client-request.service";
@@ -9,6 +14,7 @@ import Lawyers, {
 } from "../src/services/client-request-lawyer.service";
 import Briefs from "../src/services/client-request-brief.service";
 import Notifications from "../src/services/client-request-notify.service";
+import ClaimRepo from "../src/repositories/client-request-claim.repository";
 import RequestRepo from "../src/repositories/client-request.repository";
 import Documents from "../src/services/document.service";
 import { firmScope, ownScope } from "../src/utils/workspace";
@@ -77,8 +83,19 @@ describe("Korean selected-lawyer consultation", () => {
     });
   const announce = Notifications.announceInBackground;
   const generate = Briefs.generateInBackground;
+  const sendEmail = mailer.sendEmail;
+  const originalOrigins = [...USER_APP_URL];
+  const approvalEmails: Parameters<typeof sendEmail>[0][] = [];
+  let smtpAvailable = false;
+  const fromClient = () => Bell.list(client, null, { type: "KR_CONSULTATION_APPROVED", unreadOnly: true, limit: 20 });
   let generationCalls = 0;
   before(async () => {
+    USER_APP_URL.splice(0, USER_APP_URL.length, "https://uk-client.ilovelawyer.com", "https://kr-client.ilovelawyer.com");
+    Object.assign(mailer, { sendEmail: async (mail: Parameters<typeof sendEmail>[0]) => {
+      if (!smtpAvailable) throw new Error("Isolated SMTP failure");
+      approvalEmails.push(mail);
+      return "sent";
+    } });
     const tenant = await prisma.tenant.upsert({
       where: { code: "KR" },
       create: { code: "KR", name: "대한민국" },
@@ -165,6 +182,8 @@ describe("Korean selected-lawyer consultation", () => {
     sourceCase = await createCase();
   });
   after(async () => {
+    Object.assign(mailer, { sendEmail });
+    USER_APP_URL.splice(0, USER_APP_URL.length, ...originalOrigins);
     Notifications.announceInBackground = announce;
     Briefs.generateInBackground = generate;
     await prisma.auditEvent.deleteMany({
@@ -295,13 +314,14 @@ describe("Korean selected-lawyer consultation", () => {
       await prisma.case.count({ where: { copiedFromCaseId: sourceCase } }),
     ).to.equal(0);
     expect((await Requests.get(client, id)).status).to.equal("CLAIMED");
+    expect((await fromClient()).notifications).to.have.length(0);
     await Documents.delete(unavailable.id, firmScope(org), client);
     const results = await Promise.allSettled([
       Lawyers.approve(lawyer, id, true),
       Lawyers.approve(lawyer, id, true),
     ]);
     const successful = results.filter((entry) => entry.status === "fulfilled");
-    expect(successful.length).to.be.at.least(1);
+    expect(successful.length).to.equal(2);
     const engaged = await Lawyers.get(lawyer, id);
     const owned = engaged.engagement?.lawyerCaseId;
     expect(owned).to.be.a("string").and.not.equal(sourceCase);
@@ -356,6 +376,60 @@ describe("Korean selected-lawyer consultation", () => {
     expect(
       await prisma.case.count({ where: { copiedFromCaseId: sourceCase } }),
     ).to.equal(1);
+  });
+  it("saves one named, private client bell and retries a failed email once across concurrent workers", async () => {
+    const { notifications } = await fromClient();
+    expect(notifications).to.have.length(1);
+    const [bell] = notifications;
+    const [recipient, approver] = await Promise.all([client, lawyer.userId].map((id) => prisma.user.findUniqueOrThrow({ where: { id } })));
+    expect(bell).to.include({ userId: client, type: "KR_CONSULTATION_APPROVED", link: `/cases/${sourceCase}?tab=lawyer`, isRead: false });
+    expect(bell.title).to.contain(approver.name!).and.to.contain("승인");
+    for (const word of ["사건 자료", "첨부 서류", "기존 상담 대화", "사본"]) expect(bell.message).to.contain(word);
+    expect(bell.message).not.to.contain(note);
+    expect((await Bell.list(other.userId, null, { type: bell.type })).notifications).to.have.length(0);
+    expect(listNotificationsSchema.validate({ type: bell.type, unreadOnly: "true" }).error).to.equal(undefined);
+    await Bell.markRead(bell.id, other.userId);
+    expect((await fromClient()).notifications).to.have.length(1);
+    await Bell.markRead(bell.id, client);
+    expect((await fromClient()).notifications).to.have.length(0);
+    expect((await Bell.list(client, null, { type: "SYSTEM" })).notifications.every((item) => item.type === "SYSTEM")).to.equal(true);
+    // The service starts immediate delivery after commit. Wait for its failed attempt to be requeued.
+    const queued = () => prisma.krApprovalEmail.findUniqueOrThrow({ where: { notificationId: bell.id } });
+    let job = await queued();
+    const timeout = Date.now() + 5000;
+    while ((!job.attempts || job.nextAttemptAt.getTime() > Date.now() + 2 * 60_000) && Date.now() < timeout) {
+      await new Promise((r) => setTimeout(r, 5));
+      job = await queued();
+    }
+    expect(job).to.include({ attempts: 1, sentAt: null });
+    expect(job.nextAttemptAt.getTime()).to.be.lessThan(Date.now() + 2 * 60_000);
+    expect(await KrApprovalEmail.deliver(bell.id)).to.equal(false);
+    smtpAvailable = true;
+    const due = new Date(job.nextAttemptAt.getTime() + 1);
+    await Promise.all([KrApprovalEmail.retryDue(due), KrApprovalEmail.deliver(bell.id, due)]);
+    await Lawyers.approve(lawyer, id, true);
+    await KrApprovalEmail.retryDue(due);
+    expect((await queued()).sentAt).to.be.instanceOf(Date);
+    expect((await queued()).attempts).to.equal(2);
+    expect(approvalEmails).to.have.length(1);
+    expect(approvalEmails[0]).to.include({ to: recipient.email, subject: bell.title, messageId: `<kr-approval-${bell.id}@ilovelawyer.com>` });
+    expect(approvalEmails[0].text).to.contain(bell.message).and.to.contain(`https://kr-client.ilovelawyer.com${bell.link}`);
+    expect(approvalEmails[0].text).not.to.contain(note);
+  });
+  it("ends a held named review once, preserving its selected recipient and closing access to the inbox", async () => {
+    const request = await submit(await createCase());
+    await Lawyers.claim(lawyer, request.id);
+    const now = new Date();
+    await prisma.clientRequestClaim.updateMany({ where: { requestId: request.id }, data: { expiresAt: new Date(now.getTime() - 1000) } });
+    const claim = (await ClaimRepo.findLapsed(now)).find((row) => row.requestId === request.id)!;
+    expect(claim.request.consentVersion).to.equal(KR_CONSULTATION_VERSION);
+    expect(await ClaimRepo.lapse(claim, now)).to.equal(true);
+    expect(await ClaimRepo.lapse(claim, now)).to.equal(false);
+    expect((await Requests.get(client, request.id)).status).to.equal("EXPIRED");
+    expect((await Lawyers.get(lawyer, request.id)).status).to.equal("EXPIRED");
+    expect(await RequestRepo.openToAll(request.id, now)).to.equal(false);
+    expect(await prisma.clientRequest.findUniqueOrThrow({ where: { id: request.id } })).to.include({ requestedOnly: true, requestedLawyerId: lawyer.userId });
+    await refused(Lawyers.get(other, request.id), 404);
   });
   it("never widens the KR recipient at expiry and keeps the legacy direct routing rule", async () => {
     const another = await createCase();

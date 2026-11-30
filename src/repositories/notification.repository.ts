@@ -12,12 +12,13 @@ export default class NotificationRepo {
    * still shows up regardless of which org the caller is currently switched into — see the
    * model comment on Notification in schema.prisma.
    */
-  static async findMany(userId: string, organizationId: string | null, filters: { limit?: number; cursor?: string; unreadOnly?: boolean } = {}) {
+  static async findMany(userId: string, organizationId: string | null, filters: { limit?: number; cursor?: string; unreadOnly?: boolean; type?: string } = {}) {
     const limit = filters.limit ?? 20;
     return prisma.notification.findMany({
       where: {
         userId,
         ...inWorkspace(organizationId),
+        ...(filters.type && { type: filters.type }),
         ...(filters.unreadOnly && { isRead: false }),
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],

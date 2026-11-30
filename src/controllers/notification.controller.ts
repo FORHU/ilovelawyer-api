@@ -13,6 +13,7 @@ export default class NotificationCtrl {
       limit: value.limit,
       cursor: value.cursor,
       unreadOnly: value.unreadOnly,
+      type: value.type,
     });
     return res.status(200).json(result);
   }

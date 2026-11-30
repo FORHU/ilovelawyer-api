@@ -2,7 +2,7 @@ import NotificationRepo from "../repositories/notification.repository";
 import { emitToUser } from "../lib/socket";
 
 export default class NotificationSvc {
-  static async list(userId: string, organizationId: string | null, filters: { limit?: number; cursor?: string; unreadOnly?: boolean }) {
+  static async list(userId: string, organizationId: string | null, filters: { limit?: number; cursor?: string; unreadOnly?: boolean; type?: string }) {
     const notifications = await NotificationRepo.findMany(userId, organizationId, filters);
     const nextCursor = filters.limit && notifications.length === filters.limit ? notifications[notifications.length - 1]!.id : null;
     return { notifications, nextCursor };
