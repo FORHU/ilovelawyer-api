@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import SupportTicketRepo, { type TicketWithMessages } from "../repositories/support-ticket.repository";
 import SecurityAuditSvc from "./security-audit.service";
+import { privacyComplaintSummary } from "./privacy-complaint.service";
 import { emitToUser } from "../lib/socket";
 import { sendEmail } from "../utils/mailer";
 import { renderTemplate } from "../utils/template";
@@ -135,11 +136,12 @@ export default class SupportTicketSvc {
       email: t.email,
       name: t.name,
       flowId: t.flowId,
-      firstMessage: (t.messages[0]?.body ?? "").slice(0, FIRST_MESSAGE_PREVIEW),
+      firstMessage: t.privacyRequesterRole ? "Privacy complaint" : (t.messages[0]?.body ?? "").slice(0, FIRST_MESSAGE_PREVIEW),
+      privacyComplaint: privacyComplaintSummary(t, now),
       createdAt: t.createdAt,
       lastMessageAt: t.lastMessageAt,
       ageHours: Math.floor((now.getTime() - t.createdAt.getTime()) / HOUR_MS),
-      overdue: t.status === "OPEN" && now.getTime() - t.lastMessageAt.getTime() > SUPPORT_TICKET_OVERDUE_HOURS * HOUR_MS,
+      overdue: !t.privacyRequesterRole && t.status === "OPEN" && now.getTime() - t.lastMessageAt.getTime() > SUPPORT_TICKET_OVERDUE_HOURS * HOUR_MS,
     }));
     return { total, page: query.page, pageSize: SUPPORT_TICKET_PAGE_SIZE, data };
   }
@@ -162,7 +164,8 @@ export default class SupportTicketSvc {
       answeredAt: ticket.answeredAt,
       resolvedAt: ticket.resolvedAt,
       clientReadAt: ticket.clientReadAt,
-      overdue: ticket.status === "OPEN" && now.getTime() - ticket.lastMessageAt.getTime() > SUPPORT_TICKET_OVERDUE_HOURS * HOUR_MS,
+      privacyComplaint: privacyComplaintSummary(ticket, now),
+      overdue: !ticket.privacyRequesterRole && ticket.status === "OPEN" && now.getTime() - ticket.lastMessageAt.getTime() > SUPPORT_TICKET_OVERDUE_HOURS * HOUR_MS,
       messages: ticket.messages.map((m) => ({
         id: m.id,
         author: m.author,
@@ -281,6 +284,14 @@ export default class SupportTicketSvc {
   /** A signed-in client gets the socket event and an email with a link that opens the Support Chat; the
    * reply stays in the app. A visitor has no thread to open, so their email carries the reply itself. */
   private static async notifyReply(ticket: TicketWithMessages, messageId: string, body: string) {
+    if (ticket.privacyRequesterRole) {
+      try {
+        await sendEmail({ to: ticket.email, subject: "A reply to your privacy complaint", text: `Reference ${ticket.id}\n\n${body}` });
+      } catch {
+        logger.warn("Privacy complaint reply email failed", { ticketId: ticket.id });
+      }
+      return;
+    }
     const signedIn = ticket.source === "SIGNED_IN" && !!ticket.userId;
     const origin = emailLinkOriginForAccount({ role: "USER", tenant: ticket.tenantCode ? { code: ticket.tenantCode } : null }, null);
     if (signedIn) {

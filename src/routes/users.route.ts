@@ -1,4 +1,9 @@
 import express from "express";
+import rateLimit from "express-rate-limit";
+import { deliverPrivacyComplaint, submitPrivacyComplaint } from "../services/privacy-complaint.service";
+import { privacyComplaintSchema } from "../validation/support-ticket.validation";
+import { validateInput } from "../utils/validate-input";
+import logger from "../utils/logger";
 import { accountModelNotices } from "../services/ai-model-policy.service";
 import LawyerAddendumSvc from "../services/lawyer-addendum.service";
 import multer from "multer";
@@ -22,6 +27,13 @@ const router = express.Router();
 
 router.use(validSession);
 
+const complaintLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, keyGenerator: (req) => req.user?.userId ?? "no-account" });
+router.post("/me/privacy-complaints", complaintLimiter, asyncHandler(async (req, res) => {
+  if (!req.user?.userId) return res.sendStatus(401);
+  const receipt = await submitPrivacyComplaint(req.user.userId, validateInput(privacyComplaintSchema, req.body));
+  void deliverPrivacyComplaint(receipt.id).catch(() => logger.warn("Privacy complaint delivery queued for retry", { ticketId: receipt.id }));
+  res.set("Cache-Control", "private, no-store").status(201).json(receipt);
+}));
 router.get("/me", asyncHandler(UsersCtrl.me));
 router.get("/me/ai-model-notices", asyncHandler(async (req, res) => {
   res.set("Cache-Control", "private, no-store").json(await accountModelNotices(req.user.userId));

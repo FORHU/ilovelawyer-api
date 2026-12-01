@@ -46,6 +46,7 @@ export interface SupportReplyEvent {
 }
 
 export interface SupportTicketRowDto {
+  privacyComplaint: PrivacyComplaintSummary | null;
   id: string;
   status: SupportTicketStatus;
   source: SupportTicketSource;
@@ -60,6 +61,15 @@ export interface SupportTicketRowDto {
   ageHours: number;
   /** OPEN for more than 24 hours since the client last wrote. */
   overdue: boolean;
+}
+
+export interface PrivacyComplaintSummary {
+  requesterRole: "CLIENT" | "LAWYER";
+  receivedAt: Date;
+  dueAt: Date;
+  acknowledgedAt: Date | null;
+  acknowledgementStatus: "PENDING" | "DUE_SOON" | "OVERDUE" | "ACKNOWLEDGED";
+  routingStatus: "PENDING" | "SENT" | "NOT_REQUIRED";
 }
 
 export interface SupportOutcomeInput {

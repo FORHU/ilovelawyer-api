@@ -2,6 +2,10 @@ import type { Prisma, SupportMessageAuthor, SupportTicketSource, SupportTicketSt
 import prisma from "../lib/prisma";
 import { supportTenant, ticketScope } from "../lib/support-tenant";
 
+function adminScope() {
+  return supportTenant.getStore() ? ticketScope() : { privacyRequesterRole: null };
+}
+
 function openKey(userId: string, site: string | null | undefined = supportTenant.getStore()) {
   return site ? `${site}:${userId}` : userId;
 }
@@ -35,12 +39,12 @@ export default class SupportTicketRepo {
   static async findCurrentForUser(userId: string) {
     return (
       (await SupportTicketRepo.findOpenForUser(userId)) ??
-      prisma.supportTicket.findFirst({ where: { userId, source: "SIGNED_IN", ...ticketScope() }, orderBy: { createdAt: "desc" }, include: WITH_MESSAGES })
+      prisma.supportTicket.findFirst({ where: { userId, source: "SIGNED_IN", privacyRequesterRole: null, ...ticketScope() }, orderBy: { createdAt: "desc" }, include: WITH_MESSAGES })
     );
   }
 
   static async findById(id: string) {
-    return prisma.supportTicket.findUnique({ where: { id, ...ticketScope() }, include: WITH_MESSAGES });
+    return prisma.supportTicket.findUnique({ where: { id, ...adminScope() }, include: WITH_MESSAGES });
   }
 
   /** Opens a ticket with its first message. A signed-in client's `openUserId` is what keeps them to one
@@ -83,7 +87,7 @@ export default class SupportTicketRepo {
   static async appendAdminReply(ticketId: string, body: string, adminId: string, now: Date) {
     return prisma.$transaction(async (tx) => {
       const { count } = await tx.supportTicket.updateMany({
-        where: { id: ticketId, ...ticketScope(), status: { in: ["OPEN", "ANSWERED"] } },
+        where: { id: ticketId, ...adminScope(), status: { in: ["OPEN", "ANSWERED"] } },
         data: { status: "ANSWERED", answeredAt: now, lastMessageAt: now },
       });
       if (count !== 1) return null;
@@ -98,24 +102,24 @@ export default class SupportTicketRepo {
   /** Returns false if it was already resolved. */
   static async resolve(ticketId: string, now: Date): Promise<boolean> {
     const { count } = await prisma.supportTicket.updateMany({
-      where: { id: ticketId, ...ticketScope(), status: { not: "RESOLVED" } },
+      where: { id: ticketId, ...adminScope(), status: { not: "RESOLVED" } },
       data: { status: "RESOLVED", resolvedAt: now, openUserId: null },
     });
     return count === 1;
   }
 
   /** Returns false if it wasn't resolved. A client who has since opened another ticket makes this throw the unique violation. */
-  static async reopen(ticket: { id: string; userId: string | null; source: SupportTicketSource; tenantCode?: string | null }, now: Date): Promise<boolean> {
+  static async reopen(ticket: Pick<TicketWithMessages, "id" | "userId" | "source" | "tenantCode" | "privacyRequesterRole">, now: Date): Promise<boolean> {
     const { count } = await prisma.supportTicket.updateMany({
-      where: { id: ticket.id, ...ticketScope(), status: "RESOLVED" },
-      data: { status: "OPEN", resolvedAt: null, answeredAt: null, lastMessageAt: now, openUserId: ticket.source === "SIGNED_IN" && ticket.userId ? openKey(ticket.userId, ticket.tenantCode) : null },
+      where: { id: ticket.id, ...adminScope(), status: "RESOLVED" },
+      data: { status: "OPEN", resolvedAt: null, answeredAt: null, lastMessageAt: now, openUserId: !ticket.privacyRequesterRole && ticket.source === "SIGNED_IN" && ticket.userId ? openKey(ticket.userId, ticket.tenantCode) : null },
     });
     return count === 1;
   }
 
   /** ANSWERED tickets nobody replied to since `before`. */
   static async findAnsweredBefore(before: Date, take: number) {
-    return prisma.supportTicket.findMany({ where: { status: "ANSWERED", answeredAt: { lt: before } }, select: { id: true }, orderBy: { answeredAt: "asc" }, take });
+    return prisma.supportTicket.findMany({ where: { privacyRequesterRole: null, status: "ANSWERED", answeredAt: { lt: before } }, select: { id: true }, orderBy: { answeredAt: "asc" }, take });
   }
 
   /** Resolves it only if it is still ANSWERED and past `before`, and says so in the thread. Returns false if it moved on. */
@@ -134,7 +138,7 @@ export default class SupportTicketRepo {
   static async list(filter: TicketFilter) {
     const q = filter.q?.trim();
     const where: Prisma.SupportTicketWhereInput = {
-      ...ticketScope(),
+      ...adminScope(),
       ...(filter.status ? { status: filter.status } : {}),
       ...(q ? { OR: [{ email: { contains: q, mode: "insensitive" } }, { name: { contains: q, mode: "insensitive" } }] } : {}),
     };

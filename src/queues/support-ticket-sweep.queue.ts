@@ -1,5 +1,6 @@
 import cron, { type ScheduledTask } from "node-cron";
 import SupportTicketSvc from "../services/support-ticket.service";
+import { retryPrivacyComplaintMail } from "../services/privacy-complaint.service";
 import { withCronLock } from "../lib/cron-lock";
 import logger from "../utils/logger";
 
@@ -31,6 +32,7 @@ export default class SupportTicketSweepQueue {
     this.ticking = true;
     try {
       const resolved = await SupportTicketSvc.autoResolveDue(now);
+      await retryPrivacyComplaintMail(now);
       if (resolved > 0) logger.info("Support ticket sweep: resolved unanswered tickets", { resolved });
       return { resolved };
     } catch (err) {
