@@ -39,7 +39,7 @@ export default class UsersSvc {
     if (!user) throw new HttpError("User not found", 404);
     const current = publishedNoticeVersion(user.role, isTenantCode(user.tenant?.code) ? user.tenant.code : null);
     const [planGate, lawyerAddendum] = await Promise.all([PlanGateSvc.stateOf(userId), LawyerAddendumSvc.status(userId)]);
-    return { ...user, lawyerTerms: lawyerTermsReview(user), privacyNoticeNeedsReview: !!current && current !== user.privacyNoticeVersion, planGate, lawyerAddendum };
+    return { ...user, lawyerTerms: lawyerTermsReview(user), privacyNoticeCurrentVersion: current, privacyNoticeNeedsReview: !!current && current !== user.privacyNoticeVersion, planGate, lawyerAddendum };
   }
 
   static async acceptLawyerTerms(userId: string, site: unknown, version: unknown) {
@@ -63,16 +63,22 @@ export default class UsersSvc {
     return result;
   }
 
-  static async dismissPrivacyNotice(userId: string) {
+  static async dismissPrivacyNotice(userId: string, displayedVersion: unknown) {
     const user = await AuthRepo.findById(userId);
     if (!user) throw new HttpError("User not found", 404);
-    const version = publishedNoticeVersion(user.role, isTenantCode(user.tenant?.code) ? user.tenant.code : null);
-    if (version && version !== user.privacyNoticeVersion) {
-      await prisma.user.updateMany({ where: { id: userId, privacyNoticeVersion: user.privacyNoticeVersion, tenant: { code: user.tenant!.code } },
-        data: { privacyNoticeVersion: version, privacyNoticeShownAt: new Date() } });
+    const site = user.tenant?.code;
+    const version = publishedNoticeVersion(user.role, isTenantCode(site) ? site : null);
+    const changed = () => new HttpError("Refresh to see the current privacy notice.", 409, "PRIVACY_NOTICE_VERSION_CHANGED");
+    if (!site || !version || displayedVersion !== version) throw changed();
+    if (version !== user.privacyNoticeVersion) {
+      await prisma.user.updateMany({
+        where: { id: userId, role: user.role, tenant: { code: site }, privacyNoticeVersion: user.privacyNoticeVersion },
+        data: { privacyNoticeVersion: version, privacyNoticeShownAt: new Date() },
+      });
     }
-    const current = await UsersSvc.getMe(userId);
-    return { privacyNoticeVersion: current.privacyNoticeVersion, privacyNoticeShownAt: current.privacyNoticeShownAt, privacyNoticeNeedsReview: current.privacyNoticeNeedsReview };
+    const updated = await AuthRepo.findById(userId);
+    if (!updated || updated.role !== user.role || updated.tenant?.code !== site || updated.privacyNoticeVersion !== version) throw changed();
+    return { privacyNoticeVersion: version, privacyNoticeCurrentVersion: version, privacyNoticeShownAt: updated.privacyNoticeShownAt, privacyNoticeNeedsReview: false };
   }
 
   static async updateMe(userId: string, data: { name?: string; username?: string }) {

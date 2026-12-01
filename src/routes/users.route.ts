@@ -72,7 +72,7 @@ router.get(
   }),
 );
 router.post("/me/privacy-notice-seen", asyncHandler(async (req, res) => {
-  res.json(await UsersSvc.dismissPrivacyNotice(req.user.userId));
+  res.json(await UsersSvc.dismissPrivacyNotice(req.user.userId, req.body?.version));
 }));
 router.patch("/me", asyncHandler(UsersCtrl.updateMe));
 router.post("/me/change-password", asyncHandler(UsersCtrl.changePassword));
