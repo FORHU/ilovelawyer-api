@@ -77,6 +77,7 @@ describe("#371 — uploads only reach a case the uploader can open", () => {
       return EDITABLE.has(caseId);
     });
 
+    stub(CaseAccess, "isPortfolioShare", async () => false);
     stub(CaseAccess, "loadAccessibleCase", async (caseId: string, userId: string) => {
       accessChecks.push({ caseId, userId });
       const found = CASES[caseId];
@@ -104,7 +105,12 @@ describe("#371 — uploads only reach a case the uploader can open", () => {
       writes.push(`doc:createMany:${rows[0]?.caseId ?? "none"}`);
       return rows.map((row, i) => ({ id: `doc-${i}`, ...row }));
     });
-    stub(prisma, "$transaction", async (fn: (tx: unknown) => unknown) => fn({}));
+    stub(prisma.documentUploadGrant, "create", async () => ({}));
+    stub(prisma.documentUploadGrant, "count", async () => 1);
+    stub(s3, "getObjectHead", async () => Buffer.from("%PDF-1.0"));
+    stub(prisma, "$transaction", async (fn: (tx: unknown) => unknown) => fn({
+      documentUploadGrant: { deleteMany: async () => ({ count: 1 }) }, file: { create: FilesRepo.create },
+    }));
     stub(DocumentExtractionQueue, "enqueue", () => writes.push("queue:enqueue"));
     stub(DocumentExtractionQueue, "enqueueMany", () => writes.push("queue:enqueueMany"));
   });
@@ -132,21 +138,21 @@ describe("#371 — uploads only reach a case the uploader can open", () => {
     });
 
     it("lets a member upload to a case they can open, checking access as them", async () => {
-      const result = await DocumentSvc.presign(firmScope(ORG), UPLOADER, "brief.pdf", "application/pdf", "case-mine");
+      const result = await DocumentSvc.presign(firmScope(ORG), UPLOADER, "brief.pdf", "application/pdf", "case-mine", undefined, 10);
       expect(accessChecks).to.deep.equal([{ caseId: "case-mine", userId: UPLOADER }]);
       expect(result.key).to.match(/^documents\/cases\/case-mine\//);
     });
 
     it("an upload with no case is unaffected and needs no case check", async () => {
-      const result = await DocumentSvc.presign(firmScope(ORG), UPLOADER, "brief.pdf", "application/pdf");
+      const result = await DocumentSvc.presign(firmScope(ORG), UPLOADER, "brief.pdf", "application/pdf", undefined, undefined, 10);
       expect(accessChecks).to.deep.equal([]);
       expect(result.key).to.match(/^documents\/users\//);
     });
 
     it("presignMany checks the shared case once, and issues nothing when it's refused", async () => {
       const files = [
-        { filename: "a.pdf", contentType: "application/pdf" },
-        { filename: "b.pdf", contentType: "application/pdf" },
+        { filename: "a.pdf", contentType: "application/pdf", fileSize: 10 },
+        { filename: "b.pdf", contentType: "application/pdf", fileSize: 10 },
       ];
       await DocumentSvc.presignMany(firmScope(ORG), UPLOADER, files, "case-mine");
       expect(accessChecks).to.have.length(1);

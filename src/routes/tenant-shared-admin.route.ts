@@ -5,6 +5,7 @@ import { isTenantCode } from "../types/tenant-code";
 import SupportContent from "../controllers/support-content-admin.controller";
 import SupportTicket from "../controllers/support-ticket-admin.controller";
 import Routing from "../controllers/persona-routing-override.controller";
+import { modelPolicy, savePolicy } from "../services/ai-model-policy.service";
 
 const router = express.Router({ mergeParams: true });
 router.use((req, res, next) => {
@@ -27,6 +28,12 @@ router.post("/support/tickets/:id/resolve", asyncHandler(SupportTicket.resolve))
 router.post("/support/tickets/:id/reopen", asyncHandler(SupportTicket.reopen));
 router.get("/support/report", asyncHandler(SupportTicket.report));
 router.get("/persona-routing", asyncHandler(Routing.listForAdmin));
+router.get("/ai-model-policy", asyncHandler(async (_req, res) => {
+  res.json(await modelPolicy(supportTenant.getStore()!));
+}));
+router.put("/ai-model-policy", asyncHandler(async (req, res) => {
+  res.json(await savePolicy(supportTenant.getStore()!, req.body, req.user.userId));
+}));
 router.patch("/persona-routing/:persona", asyncHandler(Routing.update));
 
 export const tenantSharedAdminRouter = router;

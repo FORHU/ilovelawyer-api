@@ -23,9 +23,8 @@ export const presignDocumentSchema = Joi.alternatives().try(
   Joi.object({
     filename: allowedFilename,
     contentType: Joi.string().required(),
-    // Signed into the upload URL when sent, so S3 rejects a PUT of any other size. Optional
-    // until the web release that sends it is deployed and verified; then make it required.
-    fileSize: fileSize.optional(),
+    // Signed into the upload URL so S3 rejects a PUT of another size.
+    fileSize: fileSize.required(),
     caseId: Joi.string().optional(),
     consultationId: Joi.string().optional(),
   }),
@@ -35,7 +34,7 @@ export const presignDocumentSchema = Joi.alternatives().try(
         Joi.object({
           filename: allowedFilename,
           contentType: Joi.string().required(),
-          fileSize: fileSize.optional(),
+          fileSize: fileSize.required(),
         }),
       )
       .min(1)

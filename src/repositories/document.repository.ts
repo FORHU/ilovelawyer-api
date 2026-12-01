@@ -35,8 +35,9 @@ export default class DocumentRepo {
     organizationId: string | null,
     userId: string,
     data: { name: string; fileId: string; caseId?: string; consultationId?: string; mimeType?: string; fileSize?: number },
+    client: DbClient = prisma,
   ) {
-    const created = await prisma.document.create({ data: { organizationId, userId, ...data }, include: { file: true } });
+    const created = await client.document.create({ data: { organizationId, userId, ...data }, include: { file: true } });
     CaseRepo.touchSafe(data.caseId);
     return created;
   }

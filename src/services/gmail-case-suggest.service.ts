@@ -161,9 +161,9 @@ export function parseSuggestions(reply: string, candidates: GmailSearchRow[]): S
 
 export default class GmailCaseSuggestSvc {
   /** Intake's ranking call (a seam for the specs, which never reach Chat Wonder). */
-  static async rank(prompt: string, userId: string, caseId: string): Promise<string> {
+  static async rank(prompt: string, userId: string, caseId: string, tenant: ClientWorkspace["tenantCode"]): Promise<string> {
     const session = await getChatWonderSessionId();
-    const reply = await callChatWonderRest(prompt, session, undefined, "UK", { usage: { feature: "gmailSuggest", userId, caseId } });
+    const reply = await callChatWonderRest(prompt, session, undefined, tenant, { audience: "clients", usage: { feature: "gmailSuggest", userId, caseId } });
     return String(reply.response ?? reply.intermediate_response ?? "");
   }
 
@@ -192,7 +192,7 @@ export default class GmailCaseSuggestSvc {
     if (candidates.length) {
       let parsed: SuggestedEmail[] | null = null;
       try {
-        parsed = parseSuggestions(await GmailCaseSuggestSvc.rank(buildSuggestPrompt(row.caseName, intake, candidates), userId, caseId), candidates);
+        parsed = parseSuggestions(await GmailCaseSuggestSvc.rank(buildSuggestPrompt(row.caseName, intake, candidates), userId, caseId, workspace.tenantCode), candidates);
       } catch (err) {
         logger.warn("Gmail suggest: ranking failed", { err, caseId });
       }

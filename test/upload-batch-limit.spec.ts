@@ -79,10 +79,10 @@ describe("upload batch limit (1 GB per request)", () => {
   });
 
   describe("schemas", () => {
-    it("presign accepts fileSize from 0 up to 1 GB, and still accepts it missing", () => {
+    it("presign accepts fileSize from 0 up to 1 GB, and refuses a missing size", () => {
       expect(presignDocumentSchema.validate({ filename: "a.txt", contentType: "text/plain", fileSize: 0 }).error).to.equal(undefined);
       expect(presignDocumentSchema.validate({ filename: "a.pdf", contentType: "application/pdf", fileSize: GB }).error).to.equal(undefined);
-      expect(presignDocumentSchema.validate({ filename: "a.pdf", contentType: "application/pdf" }).error).to.equal(undefined);
+      expect(presignDocumentSchema.validate({ filename: "a.pdf", contentType: "application/pdf" }).error).not.to.equal(undefined);
       expect(
         presignDocumentSchema.validate({ files: [{ filename: "a.pdf", contentType: "application/pdf", fileSize: 900 * MB }] }).error,
       ).to.equal(undefined);
@@ -114,7 +114,8 @@ describe("upload batch limit (1 GB per request)", () => {
     beforeEach(() => {
       presigned = [];
       writes = [];
-      stub(CaseAccess, "loadAccessibleCase", async (caseId: string) => ({ id: caseId, organizationId: "org-1" }));
+      stub(CaseAccess, "isPortfolioShare", async () => false);
+    stub(CaseAccess, "loadAccessibleCase", async (caseId: string) => ({ id: caseId, organizationId: "org-1" }));
       stub(s3, "getPresignedUploadUrl", async (key: string, contentType: string, contentLength?: number) => {
         presigned.push({ key, contentType, contentLength });
         return `https://s3.example/${key}`;
@@ -128,7 +129,10 @@ describe("upload batch limit (1 GB per request)", () => {
         writes.push("doc:createMany");
         return rows.map((row: any, i) => ({ id: `doc-${i}`, ...row }));
       });
-      stub(prisma, "$transaction", async (fn: (tx: unknown) => unknown) => fn({}));
+      stub(prisma.documentUploadGrant, "create", async () => ({}));
+      stub(prisma.documentUploadGrant, "count", async () => 1);
+      stub(s3, "getObjectHead", async () => Buffer.from("%PDF-1.0"));
+      stub(prisma, "$transaction", async (fn: (tx: unknown) => unknown) => fn({ documentUploadGrant: { deleteMany: async () => ({ count: 1 }) } }));
       stub(DocumentExtractionQueue, "enqueueMany", () => writes.push("queue:enqueueMany"));
     });
 
@@ -153,10 +157,10 @@ describe("upload batch limit (1 GB per request)", () => {
       expect(presigned).to.have.length(0);
     });
 
-    it("single presign passes the size through, and leaves it unsigned when missing", async () => {
+    it("single presign signs the size and rejects missing sizes", async () => {
       await DocumentSvc.presign(firmScope("org-1"), "user-1", "a.pdf", "application/pdf", "case-1", undefined, 42);
-      await DocumentSvc.presign(firmScope("org-1"), "user-1", "b.pdf", "application/pdf", "case-1");
-      expect(presigned.map((p) => p.contentLength)).to.deep.equal([42, undefined]);
+      await rejection(DocumentSvc.presign(firmScope("org-1"), "user-1", "b.pdf", "application/pdf", "case-1"));
+      expect(presigned.map((p) => p.contentLength)).to.deep.equal([42]);
     });
 
     it("createMany writes no rows for a batch over 1 GB", async () => {

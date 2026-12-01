@@ -15,14 +15,14 @@ export default function errorHandler(err: unknown, req: Request, res: Response, 
   // and masks the original error. Still log it, but delegate to Express's default handler
   // (which just closes the connection) instead of trying to write a second response.
   if (res.headersSent) {
-    logger.error(err instanceof Error ? err.message : "Unknown error", { err });
-    return next(err);
+    logger.error("Request failed", { err });
+    return next(new Error("Response stream failed"));
   }
 
   if (err instanceof HttpError) {
     // 4xx are expected refusals; a 5xx HttpError is a real failure (bad AI reply, unreadable
     // data) and was otherwise invisible in the logs.
-    if (err.statusCode >= 500) logger.error(err.message, { status: err.statusCode, code: err.code, path: req.originalUrl });
+    if (err.statusCode >= 500) logger.error("Request failed", { status: err.statusCode, code: err.code, route: req.route?.path });
     return res.status(err.statusCode).json({ message: err.message, ...(err.code ? { code: err.code } : {}), ...(err.details ?? {}) });
   }
 
@@ -39,6 +39,6 @@ export default function errorHandler(err: unknown, req: Request, res: Response, 
     return res.status(413).json({ message: "Request body too large" });
   }
 
-  logger.error(err instanceof Error ? err.message : "Unknown error", { err });
+  logger.error("Request failed", { err });
   return res.status(500).json({ message: "Internal server error" });
 }

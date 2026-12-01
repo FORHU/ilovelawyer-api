@@ -77,7 +77,7 @@ export default class TrialSvc {
   /** Deletes every trial guest whose trial ended before `now`, with everything they had: their own
    * workspace (its cases, chats, documents — never the shared sample case, which isn't theirs) and
    * then the user itself, both through AccountDeletionSvc.purge (see
-   * OrganizationRepo.deleteOwnWorkspace, which also marks the files FOR_DELETION). Run by
+   * the account purge, which also marks the files FOR_DELETION). Run by
    * TrialGuestPurgeQueue and by hand through scripts/purge-trial-users. Returns how many guests
    * were deleted. */
   static async purgeExpired(now: Date = new Date()): Promise<number> {

@@ -57,7 +57,7 @@ export default class LawyerSubscriptionAdminSvc {
       LawyerSubscriptionAdminSvc.summary(query.tenant),
     ]);
 
-    const userIds = [...new Set(rows.map((r) => r.userId))];
+    const userIds = [...new Set(rows.flatMap((r) => r.userId ? [r.userId] : []))];
     const scheduledIds = [...new Set(rows.map((r) => r.scheduledPaymentPlanId).filter((id): id is string => !!id))];
     const [memberships, scheduled] = await Promise.all([
       userIds.length
@@ -76,7 +76,7 @@ export default class LawyerSubscriptionAdminSvc {
       data: rows.map((r) => ({
         id: r.id,
         status: r.status,
-        lawyer: { id: r.user.id, name: r.user.name || r.user.email || null, firmName: firmOf.get(r.userId) ?? null },
+        lawyer: { id: r.user?.id ?? null, name: r.user?.name || r.user?.email || null, firmName: (r.userId && firmOf.get(r.userId)) ?? null },
         plan: { id: r.paymentPlan.id, code: r.paymentPlan.code, name: r.paymentPlan.name, price: planPrice(r.paymentPlan), tenantCode: r.paymentPlan.tenant.code },
         currentPeriodStart: r.currentPeriodStart,
         currentPeriodEnd: r.currentPeriodEnd,

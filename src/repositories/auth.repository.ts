@@ -1,3 +1,4 @@
+import { purgeAccount } from "./account-purge.repository";
 import { tenantOwnership } from "../context/admin-tenant";
 import prisma from "../lib/prisma";
 import { ApprovalStatus, Prisma, Role } from "@prisma/client";
@@ -17,6 +18,9 @@ import { DAY_MS, LIVE_SUBSCRIPTION_STATUSES, PLAN_TRIAL_DAYS } from "../constant
 const PUBLIC_USER_SELECT = {
   id: true,
   username: true,
+  privacyNoticeVersion: true,
+  privacyNoticeShownAt: true,
+  tenant: { select: { code: true } },
   email: true,
   name: true,
   role: true,
@@ -109,6 +113,7 @@ export default class AuthRepo {
     tenantId?: string | null;
     paymentPlanId?: string | null;
     termsVersion?: string | null;
+    privacyNoticeVersion?: string | null;
     /** Verify before plan (PlanGateSvc): a UK lawyer's sign-up. */
     verifyBeforePlan?: boolean;
   }) {
@@ -122,6 +127,7 @@ export default class AuthRepo {
           role: data.role,
           tenantId: data.tenantId,
           paymentPlanId: data.paymentPlanId,
+          ...(data.privacyNoticeVersion && { privacyNoticeVersion: data.privacyNoticeVersion, privacyNoticeShownAt: new Date() }),
           verifyBeforePlan: data.verifyBeforePlan ?? false,
           freeCreditUsd: FREE_CREDIT_USD,
           ...(data.termsVersion ? { termsAcceptedAt: new Date(), termsVersion: data.termsVersion } : {}),
@@ -283,7 +289,7 @@ export default class AuthRepo {
   }
 
   static async deleteUser(userId: string) {
-    return bustUsersList(await prisma.user.delete({ where: { id: userId } }));
+    return bustUsersList(await purgeAccount(userId));
   }
 
   /** Marks (or, given `null`, unmarks) a user for self-service deletion — see
@@ -330,9 +336,8 @@ export default class AuthRepo {
   /** AccountDeletionQueue's final delete — only while the request is still due, so a user who
    * signed in a moment ago (clearing deletionRequestedAt) is never removed. */
   static async deleteUserIfDeletionDue(userId: string, cutoff: Date): Promise<boolean> {
-    const { count } = await prisma.user.deleteMany({ where: { id: userId, deletionRequestedAt: { lte: cutoff } } });
-    if (count > 0) await bustUsersList(null);
-    return count > 0;
+    const deleted = await purgeAccount(userId, cutoff);
+    return deleted ? bustUsersList(true) : false;
   }
 
   /** Self-service "use a different email" cleanup (AuthSvc.cancelSignup) — scoped narrowly so
@@ -379,6 +384,7 @@ export default class AuthRepo {
     role: Role;
     tenantId?: string | null;
     termsVersion: string;
+    privacyNoticeVersion?: string | null;
     /** Verify before plan (PlanGateSvc): a UK lawyer's sign-up. */
     verifyBeforePlan?: boolean;
   }) {
@@ -403,7 +409,8 @@ export default class AuthRepo {
               termsAcceptedAt: new Date(),
               termsVersion: data.termsVersion,
               freeCreditUsd: FREE_CREDIT_USD,
-              verifyBeforePlan: data.verifyBeforePlan ?? false,
+              ...(data.privacyNoticeVersion && { privacyNoticeVersion: data.privacyNoticeVersion, privacyNoticeShownAt: new Date() }),
+          verifyBeforePlan: data.verifyBeforePlan ?? false,
             },
           })
         );

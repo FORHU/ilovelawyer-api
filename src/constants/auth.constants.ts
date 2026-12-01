@@ -39,8 +39,22 @@ export const VERIFY_BEFORE_PLAN_TENANTS: ReadonlySet<TenantCode> = new Set(["UK"
 
 /** The Terms version an account of `role` agrees to: the client Terms for USER, the lawyer Terms
  * for everyone else. */
-export function termsVersionFor(role: string): string {
-  return role === "USER" ? CLIENT_TERMS_VERSION : TERMS_VERSION;
+const SITE_TERMS = {
+  UK: { client: CLIENT_TERMS_VERSION, lawyer: TERMS_VERSION },
+  PH: { client: CLIENT_TERMS_VERSION, lawyer: TERMS_VERSION },
+  KR: { client: "kr-client-2026-12.1", lawyer: TERMS_VERSION },
+};
+
+export function termsVersionFor(role: string, site?: TenantCode | null): string {
+  const versions = SITE_TERMS[site ?? DEFAULT_CLIENT_TENANT_CODE];
+  return role === "USER" ? versions.client : versions.lawyer;
+}
+
+/** Set a version only once the corresponding public notice has been published. */
+export function publishedNoticeVersion(role: string, site?: TenantCode | null): string | null {
+  if (!site) return null;
+  const audience = role === "USER" ? "CLIENT" : "LAWYER";
+  return process.env[`PRIVACY_NOTICE_VERSION_${site}_${audience}`]?.trim() || null;
 }
 
 // How many times createGoogleUser retries a username collision (Prisma P2002 on `username`)

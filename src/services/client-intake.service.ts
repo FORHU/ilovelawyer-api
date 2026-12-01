@@ -144,7 +144,9 @@ export default class ClientIntakeSvc {
       const documentExcerpts = ready.length
         ? wrapExtractedText("Use only these excerpts and the documents listed above.", excerptsWithHandles(pack.text, ready))
         : "";
+      const tenantCode = await CaseAccess.resolveTenantCode(caseId);
       const prompt = buildIntakePrompt({
+        tenantCode,
         caseDetails: {
           title: source.caseName,
           caseAreas: caseAreaNames,
@@ -163,8 +165,8 @@ export default class ClientIntakeSvc {
       });
 
       const session = await getChatWonderSessionId();
-      const reply = await callChatWonderRest(prompt, session, undefined, await CaseAccess.resolveTenantCode(caseId), {
-        usage: { feature: "clientIntake", userId, caseId },
+      const reply = await callChatWonderRest(prompt, session, undefined, tenantCode, {
+        audience: "clients", usage: { feature: "clientIntake", userId, caseId },
       });
       parsed = parseIntakeReply(
         String(reply.response ?? reply.intermediate_response ?? ""),

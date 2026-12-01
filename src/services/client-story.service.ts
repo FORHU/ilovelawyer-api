@@ -104,7 +104,7 @@ export default class ClientStorySvc {
     const prompt = buildStoryFactsPrompt({ story, language, today: new Date().toISOString().slice(0, 10) });
     try {
       const answer = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode, {
-        usage: { feature: "clientStoryFacts", userId, caseId },
+        audience: "clients", usage: { feature: "clientStoryFacts", userId, caseId },
       });
       return { facts: parseStoryFactsReply(String(answer.response ?? answer.intermediate_response ?? ""), language) };
     } catch (err) {

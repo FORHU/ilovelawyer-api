@@ -34,7 +34,7 @@ import {
   DEFAULT_CLIENT_TENANT_CODE,
   CLIENT_SITE_NAMES,
   VERIFY_BEFORE_PLAN_TENANTS,
-  termsVersionFor,
+  termsVersionFor, publishedNoticeVersion,
 } from "../constants";
 import { generateOtpCode, duplicateEmailMessage, isGoogleSsoAccount, isUniqueViolation, normalizeEmail } from "../utils/auth.utils";
 
@@ -84,7 +84,8 @@ export default class AuthSvc {
         role,
         tenantId,
         paymentPlanId,
-        termsVersion: acceptedTerms ? termsVersionFor(role) : null,
+        termsVersion: acceptedTerms ? termsVersionFor(role, tenantCode) : null,
+        privacyNoticeVersion: publishedNoticeVersion(role, tenantCode),
         verifyBeforePlan: AuthSvc.verifiesBeforePlan(role, tenantCode),
       });
     } catch (err) {
@@ -683,8 +684,9 @@ export default class AuthSvc {
           name: name ?? undefined,
           role,
           tenantId,
-          termsVersion: termsVersionFor(role),
-          verifyBeforePlan: AuthSvc.verifiesBeforePlan(role, tenantCode),
+          termsVersion: termsVersionFor(role, tenantCode),
+          privacyNoticeVersion: publishedNoticeVersion(role, tenantCode),
+        verifyBeforePlan: AuthSvc.verifiesBeforePlan(role, tenantCode),
         });
         created = true;
       } catch (err) {

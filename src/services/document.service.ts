@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import path from "path";
+import type { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import DocumentRepo from "../repositories/document.repository";
 import FilesRepo from "../repositories/files.repository";
@@ -46,7 +47,7 @@ export async function mapDocumentToDto<
 /** Carries the original filename in the token so the browser saves the document under it (the
  * S3 key is a timestamp, and without a filename the save dialog falls back to the JWT itself).
  * Inline, not attachment: Studio's Documents tile previews this same URL in an <iframe>. */
-export function documentFileUrl(s3Key: string, filename: string | null, ref: { id: string; caseId?: string | null }, expiresIn?: number): string {
+export function documentFileUrl(s3Key: string, filename: string | null, ref: { id: string; caseId?: string | null }, expiresIn = 300): string {
   return getProxyFileUrl(s3Key, {
     filename: filename ?? undefined,
     disposition: "inline",
@@ -128,13 +129,13 @@ export default class DocumentSvc {
     fileSize?: number,
   ) {
     const ext = path.extname(filename);
-    const shortId = crypto.randomUUID().slice(0, 8);
-    const key = caseId
-      ? `documents/cases/${caseId}/${Date.now()}-${shortId}${ext}`
-      : consultationId
-        ? `documents/consultations/${consultationId}/${Date.now()}-${shortId}${ext}`
-        : `documents/users/${userId}/${Date.now()}-${shortId}${ext}`;
+    if (!Number.isSafeInteger(fileSize) || fileSize! < 0) throw new HttpError("fileSize is required", 400);
+    const prefix = caseId ? `documents/cases/${caseId}` : consultationId ? `documents/consultations/${consultationId}` : `documents/users/${userId}`;
+    const key = `${prefix}/${crypto.randomUUID()}${ext.toLowerCase()}`;
     const uploadUrl = await getPresignedUploadUrl(key, contentType, fileSize);
+    await prisma.documentUploadGrant.create({ data: {
+      key, userId, caseId, consultationId, filename, contentType, fileSize: fileSize!, expiresAt: new Date(Date.now() + 3_600_000),
+    } });
     return { uploadUrl, key };
   }
 
@@ -155,6 +156,21 @@ export default class DocumentSvc {
     );
   }
 
+  /** Check ownership before any S3 access, then consume once inside the File creation transaction. */
+  static async checkUploads(userId: string, items: { key: string; name: string; fileSize?: number; contentType?: string }[], caseId?: string, consultationId?: string, tx?: Prisma.TransactionClient) {
+    for (const item of [...items].sort((a, b) => a.key.localeCompare(b.key))) {
+      const where = { key: item.key, userId, caseId: caseId ?? null, consultationId: consultationId ?? null,
+        filename: item.name, fileSize: item.fileSize, contentType: item.contentType, expiresAt: { gt: new Date() } };
+      const count = tx ? (await tx.documentUploadGrant.deleteMany({ where })).count : await prisma.documentUploadGrant.count({ where });
+      if (count !== 1) throw new HttpError("Upload is unavailable for this user and destination", 400);
+    }
+  }
+
+  private static async discardConvertedOriginals(original: string[], converted: { key: string }[]) {
+    await Promise.all(original.map((key, i) => key === converted[i].key ? undefined : deleteFromS3(key).catch(() =>
+      logger.warn("Could not remove original after HEIC conversion"))));
+  }
+
   /** Checks that each uploaded file is what its extension says (the extension alone is trivially
    * faked), removing and refusing one that isn't, and converts HEIC photos to JPEG so they can be
    * read and shown. A converted file replaces the original: new key, `.jpg` name, JPEG type. */
@@ -165,14 +181,9 @@ export default class DocumentSvc {
       try {
         head = await getObjectHead(item.key, CONTENT_SNIFF_BYTES);
       } catch (err) {
-        // Nothing readable at the key (never uploaded, or S3 hiccup): nothing to inspect, and
-        // extraction will mark the document failed if the file really isn't there.
-        logger.warn("Upload content check skipped: could not read the object", { key: item.key, err });
-        checked.push(item);
-        continue;
+        throw new HttpError("Uploaded object is not available. Retry confirmation after upload completes.", 409);
       }
       if (!contentMatchesExtension(item.name, head)) {
-        await deleteFromS3(item.key).catch((err) => logger.warn("Could not remove a rejected upload", { key: item.key, err }));
         throw new HttpError(
           `${item.name} doesn't look like a real .${extensionOf(item.name)} file. Supported formats: ${ALLOWED_DOCUMENT_EXTENSIONS.join(", ").toUpperCase()}.`,
           400,
@@ -189,12 +200,10 @@ export default class DocumentSvc {
       jpeg = await heicToJpeg(await getObjectBuffer(item.key));
     } catch (err) {
       logger.warn("HEIC conversion failed", { key: item.key, err });
-      await deleteFromS3(item.key).catch(() => undefined);
       throw new HttpError(`${item.name} couldn't be read as a photo. Try exporting it as a JPEG.`, 400);
     }
     const key = item.key.replace(/.heic$/i, ".jpg");
     await uploadToS3(key, jpeg, "image/jpeg");
-    await deleteFromS3(item.key).catch((err) => logger.warn("Could not remove the original HEIC", { key: item.key, err }));
     return { ...item, key, name: item.name.replace(/.heic$/i, ".jpg"), contentType: "image/jpeg", fileSize: jpeg.length };
   }
 
@@ -208,17 +217,16 @@ export default class DocumentSvc {
     data: { key: string; name: string; caseId?: string; consultationId?: string; contentType?: string; fileSize?: number },
   ) {
     await DocumentSvc.assertCanUploadTo(scope, userId, data.caseId, data.consultationId);
-    data = (await DocumentSvc.verifyUploads([data]))[0];
-    const fileUrl = s3UrlForKey(data.key);
-    const file = await FilesRepo.create(data.name, fileUrl, data.key);
-    const doc = await DocumentRepo.create(await DocumentSvc.organizationFor(scope, data.caseId, data.consultationId), userId, {
-      name: data.name,
-      fileId: file.id,
-      caseId: data.caseId,
-      consultationId: data.consultationId,
-      mimeType: data.contentType,
-      fileSize: data.fileSize,
-    });
+    const organizationId = await DocumentSvc.organizationFor(scope, data.caseId, data.consultationId);
+    await DocumentSvc.checkUploads(userId, [data], data.caseId, data.consultationId);
+    const [verified] = await DocumentSvc.verifyUploads([data]);
+    const doc = await prisma.$transaction(async tx => {
+      await DocumentSvc.checkUploads(userId, [data], data.caseId, data.consultationId, tx);
+      const file = await tx.file.create({ data: { filename: verified.name, fileUrl: s3UrlForKey(verified.key), s3Key: verified.key } });
+      return DocumentRepo.create(organizationId, userId, { name: verified.name, fileId: file.id, caseId: data.caseId,
+        consultationId: data.consultationId, mimeType: verified.contentType, fileSize: verified.fileSize }, tx);
+    }, { timeout: DOCUMENT_CONFIRM_TX_TIMEOUT_MS });
+    await DocumentSvc.discardConvertedOriginals([data.key], [verified]);
     if (data.caseId || data.consultationId) DocumentExtractionQueue.enqueue(doc.id);
     return doc;
   }
@@ -234,15 +242,13 @@ export default class DocumentSvc {
   ) {
     assertBatchWithinLimit(items.map((item) => item.fileSize));
     await DocumentSvc.assertCanUploadTo(scope, userId, caseId, consultationId);
-    items = await DocumentSvc.verifyUploads(items);
     const documentOrganizationId = await DocumentSvc.organizationFor(scope, caseId, consultationId);
-    const filesToCreate: Express.FileTypes[] = items.map((item) => ({
-      filename: item.name,
-      fileUrl: s3UrlForKey(item.key),
-      s3Key: item.key,
-    }));
-
+    const originals = items;
+    await DocumentSvc.checkUploads(userId, originals, caseId, consultationId);
+    items = await DocumentSvc.verifyUploads(originals);
     const { createdDocuments, files } = await prisma.$transaction(async (tx) => {
+      await DocumentSvc.checkUploads(userId, originals, caseId, consultationId, tx);
+      const filesToCreate = items.map(item => ({ filename: item.name, fileUrl: s3UrlForKey(item.key), s3Key: item.key }));
       const files = await FilesRepo.createFile(filesToCreate, tx);
 
       const userDocumentData = files.map((file, i) => ({
@@ -260,6 +266,7 @@ export default class DocumentSvc {
       return { createdDocuments, files };
     }, { timeout: DOCUMENT_CONFIRM_TX_TIMEOUT_MS });
 
+    await DocumentSvc.discardConvertedOriginals(originals.map(item => item.key), items);
     if (caseId || consultationId) {
       DocumentExtractionQueue.enqueueMany(createdDocuments.map((doc) => doc.id));
     }

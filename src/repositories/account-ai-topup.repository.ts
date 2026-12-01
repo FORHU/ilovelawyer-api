@@ -59,7 +59,7 @@ export default class AccountAiTopUpRepo {
       if (count !== 1) return false;
       if (outcome.paid) {
         const topUp = await tx.accountAiTopUp.findUniqueOrThrow({ where: { id }, select: { userId: true, topUpAmountUsd: true } });
-        await AccountLimitsSvc.grantExtraAllowance(topUp.userId, topUp.topUpAmountUsd, tx);
+        if (topUp.userId) await AccountLimitsSvc.grantExtraAllowance(topUp.userId, topUp.topUpAmountUsd, tx);
       }
       return true;
     });

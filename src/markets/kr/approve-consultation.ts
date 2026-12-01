@@ -4,7 +4,7 @@ import ClientRequestRepo from "../../repositories/client-request.repository";
 import HttpError from "../../utils/http-error";
 import { caseScope, scopeWhere } from "../../utils/workspace";
 import { saveApprovalAlert } from "./approval-alert";
-import { KR_CONSULTATION_VERSION } from "./consultation";
+import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION } from "./consultation";
 
 type Approval = {
   requestId: string;
@@ -29,6 +29,9 @@ export default async function approveKrConsultation(a: Approval) {
     if (ownClaim?.outcome === "ENGAGED" && ownClaim.lawyerCaseId)
       return null;
     if (!ownClaim) throw new HttpError("상담 요청 상태를 다시 확인하세요.", 409, "INVALID_REQUEST_STATUS");
+    const grants = await tx.krRequestConsent.count({ where: { requestId: a.requestId, lawyerId: a.lawyerId,
+      purpose: { in: ["APPROVAL_CASE", "APPROVAL_SENSITIVE"] }, version: KR_SHARING_VERSION } });
+    if (grants !== 2) throw new HttpError("사건 자료 제공에 관한 동의가 필요합니다.", 403, "CONSENT_REQUIRED");
     const conflict = await ClientRequestRepo.findEngagedLawyerForCase(
       a.caseId,
       tx,

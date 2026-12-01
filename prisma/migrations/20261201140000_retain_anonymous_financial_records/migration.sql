@@ -1,0 +1,6 @@
+ALTER TABLE "ClientPayment" DROP CONSTRAINT "ClientPayment_userId_fkey", ALTER COLUMN "userId" DROP NOT NULL, ADD COLUMN "retentionMarket" TEXT, ADD COLUMN "retainedAt" TIMESTAMP(3), ADD CONSTRAINT "ClientPayment_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+CREATE INDEX "ClientPayment_retentionMarket_retainedAt_idx" ON "ClientPayment"("retentionMarket", "retainedAt");
+ALTER TABLE "AccountAiTopUp" DROP CONSTRAINT "AccountAiTopUp_userId_fkey", ALTER COLUMN "userId" DROP NOT NULL, ADD COLUMN "retentionMarket" TEXT, ADD COLUMN "retainedAt" TIMESTAMP(3), ADD CONSTRAINT "AccountAiTopUp_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+CREATE INDEX "AccountAiTopUp_retentionMarket_retainedAt_idx" ON "AccountAiTopUp"("retentionMarket", "retainedAt");
+ALTER TABLE "PaymentPlanSubscription" DROP CONSTRAINT "PaymentPlanSubscription_userId_fkey", ALTER COLUMN "userId" DROP NOT NULL, ADD COLUMN "retentionMarket" TEXT, ADD COLUMN "retainedAt" TIMESTAMP(3), ADD CONSTRAINT "PaymentPlanSubscription_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+CREATE INDEX "PaymentPlanSubscription_retentionMarket_retainedAt_idx" ON "PaymentPlanSubscription"("retentionMarket", "retainedAt");

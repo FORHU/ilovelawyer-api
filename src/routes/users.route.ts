@@ -3,6 +3,7 @@ import LawyerAddendumSvc from "../services/lawyer-addendum.service";
 import multer from "multer";
 import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
+import UsersSvc from "../services/users.service";
 import UsersCtrl from "../controllers/users.controller";
 import LawyerProfileCtrl from "../controllers/lawyer-profile.controller";
 import OrganizationCardCtrl from "../controllers/organization-card.controller";
@@ -51,6 +52,9 @@ router.get(
     res.json({ limited, locked, consumedPct, trialEnded, trialEndsAt });
   }),
 );
+router.post("/me/privacy-notice-seen", asyncHandler(async (req, res) => {
+  res.json(await UsersSvc.dismissPrivacyNotice(req.user.userId));
+}));
 router.patch("/me", asyncHandler(UsersCtrl.updateMe));
 router.post("/me/change-password", asyncHandler(UsersCtrl.changePassword));
 router.post("/me/export", asyncHandler(UsersCtrl.exportMe));

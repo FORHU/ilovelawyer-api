@@ -78,7 +78,7 @@ export default class ClientEvidenceSvc {
     let reply: string;
     try {
       const answer = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode, {
-        usage: { feature: "clientEvidenceSuggest", userId, caseId },
+        audience: "clients", usage: { feature: "clientEvidenceSuggest", userId, caseId },
       });
       reply = String(answer.response ?? answer.intermediate_response ?? "");
     } catch (err) {
@@ -128,7 +128,7 @@ export default class ClientEvidenceSvc {
           });
           // A JSON-writing task, routed as the intake reading's is; the language is named in the prompt.
           const answer = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, tenantCode, {
-            usage: { feature: "clientDocumentNote", userId, caseId },
+            audience: "clients", usage: { feature: "clientDocumentNote", userId, caseId },
           });
           reply = String(answer.response ?? answer.intermediate_response ?? "");
         } catch (err) {
