@@ -143,7 +143,9 @@ export default class ClientIntakeSvc {
       const documentExcerpts = ready.length
         ? wrapExtractedText("Use only these excerpts and the documents listed above.", excerptsWithHandles(pack.text, ready))
         : "";
+      const workspace = suggestion?.workspace ?? await (await import("./client-case.service")).default.workspaceFor(userId, "");
       const prompt = buildIntakePrompt({
+        tenantCode: workspace.tenantCode,
         caseDetails: {
           title: source.caseName,
           caseAreas: caseAreaNames,
@@ -162,8 +164,8 @@ export default class ClientIntakeSvc {
       });
 
       const session = await getChatWonderSessionId();
-      const reply = await callChatWonderRest(prompt, session, undefined, "UK", {
-        usage: { feature: "clientIntake", userId, caseId },
+      const reply = await callChatWonderRest(prompt, session, undefined, workspace.tenantCode, {
+        audience: "clients", usage: { feature: "clientIntake", userId, caseId },
       });
       parsed = parseIntakeReply(
         String(reply.response ?? reply.intermediate_response ?? ""),

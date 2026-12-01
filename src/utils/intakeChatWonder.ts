@@ -79,7 +79,7 @@ export function streamIntakeChatWonderMessage(
 ): Promise<IntakeChatWonderStreamResult> {
   if (signal?.aborted) return Promise.reject(new IntakeGenerationCancelledError());
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(CHAT_WONDER_WS_URL, { headers: routingTenantHeaders(tenantCode) });
+    const ws = new WebSocket(CHAT_WONDER_WS_URL, { headers: routingTenantHeaders(tenantCode, "clients") });
     let accumulated = "";
     let settled = false;
     let sourcesDropped = false;
@@ -134,6 +134,7 @@ export function streamIntakeChatWonderMessage(
       const payload: {
         type: string;
         user_input: string;
+        client_app: true;
         session_id: string;
         use_full_legal_chain: boolean;
         document_context?: string;
@@ -143,6 +144,7 @@ export function streamIntakeChatWonderMessage(
       } = {
         type: "chat",
         user_input: `${INTAKE_TAG} ${userInput}`,
+        client_app: true,
         session_id: sessionId,
         use_full_legal_chain: false,
       };
@@ -203,7 +205,7 @@ export function streamIntakeChatWonderMessage(
         if (accumulated.trim().length === 0) {
           fail(new Error(detail));
         } else {
-          logger.warn("Intake Chat Wonder sent [Error] after reply content; keeping the reply", { sessionId, detail });
+          logger.warn("Intake Chat Wonder sent [Error] after reply content; keeping the reply", { sessionId });
           finish();
         }
         return;

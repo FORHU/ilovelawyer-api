@@ -7,11 +7,12 @@ import DocumentExtractionQueue from "../queues/document-extraction.queue";
 import logger from "../utils/logger";
 import {
   ACTIVE_CONSENT_PURPOSES,
-  CONSENT_VERSIONS,
+  SITE_CONSENT_VERSIONS,
   CONSENT_WHEN_UNANSWERED,
   ConsentSource,
   SELF_SERVICE_CONSENT_PURPOSES,
 } from "../constants/consent.constants";
+import { isTenantCode } from "../types/tenant-code";
 import { termsVersionFor } from "../constants/auth.constants";
 
 export type ConsentStatus = "granted" | "withdrawn" | "not_set";
@@ -89,8 +90,9 @@ export default class ConsentSvc {
     const [rows, terms] = await Promise.all([ConsentRepo.findByUser(userId), ConsentRepo.findTerms(userId)]);
     const byPurpose = new Map(rows.map((row) => [row.purpose, row]));
 
+    const site = isTenantCode(terms?.tenant?.code) ? terms.tenant.code : "UK";
     return ACTIVE_CONSENT_PURPOSES.map((purpose) => {
-      const current = CONSENT_VERSIONS[purpose];
+      const current = SITE_CONSENT_VERSIONS[site][purpose];
 
       if (purpose === "TERMS_OF_SERVICE") {
         if (!terms?.termsAcceptedAt) return { purpose, ...NOT_SET };
@@ -101,7 +103,7 @@ export default class ConsentSvc {
           grantedAt: terms.termsAcceptedAt,
           withdrawnAt: null,
           // A client account agrees to the client app's own Terms, versioned separately.
-          outdated: terms.termsVersion !== termsVersionFor(terms.role),
+          outdated: terms.termsVersion !== termsVersionFor(terms.role, site),
         };
       }
 
@@ -124,7 +126,9 @@ export default class ConsentSvc {
     if (!SELF_SERVICE_CONSENT_PURPOSES.includes(purpose)) {
       throw new HttpError(`${purpose} can't be changed here`, 400);
     }
-    const version = CONSENT_VERSIONS[purpose]!;
+    const account = await ConsentRepo.findTerms(userId);
+    const site = isTenantCode(account?.tenant?.code) ? account.tenant.code : "UK";
+    const version = SITE_CONSENT_VERSIONS[site][purpose]!;
     // Withdrawing email import stops it for good, not just for the next request: the Gmail grant
     // is revoked at Google and the stored tokens cleared (#989).
     if (purpose === "EMAIL_IMPORT" && !granted) await GmailConnectionSvc.disconnectIfConnected(userId);

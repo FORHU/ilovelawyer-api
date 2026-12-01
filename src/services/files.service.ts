@@ -37,13 +37,13 @@ function firstResolveOf(token: string, expiresAtMs: number, now = Date.now()): b
 
 export default class FilesSvc {
   static async upload(originalName: string, buffer: Buffer, mimeType: string) {
-    const key = `${crypto.randomUUID()}-${originalName}`;
+    const key = `uploads/${crypto.randomUUID()}`;
 
     let fileUrl: string;
     try {
       fileUrl = await uploadToS3(key, buffer, mimeType);
     } catch (err) {
-      logger.error("Failed to upload file to S3", { err, key, mimeType, size: buffer.length });
+      logger.error("Failed to upload file to S3", { mimeType, size: buffer.length });
       throw new HttpError(
         `Failed to upload file to storage${err instanceof Error ? `: ${err.message}` : ""}`,
         502,

@@ -196,6 +196,7 @@ export function readinessBlock(criteria: { label: string; met: boolean }[]): str
 }
 
 export function buildIntakePrompt(input: {
+  tenantCode?: string;
   /** `caseAreas` are the case areas' names. */
   caseDetails: { title: string; caseAreas: string[]; ukJurisdiction: string | null; outsideUk?: boolean; where: string | null; side: string | null; notes: string | null };
   parties: { name: string; designation: string }[];
@@ -230,7 +231,7 @@ suggestedTitle and suggestedAreas need no sources.`
       .map((d, i) => `${d.id}: ${d.name}${input.documents[i]?.note ? ` (the client's note: ${input.documents[i]!.note})` : ""}`)
       .join("\n") || "(none uploaded yet)";
 
-  return `You are organising a client's intake conversation for a UK solicitor who has not read it yet. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
+  return `You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
 
 Today's date is ${input.today}.
 

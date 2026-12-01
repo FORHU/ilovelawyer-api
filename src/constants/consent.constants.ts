@@ -19,6 +19,11 @@ export const CONSENT_VERSIONS: Partial<Record<ConsentPurpose, string>> = {
   SENSITIVE_INFO: "2026-11",
 };
 
+/** Keep legacy versions valid until the text changes on that site. */
+export const SITE_CONSENT_VERSIONS = {
+  UK: { ...CONSENT_VERSIONS }, PH: { ...CONSENT_VERSIONS }, KR: { ...CONSENT_VERSIONS },
+};
+
 /** What a purpose allows for someone who has never answered it. AI processing is on by default:
  * the Terms of Service say so and agreeing to them is the consent, so only an explicit withdrawal
  * blocks it. Terms of Service has no answer to withdraw here, so it is always allowed. A purpose

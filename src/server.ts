@@ -1,3 +1,4 @@
+import { scheduleFileCleanup } from "./queues/file-cleanup.queue";
 // src/server.ts
 import app from "./app";
 import DocumentExtractionQueue from "./queues/document-extraction.queue";
@@ -51,6 +52,7 @@ startIntakeStalePendingSweep();
 EventReminderQueue.start();
 AccountDeletionQueue.start();
 ConsultationDeletionQueue.start();
+scheduleFileCleanup();
 OrganizationDeletionQueue.start();
 GoogleCalendarSyncQueue.start();
 CaseCopyQueue.start();

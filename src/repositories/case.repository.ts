@@ -1,3 +1,4 @@
+import { flagCaseFiles } from "./case-file-cleanup";
 import prisma from "../lib/prisma";
 import CaseAccess from "../utils/case-access";
 import { CaseStatus, ClientSide, Prisma } from "@prisma/client";
@@ -341,8 +342,11 @@ export default class CaseRepo {
   }
 
   static async delete(id: string, scope: WorkspaceScope) {
-    const result = await prisma.case.deleteMany({ where: { id, ...scopeWhere(scope) } });
-    return result.count > 0;
+    const where = { id, ...scopeWhere(scope) };
+    return prisma.$transaction(async tx => {
+      await flagCaseFiles(tx, where);
+      return (await tx.case.deleteMany({ where })).count > 0;
+    });
   }
 
   /** Archiving is a pure visibility flag (see CaseStatus on the schema) — this is the one place

@@ -84,6 +84,8 @@ model User {
   // re-prompted.
   termsAcceptedAt DateTime?
   termsVersion    String?
+  privacyNoticeVersion String?
+  privacyNoticeShownAt DateTime?
 
   // Independent of Email Verification and of login itself — a new User starts PENDING
   // regardless of signup method. Login still succeeds for a PENDING/DENIED user (they
@@ -224,11 +226,23 @@ model Session {
   @@index([userId])
 }
 
+model DocumentUploadGrant {
+  key            String @id
+  userId         String
+  caseId         String?
+  consultationId String?
+  filename       String
+  contentType    String
+  fileSize       Int
+  expiresAt      DateTime
+  @@index([expiresAt])
+}
+
 model File {
   id                          String                     @id @default(uuid())
   filename                    String?
   fileUrl                     String?
-  s3Key                       String?
+  s3Key                       String?                    @unique
   createdAt                   DateTime                   @default(now())
   updatedAt                   DateTime                   @updatedAt
   deletedAt                   DateTime?

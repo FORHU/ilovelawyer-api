@@ -76,7 +76,7 @@ export default class ClientEvidenceSvc {
     let reply: string;
     try {
       const answer = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode, {
-        usage: { feature: "clientEvidenceSuggest", userId, caseId },
+        audience: "clients", usage: { feature: "clientEvidenceSuggest", userId, caseId },
       });
       reply = String(answer.response ?? answer.intermediate_response ?? "");
     } catch (err) {
@@ -110,6 +110,7 @@ export default class ClientEvidenceSvc {
       const story = (await IntakeChatRepo.listByCase(caseId)).find((m) => m.role === "user")?.content ?? "";
       const language = languageOf(story);
 
+      const workspace = await ClientCaseSvc.workspaceFor(userId, "");
       let drafted = 0;
       for (const doc of docs) {
         let reply: string;
@@ -124,8 +125,8 @@ export default class ClientEvidenceSvc {
             language,
           });
           // A JSON-writing task, routed as the intake reading's is; the language is named in the prompt.
-          const answer = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, "UK", {
-            usage: { feature: "clientDocumentNote", userId, caseId },
+          const answer = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode, {
+            audience: "clients", usage: { feature: "clientDocumentNote", userId, caseId },
           });
           reply = String(answer.response ?? answer.intermediate_response ?? "");
         } catch (err) {

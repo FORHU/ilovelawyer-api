@@ -1,3 +1,4 @@
+import { flagCaseFiles } from "./case-file-cleanup";
 import prisma from "../lib/prisma";
 import { CasePermission, OrganizationRole, OrganizationMemberStatus, OrganizationStatus, PackageSku, Prisma } from "@prisma/client";
 import ChatRepo from "./chat.repository";
@@ -229,6 +230,7 @@ export default class OrganizationRepo {
         ...transcriptions.flatMap((t) => (t.audioFileId ? [t.audioFileId] : [])),
       ]);
 
+      await flagCaseFiles(tx, { organizationId });
       const { count: casesDeleted } = await tx.case.deleteMany({ where: { organizationId } });
       await tx.organization.delete({ where: { id: organizationId } });
 
@@ -277,6 +279,7 @@ export default class OrganizationRepo {
         ...transcriptions.flatMap((t) => (t.audioFileId ? [t.audioFileId] : [])),
       ]);
 
+      await flagCaseFiles(tx, own);
       const { count: casesDeleted } = await tx.case.deleteMany({ where: own });
       await tx.document.deleteMany({ where: own });
       await tx.transcription.deleteMany({ where: own });

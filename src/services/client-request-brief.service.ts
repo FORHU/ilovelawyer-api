@@ -231,7 +231,7 @@ export default class ClientRequestBriefSvc {
         : "";
       // The site's legal persona: legal_kr for a KR request, legal_uk otherwise.
       const reply = await callChatWonderRest(buildPrompt(source, caseAreas, conversation, documentExcerpts, now), session, undefined, site, {
-        usage: { feature: "clientRequestBrief", userId: source.clientId, caseId: source.caseId },
+        audience: "clients", usage: { feature: "clientRequestBrief", userId: source.clientId, caseId: source.caseId },
       });
       const parsed = parseBriefReply(String(reply.response ?? reply.intermediate_response ?? ""), now);
       if (!parsed) throw new Error("The AI's reply had no usable summary");

@@ -266,6 +266,8 @@ export default class CaseSvc {
     }));
 
     const createdDocuments = await prisma.$transaction(async (tx) => {
+      await DocumentSvc.checkUploads(caseData.userId, documentData.map(doc => ({ key: doc.s3Key, name: doc.filename,
+        fileSize: doc.metaData.fileSize, contentType: doc.metaData.mimeType })), caseData.caseId, undefined, tx);
       const files = await FileSvc.createFile(filesToCreate, tx);
 
       const userDocumentData = files.map((file, i) => ({

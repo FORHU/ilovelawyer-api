@@ -12,7 +12,7 @@ export default class ConsentRepo {
 
   /** Terms of Service lives on the user row, not in Consent — see ConsentSvc.list. */
   static async findTerms(userId: string) {
-    return prisma.user.findUnique({ where: { id: userId }, select: { termsAcceptedAt: true, termsVersion: true, role: true } });
+    return prisma.user.findUnique({ where: { id: userId }, select: { termsAcceptedAt: true, termsVersion: true, role: true, tenant: { select: { code: true } } } });
   }
 
   /** The account's role: a client account ("USER") is asked for SENSITIVE_INFO, a lawyer's is not. */

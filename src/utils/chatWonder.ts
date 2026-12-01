@@ -6,7 +6,8 @@ import { CHAT_WONDER_API_URL, CHAT_WONDER_WS_URL } from "../config";
 import HttpError from "./http-error";
 import logger from "./logger";
 import TraceCollectorSvc, { TraceRun } from "../services/trace-collector.service";
-import { TenantCode } from "../types/tenant-code";
+import prisma from "../lib/prisma";
+import { isTenantCode, TenantCode } from "../types/tenant-code";
 import { ChatWonderUsageOptions, ChatWonderUsageProbe, ReportedUsage, parseReportedUsage, recordChatWonderUsage } from "./chat-wonder-usage";
 import {
   SESSION_RETRIES,
@@ -131,6 +132,7 @@ export async function callChatWonderRest(
   /** `trace` records this call for the AI Reasoning pane (see TraceCollectorSvc), the same as
    * streamChatWonderMessage's opts.trace, and closes it with the reply's "why this answer". */
   opts?: {
+    audience?: "clients" | "lawyers";
     trace?: TraceRun;
     /** Who the usage row for this call is for (LlmUsage, epic #399). Defaults to `trace`'s source,
      * case and user, then "unknown". */
@@ -139,6 +141,7 @@ export async function callChatWonderRest(
 ): Promise<{ response?: string; intermediate_response?: string; source_metadata?: unknown; reasoning?: ReasoningExplanation }> {
   const resolved = normalizeGrounding(grounding);
   const payload: {
+    client_app: boolean;
     session_id: string;
     user_input: string;
     case_document_ids?: string[];
@@ -149,6 +152,7 @@ export async function callChatWonderRest(
     jurisdiction?: TenantCode;
     trace_turn_id?: string;
   } = {
+    client_app: opts?.audience === "clients",
     session_id: sessionId,
     user_input: prompt,
   };
@@ -174,8 +178,8 @@ export async function callChatWonderRest(
     payload.case_document_manifest = await manifestFor(resolved.caseDocumentIds);
   }
 
-  logger.info("Chat Wonder REST payload", { url: `${CHAT_WONDER_API_URL}/chat`, ...payload });
-  const pin = await resolveLawyerTierPin(tenantCode);
+
+  const pin = opts?.audience === "clients" ? null : await resolveLawyerTierPin(tenantCode);
   // Subscribed before the call goes out (chat-wonder fans trace events out live, with no replay).
   const collector = opts?.trace ? await TraceCollectorSvc.startRun(opts.trace, sessionId) : undefined;
   let reasoning: ReasoningExplanation | undefined;
@@ -185,16 +189,18 @@ export async function callChatWonderRest(
   let reported: ReportedUsage | undefined;
   try {
     const { data } = await axios.post(`${CHAT_WONDER_API_URL}${pin ? "/chat/tier" : "/chat"}`, payload, {
-      headers: { ...routingTenantHeaders(pin?.tenant ?? tenantCode), ...(pin && { "x-routing-tier": pin.header }) },
+      headers: { ...routingTenantHeaders(pin?.tenant ?? tenantCode, opts?.audience ?? "lawyers"), ...(pin && { "x-routing-tier": pin.header }) },
       timeout: CHAT_WONDER_REST_TIMEOUT_MS,
     });
-    if (data?.usage) logger.info("Chat Wonder usage", data.usage);
+
     reasoning = data?.reasoning ?? undefined;
     success = true;
     reply = String(data?.response ?? data?.intermediate_response ?? "");
     reported = parseReportedUsage(data?.usage);
     return data;
   } finally {
+    logger.info("Chat Wonder REST turn", { sessionId, jurisdiction: tenantCode, path: pin ? "/chat/tier" : "/chat",
+      model: pin?.model ?? reported?.model, inputChars: prompt.length, outputChars: reply.length, elapsedMs: Date.now() - startedAt, success });
     // The one usage row for this call (LlmUsage). REST turns report no [TRACE] frames, so no passes.
     if (!pin) recordChatWonderUsage({
       usage: opts?.usage,
@@ -234,6 +240,13 @@ export async function getChatWonderSessionId(): Promise<string> {
  * Wonder picks itself (no fixed taxonomy, never user-supplied). Best-effort: any failure
  * (Chat Wonder unreachable, malformed response) returns null rather than throwing, so a
  * categorization miss never fails the extraction pipeline that calls this alongside it. */
+async function documentRouting(userId?: string | null) {
+  const user = userId && await prisma.user.findUnique({ where: { id: userId }, select: { role: true, tenant: { select: { code: true } } } });
+  if (!user || !isTenantCode(user.tenant?.code)) return { fields: {}, headers: {} };
+  const client = user.role === "USER";
+  return { fields: { client_app: client, jurisdiction: user.tenant.code }, headers: routingTenantHeaders(user.tenant.code, client ? "clients" : "lawyers") };
+}
+
 export async function categorizeDocument(
   text: string,
   filename: string,
@@ -245,16 +258,16 @@ export async function categorizeDocument(
   let success = false;
   let reported: ReportedUsage | undefined;
   try {
+    const route = await documentRouting(usage?.userId);
     const { data } = await axios.post(`${CHAT_WONDER_API_URL}/api/legal/categorize-document`, {
-      text,
-      filename,
-    });
+      text, filename, ...route.fields,
+    }, { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS });
     category = typeof data?.category === "string" ? data.category.trim() : "";
     success = true;
     reported = parseReportedUsage(data?.usage);
     return category || null;
   } catch (err) {
-    logger.warn("Chat Wonder document categorization failed", { err, filename });
+    logger.warn("Chat Wonder document categorization failed", { err });
     return null;
   } finally {
     recordChatWonderUsage({
@@ -285,20 +298,21 @@ export async function describeImage(
   let reported: ReportedUsage | undefined;
   try {
     const imageUrl = await getPresignedGetUrl(s3Key);
+    const route = await documentRouting(usage?.userId);
     const { data } = await axios.post(
       `${CHAT_WONDER_API_URL}/api/legal/describe-image`,
       {
-        image_url: imageUrl,
+        ...route.fields, image_url: imageUrl,
         filename,
       },
-      { timeout: CHAT_WONDER_REST_TIMEOUT_MS },
+      { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS },
     );
     description = typeof data?.description === "string" ? data.description.trim() : "";
     success = true;
     reported = parseReportedUsage(data?.usage);
     return description || null;
   } catch (err) {
-    logger.warn("Chat Wonder image description failed", { err, filename });
+    logger.warn("Chat Wonder image description failed", { err });
     return null;
   } finally {
     recordChatWonderUsage({
@@ -335,10 +349,11 @@ export async function extractEvidenceFacts(
   let reported: ReportedUsage | undefined;
   try {
     const imageUrl = await getPresignedGetUrl(s3Key);
+    const route = await documentRouting(usage?.userId);
     const { data } = await axios.post(
       `${CHAT_WONDER_API_URL}/api/legal/extract-evidence-facts`,
-      { image_url: imageUrl, filename },
-      { timeout: CHAT_WONDER_REST_TIMEOUT_MS },
+      { ...route.fields, image_url: imageUrl, filename },
+      { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS },
     );
     if (!data?.success) return null;
     const facts =
@@ -356,7 +371,7 @@ export async function extractEvidenceFacts(
     reported = parseReportedUsage(data?.usage);
     return { isEmailScreenshot: Boolean(data.is_email_screenshot), facts, description };
   } catch (err) {
-    logger.warn("Chat Wonder evidence-fact extraction failed", { err, filename });
+    logger.warn("Chat Wonder evidence-fact extraction failed", { err });
     return null;
   } finally {
     recordChatWonderUsage({
@@ -389,10 +404,11 @@ export async function suggestNextEvidence(
   let reported: ReportedUsage | undefined;
   let outputChars = 0;
   try {
+    const route = await documentRouting(usage?.userId);
     const { data } = await axios.post(
       `${CHAT_WONDER_API_URL}/api/legal/suggest-next-evidence`,
-      { gaps: gaps.map((g) => ({ id: g.id, label: g.label, detail: g.detail ?? null })) },
-      { timeout: CHAT_WONDER_REST_TIMEOUT_MS },
+      { ...route.fields, gaps: gaps.map((g) => ({ id: g.id, label: g.label, detail: g.detail ?? null })) },
+      { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS },
     );
     if (!data?.success || !data.suggestion) return null;
     const { gapId, message } = data.suggestion;
@@ -474,7 +490,7 @@ export async function generateTitleViaWs(
     recordChatWonderUsage({ usage: { ...usage, feature: "title" }, startedAt, inputChars: prompt.length, outputChars: reply.length, traceStarts: null, reported, success });
 
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(CHAT_WONDER_WS_URL, { headers: routingTenantHeaders() });
+    const ws = new WebSocket(CHAT_WONDER_WS_URL, { headers: routingTenantHeaders(undefined, "lawyers") });
     let accumulated = "";
     let settled = false;
 
@@ -740,7 +756,7 @@ function streamChatWonderMessageOnce(
     logger.info("Chat Wonder: WS connecting", { sessionId, url: CHAT_WONDER_WS_URL });
     const pin = opts?.pin;
     const ws = new WebSocket(CHAT_WONDER_WS_URL, { headers: {
-      ...routingTenantHeaders(pin?.tenant ?? tenantCode), ...(pin && { "x-routing-tier": pin.header }),
+      ...routingTenantHeaders(pin?.tenant ?? tenantCode, "lawyers"), ...(pin && { "x-routing-tier": pin.header }),
     } });
     let tierAcknowledged = false;
     if (pin) ws.once("upgrade", response => { tierAcknowledged = response.headers["x-tier-routing-version"] === "1"; });
@@ -952,12 +968,8 @@ function streamChatWonderMessageOnce(
           payloadSentAt = Date.now();
           logger.info("Chat Wonder WS payload", {
             url: CHAT_WONDER_WS_URL,
-            ...payload,
-            document_context: payload.document_context ? `[${payload.document_context.length} chars]` : undefined,
-            case_document_texts: payload.case_document_texts
-              ? `[${payload.case_document_texts.length} docs, ${payload.case_document_texts.reduce((n, d) => n + d.text.length, 0)} chars]`
-              : undefined,
-            case_mind_map_context: payload.case_mind_map_context ? `[${payload.case_mind_map_context.length} chars]` : undefined,
+            sessionId, jurisdiction: tenantCode, model: pin?.model, inputChars: payload.user_input.length,
+            documentCount: payload.case_document_ids?.length, contextChars: payload.document_context?.length,
             connectToSendMs: payloadSentAt - streamStartedAt,
           });
           ws.send(JSON.stringify(payload));
@@ -1108,7 +1120,6 @@ function streamChatWonderMessageOnce(
         } else {
           logger.warn("Chat Wonder sent [Error] after reply content; keeping the reply", {
             sessionId,
-            detail,
             contentLength: accumulated.length,
           });
           finish();

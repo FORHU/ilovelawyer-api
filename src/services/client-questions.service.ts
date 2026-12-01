@@ -294,7 +294,7 @@ export default class ClientQuestionsSvc {
         await getChatWonderSessionId(),
         undefined,
         workspace.tenantCode,
-        { usage: { feature: "clientQuestionsCheck", userId, caseId } },
+        { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } },
       );
       return parseAnswerCheck(String(reply.response ?? reply.intermediate_response ?? ""), language);
     } catch (err) {
@@ -343,7 +343,7 @@ export default class ClientQuestionsSvc {
       let parsed: Omit<QuestionPlan, "version"> | null = null;
       try {
         const reply = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode, {
-          usage: { feature: "clientQuestions", userId, caseId: caseRow.id },
+          audience: "clients", usage: { feature: "clientQuestions", userId, caseId: caseRow.id },
         });
         parsed = parseQuestionsReply(String(reply.response ?? reply.intermediate_response ?? ""), { details: forAi, tenantCode: workspace.tenantCode, language });
       } catch (err) {
