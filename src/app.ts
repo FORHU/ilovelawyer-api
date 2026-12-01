@@ -4,8 +4,8 @@ import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import swaggerUi from "swagger-ui-express";
 import router from "./routes";
-import StripeWebhookCtrl from "./controllers/stripe-webhook.controller";
 import CaseLawyerInviteCtrl from "./controllers/case-lawyer-invite.controller";
+import ForhuPaymentWebhookCtrl from "./controllers/forhu-payment-webhook.controller";
 import asyncHandler from "./utils/async-handler";
 import errorHandler from "./middleware/error-handler.middleware";
 import { isDev, CLIENT_URL } from "./config";
@@ -28,13 +28,12 @@ app.use(
   }),
 );
 
-// Stripe signs the exact bytes it sends, so its webhook takes the raw body and must stay ahead of
-// express.json() below. Moving it after the JSON parser breaks every signature. It sits under /api
-// because the hosts that share a domain with a frontend (uk-dev, uk.ilovelawyer.com) only route
-// /api/* to this server; matched here first, it never reaches the /api router.
-app.post("/api/webhooks/stripe", express.raw({ type: "application/json", limit: "1mb" }), asyncHandler(StripeWebhookCtrl.handle));
-// Events on lawyers' Stripe Connect accounts (payouts, onboarding): a second endpoint with its own secret.
-app.post("/api/webhooks/stripe-connect", express.raw({ type: "application/json", limit: "1mb" }), asyncHandler(StripeWebhookCtrl.handleConnect));
+// Stripe's events for every site's account (and lawyers' Connect accounts), delivered by forhu-payment
+// and signed with FORHU_PAYMENT_CALLBACK_SECRET over the exact bytes sent, so it takes the raw body and
+// must stay ahead of express.json() below. It sits under /api because the hosts that share a domain
+// with a frontend (uk-dev, uk.ilovelawyer.com) only route /api/* to this server; matched here first,
+// it never reaches the /api router.
+app.post("/api/webhooks/forhu-payment", express.raw({ type: "application/json", limit: "1mb" }), asyncHandler(ForhuPaymentWebhookCtrl.handle));
 
 app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());

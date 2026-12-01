@@ -13,6 +13,8 @@ export interface NewClientPayment {
   promoCode: string | null;
   status: ClientPaymentStatus;
   failureReason: string | null;
+  /** The Stripe account a Stripe payment is taken on (tenantFor); "uk", the default, for the rest. */
+  stripeTenant?: string;
 }
 
 export default class ClientPaymentRepo {
@@ -44,6 +46,11 @@ export default class ClientPaymentRepo {
 
   static async findEmail(userId: string): Promise<string | null> {
     return (await prisma.user.findUnique({ where: { id: userId }, select: { email: true } }))?.email ?? null;
+  }
+
+  /** The client's site (Tenant.code), which picks the Stripe account their payments are taken on. */
+  static async findSiteCode(userId: string): Promise<string | null> {
+    return (await prisma.user.findUnique({ where: { id: userId }, select: { tenant: { select: { code: true } } } }))?.tenant?.code ?? null;
   }
 
   /**

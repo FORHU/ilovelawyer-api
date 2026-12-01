@@ -128,31 +128,36 @@ export const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY?.trim() || 
 /** Who's emailed when client requests expire unclaimed 48h after routing (#510): one digest per
  * sweep run, comma-separated. Unset, the expiry is only logged. */
 export const OPS_ALERT_EMAILS = (process.env.OPS_ALERT_EMAILS || "").split(",").map((email) => email.trim()).filter(Boolean);
-/** Who takes the client app's payments (payments/client-payment-provider.ts): "stripe", or "dummy"
- * (the default) which charges nothing. "stripe" needs STRIPE_SECRET_KEY and STRIPE_PUBLISHABLE_KEY,
- * and STRIPE_WEBHOOK_SECRET for POST /api/webhooks/stripe. Use test-mode keys outside production. */
+/** Who takes the client app's payments (payments/client-payment-provider.ts): "stripe" (through
+ * forhu-payment), or "dummy" (the default) which charges nothing. */
 export const CLIENT_PAYMENT_PROVIDER = (process.env.CLIENT_PAYMENT_PROVIDER || "dummy").trim().toLowerCase();
 /** Who saves a law firm's card on file (payments/organization-card-provider.ts): "stripe" (Stripe's
- * hosted card setup; needs STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET), or "dummy" (the default),
- * which saves a test card at once. Separate from CLIENT_PAYMENT_PROVIDER so each side can go live on
- * its own. */
+ * hosted card setup, through forhu-payment), or "dummy" (the default), which saves a test card at once.
+ * Separate from CLIENT_PAYMENT_PROVIDER so each side can go live on its own. */
 export const LAWYER_PAYMENT_PROVIDER = (process.env.LAWYER_PAYMENT_PROVIDER || "dummy").trim().toLowerCase();
 /** Who takes a client's payment for a lawyer's quote (payments/quotation-payment-provider.ts):
- * "stripe" (a PaymentIntent the client app confirms with Stripe's Payment Element; needs
- * STRIPE_SECRET_KEY, STRIPE_PUBLISHABLE_KEY and STRIPE_WEBHOOK_SECRET), or "dummy" (the default),
- * which settles at once and takes no money. */
+ * "stripe" (a PaymentIntent the client app confirms with Stripe's Payment Element, through
+ * forhu-payment), or "dummy" (the default), which settles at once and takes no money. */
 export const QUOTATION_PAYMENT_PROVIDER = (process.env.QUOTATION_PAYMENT_PROVIDER || "dummy").trim().toLowerCase();
 /** Who pays lawyers out (payments/payout-provider.ts): "stripe" (Stripe Connect Express accounts,
- * transfers and payouts; needs STRIPE_SECRET_KEY and STRIPE_CONNECT_WEBHOOK_SECRET for POST
- * /api/webhooks/stripe-connect), or "dummy" (the default), which pays out at once and moves no money. */
+ * transfers and payouts, through forhu-payment, whose ilovelawyer tenant then needs its Connect webhook
+ * secret), or "dummy" (the default), which pays out at once and moves no money. */
 export const PAYOUT_PROVIDER = (process.env.PAYOUT_PROVIDER || "dummy").trim().toLowerCase();
-export const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || undefined;
-/** Public by design: the client app needs it to show Stripe's payment form. */
-export const STRIPE_PUBLISHABLE_KEY = process.env.STRIPE_PUBLISHABLE_KEY || undefined;
-export const STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET || undefined;
-/** Signs the Connect webhook (events on lawyers' connected accounts: account.updated, payout.*),
- * a separate endpoint in Stripe's dashboard from STRIPE_WEBHOOK_SECRET's. */
-export const STRIPE_CONNECT_WEBHOOK_SECRET = process.env.STRIPE_CONNECT_WEBHOOK_SECRET || undefined;
+/** forhu-payment, FORHU's shared payment service and this API's only way to Stripe
+ * (payments/forhu-payment.ts). It holds every site's Stripe account; this API holds no Stripe key, only
+ * FORHU_PAYMENT_API_KEY to call it at FORHU_PAYMENT_URL, and FORHU_PAYMENT_CALLBACK_SECRET to check
+ * the Stripe events it sends to POST /api/webhooks/forhu-payment. Use the test project's key (fp_test_)
+ * outside production. */
+export const FORHU_PAYMENT_URL = (process.env.FORHU_PAYMENT_URL || "").trim().replace(/\/+$/, "");
+export const FORHU_PAYMENT_API_KEY = process.env.FORHU_PAYMENT_API_KEY?.trim() || undefined;
+export const FORHU_PAYMENT_CALLBACK_SECRET = process.env.FORHU_PAYMENT_CALLBACK_SECRET?.trim() || undefined;
+/** The sites whose new Stripe objects go to their own Stripe account, as comma-separated site codes
+ * ("kr", then "kr,ph"). Every other site, and anything made before its site was listed, stays on "uk",
+ * the shared account (tenantFor in payments/forhu-payment.ts). */
+export const OWN_STRIPE_ACCOUNT_SITES = (process.env.OWN_STRIPE_ACCOUNT_SITES || "")
+  .split(",")
+  .map((site) => site.trim().toLowerCase())
+  .filter(Boolean);
 export const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID as string;
 export const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET as string;
 /** Encrypts User.googleRefreshToken at rest (src/utils/google-token-crypto.ts): 32 bytes, as

@@ -1337,6 +1337,8 @@ model ClientPayment {
   kind          ClientPaymentKind
   provider      String
   externalId    String?
+  // The Stripe account its Stripe ids live on, as forhu-payment names it: "uk" (the shared account), "kr" or "ph". Set when the row is made (tenantFor) and never changed.
+  stripeTenant  String @default("uk")
   amountMinor   Int
   currency      String
   credits       Int
@@ -1421,6 +1423,8 @@ model AccountAiTopUp {
   totalChargedMinor Int?
   provider          String
   externalId        String?
+  // The Stripe account its Stripe ids live on, as forhu-payment names it: "uk" (the shared account), "kr" or "ph". Set when the row is made (tenantFor) and never changed.
+  stripeTenant      String @default("uk")
   status            AccountAiTopUpStatus @default(PENDING)
   failureReason     String?
   grantedAt         DateTime?
@@ -1757,6 +1761,10 @@ model QuotationPayment {
   provider         String
   attempt          Int
   paymentIntentId  String?                @unique
+  // The Stripe account the PaymentIntent is on, as forhu-payment names it: the client's site's own
+  // ("kr", "ph") once it has one, else "uk", the shared account. Set when the row is made (tenantFor)
+  // and never changed, so status checks, cancels and refunds go back to the same account.
+  stripeTenant     String                 @default("uk")
   status           QuotationPaymentStatus
   failureReason    String?
   refundedMinor    Int                    @default(0)
@@ -1819,6 +1827,10 @@ model Wallet {
   currency         String          @default("GBP")
   provider         String?
   stripeAccountId  String?         @unique
+  // The Stripe account its Connect account is made under, as forhu-payment names it: the owner's
+  // site's own ("ph") once it has one, else "uk". Set with stripeAccountId and never changed after:
+  // transfers come out of this account's balance, where that site's clients' quote payments land.
+  stripeTenant     String          @default("uk")
   payoutsEnabled   Boolean         @default(false)
   detailsSubmitted Boolean         @default(false)
   createdAt        DateTime        @default(now())
@@ -3826,6 +3838,8 @@ model UserBilling {
   provider        String
   customerId      String?  @unique
   paymentMethodId String?
+  // The Stripe account its Stripe ids live on, as forhu-payment names it: "uk" (the shared account), "kr" or "ph". Set when the row is made (tenantFor) and never changed.
+  stripeTenant    String @default("uk")
   brand           String?
   last4           String?
   expMonth        Int?
@@ -3845,6 +3859,8 @@ model OrganizationBilling {
   customerId      String?  @unique
   // The card (pm_...) and what the app shows of it.
   paymentMethodId String?
+  // The Stripe account its Stripe ids live on, as forhu-payment names it: "uk" (the shared account), "kr" or "ph". Set when the row is made (tenantFor) and never changed.
+  stripeTenant    String @default("uk")
   brand           String?
   last4           String?
   expMonth        Int?
@@ -3883,6 +3899,8 @@ model OrganizationCharge {
   creditMinor     Int?
   // The provider's payment for the latest attempt (Stripe pi_...), and its receipt once paid.
   paymentIntentId String?
+  // The Stripe account its Stripe ids live on, as forhu-payment names it: "uk" (the shared account), "kr" or "ph". Set when the row is made (tenantFor) and never changed.
+  stripeTenant    String @default("uk")
   receiptUrl      String?
   failureReason   String?
   // How many times it's been tried; the provider's idempotency key includes it, so a network retry of
@@ -4015,8 +4033,9 @@ model PaymentPlan {
   // Soft-disable only — never hard-delete a tier with users still on it; see PaymentPlanSvc.
   isActive               Boolean         @default(true)
   stripeProductId        String?         @unique
-  // The Stripe Price new checkouts/upgrades use. Existing subscribers keep whatever Price they
-  // already have — editing the price here never changes what an active subscriber is charged.
+  // The Stripe Price new checkouts/upgrades use on the shared Stripe account ("uk" in forhu-payment).
+  // A site's own account keeps its own in PaymentPlanStripePrice. Existing subscribers keep whatever
+  // Price they already have — editing the price here never changes what an active subscriber is charged.
   stripePriceId          String?
   // unit_amount (in the tier's currency's minor unit) the current stripePriceId was created with.
   // PaymentPlanStripeSyncSvc mints a new Price when it differs from priceMinor.
@@ -4039,10 +4058,33 @@ model PaymentPlan {
   updatedBy     User?                     @relation("PaymentPlanUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   lawyers       User[]                    @relation("UserPaymentPlan")
   subscriptions PaymentPlanSubscription[]
+  stripePrices  PaymentPlanStripePrice[]
 
   @@unique([tenantId, planType, code])
   @@index([tenantId, planType])
   @@index([updatedById])
+}
+
+// A tier's Stripe Product and current monthly Price on a site's own Stripe account (forhu-payment's
+// "kr" or "ph"), one per tier per account. The shared account's ("uk") stay on PaymentPlan itself.
+// Kept per account because a Price only works on the account that made it: once KR has its own
+// account, new KR subscribers need the tier's Price there, while KR lawyers who subscribed before
+// still change tier on the shared account's (PaymentPlanStripeSyncSvc.ensureStripePrice).
+model PaymentPlanStripePrice {
+  id              String   @id @default(cuid())
+  paymentPlanId   String
+  stripeTenant    String
+  stripeProductId String
+  stripePriceId   String   @unique
+  // unit_amount and currency the Price was created with; a new one is minted when either differs.
+  amountMinor     Int
+  currency        String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  paymentPlan PaymentPlan @relation(fields: [paymentPlanId], references: [id], onDelete: Cascade)
+
+  @@unique([paymentPlanId, stripeTenant])
 }
 
 // One row per checkout attempt / Stripe subscription, mirroring AccountAiTopUp's PENDING->settled
@@ -4055,6 +4097,8 @@ model PaymentPlanSubscription {
   provider             String
   checkoutSessionId    String?                       @unique
   stripeSubscriptionId String?                       @unique
+  // The Stripe account its Stripe ids live on, as forhu-payment names it: "uk" (the shared account), "kr" or "ph". Set when the row is made (tenantFor) and never changed.
+  stripeTenant         String @default("uk")
   // The Price this subscriber is actually locked to (may differ from the tier's current
   // stripePriceId after an admin fee edit).
   stripePriceId        String?

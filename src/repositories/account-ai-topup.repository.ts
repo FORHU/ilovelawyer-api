@@ -14,6 +14,8 @@ export interface NewAccountAiTopUp {
   feeAmountMinor: number;
   totalChargedMinor: number;
   provider: string;
+  /** The Stripe account it's charged on (tenantFor): "uk", "kr" or "ph". */
+  stripeTenant: string;
   externalId: string | null;
   status: AccountAiTopUpStatus;
 }

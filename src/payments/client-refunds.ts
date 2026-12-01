@@ -1,5 +1,5 @@
 import type Stripe from "stripe";
-import { stripeClient } from "./stripe-client";
+import { forhu, type StripeTenant } from "./forhu-payment";
 
 /**
  * Gives money back on a client app payment taken through Stripe Checkout (ClientBillingAdminSvc.refund).
@@ -12,6 +12,8 @@ export interface ClientRefundRequest {
   paymentId: string;
   /** The payment's Checkout Session (ClientPayment.externalId). */
   checkoutSessionId: string;
+  /** The Stripe account the payment was taken on (ClientPayment.stripeTenant). */
+  stripeTenant: StripeTenant;
   amountMinor: number;
 }
 
@@ -36,20 +38,23 @@ export function refundResultOf(refund: Pick<Stripe.Refund, "id" | "status" | "fa
   return { externalId: refund.id, status, failureReason: status === "FAILED" ? (refund.failure_reason ?? "Stripe couldn't complete the refund") : null };
 }
 
+/** Refunds on the account the payment was taken on, through forhu-payment. */
 export const stripeClientRefunder: ClientRefunder = async (request) => {
-  const stripe = stripeClient();
-  const session = await stripe.checkout.sessions.retrieve(request.checkoutSessionId);
+  const tenant = request.stripeTenant;
+  const session = await forhu<Stripe.Checkout.Session>("GET", `/checkout/sessions/${encodeURIComponent(request.checkoutSessionId)}`, { tenant });
   const paymentIntent = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
   if (!paymentIntent) throw new Error(`Checkout Session ${request.checkoutSessionId} has no payment to refund`);
-  const refund = await stripe.refunds.create(
-    {
-      payment_intent: paymentIntent,
-      amount: request.amountMinor,
-      metadata: { refundId: request.refundId, paymentId: request.paymentId },
-    },
+  const params: Stripe.RefundCreateParams = {
+    payment_intent: paymentIntent,
+    amount: request.amountMinor,
+    metadata: { refundId: request.refundId, paymentId: request.paymentId },
+  };
+  const refund = await forhu<Stripe.Refund>("POST", "/refunds", {
+    tenant,
+    body: params as unknown as Record<string, unknown>,
     // A retried request (a network blip) can't refund twice.
-    { idempotencyKey: `client-refund-${request.refundId}` },
-  );
+    idempotencyKey: `client-refund-${request.refundId}`,
+  });
   return refundResultOf(refund);
 };
 

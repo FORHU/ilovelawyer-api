@@ -18,8 +18,8 @@ import {
   type PaymentPlanCheckout,
 } from "../payments/payment-plan-subscription-provider";
 import { outcomeOfSession } from "../payments/client-payment-provider";
+import { publishableKeyFor, tenantFor, type StripeTenant } from "../payments/forhu-payment";
 import { returnOrigin } from "./client-billing.service";
-import { STRIPE_PUBLISHABLE_KEY } from "../config";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 import { planPrice, toMajor } from "../constants/payment-plan.constants";
@@ -68,10 +68,18 @@ function subscriptionIdOfInvoice(invoice: Stripe.Invoice): string | null {
 }
 
 async function lawyerOf(userId: string) {
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, tenantId: true, email: true, paymentPlan: { select: { code: true } } } });
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { role: true, tenantId: true, email: true, tenant: { select: { code: true } }, paymentPlan: { select: { code: true } } },
+  });
   if (user?.role !== "LAWYER") throw new HttpError("Only a lawyer account has a plan", 403, "NOT_A_LAWYER");
   if (!user.tenantId) throw new HttpError("Your account has no region set, so there are no plans to show", 409, "USER_NO_TENANT");
-  return { ...user, tenantId: user.tenantId };
+  return { ...user, tenantId: user.tenantId, siteCode: user.tenant?.code ?? null };
+}
+
+/** The Stripe account a subscription row's checkout and subscription live on. */
+function stripeTenantOf(row: PaymentPlanSubscription): StripeTenant {
+  return tenantFor(null, row.stripeTenant);
 }
 
 /**
@@ -149,27 +157,31 @@ export default class PaymentPlanBillingSvc {
         const checkout = await PaymentPlanBillingSvc.reopenCheckout(open);
         if (checkout) return { subscriptionId: open.id, status: open.status, planCode: plan.code, checkout: checkoutDto(checkout) };
       } else {
-        await expirePaymentPlanCheckout(open.checkoutSessionId!).catch(() => undefined);
+        await expirePaymentPlanCheckout(open.checkoutSessionId!, stripeTenantOf(open)).catch(() => undefined);
         await PaymentPlanSubscriptionRepo.expire(open.id, REPLACED_REASON);
       }
     }
 
+    // The site's own Stripe account once it has one (OWN_STRIPE_ACCOUNT_SITES), else the shared one;
+    // the tier's Price has to be on that same account.
+    const stripeTenant = tenantFor(user.siteCode);
     let stripePriceId: string;
     try {
-      stripePriceId = await PaymentPlanStripeSyncSvc.ensureStripePrice(plan);
+      stripePriceId = await PaymentPlanStripeSyncSvc.ensureStripePrice(plan, stripeTenant);
     } catch (err) {
       logger.error("Stripe price could not be prepared for a subscription tier", { paymentPlanId: plan.id, err: err instanceof Error ? err.message : String(err) });
       if (err instanceof HttpError) throw err;
       throw new HttpError("We couldn't open the payment page. Try again in a moment.", 502, "PAYMENT_PROVIDER_ERROR");
     }
 
-    const pending = await PaymentPlanSubscriptionRepo.create({ userId, paymentPlanId: plan.id, stripePriceId });
+    const pending = await PaymentPlanSubscriptionRepo.create({ userId, paymentPlanId: plan.id, stripePriceId, stripeTenant });
     let checkout: PaymentPlanCheckout;
     try {
       checkout = await createPaymentPlanCheckout({
         subscriptionId: pending.id,
         userId,
         paymentPlanId: plan.id,
+        stripeTenant: stripeTenantOf(pending),
         stripePriceId,
         customerEmail: user.email,
         returnUrl: `${returnTo}?subscriptionId=${encodeURIComponent(pending.id)}`,
@@ -192,9 +204,10 @@ export default class PaymentPlanBillingSvc {
     const base = { kind, planCode: plan.code, renewsAt: row.currentPeriodEnd };
     const { currency } = planPrice(plan);
     if (kind !== "UPGRADE") return { ...base, amountDueNow: 0, currency, effectiveAt: kind === "DOWNGRADE" ? row.currentPeriodEnd : null };
-    const stripePriceId = await PaymentPlanBillingSvc.priceOf(plan);
+    const tenant = stripeTenantOf(row);
+    const stripePriceId = await PaymentPlanBillingSvc.priceOf(plan, tenant);
     const preview = await PaymentPlanBillingSvc.provider(async () =>
-      previewPaymentPlanUpgrade(await retrievePaymentPlanSubscription(row.stripeSubscriptionId!), stripePriceId),
+      previewPaymentPlanUpgrade(await retrievePaymentPlanSubscription(row.stripeSubscriptionId!, tenant), stripePriceId, tenant),
     );
     // amountDueNow is in major units: Stripe's amount has no decimals to take off for KRW.
     return { ...base, amountDueNow: toMajor(preview.amountDueMinor, preview.currency), currency: preview.currency.toUpperCase(), effectiveAt: null };
@@ -213,22 +226,25 @@ export default class PaymentPlanBillingSvc {
       return PaymentPlanBillingSvc.options(userId);
     }
 
-    const stripePriceId = await PaymentPlanBillingSvc.priceOf(plan);
+    // A tier change stays on the account the subscription was made on, which may be the shared one
+    // for a lawyer who subscribed before their site had its own: the new tier's Price must be there too.
+    const tenant = stripeTenantOf(row);
+    const stripePriceId = await PaymentPlanBillingSvc.priceOf(plan, tenant);
     if (kind === "UPGRADE") {
       await PaymentPlanBillingSvc.dropScheduledChange(row);
-      const subscription = await PaymentPlanBillingSvc.provider(() => retrievePaymentPlanSubscription(row.stripeSubscriptionId!));
+      const subscription = await PaymentPlanBillingSvc.provider(() => retrievePaymentPlanSubscription(row.stripeSubscriptionId!, tenant));
       // A retried click after the change went through: nothing left to charge.
       const updated =
         subscription.items.data[0]?.price.id === stripePriceId
           ? subscription
           : await PaymentPlanBillingSvc.provider(() =>
-              upgradePaymentPlanSubscription(subscription, stripePriceId, `payment-plan-upgrade-${row.id}-${plan.id}-${row.updatedAt.getTime()}`),
+              upgradePaymentPlanSubscription(subscription, stripePriceId, `payment-plan-upgrade-${row.id}-${plan.id}-${row.updatedAt.getTime()}`, tenant),
             );
       await PaymentPlanSubscriptionRepo.sync(row.id, { status: STATUS_FROM_STRIPE[updated.status] ?? row.status, paymentPlanId: plan.id, stripePriceId, ...periodOf(updated) });
       await PaymentPlanBillingSvc.notify(userId, `You're on ${plan.name} now`, `Your plan changed from ${current.name} to ${plan.name}, and its limits apply from now.`);
     } else {
       const scheduleId = await PaymentPlanBillingSvc.provider(async () =>
-        schedulePaymentPlanDowngrade(await retrievePaymentPlanSubscription(row.stripeSubscriptionId!), stripePriceId),
+        schedulePaymentPlanDowngrade(await retrievePaymentPlanSubscription(row.stripeSubscriptionId!, tenant), stripePriceId, tenant),
       );
       await PaymentPlanSubscriptionRepo.setScheduledChange(row.id, plan.id, scheduleId);
     }
@@ -264,13 +280,13 @@ export default class PaymentPlanBillingSvc {
   /** Lets go of a scheduled downgrade, at Stripe and on the row. */
   private static async dropScheduledChange(row: PaymentPlanSubscription) {
     if (!row.stripeScheduleId) return;
-    await PaymentPlanBillingSvc.provider(() => releasePaymentPlanSchedule(row.stripeScheduleId!));
+    await PaymentPlanBillingSvc.provider(() => releasePaymentPlanSchedule(row.stripeScheduleId!, stripeTenantOf(row)));
     await PaymentPlanSubscriptionRepo.setScheduledChange(row.id, null, null);
   }
 
-  /** The tier's Stripe Price, created on first use (PaymentPlanStripeSyncSvc). */
-  private static async priceOf(plan: Parameters<typeof PaymentPlanStripeSyncSvc.ensureStripePrice>[0]): Promise<string> {
-    return PaymentPlanBillingSvc.provider(() => PaymentPlanStripeSyncSvc.ensureStripePrice(plan));
+  /** The tier's Stripe Price on `tenant`'s account, created on first use (PaymentPlanStripeSyncSvc). */
+  private static async priceOf(plan: Parameters<typeof PaymentPlanStripeSyncSvc.ensureStripePrice>[0], tenant: StripeTenant): Promise<string> {
+    return PaymentPlanBillingSvc.provider(() => PaymentPlanStripeSyncSvc.ensureStripePrice(plan, tenant));
   }
 
   /** A Stripe call: our own HttpErrors (a declined card) pass through; anything else is logged and
@@ -325,7 +341,7 @@ export default class PaymentPlanBillingSvc {
         // customer.subscription.updated. Only a renewal (or a retried renewal finally paid) starts a
         // new period.
         if (invoice.billing_reason === "subscription_cycle" && invoice.id) {
-          const subscription = await retrievePaymentPlanSubscription(row.stripeSubscriptionId!);
+          const subscription = await retrievePaymentPlanSubscription(row.stripeSubscriptionId!, stripeTenantOf(row));
           await PaymentPlanSubscriptionRepo.rollPeriod(row.id, invoice.id, periodOf(subscription));
         }
         return { handled: true };
@@ -375,25 +391,31 @@ export default class PaymentPlanBillingSvc {
   }
 
   /** Which of our tiers a subscription's item is now on: its Price, or (an older Price, from before
-   * a fee change) the tier's Product. */
+   * a fee change) the tier's Product, on the shared account (PaymentPlan) or a site's own
+   * (PaymentPlanStripePrice). */
   private static async tierOfSubscription(subscription: Stripe.Subscription): Promise<string | null> {
     const price = subscription.items.data[0]?.price;
     if (!price) return null;
-    const plan = await prisma.paymentPlan.findFirst({ where: { OR: [{ stripePriceId: price.id }, { stripeProductId: idOf(price.product) ?? undefined }] }, select: { id: true } });
-    return plan?.id ?? null;
+    const productId = idOf(price.product) ?? undefined;
+    const plan = await prisma.paymentPlan.findFirst({ where: { OR: [{ stripePriceId: price.id }, { stripeProductId: productId }] }, select: { id: true } });
+    if (plan) return plan.id;
+    const own = await prisma.paymentPlanStripePrice.findFirst({ where: { OR: [{ stripePriceId: price.id }, { stripeProductId: productId }] }, select: { paymentPlanId: true } });
+    return own?.paymentPlanId ?? null;
   }
 
   private static async settleFromStripe(row: PaymentPlanSubscription) {
     if (!row.checkoutSessionId) return;
     try {
-      const session = await paymentPlanCheckoutSession(row.checkoutSessionId);
+      const tenant = stripeTenantOf(row);
+      const session = await paymentPlanCheckoutSession(row.checkoutSessionId, tenant);
       const outcome = outcomeOfSession(session);
       if (outcome === "expired") {
         await PaymentPlanSubscriptionRepo.expire(row.id, EXPIRED_REASON);
         return;
       }
       if (outcome !== "paid" || !session.subscription) return;
-      const subscription = typeof session.subscription === "string" ? await retrievePaymentPlanSubscription(session.subscription) : session.subscription;
+      const subscription =
+        typeof session.subscription === "string" ? await retrievePaymentPlanSubscription(session.subscription, tenant) : session.subscription;
       await PaymentPlanSubscriptionRepo.activate(row.id, subscription.id, periodOf(subscription), idOf(subscription.latest_invoice));
     } catch (err) {
       logger.warn("Stripe checkout status could not be read for a subscription", { subscriptionId: row.id, err: err instanceof Error ? err.message : String(err) });
@@ -403,9 +425,11 @@ export default class PaymentPlanBillingSvc {
   private static async reopenCheckout(row: PaymentPlanSubscription): Promise<PaymentPlanCheckout | null> {
     if (!row.checkoutSessionId) return null;
     try {
-      const session = await paymentPlanCheckoutSession(row.checkoutSessionId);
-      if (session.status !== "open" || !session.client_secret || !STRIPE_PUBLISHABLE_KEY) return null;
-      return { externalId: session.id, clientSecret: session.client_secret, publishableKey: STRIPE_PUBLISHABLE_KEY };
+      const tenant = stripeTenantOf(row);
+      const session = await paymentPlanCheckoutSession(row.checkoutSessionId, tenant);
+      if (session.status !== "open" || !session.client_secret) return null;
+      // The key of the account the session was made on: another account's key won't open it.
+      return { externalId: session.id, clientSecret: session.client_secret, publishableKey: await publishableKeyFor(tenant) };
     } catch {
       return null;
     }

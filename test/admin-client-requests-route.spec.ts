@@ -261,7 +261,9 @@ describe("admin client requests, fees and refunds", () => {
   describe("POST /charges/:id/refund", () => {
     it("refunds in full through Stripe, marks the charge REFUNDED, and audits it in the firm's log", async () => {
       const { body } = await refund(charges.stripe, { reason: "Client never engaged" }).expect(200);
-      expect(refundRequests).to.deep.equal([{ refundId: body.refunds[0].id, chargeId: charges.stripe, paymentIntentId: `pi_${charges.stripe}`, amountMinor: 5000 }]);
+      expect(refundRequests).to.deep.equal([
+        { refundId: body.refunds[0].id, chargeId: charges.stripe, paymentIntentId: `pi_${charges.stripe}`, stripeTenant: "uk", amountMinor: 5000 },
+      ]);
       expect(body).to.deep.include({ status: "REFUNDED", refunded: { amountMinor: 5000, currency: "GBP" }, refundable: { amountMinor: 0, currency: "GBP" } });
       expect(body.refunds[0]).to.deep.include({ status: "SUCCEEDED", externalId: "re_test_1", reason: "Client never engaged" });
       expect(body.refunds[0].admin).to.deep.equal({ id: adminId, name: "Ada Admin" });

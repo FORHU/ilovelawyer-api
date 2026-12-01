@@ -52,7 +52,7 @@ export default class QuotationPaymentRepo {
    */
   static async start(
     quotationId: string,
-    input: { clientId: string; provider: string },
+    input: { clientId: string; provider: string; stripeTenant: string },
     now: Date = new Date(),
   ): Promise<{ payment: QuotationPayment; existing: boolean } | { refused: PaymentRefusal }> {
     return prisma.$transaction(async (tx) => {
@@ -76,6 +76,7 @@ export default class QuotationPaymentRepo {
           platformFeeMinor: fresh.acceptedAmountMinor - fresh.serviceFeeMinor,
           currency: fresh.currency,
           provider: input.provider,
+          stripeTenant: input.stripeTenant,
           attempt: (last?.attempt ?? 0) + 1,
           status: "PENDING",
         },

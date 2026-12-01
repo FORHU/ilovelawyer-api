@@ -3,6 +3,8 @@ import type Stripe from "stripe";
 import ClientPaymentRepo from "../repositories/client-payment.repository";
 import ClientBillingAdminSvc from "./client-billing-admin.service";
 import OrganizationCardSvc from "./organization-card.service";
+import { payerOf } from "../repositories/organization-billing.repository";
+import { tenantFor } from "../payments/forhu-payment";
 import OrganizationChargeSvc from "./organization-charge.service";
 import { ORGANIZATION_CHARGE_PURPOSE, ORGANIZATION_REFUND_PURPOSE } from "../payments/organization-card-provider";
 import ClientRequestAdminSvc from "./client-request-admin.service";
@@ -146,7 +148,11 @@ export default class ClientBillingSvc {
         // A law firm adding its card (OrganizationCardSvc), not a client payment. Only completion
         // matters: an abandoned setup changes nothing.
         if (session.mode === "setup") {
-          if (event.type === "checkout.session.completed") await OrganizationCardSvc.applyStripeSetupSession(session.id);
+          if (event.type === "checkout.session.completed") {
+            // The payer the session says it's for: its card is read from that payer's Stripe account.
+            const claimed = payerOf(session.metadata?.organizationId, session.metadata?.lawyerId) ?? undefined;
+            await OrganizationCardSvc.applyStripeSetupSession(session.id, undefined, claimed);
+          }
           break;
         }
         const paymentId = session.metadata?.paymentId ?? session.client_reference_id;
@@ -260,12 +266,15 @@ export default class ClientBillingSvc {
     }
 
     const returnUrl = `${returnOrigin(p.origin)}/payments/return`;
-    const pending = await ClientPaymentRepo.create({ ...row, provider: provider.name, externalId: null, status: "PENDING", failureReason: null });
+    // The client's site's own Stripe account once it has one, else the shared one (tenantFor).
+    const stripeTenant = tenantFor(await ClientPaymentRepo.findSiteCode(userId));
+    const pending = await ClientPaymentRepo.create({ ...row, provider: provider.name, externalId: null, status: "PENDING", failureReason: null, stripeTenant });
     let checkout: ClientCheckout;
     try {
       checkout = await provider.createCheckout({
         paymentId: pending.id,
         userId,
+        stripeTenant,
         customerEmail: await ClientPaymentRepo.findEmail(userId),
         amountMinor: p.amountMinor,
         currency: p.currency,
@@ -288,7 +297,7 @@ export default class ClientBillingSvc {
     const provider = clientPaymentProvider();
     if (provider.mode !== "checkout" || payment.provider !== provider.name || !payment.externalId) return;
     try {
-      const outcome = await provider.checkoutOutcome(payment.externalId);
+      const outcome = await provider.checkoutOutcome(payment.externalId, tenantFor(null, payment.stripeTenant));
       if (outcome === "paid") await ClientPaymentRepo.settle(payment.id, { paid: true });
       else if (outcome === "expired") await ClientPaymentRepo.settle(payment.id, { paid: false, reason: EXPIRED_REASON });
       else if (outcome === "failed") await ClientPaymentRepo.settle(payment.id, { paid: false, reason: FAILED_REASON });

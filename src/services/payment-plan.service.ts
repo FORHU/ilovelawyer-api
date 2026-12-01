@@ -8,6 +8,7 @@ import { TenantCode, asTenantCode } from "../types/tenant-code";
 import { PLAN_CURRENCIES, type PlanCurrency, currencyOfTiers, isPlanCurrency, legacyFeeUsd, planPrice } from "../constants/payment-plan.constants";
 import { TENANT_SETTING_KEYS } from "../constants/tenant-settings.constants";
 import { expirePaymentPlanCheckout } from "../payments/payment-plan-subscription-provider";
+import { tenantFor } from "../payments/forhu-payment";
 import PaymentPlanSubscriptionRepo from "../repositories/payment-plan-subscription.repository";
 
 /** Why an open plan checkout was closed when its site's currency changed. */
@@ -278,10 +279,10 @@ export default class PaymentPlanSvc {
     // After the reprice, so a checkout opened meanwhile can't be missed: it's closed here too.
     const open = await prisma.paymentPlanSubscription.findMany({
       where: { status: "PENDING", checkoutSessionId: { not: null }, paymentPlan: { tenantId: tenant.id } },
-      select: { id: true, checkoutSessionId: true },
+      select: { id: true, checkoutSessionId: true, stripeTenant: true },
     });
     for (const row of open) {
-      await expirePaymentPlanCheckout(row.checkoutSessionId!).catch((err) =>
+      await expirePaymentPlanCheckout(row.checkoutSessionId!, tenantFor(null, row.stripeTenant)).catch((err) =>
         logger.warn("Stripe checkout could not be expired after a currency change", { subscriptionId: row.id, err: err instanceof Error ? err.message : String(err) }),
       );
       await PaymentPlanSubscriptionRepo.expire(row.id, CURRENCY_CHANGED_REASON);

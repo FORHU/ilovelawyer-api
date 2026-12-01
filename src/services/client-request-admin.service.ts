@@ -5,6 +5,7 @@ import CaseAreaSvc from "./case-area.service";
 import SecurityAuditSvc from "./security-audit.service";
 import { chargeDto } from "./organization-charge.service";
 import { organizationCardProviderNamed } from "../payments/organization-card-provider";
+import { tenantFor } from "../payments/forhu-payment";
 import { refundResultOf } from "../payments/client-refunds";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
@@ -114,7 +115,14 @@ export default class ClientRequestAdminSvc {
     let result;
     try {
       if (stripe.mode !== "hosted") throw new Error("Stripe isn't available");
-      result = await stripe.refund({ refundId: refund.id, chargeId, paymentIntentId: charge.paymentIntentId!, amountMinor: refund.amountMinor });
+      result = await stripe.refund({
+        refundId: refund.id,
+        chargeId,
+        paymentIntentId: charge.paymentIntentId!,
+        // Refunded on the account the charge was made on.
+        stripeTenant: tenantFor(null, charge.stripeTenant),
+        amountMinor: refund.amountMinor,
+      });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       logger.error("Organization charge refund failed", { chargeId, refundId: refund.id, err: reason });

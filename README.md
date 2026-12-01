@@ -84,4 +84,4 @@ yarn test
 ```
 
 ## Payments (Stripe) locally
-Payments use a dummy provider by default, which charges nothing. To work on real Stripe payments, including webhooks forwarded to your machine, follow [docs/stripe-local-webhooks.md](docs/stripe-local-webhooks.md).
+Payments use a dummy provider by default, which charges nothing. Real Stripe payments go through forhu-payment, which holds the Stripe keys; to work on them on your machine, follow [docs/stripe-local-webhooks.md](docs/stripe-local-webhooks.md).

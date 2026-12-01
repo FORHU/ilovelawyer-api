@@ -32,23 +32,32 @@ export default class OrganizationBillingRepo {
     return user ? user.name || user.email : null;
   }
 
+  /** The payer's site (Tenant.code): the firm's, or the solo lawyer's own. Null when it has none. */
+  static async findSiteCode(payer: Payer): Promise<string | null> {
+    if (isFirm(payer)) {
+      return (await prisma.organization.findUnique({ where: { id: payer.organizationId }, select: { tenant: { select: { code: true } } } }))?.tenant?.code ?? null;
+    }
+    return (await prisma.user.findUnique({ where: { id: payer.userId }, select: { tenant: { select: { code: true } } } }))?.tenant?.code ?? null;
+  }
+
   static async findEmail(userId: string): Promise<string | null> {
     return (await prisma.user.findUnique({ where: { id: userId }, select: { email: true } }))?.email ?? null;
   }
 
-  /** Keeps the payer's Stripe customer, made on its first setup, without touching its card. */
-  static async setCustomer(payer: Payer, customerId: string) {
+  /** Keeps the payer's Stripe customer, made on its first setup, without touching its card, and the
+   * Stripe account it was made on (`stripeTenant`): its cards and charges stay on that account. */
+  static async setCustomer(payer: Payer, customerId: string, stripeTenant: string) {
     if (isFirm(payer)) {
       const { organizationId } = payer;
       await prisma.organizationBilling.upsert({
         where: { organizationId },
-        create: { organizationId, provider: "STRIPE", customerId },
-        update: { customerId },
+        create: { organizationId, provider: "STRIPE", customerId, stripeTenant },
+        update: { customerId, stripeTenant },
       });
       return;
     }
     const { userId } = payer;
-    await prisma.userBilling.upsert({ where: { userId }, create: { userId, provider: "STRIPE", customerId }, update: { customerId } });
+    await prisma.userBilling.upsert({ where: { userId }, create: { userId, provider: "STRIPE", customerId, stripeTenant }, update: { customerId, stripeTenant } });
   }
 
   /**

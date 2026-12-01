@@ -16,7 +16,6 @@ import {
   type CheckoutOutcome,
   type ClientCheckoutRequest,
 } from "../src/payments/client-payment-provider";
-import { verifyStripeWebhook } from "../src/payments/stripe-client";
 import { clientPriceRows, installClientPricing, welcomePromo, type ClientPricingState } from "./support/client-pricing-fixture";
 import { CLIENT_URL, USER_APP_URL } from "../src/config";
 
@@ -291,21 +290,4 @@ describe("Client app payments through Stripe Checkout", () => {
     });
   });
 
-  describe("verifyStripeWebhook", () => {
-    const secret = "whsec_test_secret";
-    const payload = JSON.stringify({ id: "evt_1", object: "event", type: "checkout.session.completed", data: { object: {} } });
-
-    it("accepts a delivery signed with our secret", () => {
-      const header = Stripe.webhooks.generateTestHeaderString({ payload, secret });
-      expect(verifyStripeWebhook(Buffer.from(payload), header, secret).id).to.equal("evt_1");
-    });
-
-    it("refuses a forged or tampered delivery with a 400", () => {
-      const header = Stripe.webhooks.generateTestHeaderString({ payload, secret: "whsec_someone_else" });
-      expect(() => verifyStripeWebhook(Buffer.from(payload), header, secret)).to.throw().with.property("code", "STRIPE_SIGNATURE_INVALID");
-      const good = Stripe.webhooks.generateTestHeaderString({ payload, secret });
-      expect(() => verifyStripeWebhook(Buffer.from(payload.replace("evt_1", "evt_2")), good, secret)).to.throw().with.property("statusCode", 400);
-      expect(() => verifyStripeWebhook(Buffer.from(payload), undefined, secret)).to.throw().with.property("statusCode", 400);
-    });
-  });
 });

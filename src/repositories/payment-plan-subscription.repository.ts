@@ -16,7 +16,8 @@ const LIVE_STATUSES: PaymentPlanSubscriptionStatus[] = ["ACTIVE", "PAST_DUE"];
  * AccountAiTopUpRepo: every state change is a conditional update, so a webhook and the app polling
  * at the same moment can't both apply it. */
 export default class PaymentPlanSubscriptionRepo {
-  static async create(data: { userId: string; paymentPlanId: string; stripePriceId: string }) {
+  /** `stripeTenant` is the Stripe account the subscription is made on (tenantFor): "uk", "kr" or "ph". */
+  static async create(data: { userId: string; paymentPlanId: string; stripePriceId: string; stripeTenant: string }) {
     return prisma.paymentPlanSubscription.create({ data: { ...data, provider: "STRIPE", status: "PENDING" } });
   }
 

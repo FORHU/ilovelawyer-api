@@ -18,6 +18,7 @@ import AccountLimitsSvc from "../src/services/account-limits.service";
 import PaymentPlanSubscriptionRepo from "../src/repositories/payment-plan-subscription.repository";
 import ClientPaymentRepo from "../src/repositories/client-payment.repository";
 import * as provider from "../src/payments/payment-plan-subscription-provider";
+import { clearForhuPaymentCache, forhuPaymentTransport } from "../src/payments/forhu-payment";
 
 function stash(target: object, keys: string[]) {
   const saved = keys.map((k) => [k, (target as any)[k]] as const);
@@ -88,7 +89,15 @@ describe("PaymentPlanBillingSvc", () => {
       stash(prisma.paymentPlan, ["findUnique", "findMany", "findFirst"]),
       stash(prisma.notification, ["create"]),
       stash(socket, ["emitToUser"]),
+      // A reopened checkout is shown with its account's publishable key, which comes from forhu-payment.
+      stash(forhuPaymentTransport, ["baseUrl", "apiKey", "fetch"]),
     ];
+    clearForhuPaymentCache();
+    Object.assign(forhuPaymentTransport, {
+      baseUrl: "http://forhu.test",
+      apiKey: "fp_test_abcdefgh_secretsecretsecretsecret",
+      fetch: async () => new Response(JSON.stringify({ tenants: [{ code: "uk", stripe_publishable_key: "pk_test_123" }] }), { status: 200 }),
+    });
 
     const repo = PaymentPlanSubscriptionRepo as any;
     repo.create = async (data: any) => {

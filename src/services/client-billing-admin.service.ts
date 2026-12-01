@@ -1,6 +1,7 @@
 import type Stripe from "stripe";
 import ClientBillingAdminRepo, { AdminClientPaymentRow, ClientBillingFilter, MoneyGroup } from "../repositories/client-billing-admin.repository";
 import { clientRefunder, refundResultOf } from "../payments/client-refunds";
+import { tenantFor } from "../payments/forhu-payment";
 import SecurityAuditSvc from "./security-audit.service";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
@@ -124,7 +125,14 @@ export default class ClientBillingAdminSvc {
 
     let result;
     try {
-      result = await clientRefunder()({ refundId: refund.id, paymentId, checkoutSessionId: payment.externalId!, amountMinor: refund.amountMinor });
+      result = await clientRefunder()({
+        refundId: refund.id,
+        paymentId,
+        checkoutSessionId: payment.externalId!,
+        // Refunded on the account the payment was taken on.
+        stripeTenant: tenantFor(null, payment.stripeTenant),
+        amountMinor: refund.amountMinor,
+      });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       logger.error("Stripe refund failed", { paymentId, refundId: refund.id, err: reason });

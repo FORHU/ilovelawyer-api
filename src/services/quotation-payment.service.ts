@@ -19,6 +19,7 @@ import logger from "../utils/logger";
 import AuthRepo from "../repositories/auth.repository";
 import type { ClientRequestUpdatedEvent } from "../types/client-handoff";
 import { paysLawyerDirectly } from "../constants/client-request.constants";
+import { tenantFor } from "../payments/forhu-payment";
 
 const UNREACHABLE = "We couldn't reach the payment provider. Try again in a moment.";
 const money = (amountMinor: number, currency: string) => ({ amountMinor, currency });
@@ -82,12 +83,15 @@ export default class QuotationPaymentSvc {
     opts: { testOutcome?: "decline" } = {},
     resumedOnce = false,
   ): Promise<{ payment: ReturnType<typeof paymentDto>; intent: { clientSecret: string; publishableKey: string } | null }> {
-    if (paysLawyerDirectly(await AuthRepo.findSiteCode(clientId))) {
+    const site = await AuthRepo.findSiteCode(clientId);
+    if (paysLawyerDirectly(site)) {
       throw new HttpError("You pay this lawyer directly. Nothing is paid through ilovelawyer.", 409, "LAWYER_FEES_DIRECT");
     }
     const quotation = await QuotationPaymentSvc.acceptedQuotation(clientId, requestId, quotationId);
     const provider = quotationPaymentProvider();
-    const started = await QuotationPaymentRepo.start(quotation.id, { clientId, provider: provider.name });
+    // On the client's site's own Stripe account once it has one, else the shared one (tenantFor). An
+    // attempt already open keeps the account it was started on.
+    const started = await QuotationPaymentRepo.start(quotation.id, { clientId, provider: provider.name, stripeTenant: tenantFor(site) });
     if ("refused" in started) throw QuotationPaymentSvc.refusal(started.refused, requestId);
     const { payment, existing } = started;
 
@@ -103,7 +107,7 @@ export default class QuotationPaymentSvc {
     if (existing && payment.provider === "STRIPE" && payment.paymentIntentId) {
       const stripe = quotationPaymentProviderNamed("STRIPE");
       if (stripe.mode === "intent") {
-        const resumed = await stripe.resumeIntent(payment.paymentIntentId);
+        const resumed = await stripe.resumeIntent(payment.paymentIntentId, tenantFor(null, payment.stripeTenant));
         if (resumed.status === "PENDING") {
           return { payment: paymentDto(payment), intent: { clientSecret: resumed.clientSecret, publishableKey: resumed.publishableKey } };
         }
@@ -142,7 +146,7 @@ export default class QuotationPaymentSvc {
       const stripe = quotationPaymentProviderNamed("STRIPE");
       if (stripe.mode === "intent") {
         try {
-          await QuotationPaymentSvc.applyResult(payment, await stripe.status(payment.paymentIntentId));
+          await QuotationPaymentSvc.applyResult(payment, await stripe.status(payment.paymentIntentId, tenantFor(null, payment.stripeTenant)));
           payment = (await QuotationPaymentRepo.findById(payment.id)) ?? payment;
         } catch (err) {
           logger.warn("Quotation payment: Stripe status check failed", { paymentId: payment.id, err: err instanceof Error ? err.message : String(err) });
@@ -162,7 +166,7 @@ export default class QuotationPaymentSvc {
     }
     const stripe = quotationPaymentProviderNamed("STRIPE");
     if (stripe.mode !== "intent") return;
-    await QuotationPaymentSvc.applyResult(payment, await stripe.status(intent.id));
+    await QuotationPaymentSvc.applyResult(payment, await stripe.status(intent.id, tenantFor(null, payment.stripeTenant)));
   }
 
   /** charge.dispute.created / charge.dispute.closed on one of our payments. */
@@ -341,7 +345,7 @@ export default class QuotationPaymentSvc {
     for (const payment of await QuotationPaymentRepo.findPending(quotationId)) {
       const provider = quotationPaymentProviderNamed(payment.provider);
       if (provider.mode !== "intent" || !payment.paymentIntentId) continue;
-      const result = await provider.cancel(payment.paymentIntentId);
+      const result = await provider.cancel(payment.paymentIntentId, tenantFor(null, payment.stripeTenant));
       if (result.status === "SUCCEEDED") {
         await QuotationPaymentSvc.settle(payment, result.paymentIntentId);
         return true;
@@ -373,6 +377,7 @@ export default class QuotationPaymentSvc {
       clientId,
       amountMinor: payment.amountMinor,
       currency: payment.currency,
+      stripeTenant: tenantFor(null, payment.stripeTenant),
       description: "Lawyer's fee and ilovelawyer platform fee",
       customerEmail,
       testOutcome,

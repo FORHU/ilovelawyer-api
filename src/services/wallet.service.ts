@@ -7,6 +7,7 @@ import { allowedReturnUrl } from "./organization-card.service";
 import SecurityAuditSvc from "./security-audit.service";
 import NotificationSvc from "./notification.service";
 import { payoutProvider, payoutProviderNamed } from "../payments/payout-provider";
+import { tenantFor } from "../payments/forhu-payment";
 import { emitToUser } from "../lib/socket";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
@@ -57,6 +58,16 @@ async function tenantIdOfOwner(owner: WalletOwner): Promise<string | null> {
   if (owner.ownerType === "ORGANIZATION") return (await prisma.organization.findUnique({ where: { id: owner.ownerId }, select: { tenantId: true } }))?.tenantId ?? null;
   return (await prisma.user.findUnique({ where: { id: owner.ownerId }, select: { tenantId: true } }))?.tenantId ?? null;
 }
+
+/** The site (Tenant.code) an owner works on: the firm's, or the solo lawyer's own. */
+async function siteOfOwner(owner: WalletOwner): Promise<string | null> {
+  const tenant = { select: { code: true } } as const;
+  if (owner.ownerType === "ORGANIZATION") return (await prisma.organization.findUnique({ where: { id: owner.ownerId }, select: { tenant } }))?.tenant.code ?? null;
+  return (await prisma.user.findUnique({ where: { id: owner.ownerId }, select: { tenant } }))?.tenant?.code ?? null;
+}
+
+/** The Stripe account a wallet's Connect account is under (Wallet.stripeTenant). */
+const stripeTenantOf = (wallet: Wallet) => tenantFor(null, wallet.stripeTenant);
 
 /** The currency an owner's wallet is in: their site's request currency (KRW for a KR firm or
  * lawyer), so a KR lawyer's earnings and withdrawals are in won. A wallet already holding money in
@@ -154,8 +165,17 @@ export default class WalletSvc {
       const { name, email } = await ownerName(owner);
       // The payout account is in the country of the wallet's currency (only GB so far).
       const country = PAYOUT_COUNTRY_BY_CURRENCY[wallet.currency];
-      const account = await provider.createAccount({ walletId: wallet.id, ownerType: owner.ownerType, ownerId: owner.ownerId, email, name, country });
-      wallet = await WalletRepo.setAccount(wallet.id, { provider: provider.name, stripeAccountId: account.accountId, payoutsEnabled: account.payoutsEnabled, detailsSubmitted: account.detailsSubmitted });
+      // Under the owner's site's own Stripe account once it has one, else the shared one: where that
+      // site's clients' quote payments land, so its transfers have a balance to come out of.
+      const stripeTenant = tenantFor(await siteOfOwner(owner));
+      const account = await provider.createAccount({ walletId: wallet.id, ownerType: owner.ownerType, ownerId: owner.ownerId, stripeTenant, email, name, country });
+      wallet = await WalletRepo.setAccount(wallet.id, {
+        provider: provider.name,
+        stripeAccountId: account.accountId,
+        stripeTenant,
+        payoutsEnabled: account.payoutsEnabled,
+        detailsSubmitted: account.detailsSubmitted,
+      });
     }
     await SecurityAuditSvc.record({
       action: "wallet.payout_account_started",
@@ -166,7 +186,7 @@ export default class WalletSvc {
       payload: { provider: provider.name },
     });
     const back = allowedReturnUrl(returnUrl);
-    const url = provider.mode === "connect" ? await provider.onboardingLink(wallet.stripeAccountId!, back, back) : null;
+    const url = provider.mode === "connect" ? await provider.onboardingLink(wallet.stripeAccountId!, back, back, stripeTenantOf(wallet)) : null;
     return { url, wallet: await WalletSvc.dto(wallet) };
   }
 
@@ -176,7 +196,7 @@ export default class WalletSvc {
     let wallet = await WalletSvc.walletOf(owner);
     if (wallet.stripeAccountId && wallet.provider) {
       const provider = payoutProviderNamed(wallet.provider);
-      if (provider.mode === "connect") wallet = await WalletRepo.setAccountStatus(wallet.id, await provider.accountStatus(wallet.stripeAccountId));
+      if (provider.mode === "connect") wallet = await WalletRepo.setAccountStatus(wallet.id, await provider.accountStatus(wallet.stripeAccountId, stripeTenantOf(wallet)));
     }
     return WalletSvc.dto(wallet);
   }
@@ -261,12 +281,21 @@ export default class WalletSvc {
   private static async runPayout(withdrawal: Withdrawal, wallet: Wallet) {
     const provider = payoutProviderNamed(wallet.provider!);
     try {
-      const result = await provider.payout({ withdrawalId: withdrawal.id, walletId: wallet.id, accountId: wallet.stripeAccountId!, amountMinor: withdrawal.amountMinor, currency: withdrawal.currency });
+      const result = await provider.payout({
+        withdrawalId: withdrawal.id,
+        walletId: wallet.id,
+        accountId: wallet.stripeAccountId!,
+        stripeTenant: stripeTenantOf(wallet),
+        amountMinor: withdrawal.amountMinor,
+        currency: withdrawal.currency,
+      });
       if (result.status === "PROCESSING") {
         // Kept even without a payout id: the transfer is real, and transfer.reversed finds it by this.
         await WalletRepo.setWithdrawalIds(withdrawal.id, result);
       } else {
-        if (result.status === "FAILED" && result.transferId && provider.mode === "connect") await provider.reverseTransfer(result.transferId, withdrawal.amountMinor, withdrawal.id);
+        if (result.status === "FAILED" && result.transferId && provider.mode === "connect") {
+          await provider.reverseTransfer(result.transferId, withdrawal.amountMinor, withdrawal.id, stripeTenantOf(wallet));
+        }
         await WalletSvc.settleWithdrawal(withdrawal.id, result.status === "PAID" ? { paid: true } : { paid: false, reason: result.failureReason ?? "The payout failed." }, result);
       }
     } catch (err) {
@@ -330,7 +359,9 @@ export default class WalletSvc {
           // wallet's AVAILABLE balance (which it returns to) is real.
           const wallet = await WalletRepo.findById(withdrawal.walletId);
           const provider = wallet?.provider ? payoutProviderNamed(wallet.provider) : null;
-          if (withdrawal.transferId && provider?.mode === "connect") await provider.reverseTransfer(withdrawal.transferId, withdrawal.amountMinor, withdrawal.id);
+          if (wallet && withdrawal.transferId && provider?.mode === "connect") {
+            await provider.reverseTransfer(withdrawal.transferId, withdrawal.amountMinor, withdrawal.id, stripeTenantOf(wallet));
+          }
           await WalletSvc.settleWithdrawal(withdrawal.id, { paid: false, reason: payout.failure_message ?? "The bank refused the payout." }, { payoutId: payout.id });
         } else if (withdrawal.status === "PAID") {
           // A bank can return a payout days after Stripe called it paid. The money is back on the

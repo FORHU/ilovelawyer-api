@@ -141,7 +141,7 @@ export default class WalletRepo {
   }
 
   /** Records the owner's payout account (Stripe Connect), once made. */
-  static async setAccount(walletId: string, account: { provider: string; stripeAccountId: string; payoutsEnabled: boolean; detailsSubmitted: boolean }) {
+  static async setAccount(walletId: string, account: { provider: string; stripeAccountId: string; stripeTenant: string; payoutsEnabled: boolean; detailsSubmitted: boolean }) {
     return prisma.wallet.update({ where: { id: walletId }, data: account });
   }
 

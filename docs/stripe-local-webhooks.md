@@ -2,7 +2,7 @@
 
 Every payment in the API runs on a **dummy provider** by default: it charges nothing, settles at once and needs no keys. You only need this page to work on payments for real, in Stripe's **test mode**.
 
-When something is paid, Stripe tells the API with a **webhook**: a signed `POST` to the API. Stripe can't reach `localhost`, so on your machine the **Stripe CLI** (run in Docker) listens to the team's Stripe test account and forwards each webhook to your API.
+This API holds **no Stripe keys**. Every Stripe call goes through **forhu-payment**, FORHU's shared payment service, which holds each site's Stripe account (UK, KR, PH) and calls Stripe for us. Stripe's webhooks go to forhu-payment too, which checks them, stores them and posts each one, signed, to this API's `POST /api/webhooks/forhu-payment`.
 
 ## What goes through Stripe
 
@@ -16,35 +16,25 @@ Each flow has its own switch in `.env`. Turn on only the ones you're working on;
 | Lawyer app: withdrawing earnings to a bank | `PAYOUT_PROVIDER=stripe` | Connect Express accounts, transfers and payouts |
 | Lawyer app: AI top-ups and subscription plans | always Stripe | Checkout (payment and subscription modes) |
 
-Subscription plans need no setup in the Stripe dashboard: the API creates each plan's Product and Price the first time someone checks out.
+Subscription plans need no setup in the Stripe dashboard: the API creates each plan's Product and Price on each Stripe account the first time someone checks out there.
 
-## Before you start
+## Which Stripe account
 
-Once per developer:
-
-- **Docker Desktop** and **Node.js** installed.
-- **The API running on the dummy providers first.** Clone `ilovelawyer-api`, then:
-  ```bash
-  npm install
-  cp .env.example .env        # then fill in what the team gives you
-  docker compose up -d        # Postgres, Redis, LocalStack
-  npx prisma migrate dev
-  npm run dev                 # the API, on port 3001
-  ```
-- **Access to the team's Stripe account in test mode.** Ask whoever owns the Stripe account to invite you, then copy the keys from the dashboard yourself. Test mode charges nothing. Keys go in your `.env` only, which is gitignored. Never put them in chat, a commit or another file.
-- **For payouts only:** Connect must be turned on in the account's test mode (**Dashboard → Connect**). That's done once per Stripe account, by its owner. Without it, setting up payouts fails.
+Each site can have its own Stripe account. `OWN_STRIPE_ACCOUNT_SITES` lists the sites that do (`kr`, then `kr,ph`); every other site uses the shared account, `uk`. A payment record keeps the account it was made on (`stripeTenant`), so refunds, plan changes and renewals go back to the same one. Clients and lawyers alike pay on their own site's account: a PH client's chat top-up and quote payment land on the PH account. A lawyer's payout account (Stripe Connect) is made under their site's account too, so their withdrawals come out of the balance their site's clients paid into. KR clients pay lawyers directly, so KR has no quote payments or payouts.
 
 ## Setup
 
-Once per machine. Commands are for a terminal in `ilovelawyer-api` (Git Bash on Windows).
+Once per machine. You need forhu-payment running locally first: follow its setup guide, `docs/local-setup.md` in the `forhu-payment` repo (next to this one). It walks through the Stripe sandboxes, their keys and webhooks, creates the `ilovelawyer` project with a tenant per sandbox, and gives you the `fp_test_` key and `fpwhsec_` callback secret used below.
 
-### 1. Add the test keys and switch the flows on
+### 1. Point this API at forhu-payment
 
-In the Stripe dashboard, switch on **Test mode** (top right), then go to **Developers → API keys**. In `.env`:
+In `.env`, pasting the two secrets in your editor (never in a chat or a commit):
 
 ```env
-STRIPE_SECRET_KEY=sk_test_...
-STRIPE_PUBLISHABLE_KEY=pk_test_...
+FORHU_PAYMENT_URL=http://localhost:3010
+FORHU_PAYMENT_API_KEY=fp_test_...
+FORHU_PAYMENT_CALLBACK_SECRET=fpwhsec_...
+OWN_STRIPE_ACCOUNT_SITES=kr
 
 # Only the flows you're working on:
 CLIENT_PAYMENT_PROVIDER=stripe
@@ -53,74 +43,34 @@ QUOTATION_PAYMENT_PROVIDER=stripe
 PAYOUT_PROVIDER=stripe
 ```
 
-Only ever use `sk_test_` and `pk_test_` keys locally, never `sk_live_`. The frontends need no Stripe keys: the API hands them the publishable key with each payment.
+The frontends need no Stripe keys: the API hands them the right account's publishable key with each payment.
 
-### 2. Get your webhook signing secret
-
-```bash
-npm run stripe:secret
-```
-
-This runs the Stripe CLI in Docker with your `STRIPE_SECRET_KEY` and prints a secret starting with `whsec_`. Put it in **both** webhook variables:
-
-```env
-STRIPE_WEBHOOK_SECRET=whsec_...
-STRIPE_CONNECT_WEBHOOK_SECRET=whsec_...
-```
-
-They're the same locally because the CLI signs both endpoints with one secret. Deployed, they're two different endpoints with two secrets.
-
-Get your own secret on each machine rather than copying a teammate's. It stays the same for your key, so you only do this once.
-
-### 3. Restart the API
+### 2. Restart the API
 
 The API reads `.env` only when it starts, and `npm run dev` doesn't restart on `.env` changes. Stop it and run `npm run dev` again. Do this after every `.env` change.
 
-### 4. Check the API takes webhooks
+### 3. Forward Stripe's webhooks to forhu-payment
+
+Stripe can't reach `localhost`. In the **forhu-payment** folder, run its Stripe CLI listener for the sandbox you're testing, and leave it running:
 
 ```bash
-npm run stripe:webhook-check
+read -rsp "sk_test_: " STRIPE_API_KEY; echo; export STRIPE_API_KEY
+TENANT=ilovelawyer-uk-test npm run stripe:listen     # or ilovelawyer-kr-test, ilovelawyer-ph-test
 ```
 
-This signs a test event with your secret and posts it to your API the way Stripe would. You should see five `PASS` lines and `All good`. It doesn't need Stripe, and it changes no payment. If something fails, the script prints the likely cause; see also [Troubleshooting](#troubleshooting).
-
-### 5. Start forwarding
-
-In a second terminal, and leave it running:
-
-```bash
-npm run stripe:listen
-```
-
-It forwards the platform's events to `/api/webhooks/stripe` and lawyers' connected accounts' events (payouts) to `/api/webhooks/stripe-connect`. Each webhook shows up in this terminal with the status your API answered; `[200]` is what you want.
-
-To see it work without the apps, in a third terminal:
-
-```bash
-docker compose --profile stripe run --rm stripe-cli trigger checkout.session.completed
-```
-
-The listener shows the events arriving with `[200]`. The API acknowledges them and changes nothing, because the session isn't one of your payments.
+It prints a `whsec_` signing secret. Set it on that tenant in forhu-payment as both its webhook secret and its Connect webhook secret (the CLI signs both with one secret; see forhu-payment's README). Each sandbox you test needs its own listener.
 
 ## Each time you work on payments
 
 | Terminal | Command | Why |
 | --- | --- | --- |
 | any | `docker compose up -d` | Postgres, Redis and LocalStack |
-| 1 | `npm run dev` | The API |
-| 2 | `npm run stripe:listen` | Stripe's webhooks to your API |
-| 3, 4 | the client app and the lawyer app | To pay and to be paid |
+| 1 | `npm run dev` (this repo) | The API |
+| 2 | `npm run dev` (forhu-payment) | Calls to Stripe, and webhooks to the API |
+| 3 | `npm run stripe:listen` (forhu-payment) | Stripe's webhooks to forhu-payment |
+| 4, 5 | the client app and the lawyer app | To pay and to be paid |
 
 Without the listener, most payments still finish when the app checks their status, but subscription renewals and payout results never arrive.
-
-## Sharing the test account with other developers
-
-The whole team uses one Stripe test account, so everyone's test data lands in the same place. That's expected, and it's safe:
-
-- **You see your teammates' events.** Every developer's listener receives every event in the account. Yours shows them with `[200]`, and your API ignores them, because the payment isn't in your database. The deployed dev environment uses the same account and ignores yours the same way.
-- **Stripe data is shared, databases aren't.** Each developer's database creates its own customers, connected accounts and plan Products and Prices in the account. Expect duplicates named after the same plans, and don't archive or delete objects you didn't make.
-- **Find your own payments by id.** The payment id is in your database (e.g. `QuotationPayment.paymentIntentId`). Search for it in the dashboard rather than browsing the lists.
-- **Don't roll the shared keys.** Rolling `sk_test_` in the dashboard breaks every teammate's `.env` and listener until they update it. If it has to happen, tell the team first.
 
 ## Testing each flow
 
@@ -135,10 +85,12 @@ Pay with Stripe's test cards, with any future expiry date, any CVC and any postc
 
 | Flow | Where | What you should see |
 | --- | --- | --- |
-| Chat credit top-up | Client app, a case, top up | `checkout.session.completed [200]`; `ClientPayment` is `SUCCEEDED`; the credits are on the case |
-| Card on file | Lawyer app, Organization (or profile), payment card | `checkout.session.completed [200]`; the card's brand and last 4 show |
-| Paying a quote | Client app, a lawyer's quote, accept and pay | `payment_intent.succeeded [200]`; the request is `ENGAGED`; the lawyer's earning is on hold |
-| Withdrawing | Lawyer app, Earnings | `payout.paid [200]` on the connect endpoint; the withdrawal is `PAID` |
+| Chat credit top-up | Client app, a case, top up | `forhu-payment event handled` for `checkout.session.completed`; `ClientPayment` is `SUCCEEDED`; the credits are on the case |
+| AI top-up | Lawyer app, account, top up | The checkout in the site's currency (won on KR); `AccountAiTopUp` is `SUCCEEDED` |
+| Plan | Lawyer app, plans | `PaymentPlanSubscription` is `ACTIVE`; the subscription is in that site's Stripe sandbox |
+| Card on file | Lawyer app, Organization (or profile), payment card | The card's brand and last 4 show |
+| Paying a quote | Client app, a lawyer's quote, accept and pay | `payment_intent.succeeded`; the request is `ENGAGED`; the lawyer's earning is on hold |
+| Withdrawing | Lawyer app, Earnings | `payout.paid` with `source: "connect"`; the withdrawal is `PAID` |
 
 To test a withdrawal without waiting a week:
 
@@ -151,7 +103,7 @@ Set the hold back afterwards if other developers rely on your database's setting
 
 ## Running the API tests
 
-The tests expect the dummy providers. If your `.env` switches any flow to Stripe, override them for the run, or a dozen payment tests fail:
+The tests expect the dummy providers, and talk to a fake forhu-payment rather than the real one. If your `.env` switches any flow to Stripe, override them for the run, or a dozen payment tests fail:
 
 ```bash
 QUOTATION_PAYMENT_PROVIDER=dummy PAYOUT_PROVIDER=dummy LAWYER_PAYMENT_PROVIDER=dummy CLIENT_PAYMENT_PROVIDER=dummy npm test
@@ -159,9 +111,9 @@ QUOTATION_PAYMENT_PROVIDER=dummy PAYOUT_PROVIDER=dummy LAWYER_PAYMENT_PROVIDER=d
 
 ## How it works
 
-- **Two routes.** `POST /api/webhooks/stripe` takes the platform's events, signed with `STRIPE_WEBHOOK_SECRET`. `POST /api/webhooks/stripe-connect` takes events on lawyers' connected accounts, signed with `STRIPE_CONNECT_WEBHOOK_SECRET`. Both are in `src/controllers/stripe-webhook.controller.ts` and are mounted in `src/app.ts` with the raw request body, **before** `express.json()`. Stripe signs the exact bytes it sends, so a parsed body would never match. Don't move them below the JSON parser.
-- **Signatures.** Each call's `Stripe-Signature` is checked against its secret (`src/payments/stripe-client.ts`). Forged, tampered or unsigned calls get a 400.
-- **Events handled.** `src/services/stripe-webhook.service.ts` passes each platform event to every billing service, and each acts on its own:
+- **One route.** forhu-payment posts every Stripe event to `POST /api/webhooks/forhu-payment` (`src/controllers/forhu-payment-webhook.controller.ts`), mounted in `src/app.ts` with the raw request body, **before** `express.json()`: the `Forhu-Signature` is over the exact bytes sent. Don't move it below the JSON parser.
+- **Signatures.** Each call's `Forhu-Signature` is checked against `FORHU_PAYMENT_CALLBACK_SECRET`, and refused when forged, changed, unsigned or more than five minutes old (`src/payments/forhu-payment.ts`).
+- **Events handled.** An account's own events (`source: "platform"`) go to `StripeWebhookSvc.handle`, which passes each to every billing service; its connected accounts' events (`source: "connect"`) go to `StripeWebhookSvc.handleConnect`, for the wallet:
 
   | Events | What they do |
   | --- | --- |
@@ -172,51 +124,30 @@ QUOTATION_PAYMENT_PROVIDER=dummy PAYOUT_PROVIDER=dummy LAWYER_PAYMENT_PROVIDER=d
   | `charge.dispute.created`, `charge.dispute.closed` | Keep the lawyer's earning from being released while a quote payment is disputed (only while it's still PENDING); reverse it if the dispute is lost |
   | `transfer.reversed` | Return a withdrawal's money to the available balance if its transfer is reversed before the payout is paid |
   | `invoice.paid`, `invoice.payment_failed`, `customer.subscription.updated`, `customer.subscription.deleted` | Keep a lawyer's subscription plan in step: renewals, failed renewals, changes and cancellations |
-  | `account.updated`, `payout.paid`, `payout.failed` (connect endpoint) | Update a lawyer's payout account; finish a withdrawal, or return its money if the payout failed |
+  | `account.updated`, `payout.paid`, `payout.failed` (Connect) | Update a lawyer's payout account; finish a withdrawal, or return its money if the payout failed |
 
-  Anything else is acknowledged and ignored. `npm run stripe:listen` forwards exactly this list (the `stripe-cli` service in `docker-compose.yml`). When the API handles a new event, add it there, here, and to the deployed endpoints.
-- **Never applied twice.** Every handled event is recorded in `StripeWebhookEvent` once every service has applied it, so a redelivery is answered without being applied again. If a service fails, nothing is recorded and Stripe retries; each service is idempotent, so the retry is safe.
-- **Payments that aren't yours** (another developer, or a deployed environment, on the same account) are ignored.
-- **The webhook isn't the only path.** The apps' status checks (e.g. `GET /api/client/payments/:id`, `GET /api/client/lawyer-requests/:id/payment`) ask Stripe directly and settle a payment that has moved on.
+  Anything else is acknowledged and ignored.
+- **Never applied twice.** Every handled event is recorded in `StripeWebhookEvent` once every service has applied it, so a redelivery is answered without being applied again. If a service fails, nothing is recorded, the route answers 500, and forhu-payment retries with backoff; each service is idempotent, so the retry is safe.
+- **Payments that aren't yours** (another developer, or a deployed environment, on the same Stripe account) are ignored.
+- **The webhook isn't the only path.** The apps' status checks (e.g. `GET /api/client/payments/:id`, `GET /api/client/lawyer-requests/:id/payment`) ask Stripe, through forhu-payment, and settle a payment that has moved on.
 
 ## Troubleshooting
 
 | What you see | Why, and the fix |
 | --- | --- |
-| `500 STRIPE_NOT_CONFIGURED` | The API started before the key or secret was in `.env`. Restart it. |
-| `400` from `stripe:webhook-check`'s first check, or `[400]` in the listener | Your `.env` and the running API disagree on the secret, or `.env` has another machine's secret. Run `npm run stripe:secret` again, update both webhook variables, restart the API. |
-| `404` | The API on that port doesn't have the webhook route (wrong branch, or not restarted). |
-| `You have not configured API keys yet` from `stripe:secret` or `stripe:listen` | `STRIPE_SECRET_KEY` isn't in `.env`. Docker Compose reads it from there. |
-| `must specify events to forward using --events, --all-snapshot, or --all-thin` | You ran `stripe-cli listen` by hand without an events flag. Use `npm run stripe:listen`, or add `--events ...` or `--all-snapshot`. |
-| `stripe:listen` shows `connect: connection refused` | The API isn't running, or isn't on port 3001. Set `PORT` in `.env` if you use another. |
-| On Linux, `stripe:listen` can't reach the API | The compose file maps `host.docker.internal` to your machine (`extra_hosts`). Make sure the API listens on `0.0.0.0` (it does by default), not only `127.0.0.1`. |
-| Payments stay `PENDING` | `stripe:listen` isn't running. Most still settle when the app checks their status, or when a 35-minute checkout expires. |
-| Payout onboarding fails, or "You can only create new accounts if you've signed up for Connect" | Connect isn't turned on in the account's test mode. Ask the account owner. |
+| `500 FORHU_PAYMENT_NOT_CONFIGURED` | `FORHU_PAYMENT_URL`, `FORHU_PAYMENT_API_KEY` or `FORHU_PAYMENT_CALLBACK_SECRET` isn't set, or the API started before they were. Set them and restart. |
+| `502 PAYMENT_PROVIDER_ERROR` with `provider_code: UNAUTHORIZED` | The `fp_test_` key is wrong or revoked. Issue a new one in forhu-payment (`npm run key:create`). |
+| `502 PAYMENT_PROVIDER_ERROR` with `provider_code: UNKNOWN_TENANT` | forhu-payment has no tenant for that site's account (e.g. `kr` listed in `OWN_STRIPE_ACCOUNT_SITES` but no `ilovelawyer-kr-test`). Create it, or take the site off the list. |
+| `CURRENCY_NOT_ALLOWED` | The tenant in forhu-payment doesn't take that currency. Add it to the tenant's `allowedCurrencies`. |
+| `Invalid Forhu-Signature` in the API's log | `FORHU_PAYMENT_CALLBACK_SECRET` isn't the project's callback secret. Copy the right one, or rotate it in forhu-payment and update `.env`. |
+| Payments stay `PENDING` | The listener isn't running, or its `whsec_` isn't set on that tenant in forhu-payment. Most still settle when the app checks their status, or when a 35-minute checkout expires. |
+| A withdrawal stays on its way | Connect events aren't arriving: check the tenant's Connect webhook secret is set in forhu-payment. |
+| Payout onboarding fails, or "You can only create new accounts if you've signed up for Connect" | Connect isn't turned on in that Stripe account's test mode. Ask the account owner. |
 | A withdrawal fails with insufficient funds | The client's payment is still in Stripe's pending balance. Pay with `4000 0000 0000 0077` next time. |
-| A withdrawal stays on its way | Connect events aren't reaching you: check the listener shows `payout.paid` going to `/api/webhooks/stripe-connect`, and that `STRIPE_CONNECT_WEBHOOK_SECRET` is set. |
-| `invalid_request_error` / `Invalid API Key` | The key is wrong, from another Stripe account, or was rolled. Copy it from the dashboard again. |
 | A dozen payment tests fail | `.env` switches a flow to Stripe. See [Running the API tests](#running-the-api-tests). |
 
 ## Deployed environments
 
-These don't use the CLI. Each has two webhook endpoints in the Stripe dashboard (**Developers → Webhooks → Add endpoint**), each with its own signing secret in GitHub:
+Deployed APIs hold no Stripe keys either: each environment needs `FORHU_PAYMENT_URL`, `FORHU_PAYMENT_API_KEY` and `FORHU_PAYMENT_CALLBACK_SECRET` for its forhu-payment project (a `fp_test_` key on dev and staging, `fp_live_` in production), plus `OWN_STRIPE_ACCOUNT_SITES` and the provider variables. Each Stripe account's webhook endpoints point at forhu-payment, not at this API: `/webhooks/stripe/<tenant-slug>` for the account's events, and `/webhooks/stripe-connect/<tenant-slug>` (**Events on Connected accounts**) for payouts. forhu-payment's admin API lists both URLs for each tenant.
 
-1. **The platform's events** at `/api/webhooks/stripe`, with the fifteen platform events listed in [How it works](#how-it-works). An endpoint missing the subscription events never sees a renewal or a cancellation: the lawyer keeps last period's allowance, or keeps a plan they no longer pay for.
-2. **Connected accounts' events** at `/api/webhooks/stripe-connect`: when adding the endpoint, choose **Events on Connected accounts**, with `account.updated`, `payout.paid` and `payout.failed`. Only needed once `PAYOUT_PROVIDER` is `stripe` there.
-
-| Environment | Base URL | GitHub environment | Variables (var) and secrets (secret) |
-| --- | --- | --- | --- |
-| Dev | `https://uk-dev.ilovelawyer.com` | `staging` | var `DEV_CLIENT_PAYMENT_PROVIDER`, var `DEV_LAWYER_PAYMENT_PROVIDER`, var `DEV_QUOTATION_PAYMENT_PROVIDER`, var `DEV_PAYOUT_PROVIDER`, secret `STRIPE_SECRET_KEY`, secret `STRIPE_PUBLISHABLE_KEY`, secret `STRIPE_WEBHOOK_SECRET`, secret `STRIPE_CONNECT_WEBHOOK_SECRET` |
-| Staging | `https://api.ilovelawyer.com` | `production` | var `CLIENT_PAYMENT_PROVIDER`, var `LAWYER_PAYMENT_PROVIDER`, var `QUOTATION_PAYMENT_PROVIDER`, var `PAYOUT_PROVIDER`, secret `STRIPE_SECRET_KEY`, secret `STRIPE_PUBLISHABLE_KEY`, secret `STRIPE_WEBHOOK_SECRET`, secret `STRIPE_CONNECT_WEBHOOK_SECRET` |
-| UK | `https://uk.ilovelawyer.com` | `production` | the same names, prefixed `UK_` |
-
-A provider variable that isn't set means that flow's dummy, so an environment changes nothing until someone sets it. To take quote payments or pay lawyers out with Stripe in an environment:
-
-1. Set its `QUOTATION_PAYMENT_PROVIDER` and `PAYOUT_PROVIDER` variables to `stripe` (with the environment's prefix).
-2. Add the connect endpoint in Stripe, and put its signing secret in `STRIPE_CONNECT_WEBHOOK_SECRET` (with the prefix).
-3. Make sure the platform endpoint has all fifteen platform events, and that Connect is turned on in that Stripe account.
-4. Deploy. The values only reach the server on the next deploy.
-
-UK's names are prefixed because `deploy-uk.yml` and staging read the same GitHub environment; without the prefix they would share one set of Stripe keys. Dev and staging use test-mode keys. UK uses live keys only once it takes real payments.
-
-The webhooks are under `/api` because the dev and UK hosts share a domain with a frontend and only send `/api/*` to the API.
+A provider variable that isn't set means that flow's dummy, so an environment changes nothing until someone sets it.

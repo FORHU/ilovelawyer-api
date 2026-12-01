@@ -6,6 +6,7 @@ import OrganizationBillingRepo, { payerOf } from "../repositories/organization-b
 import OrganizationRepo from "../repositories/organization.repository";
 import ClientRequestRepo from "../repositories/client-request.repository";
 import { organizationCardProviderNamed, type CardChargeResult } from "../payments/organization-card-provider";
+import { tenantFor, type StripeTenant } from "../payments/forhu-payment";
 import CaseSeedSvc from "./case-seed.service";
 import EngagementAiBudgetSvc, { meteredCaseIdOf } from "./engagement-ai-budget.service";
 import NotificationSvc from "./notification.service";
@@ -126,7 +127,10 @@ export default class OrganizationChargeSvc {
     }
 
     const provider = organizationCardProviderNamed(billing.provider);
-    const attempt = await OrganizationChargeRepo.startAttempt(chargeId, provider.name);
+    // The card's own Stripe account (where the payer's customer is); the charge is made, read and
+    // refunded there.
+    const stripeTenant = tenantFor(null, billing.stripeTenant);
+    const attempt = await OrganizationChargeRepo.startAttempt(chargeId, provider.name, stripeTenant);
     if (attempt === null) return null;
 
     let result: CardChargeResult;
@@ -136,6 +140,7 @@ export default class OrganizationChargeSvc {
         attempt,
         customerId: billing.customerId,
         paymentMethodId: billing.paymentMethodId,
+        stripeTenant,
         amountMinor: charge.amountMinor,
         currency: charge.currency,
         description: charge.kind === "PER_CASE_FEE" ? "ilovelawyer introduction fee for a client request" : "ilovelawyer AI top-up",
@@ -172,7 +177,7 @@ export default class OrganizationChargeSvc {
       logger.info("Stripe webhook: no organization charge of ours", { paymentIntentId: intent.id });
       return;
     }
-    const result = await OrganizationChargeSvc.readStripe(intent.id);
+    const result = await OrganizationChargeSvc.readStripe(intent.id, tenantFor(null, charge.stripeTenant));
     if (!result || result.status === "PENDING") return;
     // A success is recorded whatever we'd marked; a failure only ends the attempt that made this payment.
     const when = result.status === "SUCCEEDED" ? { status: { in: ["PENDING" as const, "FAILED" as const] } } : { status: "PENDING" as const, paymentIntentId: intent.id };
@@ -195,10 +200,10 @@ export default class OrganizationChargeSvc {
     return { total, data: data.map((c) => chargeDto(c, names.get(lawyerId) ?? null)) };
   }
 
-  private static async readStripe(paymentIntentId: string): Promise<CardChargeResult | null> {
+  private static async readStripe(paymentIntentId: string, tenant: StripeTenant): Promise<CardChargeResult | null> {
     const stripe = organizationCardProviderNamed("STRIPE");
     if (stripe.mode !== "hosted") return null;
-    return stripe.chargeStatus(paymentIntentId);
+    return stripe.chargeStatus(paymentIntentId, tenant);
   }
 
   /** What follows a settled charge. For a per-case fee: engaged, both sides are told; declined, the

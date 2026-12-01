@@ -1,6 +1,7 @@
 import crypto from "crypto";
-import { CLIENT_PAYMENT_PROVIDER, STRIPE_PUBLISHABLE_KEY } from "../config";
-import { stripeClient } from "./stripe-client";
+import type Stripe from "stripe";
+import { CLIENT_PAYMENT_PROVIDER } from "../config";
+import { forhu, publishableKeyFor, type StripeTenant } from "./forhu-payment";
 import HttpError from "../utils/http-error";
 
 /**
@@ -13,8 +14,11 @@ import HttpError from "../utils/http-error";
  *    the webhook or when the app asks (checkoutOutcome).
  *
  * The client app never sends card details: Stripe's own form takes them. ClientBillingSvc only
- * stores what comes back, so the lawyer's card (ilovelawyer-api#505) can reuse the same Stripe
- * client (stripe-client.ts) and webhook mount.
+ * stores what comes back.
+ *
+ * Stripe calls go through forhu-payment and name the account the payment is on
+ * (ClientPayment.stripeTenant): the client's site's own account once it has one (a client's site is
+ * the host they signed up on, UK when it names none), else the shared one.
  */
 export interface ClientChargeRequest {
   userId: string;
@@ -32,6 +36,8 @@ export interface ClientCheckoutRequest {
   /** Our ClientPayment id: Stripe hands it back on the webhook (metadata and client_reference_id). */
   paymentId: string;
   userId: string;
+  /** The Stripe account to charge on (the row's stripeTenant, from tenantFor). */
+  stripeTenant: StripeTenant;
   customerEmail: string | null;
   amountMinor: number;
   currency: string;
@@ -60,7 +66,7 @@ export interface CheckoutClientPaymentProvider {
   readonly name: "STRIPE";
   readonly mode: "checkout";
   createCheckout(request: ClientCheckoutRequest): Promise<ClientCheckout>;
-  checkoutOutcome(externalId: string): Promise<CheckoutOutcome>;
+  checkoutOutcome(externalId: string, tenant: StripeTenant): Promise<CheckoutOutcome>;
 }
 
 export type ClientPaymentProvider = ImmediateClientPaymentProvider | CheckoutClientPaymentProvider;
@@ -84,39 +90,41 @@ export const stripeClientPaymentProvider: CheckoutClientPaymentProvider = {
   name: "STRIPE",
   mode: "checkout",
   async createCheckout(request) {
-    if (!STRIPE_PUBLISHABLE_KEY) throw new HttpError("Stripe isn't configured on this server", 500, "STRIPE_NOT_CONFIGURED");
-    const session = await stripeClient().checkout.sessions.create(
-      {
-        mode: "payment",
-        ui_mode: "embedded_page",
-        // Cards complete in place; only a method that has to leave the page comes back to returnUrl.
-        redirect_on_completion: "if_required",
-        return_url: request.returnUrl,
-        client_reference_id: request.paymentId,
-        metadata: { paymentId: request.paymentId, userId: request.userId },
-        payment_intent_data: { metadata: { paymentId: request.paymentId, userId: request.userId } },
-        ...(request.customerEmail ? { customer_email: request.customerEmail } : {}),
-        expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_LIFETIME_SECONDS,
-        line_items: [
-          {
-            quantity: 1,
-            price_data: {
-              currency: request.currency.toLowerCase(),
-              unit_amount: request.amountMinor,
-              product_data: { name: request.description },
-            },
+    const tenant = request.stripeTenant;
+    const publishableKey = await publishableKeyFor(tenant);
+    const params: Stripe.Checkout.SessionCreateParams = {
+      mode: "payment",
+      ui_mode: "embedded_page",
+      // Cards complete in place; only a method that has to leave the page comes back to returnUrl.
+      redirect_on_completion: "if_required",
+      return_url: request.returnUrl,
+      client_reference_id: request.paymentId,
+      metadata: { paymentId: request.paymentId, userId: request.userId },
+      payment_intent_data: { metadata: { paymentId: request.paymentId, userId: request.userId } },
+      ...(request.customerEmail ? { customer_email: request.customerEmail } : {}),
+      expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_LIFETIME_SECONDS,
+      line_items: [
+        {
+          quantity: 1,
+          price_data: {
+            currency: request.currency.toLowerCase(),
+            unit_amount: request.amountMinor,
+            product_data: { name: request.description },
           },
-        ],
-      },
+        },
+      ],
+    };
+    const session = await forhu<Stripe.Checkout.Session>("POST", "/checkout/sessions", {
+      tenant,
+      body: params as unknown as Record<string, unknown>,
       // A retried request (a network blip) reuses the session instead of opening a second one.
-      { idempotencyKey: `client-payment-${request.paymentId}` },
-    );
+      idempotencyKey: `client-payment-${request.paymentId}`,
+    });
     if (!session.client_secret) throw new HttpError("Stripe didn't return a checkout to show", 502, "PAYMENT_PROVIDER_ERROR");
-    return { externalId: session.id, clientSecret: session.client_secret, publishableKey: STRIPE_PUBLISHABLE_KEY };
+    return { externalId: session.id, clientSecret: session.client_secret, publishableKey };
   },
-  async checkoutOutcome(externalId) {
-    const session = await stripeClient().checkout.sessions.retrieve(externalId);
-    return outcomeOfSession(session);
+  async checkoutOutcome(externalId, tenant) {
+    return outcomeOfSession(await forhu<Stripe.Checkout.Session>("GET", `/checkout/sessions/${encodeURIComponent(externalId)}`, { tenant }));
   },
 };
 

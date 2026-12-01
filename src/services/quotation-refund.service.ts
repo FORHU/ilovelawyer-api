@@ -3,7 +3,7 @@ import QuotationPaymentRepo, { PAID_QUOTATION_PAYMENT_STATUSES } from "../reposi
 import SecurityAuditSvc from "./security-audit.service";
 import WalletSvc from "./wallet.service";
 import { quotationPaymentProviderNamed } from "../payments/quotation-payment-provider";
-import { stripeRefused } from "../payments/stripe-client";
+import { stripeRefused, tenantFor } from "../payments/forhu-payment";
 import prisma from "../lib/prisma";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
@@ -72,7 +72,13 @@ export default class QuotationRefundSvc {
 
     let result: { status: "PENDING" | "SUCCEEDED" | "FAILED"; externalId: string | null; failureReason: string | null };
     try {
-      result = await quotationPaymentProviderNamed(payment.provider).refund({ refundId: refund.id, paymentId: payment.id, paymentIntentId: payment.paymentIntentId ?? "", amountMinor });
+      result = await quotationPaymentProviderNamed(payment.provider).refund({
+        refundId: refund.id,
+        paymentId: payment.id,
+        paymentIntentId: payment.paymentIntentId ?? "",
+        amountMinor,
+        stripeTenant: tenantFor(null, payment.stripeTenant),
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (stripeRefused(err)) {

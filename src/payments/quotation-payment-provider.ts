@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import Stripe from "stripe";
-import { QUOTATION_PAYMENT_PROVIDER, STRIPE_PUBLISHABLE_KEY } from "../config";
-import { stripeClient } from "./stripe-client";
+import { QUOTATION_PAYMENT_PROVIDER } from "../config";
+import { forhu, publishableKeyFor, type StripeTenant } from "./forhu-payment";
 import { refundResultOf, type ClientRefundResult } from "./client-refunds";
 import HttpError from "../utils/http-error";
 
@@ -17,6 +17,10 @@ import HttpError from "../utils/http-error";
  *
  * Refunds and cancels go through the provider the payment was taken with (QuotationPayment.provider),
  * so a dummy payment is never refunded through Stripe.
+ *
+ * Stripe calls go through forhu-payment, on the client's site's Stripe account (the payment's
+ * stripeTenant, from tenantFor): a PH client's money lands on the PH account, and that site's lawyers
+ * are paid out of the same balance (payout-provider.ts, Wallet.stripeTenant).
  */
 export interface QuotationPaymentRequest {
   /** Our QuotationPayment id: the idempotency key and handed back on the webhook (metadata). */
@@ -26,6 +30,8 @@ export interface QuotationPaymentRequest {
   clientId: string;
   amountMinor: number;
   currency: string;
+  /** The Stripe account to take it on (QuotationPayment.stripeTenant). */
+  stripeTenant: StripeTenant;
   description: string;
   customerEmail: string | null;
   /** "decline" asks the dummy to refuse, so the app's failure screen can be tested. */
@@ -52,6 +58,8 @@ export interface QuotationRefundRequest {
   paymentId: string;
   paymentIntentId: string;
   amountMinor: number;
+  /** The account the payment was taken on (QuotationPayment.stripeTenant). */
+  stripeTenant: StripeTenant;
 }
 
 export interface ImmediateQuotationPaymentProvider {
@@ -66,12 +74,12 @@ export interface IntentQuotationPaymentProvider {
   readonly mode: "intent";
   createIntent(request: QuotationPaymentRequest): Promise<QuotationIntent>;
   /** An open intent's client secret again, for a client who closed the form and came back. */
-  resumeIntent(paymentIntentId: string): Promise<QuotationIntent & QuotationPaymentResult>;
+  resumeIntent(paymentIntentId: string, tenant: StripeTenant): Promise<QuotationIntent & QuotationPaymentResult>;
   /** Where one of our payments stands now, read fresh (webhook events can arrive out of order). */
-  status(paymentIntentId: string): Promise<QuotationPaymentResult>;
+  status(paymentIntentId: string, tenant: StripeTenant): Promise<QuotationPaymentResult>;
   /** Cancels an intent the client never finished, when its quotation expires. Returns where it ended:
    * SUCCEEDED when the client paid just before, which the caller must honour. */
-  cancel(paymentIntentId: string): Promise<QuotationPaymentResult>;
+  cancel(paymentIntentId: string, tenant: StripeTenant): Promise<QuotationPaymentResult>;
   refund(request: QuotationRefundRequest): Promise<ClientRefundResult>;
 }
 
@@ -109,18 +117,21 @@ export const dummyQuotationPaymentProvider: ImmediateQuotationPaymentProvider = 
   },
 };
 
-function intentOf(intent: Stripe.PaymentIntent): QuotationIntent {
-  if (!STRIPE_PUBLISHABLE_KEY) throw new HttpError("Stripe isn't configured on this server", 500, "STRIPE_NOT_CONFIGURED");
+const intentPath = (id: string, action = "") => `/payment-intents/${encodeURIComponent(id)}${action}`;
+const retrieveIntent = (id: string, tenant: StripeTenant) => forhu<Stripe.PaymentIntent>("GET", intentPath(id), { tenant });
+
+async function intentOf(intent: Stripe.PaymentIntent, tenant: StripeTenant): Promise<QuotationIntent> {
   if (!intent.client_secret) throw new HttpError("Stripe didn't return a payment to confirm", 502, "PAYMENT_PROVIDER_ERROR");
-  return { paymentIntentId: intent.id, clientSecret: intent.client_secret, publishableKey: STRIPE_PUBLISHABLE_KEY };
+  return { paymentIntentId: intent.id, clientSecret: intent.client_secret, publishableKey: await publishableKeyFor(tenant) };
 }
 
 export const stripeQuotationPaymentProvider: IntentQuotationPaymentProvider = {
   name: "STRIPE",
   mode: "intent",
   async createIntent(request) {
-    const intent = await stripeClient().paymentIntents.create(
-      {
+    const intent = await forhu<Stripe.PaymentIntent>("POST", "/payment-intents", {
+      tenant: request.stripeTenant,
+      body: {
         amount: request.amountMinor,
         currency: request.currency.toLowerCase(),
         automatic_payment_methods: { enabled: true },
@@ -137,35 +148,36 @@ export const stripeQuotationPaymentProvider: IntentQuotationPaymentProvider = {
         },
       },
       // A retried request (a network blip) gets the same intent instead of a second one.
-      { idempotencyKey: `quotation-payment-${request.paymentId}` },
-    );
-    return intentOf(intent);
+      idempotencyKey: `quotation-payment-${request.paymentId}`,
+    });
+    return intentOf(intent, request.stripeTenant);
   },
-  async resumeIntent(paymentIntentId) {
-    const intent = await stripeClient().paymentIntents.retrieve(paymentIntentId);
-    return { ...quotationResultOf(intent), ...intentOf(intent) };
+  async resumeIntent(paymentIntentId, tenant) {
+    const intent = await retrieveIntent(paymentIntentId, tenant);
+    return { ...quotationResultOf(intent), ...(await intentOf(intent, tenant)) };
   },
-  async status(paymentIntentId) {
-    return quotationResultOf(await stripeClient().paymentIntents.retrieve(paymentIntentId));
+  async status(paymentIntentId, tenant) {
+    return quotationResultOf(await retrieveIntent(paymentIntentId, tenant));
   },
-  async cancel(paymentIntentId) {
+  async cancel(paymentIntentId, tenant) {
     try {
-      return quotationResultOf(await stripeClient().paymentIntents.cancel(paymentIntentId));
+      return quotationResultOf(await forhu<Stripe.PaymentIntent>("POST", intentPath(paymentIntentId, "/cancel"), { tenant, body: {} }));
     } catch (err) {
       // Already succeeded, processing or cancelled: Stripe refuses, and the intent says where it is.
-      if (err instanceof Stripe.errors.StripeInvalidRequestError) return quotationResultOf(await stripeClient().paymentIntents.retrieve(paymentIntentId));
+      if (err instanceof Stripe.errors.StripeInvalidRequestError) return quotationResultOf(await retrieveIntent(paymentIntentId, tenant));
       throw err;
     }
   },
   async refund(request) {
-    const refund = await stripeClient().refunds.create(
-      {
+    const refund = await forhu<Stripe.Refund>("POST", "/refunds", {
+      tenant: request.stripeTenant,
+      body: {
         payment_intent: request.paymentIntentId,
         amount: request.amountMinor,
         metadata: { purpose: QUOTATION_REFUND_PURPOSE, refundId: request.refundId, paymentId: request.paymentId },
       },
-      { idempotencyKey: `quotation-refund-${request.refundId}` },
-    );
+      idempotencyKey: `quotation-refund-${request.refundId}`,
+    });
     return refundResultOf(refund);
   },
 };

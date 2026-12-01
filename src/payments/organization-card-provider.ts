@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import Stripe from "stripe";
 import { LAWYER_PAYMENT_PROVIDER } from "../config";
-import { stripeClient } from "./stripe-client";
+import { forhu, type StripeTenant } from "./forhu-payment";
 import { refundResultOf, type ClientRefundResult } from "./client-refunds";
 
 /**
@@ -16,6 +16,10 @@ import { refundResultOf, type ClientRefundResult } from "./client-refunds";
  *
  * Charges (OrganizationChargeSvc: the per-case fee, #513) go through the provider the card was saved
  * with: a DUMMY test card is never charged for real, even on a server since switched to Stripe.
+ *
+ * A Stripe customer and its cards exist on one Stripe account only, so every Stripe call, through
+ * forhu-payment, names the account the payer's customer is on (`stripeTenant`, kept on
+ * OrganizationBilling / UserBilling).
  */
 export interface SavedCard {
   customerId: string | null;
@@ -33,6 +37,8 @@ export interface CardSetupRequest {
   organizationName: string;
   /** The payer's Stripe customer, null on its first setup. */
   customerId: string | null;
+  /** The Stripe account the setup runs on: the customer's, or for a first setup the payer's site's. */
+  stripeTenant: StripeTenant;
   email: string | null;
   userId: string;
   successUrl: string;
@@ -57,6 +63,8 @@ export interface CardChargeRequest {
   attempt: number;
   customerId: string | null;
   paymentMethodId: string;
+  /** The Stripe account the card is on (the payer's billing row). */
+  stripeTenant: StripeTenant;
   amountMinor: number;
   currency: string;
   description: string;
@@ -84,12 +92,12 @@ export interface HostedOrganizationCardProvider {
   /** Makes the organization's customer when it has none. Returns Stripe's page to send the user to. */
   startSetup(request: CardSetupRequest): Promise<{ url: string; customerId: string; sessionId: string }>;
   /** Null while the session hasn't completed, or when it isn't one of ours. */
-  completedSetup(sessionId: string): Promise<CompletedCardSetup | null>;
+  completedSetup(sessionId: string, tenant: StripeTenant): Promise<CompletedCardSetup | null>;
   /** Makes the card the customer's default and removes the one it replaces. */
-  makeDefault(customerId: string, paymentMethodId: string, replaced: string | null): Promise<void>;
+  makeDefault(customerId: string, paymentMethodId: string, replaced: string | null, tenant: StripeTenant): Promise<void>;
   charge(request: CardChargeRequest): Promise<CardChargeResult>;
   /** Where one of our payments stands now, read fresh (webhook events can arrive out of order). */
-  chargeStatus(paymentIntentId: string): Promise<CardChargeResult>;
+  chargeStatus(paymentIntentId: string, tenant: StripeTenant): Promise<CardChargeResult>;
   /** Gives back some or all of a charge (#520). A test card's charge took no money, so only Stripe
    * refunds. */
   refund(request: ChargeRefundRequest): Promise<ClientRefundResult>;
@@ -100,6 +108,8 @@ export interface ChargeRefundRequest {
   refundId: string;
   chargeId: string;
   paymentIntentId: string;
+  /** The Stripe account the charge was made on (OrganizationCharge.stripeTenant). */
+  stripeTenant: StripeTenant;
   amountMinor: number;
 }
 
@@ -111,6 +121,8 @@ export const ORGANIZATION_CARD_PURPOSE = "organization_card";
 export const ORGANIZATION_CHARGE_PURPOSE = "organization_charge";
 /** metadata.purpose on refunds of those charges, which tells refund.updated whose refund it is. */
 export const ORGANIZATION_REFUND_PURPOSE = "organization_refund";
+
+const asBody = (params: object) => params as unknown as Record<string, unknown>;
 
 const NEEDS_AUTHENTICATION = "The bank wants the cardholder to approve this payment, which can't be done off-session. Add the card again (or another one) and retry.";
 
@@ -146,20 +158,19 @@ export const stripeOrganizationCardProvider: HostedOrganizationCardProvider = {
   name: "STRIPE",
   mode: "hosted",
   async startSetup(request) {
-    const stripe = stripeClient();
+    const tenant = request.stripeTenant;
     // Whose card it is: a firm's, or a solo lawyer's own (no organization).
     const payer: Record<string, string> = request.organizationId ? { organizationId: request.organizationId } : { lawyerId: request.userId };
     const metadata = { purpose: ORGANIZATION_CARD_PURPOSE, ...payer, userId: request.userId };
-    const customerId =
-      request.customerId ??
-      (
-        await stripe.customers.create(
-          { name: request.organizationName, ...(request.email ? { email: request.email } : {}), metadata: payer },
-          // Two admins starting a first setup at once get the same customer.
-          { idempotencyKey: request.organizationId ? `organization-customer-${request.organizationId}` : `lawyer-customer-${request.userId}` },
-        )
-      ).id;
-    const session = await stripe.checkout.sessions.create({
+    let customerId = request.customerId;
+    if (!customerId) {
+      const params: Stripe.CustomerCreateParams = { name: request.organizationName, ...(request.email ? { email: request.email } : {}), metadata: payer };
+      // Two admins starting a first setup at once get the same customer.
+      const idempotencyKey = request.organizationId ? `organization-customer-${request.organizationId}` : `lawyer-customer-${request.userId}`;
+      const customer = await forhu<Stripe.Customer>("POST", "/customers", { tenant, body: asBody(params), idempotencyKey });
+      customerId = customer.id;
+    }
+    const params: Stripe.Checkout.SessionCreateParams = {
       mode: "setup",
       customer: customerId,
       payment_method_types: ["card"],
@@ -167,12 +178,14 @@ export const stripeOrganizationCardProvider: HostedOrganizationCardProvider = {
       cancel_url: request.cancelUrl,
       metadata,
       setup_intent_data: { metadata },
-    });
+    };
+    const session = await forhu<Stripe.Checkout.Session>("POST", "/checkout/sessions", { tenant, body: asBody(params) });
     if (!session.url) throw new Error("Stripe didn't return a page for the card setup");
     return { url: session.url, customerId, sessionId: session.id };
   },
-  async completedSetup(sessionId) {
-    const session = await stripeClient().checkout.sessions.retrieve(sessionId, { expand: ["setup_intent.payment_method"] });
+  async completedSetup(sessionId, tenant) {
+    const expand = ["setup_intent.payment_method"];
+    const session = await forhu<Stripe.Checkout.Session>("GET", `/checkout/sessions/${encodeURIComponent(sessionId)}`, { tenant, query: { expand } });
     const meta = session.metadata;
     if (session.mode !== "setup" || meta?.purpose !== ORGANIZATION_CARD_PURPOSE || !(meta.organizationId || meta.lawyerId)) return null;
     if (session.status !== "complete") return null;
@@ -194,30 +207,32 @@ export const stripeOrganizationCardProvider: HostedOrganizationCardProvider = {
       },
     };
   },
-  async makeDefault(customerId, paymentMethodId, replaced) {
-    const stripe = stripeClient();
-    await stripe.customers.update(customerId, { invoice_settings: { default_payment_method: paymentMethodId } });
-    if (replaced && replaced !== paymentMethodId) await stripe.paymentMethods.detach(replaced);
+  async makeDefault(customerId, paymentMethodId, replaced, tenant) {
+    const update: Stripe.CustomerUpdateParams = { invoice_settings: { default_payment_method: paymentMethodId } };
+    const detach = replaced && replaced !== paymentMethodId ? replaced : null;
+    await forhu("POST", `/customers/${encodeURIComponent(customerId)}`, { tenant, body: asBody(update) });
+    if (detach) await forhu("POST", `/payment-methods/${encodeURIComponent(detach)}/detach`, { tenant, body: {} });
   },
   async charge(request) {
+    const tenant = request.stripeTenant;
+    const params: Stripe.PaymentIntentCreateParams = {
+      amount: request.amountMinor,
+      currency: request.currency.toLowerCase(),
+      ...(request.customerId ? { customer: request.customerId } : {}),
+      payment_method: request.paymentMethodId,
+      off_session: true,
+      confirm: true,
+      description: request.description,
+      metadata: { ...request.metadata, purpose: ORGANIZATION_CHARGE_PURPOSE, chargeId: request.chargeId },
+      expand: ["latest_charge"],
+    };
+    const idempotencyKey = `organization-charge-${request.chargeId}-${request.attempt}`;
     try {
-      const intent = await stripeClient().paymentIntents.create(
-        {
-          amount: request.amountMinor,
-          currency: request.currency.toLowerCase(),
-          ...(request.customerId ? { customer: request.customerId } : {}),
-          payment_method: request.paymentMethodId,
-          off_session: true,
-          confirm: true,
-          description: request.description,
-          metadata: { ...request.metadata, purpose: ORGANIZATION_CHARGE_PURPOSE, chargeId: request.chargeId },
-          expand: ["latest_charge"],
-        },
-        { idempotencyKey: `organization-charge-${request.chargeId}-${request.attempt}` },
-      );
+      const intent = await forhu<Stripe.PaymentIntent>("POST", "/payment-intents", { tenant, body: asBody(params), idempotencyKey });
       return chargeResultOf(intent);
     } catch (err) {
-      // A decline (or a card that needs the cardholder) comes back as an error carrying the intent.
+      // A decline (or a card that needs the cardholder) comes back as an error carrying the intent;
+      // forhu-payment hands it back as the same StripeCardError, with the intent's id.
       if (err instanceof Stripe.errors.StripeCardError) {
         const intent = err.payment_intent;
         const needsAction = err.code === "authentication_required";
@@ -231,19 +246,21 @@ export const stripeOrganizationCardProvider: HostedOrganizationCardProvider = {
       throw err;
     }
   },
-  async chargeStatus(paymentIntentId) {
-    return chargeResultOf(await stripeClient().paymentIntents.retrieve(paymentIntentId, { expand: ["latest_charge"] }));
+  async chargeStatus(paymentIntentId, tenant) {
+    const expand = ["latest_charge"];
+    const intent = await forhu<Stripe.PaymentIntent>("GET", `/payment-intents/${encodeURIComponent(paymentIntentId)}`, { tenant, query: { expand } });
+    return chargeResultOf(intent);
   },
   async refund(request) {
-    const refund = await stripeClient().refunds.create(
-      {
-        payment_intent: request.paymentIntentId,
-        amount: request.amountMinor,
-        metadata: { purpose: ORGANIZATION_REFUND_PURPOSE, refundId: request.refundId, chargeId: request.chargeId },
-      },
-      // A retried request (a network blip) can't refund twice.
-      { idempotencyKey: `organization-refund-${request.refundId}` },
-    );
+    const tenant = request.stripeTenant;
+    const params: Stripe.RefundCreateParams = {
+      payment_intent: request.paymentIntentId,
+      amount: request.amountMinor,
+      metadata: { purpose: ORGANIZATION_REFUND_PURPOSE, refundId: request.refundId, chargeId: request.chargeId },
+    };
+    // A retried request (a network blip) can't refund twice.
+    const idempotencyKey = `organization-refund-${request.refundId}`;
+    const refund = await forhu<Stripe.Refund>("POST", "/refunds", { tenant, body: asBody(params), idempotencyKey });
     return refundResultOf(refund);
   },
 };

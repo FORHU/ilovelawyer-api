@@ -111,10 +111,11 @@ export default class OrganizationChargeRepo {
    * the attempt counted. Two retries at once both try the update; only one matches. Returns the
    * attempt number, or null when another attempt is running or it already succeeded.
    */
-  static async startAttempt(id: string, provider: string): Promise<number | null> {
+  /** `stripeTenant` is the Stripe account the card being charged is on: its PaymentIntent lives there. */
+  static async startAttempt(id: string, provider: string, stripeTenant: string): Promise<number | null> {
     const { count } = await prisma.organizationCharge.updateMany({
       where: { id, OR: [{ status: "FAILED" }, { status: "PENDING", attempts: 0 }] },
-      data: { status: "PENDING", attempts: { increment: 1 }, provider, failureReason: null },
+      data: { status: "PENDING", attempts: { increment: 1 }, provider, stripeTenant, failureReason: null },
     });
     if (count !== 1) return null;
     return (await prisma.organizationCharge.findUniqueOrThrow({ where: { id }, select: { attempts: true } })).attempts;

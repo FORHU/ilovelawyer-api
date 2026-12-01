@@ -1,5 +1,6 @@
 import OrganizationBillingRepo, { isFirm, payerOf, type Payer } from "../repositories/organization-billing.repository";
 import { organizationCardProvider, type CompletedCardSetup } from "../payments/organization-card-provider";
+import { SHARED_STRIPE_TENANT, tenantFor } from "../payments/forhu-payment";
 import SecurityAuditSvc from "./security-audit.service";
 import { CLIENT_URL } from "../config";
 import HttpError from "../utils/http-error";
@@ -90,13 +91,17 @@ export default class OrganizationCardSvc {
       return { url: withQuery(back, "cardSetup=done") };
     }
 
-    const [name, billing, email] = await Promise.all([
+    const [name, billing, email, siteCode] = await Promise.all([
       OrganizationBillingRepo.findPayerName(payer),
       OrganizationBillingRepo.find(payer),
       OrganizationBillingRepo.findEmail(userId),
+      OrganizationBillingRepo.findSiteCode(payer),
     ]);
     if (!name) throw new HttpError(isFirm(payer) ? "Organization not found" : "User not found", 404);
     const organizationId = isFirm(payer) ? payer.organizationId : null;
+    // A payer with a Stripe customer keeps adding cards on that customer's account; a first setup
+    // goes to the payer's site's own account once it has one (tenantFor), else the shared one.
+    const stripeTenant = tenantFor(siteCode, billing?.customerId ? billing.stripeTenant : null);
     let started;
     try {
       started = await provider.startSetup({
@@ -104,6 +109,7 @@ export default class OrganizationCardSvc {
         organizationName: name,
         // The dummy never makes a customer, so one here is always Stripe's.
         customerId: billing?.customerId ?? null,
+        stripeTenant,
         email,
         userId,
         successUrl: withQuery(back, "cardSetup=done&setupSessionId={CHECKOUT_SESSION_ID}"),
@@ -114,7 +120,7 @@ export default class OrganizationCardSvc {
       logger.error("Stripe card setup could not be started", { payer, err: err instanceof Error ? err.message : String(err) });
       throw new HttpError("We couldn't open the card page. Try again in a moment.", 502, "PAYMENT_PROVIDER_ERROR");
     }
-    if (started.customerId !== billing?.customerId) await OrganizationBillingRepo.setCustomer(payer, started.customerId);
+    if (started.customerId !== billing?.customerId) await OrganizationBillingRepo.setCustomer(payer, started.customerId, stripeTenant);
     return { url: started.url };
   }
 
@@ -122,19 +128,27 @@ export default class OrganizationCardSvc {
    * Saves the card from a completed Stripe setup session: from the webhook (checkout.session.completed
    * in setup mode), or the app coming back. Applied once per session. `expected` is the payer the app
    * asked for, so one firm (or lawyer) can't apply another's session. Returns whether this call saved it.
+   *
+   * The session is read from the Stripe account of the payer's customer, which setup put on their
+   * billing row. The webhook doesn't know the payer yet, so it names the one the event's own metadata
+   * says (`claimed`), and the session read from that payer's account must then say the same. With no
+   * payer named at all, it's read from the shared account, as before sites had their own.
    */
-  static async applyStripeSetupSession(sessionId: string, expected?: Payer): Promise<boolean> {
+  static async applyStripeSetupSession(sessionId: string, expected?: Payer, claimed?: Payer): Promise<boolean> {
     const provider = organizationCardProvider();
     if (provider.mode !== "hosted") return false;
-    const completed = await provider.completedSetup(sessionId);
+    const asked = expected ?? claimed;
+    const askedBilling = asked ? await OrganizationBillingRepo.find(asked) : null;
+    const tenant = askedBilling?.customerId ? tenantFor(null, askedBilling.stripeTenant) : SHARED_STRIPE_TENANT;
+    const completed = await provider.completedSetup(sessionId, tenant);
     if (!completed) return false;
     const payer = payerOf(completed.organizationId, completed.lawyerId);
     if (!payer) return false;
-    if (expected && JSON.stringify(expected) !== JSON.stringify(payer)) {
-      logger.warn("Card setup session belongs to someone else", { sessionId, expected });
+    if (asked && JSON.stringify(asked) !== JSON.stringify(payer)) {
+      logger.warn("Card setup session belongs to someone else", { sessionId, expected: asked });
       return false;
     }
-    const billing = await OrganizationBillingRepo.find(payer);
+    const billing = askedBilling ?? (await OrganizationBillingRepo.find(payer));
     if (!billing || (billing.customerId && completed.card.customerId && billing.customerId !== completed.card.customerId)) {
       // Another environment sharing the Stripe account, or a customer this payer no longer uses.
       logger.info("Card setup session isn't for this payer's customer", { sessionId, payer });
@@ -150,7 +164,12 @@ export default class OrganizationCardSvc {
         if (!completed.card.customerId) return;
         // Best effort: the card is already on file here; Stripe only needs it as the default.
         try {
-          await provider.makeDefault(completed.card.customerId, completed.card.paymentMethodId, replaced?.provider === "STRIPE" ? replaced.paymentMethodId : null);
+          await provider.makeDefault(
+            completed.card.customerId,
+            completed.card.paymentMethodId,
+            replaced?.provider === "STRIPE" ? replaced.paymentMethodId : null,
+            tenantFor(null, billing.stripeTenant),
+          );
         } catch (err) {
           logger.warn("Stripe default card could not be updated", { sessionId, err: err instanceof Error ? err.message : String(err) });
         }

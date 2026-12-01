@@ -5,10 +5,15 @@ import AccountAiTopUpRepo from "../repositories/account-ai-topup.repository";
 import AccountTopUpPricingSvc, { type AccountTopUpQuote } from "./account-topup-pricing.service";
 import { type PlanCurrency } from "../constants/payment-plan.constants";
 import AccountLimitsSvc from "./account-limits.service";
-import { createAccountTopUpCheckout, accountTopUpCheckoutOutcome, ACCOUNT_TOPUP_METADATA_KIND, type AccountTopUpCheckout } from "../payments/account-topup-provider";
-import { stripeClient } from "../payments/stripe-client";
+import {
+  createAccountTopUpCheckout,
+  accountTopUpCheckoutOutcome,
+  reopenAccountTopUpCheckout,
+  ACCOUNT_TOPUP_METADATA_KIND,
+  type AccountTopUpCheckout,
+} from "../payments/account-topup-provider";
+import { tenantFor, type StripeTenant } from "../payments/forhu-payment";
 import { returnOrigin } from "./client-billing.service";
-import { STRIPE_PUBLISHABLE_KEY } from "../config";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 
@@ -32,17 +37,27 @@ function amountsOf(topUp: AccountAiTopUp): AccountTopUpQuote {
   });
 }
 
+async function siteOf(userId: string): Promise<{ tenantId: string; code: string }> {
+  const row = await prisma.user.findUnique({ where: { id: userId }, select: { tenant: { select: { id: true, code: true } } } });
+  if (!row?.tenant) throw new HttpError("Your account has no region set, so a top-up fee can't be quoted", 409, "USER_NO_TENANT");
+  return { tenantId: row.tenant.id, code: row.tenant.code };
+}
+
 async function tenantIdOf(userId: string): Promise<string> {
-  const row = await prisma.user.findUnique({ where: { id: userId }, select: { tenantId: true } });
-  if (!row?.tenantId) throw new HttpError("Your account has no region set, so a top-up fee can't be quoted", 409, "USER_NO_TENANT");
-  return row.tenantId;
+  return (await siteOf(userId)).tenantId;
+}
+
+/** The Stripe account a stored top-up's checkout lives on. */
+function stripeTenantOf(topUp: AccountAiTopUp): StripeTenant {
+  return tenantFor(null, topUp.stripeTenant);
 }
 
 /**
  * A lawyer's self-serve top-up of their own account's hidden AI allowance (AccountLimitsSvc), via
  * Stripe Checkout. Separate from ClientBillingSvc (a client paying for their case) — different
- * payer, no credits/promo concepts — but shares its Stripe plumbing: stripeClient(), the webhook
- * mount, and the same checkout/settle/idempotency shape (AccountAiTopUpRepo mirrors ClientPaymentRepo).
+ * payer, no credits/promo concepts — but shares its Stripe plumbing: the provider calls (Stripe, or
+ * forhu-payment for the row's stripeTenant), the webhook mount, and the same checkout/settle/
+ * idempotency shape (AccountAiTopUpRepo mirrors ClientPaymentRepo).
  *
  * It's charged in the lawyer's site currency (won on KR); the AI usage it adds is in dollars, at the
  * site's rate (AccountTopUpPricingSvc). `amount` is in major units of that currency.
@@ -63,7 +78,7 @@ export default class AccountTopUpBillingSvc {
   }
 
   static async startCheckout(userId: string, amount: number, origin: string | undefined) {
-    const tenantId = await tenantIdOf(userId);
+    const { tenantId, code } = await siteOf(userId);
     // A top-up adds to a plan; it isn't a way to keep going once the free trial is over.
     if (await AccountLimitsSvc.planTrialOverFor(userId)) {
       throw new HttpError("Your free trial has ended. Choose a plan to keep going; you can top up once you're on one.", 409, "PLAN_TRIAL_ENDED");
@@ -93,6 +108,8 @@ export default class AccountTopUpBillingSvc {
       feeAmountMinor: quote.feeMinor,
       totalChargedMinor: quote.totalMinor,
       provider: "STRIPE",
+      // The site's own Stripe account once it has one (OWN_STRIPE_ACCOUNT_SITES), else the shared one.
+      stripeTenant: tenantFor(code),
       externalId: null,
       status: "PENDING",
     });
@@ -103,6 +120,7 @@ export default class AccountTopUpBillingSvc {
       checkout = await createAccountTopUpCheckout({
         topUpId: pending.id,
         userId,
+        stripeTenant: stripeTenantOf(pending),
         currency: quote.currency,
         totalChargedMinor: quote.totalMinor,
         customerEmail: await AccountTopUpBillingSvc.emailOf(userId),
@@ -153,7 +171,7 @@ export default class AccountTopUpBillingSvc {
         } else if (event.type === "checkout.session.expired") {
           await AccountAiTopUpRepo.expire(topUp.id, EXPIRED_REASON);
         } else {
-          const outcome = await accountTopUpCheckoutOutcome(session.id).catch(() => null);
+          const outcome = await accountTopUpCheckoutOutcome(session.id, stripeTenantOf(topUp)).catch(() => null);
           if (outcome === "paid") await AccountAiTopUpRepo.settle(topUp.id, { paid: true });
         }
         return { handled: true };
@@ -166,11 +184,7 @@ export default class AccountTopUpBillingSvc {
   private static async reopenCheckout(topUp: AccountAiTopUp): Promise<AccountTopUpCheckout | null> {
     if (!topUp.externalId) return null;
     try {
-      const outcome = await accountTopUpCheckoutOutcome(topUp.externalId);
-      if (outcome !== "open") return null;
-      const session = await stripeClient().checkout.sessions.retrieve(topUp.externalId);
-      if (!session.client_secret || !STRIPE_PUBLISHABLE_KEY) return null;
-      return { externalId: session.id, clientSecret: session.client_secret, publishableKey: STRIPE_PUBLISHABLE_KEY };
+      return await reopenAccountTopUpCheckout(topUp.externalId, stripeTenantOf(topUp));
     } catch {
       return null;
     }
@@ -179,7 +193,7 @@ export default class AccountTopUpBillingSvc {
   private static async settleFromStripe(topUp: AccountAiTopUp) {
     if (!topUp.externalId) return;
     try {
-      const outcome = await accountTopUpCheckoutOutcome(topUp.externalId);
+      const outcome = await accountTopUpCheckoutOutcome(topUp.externalId, stripeTenantOf(topUp));
       if (outcome === "paid") await AccountAiTopUpRepo.settle(topUp.id, { paid: true });
       else if (outcome === "expired") await AccountAiTopUpRepo.expire(topUp.id, EXPIRED_REASON);
       else if (outcome === "failed") await AccountAiTopUpRepo.settle(topUp.id, { paid: false, reason: FAILED_REASON });
