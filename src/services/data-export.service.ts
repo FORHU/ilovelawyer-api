@@ -6,6 +6,7 @@ import CaseAccess from "../utils/case-access";
 import { ZipWriter, type ZipSink } from "../utils/zip-stream";
 import { renderDataExportReport, toWinAnsi, type ExportReportListing } from "../utils/data-export-report";
 import { openRow } from "../utils/field-crypto";
+import { getAdminTenant, tenantOwnership } from "../context/admin-tenant";
 
 /** Tables left out of a user's export on purpose.
  * - Session: refresh tokens, which are credentials, not the user's data.
@@ -58,6 +59,32 @@ function primaryKeyFields(model: DmmfModel): string[] {
 
 function relationsTo(model: DmmfModel, target: string): DmmfField[] {
   return model.fields.filter((f) => f.kind === "object" && f.type === target && (f.relationFromFields?.length ?? 0) > 0);
+}
+
+/** A direct reference to the account (for example an actor on somebody else's
+ * document) is not enough to assign a row to the selected tenant. */
+function tenantExportGate(model: DmmfModel, tenantId: string): Record<string, unknown> | undefined {
+  const personalCase = { organizationId: null, user: { tenantId } };
+  const ownedCase = { OR: [{ organization: { tenantId } }, personalCase] };
+  if (model.name === "Case") return ownedCase;
+  if (model.fields.some((f) => f.name === "tenantId")) return { tenantId };
+  const ownedConsultation = { OR: [
+    { organization: { tenantId } }, { organizationId: null, case: ownedCase },
+    { organizationId: null, caseId: null, user: { tenantId } },
+  ] };
+  if (model.name === "Consultation") return ownedConsultation;
+  const scopes: Record<string, unknown>[] = [];
+  const gates: Record<string, unknown>[] = [];
+  for (const [target, predicate] of [
+    ["Organization", { tenantId }], ["Case", ownedCase], ["Consultation", ownedConsultation],
+  ] as const) {
+    for (const rel of relationsTo(model, target)) {
+      const matches = { [rel.name]: predicate };
+      scopes.push(matches);
+      gates.push(rel.isRequired ? matches : { OR: [{ [rel.name]: null }, matches] });
+    }
+  }
+  return scopes.length ? { AND: [{ OR: scopes }, ...gates] } : undefined;
 }
 
 /** Works out, from the schema itself, which rows of which tables belong to a user. Because it
@@ -146,6 +173,12 @@ export function planExport(userId: string): ExportSection[] {
       where = extra.length === 0 ? base : { AND: [base, ...extra] };
     }
 
+    const tenant = getAdminTenant();
+    if (tenant) {
+      const gate = tenantExportGate(model, tenant.id);
+      if (!gate) continue;
+      where = { AND: [where, gate] };
+    }
     sections.push({
       model: model.name,
       delegate: lowerFirst(model.name),
@@ -267,7 +300,7 @@ export default class DataExportSvc {
     write: (chunk: string) => void | Promise<void>,
     onRow?: (model: string, row: Row) => void,
   ): Promise<Record<string, number>> {
-    const user = await prisma.user.findUnique({ where: { id: userId } });
+    const user = await prisma.user.findUnique({ where: { id: userId, ...tenantOwnership() } });
     if (!user) return {};
 
     const counts: Record<string, number> = {};
@@ -315,7 +348,7 @@ export default class DataExportSvc {
           deletedAt: null,
           s3Key: { not: null },
           OR: [
-            { users: { some: { id: userId } } },
+            { users: { some: { id: userId, ...tenantOwnership() } } },
             ...attached("caseDocuments", "Document"),
             ...attached("caseBriefExports", "CaseBriefExport"),
             ...attached("transcriptions", "Transcription"),
@@ -335,7 +368,7 @@ export default class DataExportSvc {
    * uploaded files in their original form) and README.pdf (a readable summary). A file that can't
    * be read from storage is left out and named in the report; it never fails the export. */
   static async streamZip(userId: string, sink: ZipSink, files: ExportFileSource = s3FileSource): Promise<ZipExportResult> {
-    const user = await prisma.user.findUnique({ where: { id: userId } });
+    const user = await prisma.user.findUnique({ where: { id: userId, ...tenantOwnership() } });
     if (!user) return { counts: {}, filesIncluded: 0, filesSkipped: 0 };
 
     const zip = new ZipWriter(sink);

@@ -1,3 +1,4 @@
+import { getAdminTenant } from "../context/admin-tenant";
 import prisma from "../lib/prisma";
 import { TenantCode } from "../types/tenant-code";
 
@@ -19,6 +20,7 @@ export default class TenantRepo {
   }
 
   static async listAll() {
-    return prisma.tenant.findMany({ select: { id: true, code: true, name: true }, orderBy: { code: "asc" } });
+    const tenant = getAdminTenant();
+    return prisma.tenant.findMany({ where: tenant && { id: tenant.id }, select: { id: true, code: true, name: true }, orderBy: { code: "asc" } });
   }
 }

@@ -1,12 +1,23 @@
 import prisma from "../lib/prisma";
+import { supportTenant } from "../lib/support-tenant";
 import { Prisma, RoutingMode } from "@prisma/client";
 
 export default class PersonaRoutingOverrideRepo {
+  static listTenantSnapshot() {
+    return prisma.tenantPersonaRoutingOverride.findMany({
+      select: { tenantCode: true, persona: true, routingMode: true, manualPinnedModel: true, toolOverrides: true },
+    });
+  }
+
   static async listAll() {
+    const tenantCode = supportTenant.getStore();
+    if (tenantCode) return prisma.tenantPersonaRoutingOverride.findMany({ where: { tenantCode }, orderBy: { persona: "asc" } });
     return prisma.personaRoutingOverride.findMany({ orderBy: { persona: "asc" } });
   }
 
   static async find(persona: string) {
+    const tenantCode = supportTenant.getStore();
+    if (tenantCode) return prisma.tenantPersonaRoutingOverride.findUnique({ where: { tenantCode_persona: { tenantCode, persona } } });
     return prisma.personaRoutingOverride.findUnique({ where: { persona } });
   }
 
@@ -18,6 +29,12 @@ export default class PersonaRoutingOverrideRepo {
     updatedById: string | null,
   ) {
     const toolOverrides = data.toolOverrides === null ? Prisma.JsonNull : data.toolOverrides;
+    const tenantCode = supportTenant.getStore();
+    if (tenantCode) return prisma.tenantPersonaRoutingOverride.upsert({
+      where: { tenantCode_persona: { tenantCode, persona } },
+      create: { ...data, persona, tenantCode, updatedById, toolOverrides },
+      update: { ...data, updatedById, toolOverrides },
+    });
     return prisma.personaRoutingOverride.upsert({
       where: { persona },
       create: { persona, routingMode: data.routingMode, manualPinnedModel: data.manualPinnedModel, toolOverrides, updatedById },

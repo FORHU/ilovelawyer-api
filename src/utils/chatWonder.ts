@@ -1,5 +1,6 @@
 import axios from "axios";
 import WebSocket from "ws";
+import { routingTenantHeaders } from "./routing-tenant-headers";
 import { CHAT_WONDER_API_URL, CHAT_WONDER_WS_URL } from "../config";
 import HttpError from "./http-error";
 import logger from "./logger";
@@ -182,6 +183,7 @@ export async function callChatWonderRest(
   let reported: ReportedUsage | undefined;
   try {
     const { data } = await axios.post(`${CHAT_WONDER_API_URL}/chat`, payload, {
+      headers: routingTenantHeaders(tenantCode),
       timeout: CHAT_WONDER_REST_TIMEOUT_MS,
     });
     if (data?.usage) logger.info("Chat Wonder usage", data.usage);
@@ -470,7 +472,7 @@ export async function generateTitleViaWs(
     recordChatWonderUsage({ usage: { ...usage, feature: "title" }, startedAt, inputChars: prompt.length, outputChars: reply.length, traceStarts: null, reported, success });
 
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(CHAT_WONDER_WS_URL);
+    const ws = new WebSocket(CHAT_WONDER_WS_URL, { headers: routingTenantHeaders() });
     let accumulated = "";
     let settled = false;
 
@@ -732,7 +734,7 @@ function streamChatWonderMessageOnce(
   return new Promise((resolve, reject) => {
     const streamStartedAt = Date.now();
     logger.info("Chat Wonder: WS connecting", { sessionId, url: CHAT_WONDER_WS_URL });
-    const ws = new WebSocket(CHAT_WONDER_WS_URL);
+    const ws = new WebSocket(CHAT_WONDER_WS_URL, { headers: routingTenantHeaders(tenantCode) });
     let accumulated = "";
     let sourcesDropped = false;
     let settled = false;

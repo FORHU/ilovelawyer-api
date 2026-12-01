@@ -416,8 +416,7 @@ export default class WalletSvc {
 
   /** Every wallet with its balances, for the admin app. */
   static async listForAdmin(page: number, limit: number) {
-    const { total, data } = await WalletRepo.listAll(page, limit);
-    const balances = await WalletRepo.balancesFor(data.map((w) => w.id));
+    const { total, data, balances } = await WalletRepo.listAll(page, limit);
     const orgIds = data.filter((w) => w.ownerType === "ORGANIZATION").map((w) => w.ownerId);
     const userIds = data.filter((w) => w.ownerType === "USER").map((w) => w.ownerId);
     const [orgs, users] = await Promise.all([

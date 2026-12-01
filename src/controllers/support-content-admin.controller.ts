@@ -41,13 +41,13 @@ export default class SupportContentAdminCtrl {
 
   /** GET /api/admin/support/content/versions/:version */
   static async getVersion(req: Request, res: Response) {
-    const { version } = validate(supportVersionParamSchema, req.params);
+    const { version } = validate(supportVersionParamSchema, { version: req.params.version });
     res.status(200).json(await SupportContentSvc.getVersion(version));
   }
 
   /** POST /api/admin/support/content/versions/:version/rollback */
   static async rollback(req: Request, res: Response) {
-    const { version } = validate(supportVersionParamSchema, req.params);
+    const { version } = validate(supportVersionParamSchema, { version: req.params.version });
     res.status(201).json(await SupportContentSvc.rollback(version, req.user.userId));
   }
 

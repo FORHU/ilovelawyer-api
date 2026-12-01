@@ -1,3 +1,4 @@
+import { tenantOwnership } from "../context/admin-tenant";
 import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 
@@ -37,7 +38,7 @@ export default class ClientPricingRepo {
 
   /** Every tenant's rows, for the admin Settings page. */
   static async listAllPrices() {
-    return prisma.paymentPlan.findMany({ where: B2C, orderBy: [{ tenantId: "asc" }, { planType: "asc" }, { level: "asc" }], include: UPDATED_BY });
+    return prisma.paymentPlan.findMany({ where: { ...B2C, ...tenantOwnership() }, orderBy: [{ tenantId: "asc" }, { planType: "asc" }, { level: "asc" }], include: UPDATED_BY });
   }
 
   static async findPrice(id: string) {
@@ -67,7 +68,7 @@ export default class ClientPricingRepo {
   }
 
   static async listAllPromos() {
-    return prisma.clientPromo.findMany({ orderBy: [{ tenantId: "asc" }, { createdAt: "asc" }], include: UPDATED_BY });
+    return prisma.clientPromo.findMany({ where: tenantOwnership(), orderBy: [{ tenantId: "asc" }, { createdAt: "asc" }], include: UPDATED_BY });
   }
 
   static async findPromo(id: string) {

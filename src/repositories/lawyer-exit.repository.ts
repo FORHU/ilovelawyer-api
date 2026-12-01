@@ -1,3 +1,4 @@
+import { tenantOwnership } from "../context/admin-tenant";
 import type { LawyerExit, LawyerExitStatus, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 
@@ -57,6 +58,7 @@ export default class LawyerExitRepo {
 
   /** The admin queue, newest first. */
   static async list(where: Prisma.LawyerExitWhereInput, page: number, limit: number) {
+    where = { ...where, ...tenantOwnership() };
     const [total, data] = await prisma.$transaction([
       prisma.lawyerExit.count({ where }),
       prisma.lawyerExit.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * limit, take: limit }),

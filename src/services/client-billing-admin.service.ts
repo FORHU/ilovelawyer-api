@@ -165,6 +165,7 @@ export default class ClientBillingAdminSvc {
   }
 
   private static async toDtos(rows: AdminClientPaymentRow[]) {
+    const currentCases = await ClientBillingAdminRepo.currentCaseIds(rows.flatMap((row) => row.case ? [row.case.id] : []));
     const adminIds = [...new Set(rows.flatMap((r) => r.refunds.map((f) => f.adminId)).filter((id): id is string => !!id))];
     const admins = new Map((await ClientBillingAdminRepo.findUserNames(adminIds)).map((u) => [u.id, u.name || u.email] as const));
     return rows.map((p) => {
@@ -184,7 +185,7 @@ export default class ClientBillingAdminSvc {
         usedAt: p.usedAt,
         createdAt: p.createdAt,
         client: p.user,
-        case: p.case ? { id: p.case.id, title: p.case.caseName } : null,
+        case: p.case && currentCases.has(p.case.id) ? { id: p.case.id, title: p.case.caseName } : null,
         refunded: money(refunded, p.currency),
         refundPending: money(pending, p.currency),
         refundable: money(refusal(p, left) ? 0 : left, p.currency),

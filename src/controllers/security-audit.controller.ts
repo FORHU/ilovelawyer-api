@@ -1,4 +1,5 @@
 import { firmIdOf } from "../utils/workspace";
+import { getAdminTenant } from "../context/admin-tenant";
 import { Request, Response } from "express";
 import Joi from "joi";
 import SecurityAuditSvc from "../services/security-audit.service";
@@ -80,7 +81,8 @@ export default class SecurityAuditCtrl {
   static async exportForAdmin(req: Request, res: Response) {
     const query = validate<QueryFilter>(adminSecurityAuditExportSchema, req.query);
     const organizationId = adminOrganizationFilter(query.organizationId);
-    const scope =
+    const tenant = getAdminTenant();
+    const scope = tenant ? `${tenant.code} audit log` :
       organizationId === undefined
         ? "All organizations"
         : organizationId === null

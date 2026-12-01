@@ -5,6 +5,8 @@ import SecurityAuditRepo, {
   SecurityAuditSort,
 } from "../repositories/security-audit.repository";
 import { getRequestContext } from "../lib/request-context";
+import { getAdminTenant } from "../context/admin-tenant";
+import { supportTenant } from "../lib/support-tenant";
 import {
   SECURITY_AUDIT_EXPORT_MAX_ROWS,
   SecurityAuditAction,
@@ -102,12 +104,15 @@ export default class SecurityAuditSvc {
       tenantCode = membership?.organization.tenant.code ?? null;
     }
     if (organizationId && !tenantCode) tenantCode = await SecurityAuditRepo.findOrganizationTenantCode(organizationId);
+    tenantCode = getAdminTenant()?.code ?? supportTenant.getStore() ?? tenantCode;
 
     return {
       action: input.action,
       outcome: input.outcome ?? "SUCCESS",
       organizationId,
       tenantCode,
+      adminTenantCode: getAdminTenant()?.code ?? supportTenant.getStore() ??
+        (input.organizationId || context?.organizationId() ? tenantCode : null),
       actorId,
       actorEmail: actor?.email ?? null,
       targetType: targetType ?? null,

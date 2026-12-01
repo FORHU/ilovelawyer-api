@@ -1,4 +1,5 @@
 import WebSocket from "ws";
+import { routingTenantHeaders } from "./routing-tenant-headers";
 import { CHAT_WONDER_WS_URL } from "../config";
 import { STRUCTURED_DATA_WAIT_MS } from "../constants/chatWonder.constants";
 import HttpError from "./http-error";
@@ -78,7 +79,7 @@ export function streamIntakeChatWonderMessage(
 ): Promise<IntakeChatWonderStreamResult> {
   if (signal?.aborted) return Promise.reject(new IntakeGenerationCancelledError());
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(CHAT_WONDER_WS_URL);
+    const ws = new WebSocket(CHAT_WONDER_WS_URL, { headers: routingTenantHeaders(tenantCode) });
     let accumulated = "";
     let settled = false;
     let sourcesDropped = false;

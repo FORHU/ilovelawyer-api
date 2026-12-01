@@ -1331,6 +1331,8 @@ model ClientPromo {
 // payment is taken before its case exists: `usedAt` marks it spent (so it creates one case only) and
 // `caseId` is set once the case is made.
 model ClientPayment {
+  tenantId String?
+  @@index([tenantId, createdAt])
   id            String              @id @default(uuid())
   userId        String
   caseId        String?
@@ -1455,6 +1457,8 @@ enum ClientRequestStatus {
 // at `consentAcceptedAt`. Later issues add the brief (#508), routing (#509), the claim (#511), the
 // quote (#512), the charge (#513) and the engagement (#514).
 model ClientRequest {
+  tenantId String?
+  @@index([tenantId, createdAt])
   id                      String                 @id @default(uuid())
   caseId                  String
   clientId                String
@@ -1749,6 +1753,8 @@ enum QuotationPaymentStatus {
 // failure is a new PaymentIntent. Kept apart from ClientPayment, which is chat credits. Plain ids, no
 // foreign keys: money records outlive a deleted case or account. `provider` is STRIPE or DUMMY.
 model QuotationPayment {
+  tenantId String?
+  @@index([tenantId, createdAt])
   id               String                 @id @default(uuid())
   quotationId      String
   requestId        String
@@ -1821,6 +1827,8 @@ enum WalletOwnerType {
 // wallets later needs no schema change. No foreign key to the owner: the ledger outlives it.
 // `stripeAccountId` is the owner's Stripe Connect Express account, made on first onboarding.
 model Wallet {
+  tenantId String?
+  @@index([tenantId, createdAt])
   id               String          @id @default(uuid())
   ownerType        WalletOwnerType
   ownerId          String
@@ -1872,6 +1880,8 @@ enum LawyerExitStatus {
 // gave back; `refundId` is its refund still on its way (REFUNDING), so the provider's webhook can
 // settle the exit. Plain ids, no foreign keys: like the payment, it outlives a deleted case or account.
 model LawyerExit {
+  tenantId String?
+  @@index([tenantId, createdAt])
   id             String           @id @default(uuid())
   requestId      String           @unique
   caseId         String
@@ -3881,6 +3891,8 @@ model OrganizationBilling {
 // provider; a failed one can be retried once the card is updated. `provider` is the card's (STRIPE, or
 // DUMMY for a test card), null until the first attempt.
 model OrganizationCharge {
+  tenantId String?
+  @@index([tenantId, createdAt])
   id              String                   @id @default(uuid())
   // The firm charged, or null when a solo lawyer paid with their own card (then lawyerId says who).
   organizationId  String?
@@ -4324,6 +4336,8 @@ enum FeedbackRating {
 // `category` is a string rather than an enum so a new one never needs a migration (see
 // FEEDBACK_CATEGORIES). `rating` is set only for CHAT_ANSWER. `panelId` is the Terminal pane's id.
 model Feedback {
+  tenantId String?
+  @@index([tenantId, createdAt])
   id             String          @id @default(uuid())
   userId         String
   source         FeedbackSource
@@ -4348,6 +4362,8 @@ model Feedback {
 }
 
 model AuditEvent {
+  tenantId String?
+  @@index([tenantId, createdAt])
   id        String   @id @default(uuid())
   caseId    String?
   actorId   String?
@@ -4380,6 +4396,10 @@ enum SecurityAuditOutcome {
 // a row must outlive the user, case and organization it names, so ids are plain strings and the
 // actor's email is snapshotted. Rows carry ids and counts, never case content.
 model SecurityAuditEvent {
+  historicalMarket SecurityAuditHistoricalMarket?
+  /// Verified affected tenant, independent of legacy actor-market attribution.
+  adminTenantCode String?
+  @@index([adminTenantCode, createdAt])
   id             String               @id @default(uuid())
   createdAt      DateTime             @default(now())
   /// Dotted action name from SECURITY_AUDIT_ACTIONS (src/constants/security-audit.constants.ts).
@@ -4412,6 +4432,14 @@ model SecurityAuditEvent {
   @@index([createdAt])
 }
 
+model SecurityAuditHistoricalMarket {
+  eventId String @id
+  code    String
+  event   SecurityAuditEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([code])
+}
+
 enum LlmProvider {
   OPENAI
   TYPESAFE
@@ -4432,8 +4460,10 @@ enum LlmUsageSource {
 //
 // No foreign keys on purpose, like SecurityAuditEvent: deleting a user, organization or case must
 // never delete their usage history, so the ids are plain strings. Unlike SecurityAuditEvent this
-// table is not append-only — it holds counts, not a legal record — so there are no triggers.
+// table holds usage counts. At insert, the database snapshots any attributable tenant.
 model LlmUsage {
+  /// Tenant responsible at the time of the call. Unattributed events stay outside tenant reports.
+  tenantId String?
   id        String   @id @default(uuid())
   createdAt DateTime @default(now())
 
@@ -4477,6 +4507,7 @@ model LlmUsage {
   @@index([organizationId, createdAt])
   @@index([userId, createdAt])
   @@index([provider, model])
+  @@index([tenantId, createdAt])
   @@index([feature])
   @@index([caseId])
 }
@@ -4588,6 +4619,31 @@ model SupportContentDraft {
   updatedAt      DateTime @updatedAt
 }
 
+model TenantSupportContentVersion {
+  id                    String   @id @default(uuid())
+  tenantCode            String
+  version               Int
+  content               Json
+  publishedById         String?
+  publishedAt           DateTime @default(now())
+  rolledBackFromVersion Int?
+
+  @@unique([tenantCode, version])
+}
+
+model TenantPersonaRoutingOverride {
+  id                String      @id @default(uuid())
+  tenantCode        String
+  persona           String
+  routingMode       RoutingMode @default(AUTO)
+  manualPinnedModel String?
+  toolOverrides     Json?
+  updatedById       String?
+  updatedAt         DateTime    @updatedAt
+
+  @@unique([tenantCode, persona])
+}
+
 model SupportContentVersion {
   id                    String   @id @default(uuid())
   version               Int      @unique
@@ -4623,6 +4679,7 @@ enum SupportOutcomeKind {
 }
 
 model SupportTicket {
+  tenantCode    String?
   id            String              @id @default(uuid())
   userId        String?
   openUserId    String?             @unique
@@ -4643,6 +4700,7 @@ model SupportTicket {
   messages SupportTicketMessage[]
 
   @@index([status, lastMessageAt])
+  @@index([tenantCode, status, lastMessageAt])
   @@index([userId])
   @@index([email])
 }
@@ -4661,6 +4719,7 @@ model SupportTicketMessage {
 }
 
 model SupportOutcome {
+  tenantCode     String?
   id             String             @id @default(uuid())
   kind           SupportOutcomeKind
   flowId         String?
@@ -4669,6 +4728,7 @@ model SupportOutcome {
   createdAt      DateTime           @default(now())
 
   @@index([createdAt, kind])
+  @@index([tenantCode, createdAt, kind])
   @@index([flowId])
 }
 

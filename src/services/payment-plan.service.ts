@@ -1,3 +1,4 @@
+import { tenantOwnership } from "../context/admin-tenant";
 import { PaymentPlan, PaymentPlanType, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import TenantRepo from "../repositories/tenant.repository";
@@ -113,7 +114,7 @@ export default class PaymentPlanSvc {
     const [tenants, plans] = await Promise.all([
       TenantRepo.listAll(),
       prisma.paymentPlan.findMany({
-        where: { planType },
+          where: { planType, ...tenantOwnership() },
         orderBy: [{ tenantId: "asc" }, { level: "asc" }],
         include: { updatedBy: { select: { name: true, email: true } } },
       }),

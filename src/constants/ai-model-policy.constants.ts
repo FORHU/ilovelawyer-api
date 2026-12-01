@@ -1,27 +1,21 @@
-/**
- * The Korean client model boundary is a product and privacy rule, not an Admin preference.
- * `auto` is included because it can serve client-app traffic whose site is not otherwise
- * available on a persona-routing override.
- */
-const KR_CLIENT_PERSONAS = new Set(["intake_kr", "auto"]);
-
 export function isDeepSeekModel(model: string | null | undefined): boolean {
-  return !!model && model.trim().toLowerCase().startsWith("deepseek-");
+  return typeof model === "string" && /(?:^|[/:])deepseek(?:[-/:.]|$)/i.test(model.trim());
 }
 
-export function isKoreanClientPersona(persona: string): boolean {
-  return KR_CLIENT_PERSONAS.has(persona);
+/** Preserve the shared auto guard in addition to the tenant-wide KR restriction. */
+export function blocksDeepSeek(persona: string, tenant?: string): boolean {
+  return tenant === "KR" || persona === "intake_kr" || persona === "legal_kr" || persona === "auto";
 }
 
-export function assertModelAllowedForPersona(persona: string, model: string | null | undefined): void {
-  if (isKoreanClientPersona(persona) && isDeepSeekModel(model)) {
+export function assertModelAllowedForPersona(persona: string, model: string | null | undefined, tenant?: string): void {
+  if (blocksDeepSeek(persona, tenant) && isDeepSeekModel(model)) {
     throw new KoreanClientDeepSeekBlockedError(persona);
   }
 }
 
 export class KoreanClientDeepSeekBlockedError extends Error {
   constructor(persona: string) {
-    super(`"${persona}" cannot use a DeepSeek model because Korean client traffic is never sent to DeepSeek.`);
+    super(`"${persona}" cannot use DeepSeek on a route that serves the KR tenant.`);
     this.name = "KoreanClientDeepSeekBlockedError";
   }
 }

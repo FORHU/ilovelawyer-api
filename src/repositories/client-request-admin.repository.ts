@@ -1,3 +1,4 @@
+import { getAdminTenant, tenantOwnership } from "../context/admin-tenant";
 import { ClientRequestStatus, OrganizationChargeRefundStatus, OrganizationChargeStatus, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import HttpError from "../utils/http-error";
@@ -44,7 +45,7 @@ function statusWhere(status: ClientRequestStatus): Prisma.ClientRequestWhereInpu
 }
 
 function toWhere(filter: AdminRequestFilter, now: Date): Prisma.ClientRequestWhereInput {
-  const where: Prisma.ClientRequestWhereInput[] = [];
+  const where: Prisma.ClientRequestWhereInput[] = [tenantOwnership()];
   if (filter.status) where.push(statusWhere(filter.status));
   if (filter.caseId) where.push({ caseId: filter.caseId });
   if (filter.minAgeHours !== undefined) where.push({ createdAt: { lte: new Date(now.getTime() - filter.minAgeHours * 60 * 60 * 1000) } });
@@ -84,6 +85,7 @@ export default class ClientRequestAdminRepo {
   static async feesSummary(groupBy: "organization" | "lawyer", from: Date | undefined, to: Date | undefined): Promise<FeesSummaryRow[]> {
     const column = Prisma.raw(groupBy === "organization" ? `COALESCE(c."organizationId", c."lawyerId")` : `c."lawyerId"`);
     const conditions = [
+      ...(getAdminTenant() ? [Prisma.sql`c."tenantId" = ${getAdminTenant()!.id}`] : []),
       Prisma.sql`c."status" IN (${Prisma.join(PAID_CHARGE_STATUSES.map((s) => Prisma.sql`${s}::"OrganizationChargeStatus"`))})`,
       Prisma.sql`${column} IS NOT NULL`,
       ...(from ? [Prisma.sql`c."createdAt" >= ${from}`] : []),

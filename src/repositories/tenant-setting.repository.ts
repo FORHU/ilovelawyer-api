@@ -1,3 +1,4 @@
+import { tenantOwnership } from "../context/admin-tenant";
 import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 
@@ -15,7 +16,7 @@ export default class TenantSettingRepo {
 
   /** Every Tenant's row for one key — Tenants with no row are simply absent. */
   static async findAllForKey(key: string) {
-    return prisma.tenantSetting.findMany({ where: { key }, select: SETTING_SELECT });
+    return prisma.tenantSetting.findMany({ where: { key, ...tenantOwnership() }, select: SETTING_SELECT });
   }
 
   static async upsert(tenantId: string, key: string, value: Prisma.InputJsonValue, updatedById: string) {

@@ -1,3 +1,4 @@
+import { getAdminTenant, tenantCases, tenantOwnership } from "../context/admin-tenant";
 import { Prisma, SecurityAuditOutcome } from "@prisma/client";
 import prisma from "../lib/prisma";
 
@@ -15,6 +16,11 @@ export interface SecurityAuditFilter {
 
 function toWhere(filter: SecurityAuditFilter): Prisma.SecurityAuditEventWhereInput {
   const where: Prisma.SecurityAuditEventWhereInput = {};
+  const tenant = getAdminTenant();
+  if (tenant) where.OR = [
+    { adminTenantCode: tenant.code },
+    { adminTenantCode: null, historicalMarket: { code: tenant.code } },
+  ];
   if (filter.organizationId !== undefined) where.organizationId = filter.organizationId;
   if (filter.actorId) where.actorId = filter.actorId;
   if (filter.caseId) where.caseId = filter.caseId;
@@ -117,28 +123,38 @@ export default class SecurityAuditRepo {
    * hold ids only, so a rename shows up and nothing stored goes stale. Ids that no longer exist
    * are simply missing from the result. */
   static async findNames(ids: AuditNameIds): Promise<AuditNames> {
+    const tenant = getAdminTenant();
+    const owned = tenantOwnership();
+    const ownedCase = tenantCases();
+    const orgOrPersonal = tenant ? { OR: [{ organization: owned }, { organizationId: null, user: owned }] } : {};
+    const matter = tenant ? { OR: [
+      { organization: owned }, { organizationId: null, case: ownedCase },
+      { organizationId: null, caseId: null, user: owned },
+    ] } : {};
+    const viaCase = tenant ? { case: ownedCase } : {};
+    const viaConsultation = tenant ? { consultation: matter } : {};
     const some = (list: Set<string>) => (list.size ? [...list] : null);
     const [users, organizations, cases, documents, consultations, transcriptions, notes, briefs, files, audioOverviews, messages, invites, integrations] =
       await Promise.all([
-        some(ids.users) ? prisma.user.findMany({ where: { id: { in: some(ids.users)! } }, select: { id: true, name: true, email: true } }) : [],
-        some(ids.organizations) ? prisma.organization.findMany({ where: { id: { in: some(ids.organizations)! } }, select: { id: true, name: true } }) : [],
-        some(ids.cases) ? prisma.case.findMany({ where: { id: { in: some(ids.cases)! } }, select: { id: true, caseName: true } }) : [],
-        some(ids.documents) ? prisma.document.findMany({ where: { id: { in: some(ids.documents)! } }, select: { id: true, name: true } }) : [],
-        some(ids.consultations) ? prisma.consultation.findMany({ where: { id: { in: some(ids.consultations)! } }, select: { id: true, title: true } }) : [],
-        some(ids.transcriptions) ? prisma.transcription.findMany({ where: { id: { in: some(ids.transcriptions)! } }, select: { id: true, title: true } }) : [],
-        some(ids.notes) ? prisma.note.findMany({ where: { id: { in: some(ids.notes)! } }, select: { id: true, date: true } }) : [],
-        some(ids.briefs) ? prisma.caseBriefExport.findMany({ where: { id: { in: some(ids.briefs)! } }, select: { id: true, format: true, caseId: true } }) : [],
-        some(ids.files) ? prisma.file.findMany({ where: { id: { in: some(ids.files)! } }, select: { id: true, filename: true } }) : [],
+        some(ids.users) ? prisma.user.findMany({ where: { ...owned, id: { in: some(ids.users)! } }, select: { id: true, name: true, email: true } }) : [],
+        some(ids.organizations) ? prisma.organization.findMany({ where: { ...owned, id: { in: some(ids.organizations)! } }, select: { id: true, name: true } }) : [],
+        some(ids.cases) ? prisma.case.findMany({ where: { ...ownedCase, id: { in: some(ids.cases)! } }, select: { id: true, caseName: true } }) : [],
+        some(ids.documents) ? prisma.document.findMany({ where: { ...matter, id: { in: some(ids.documents)! } }, select: { id: true, name: true } }) : [],
+        some(ids.consultations) ? prisma.consultation.findMany({ where: { ...matter, id: { in: some(ids.consultations)! } }, select: { id: true, title: true } }) : [],
+        some(ids.transcriptions) ? prisma.transcription.findMany({ where: { ...matter, id: { in: some(ids.transcriptions)! } }, select: { id: true, title: true } }) : [],
+        some(ids.notes) ? prisma.note.findMany({ where: { ...orgOrPersonal, id: { in: some(ids.notes)! } }, select: { id: true, date: true } }) : [],
+        some(ids.briefs) ? prisma.caseBriefExport.findMany({ where: { ...viaCase, id: { in: some(ids.briefs)! } }, select: { id: true, format: true, caseId: true } }) : [],
+        !tenant && some(ids.files) ? prisma.file.findMany({ where: { id: { in: some(ids.files)! } }, select: { id: true, filename: true } }) : [],
         some(ids.audioOverviews)
-          ? prisma.messageAudioOverview.findMany({ where: { id: { in: some(ids.audioOverviews)! } }, select: { id: true, caseId: true } })
+          ? prisma.messageAudioOverview.findMany({ where: { ...viaCase, id: { in: some(ids.audioOverviews)! } }, select: { id: true, caseId: true } })
           : [],
         some(ids.messages)
-          ? prisma.message.findMany({ where: { id: { in: some(ids.messages)! } }, select: { id: true, consultation: { select: { title: true } } } })
+          ? prisma.message.findMany({ where: { ...viaConsultation, id: { in: some(ids.messages)! } }, select: { id: true, consultation: { select: { title: true } } } })
           : [],
         some(ids.invites)
-          ? prisma.consultationInvite.findMany({ where: { id: { in: some(ids.invites)! } }, select: { id: true, consultation: { select: { title: true } } } })
+          ? prisma.consultationInvite.findMany({ where: { ...viaConsultation, id: { in: some(ids.invites)! } }, select: { id: true, consultation: { select: { title: true } } } })
           : [],
-        some(ids.integrations) ? prisma.integrationConnector.findMany({ where: { id: { in: some(ids.integrations)! } }, select: { id: true, type: true } }) : [],
+        some(ids.integrations) ? prisma.integrationConnector.findMany({ where: { ...orgOrPersonal, id: { in: some(ids.integrations)! } }, select: { id: true, type: true } }) : [],
       ]);
 
     // A brief or audio overview names its case — fetch any case not already on the page.
@@ -146,7 +162,7 @@ export default class SecurityAuditRepo {
       (id): id is string => !!id && !cases.some((c) => c.id === id),
     );
     const extraCases = extraCaseIds.length
-      ? await prisma.case.findMany({ where: { id: { in: extraCaseIds } }, select: { id: true, caseName: true } })
+      ? await prisma.case.findMany({ where: { ...ownedCase, id: { in: extraCaseIds } }, select: { id: true, caseName: true } })
       : [];
 
     return {
