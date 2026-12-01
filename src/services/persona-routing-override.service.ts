@@ -1,4 +1,5 @@
 import { RoutingMode } from "@prisma/client";
+import { assertModelAllowedForPersona } from "../constants/ai-model-policy.constants";
 import PersonaRoutingOverrideRepo from "../repositories/persona-routing-override.repository";
 import SecurityAuditSvc from "./security-audit.service";
 
@@ -51,6 +52,10 @@ export default class PersonaRoutingOverrideSvc {
   ): Promise<PersonaRoutingOverrideDto> {
     if (input.routingMode === "MANUAL" && !input.manualPinnedModel) {
       throw new ManualPinRequiredError(persona);
+    }
+    assertModelAllowedForPersona(persona, input.manualPinnedModel);
+    for (const model of Object.values(input.toolOverrides ?? {})) {
+      assertModelAllowedForPersona(persona, model);
     }
 
     const before = await PersonaRoutingOverrideRepo.find(persona);
