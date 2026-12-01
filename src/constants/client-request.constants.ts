@@ -13,11 +13,11 @@ export const CLIENT_REQUEST_MAX_LAWYERS = 3;
 /** How long the client has to pick a quote, from the first quote, before the request expires. */
 export const CLIENT_REQUEST_PICK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-export const CLIENT_REQUEST_CONSENT_VERSION = "2026-11-24-draft";
+export const CLIENT_REQUEST_CONSENT_VERSION = "uk-2026-12-01-direct-pay";
 
 // What hiring a lawyer hands over, in the consent text and again on the quote and payment screens
 // (CLIENT_REQUEST_SHARING_NOTICE, #922), so the two can't drift apart.
-export const WHAT_HIRING_SHARES = "Once paid, they can read your case, its documents and your chat with the AI. Either of you can end this at any time.";
+export const WHAT_HIRING_SHARES = "Once you accept, they can read your case, its documents and your chat with the AI. Either of you can end this at any time.";
 export const LAWYER_KEEPS_COPY = "The lawyer may keep a copy of your case afterwards, as solicitors are required to keep their files.";
 
 /** Shown with every quote and on the payment screen, where the lawyer is actually given the case. */
@@ -26,7 +26,7 @@ export const CLIENT_REQUEST_SHARING_NOTICE = `${WHAT_HIRING_SHARES} ${LAWYER_KEE
 export const CLIENT_REQUEST_CONSENT_TEXT = [
   "We'll share an anonymised summary of your case with verified UK lawyers who may take it on. It leaves out names and documents.",
   `Up to ${CLIENT_REQUEST_MAX_LAWYERS} lawyers can take up your request. Each will also see the names of the people and organisations in your case, only to check they have no conflict of interest, and can send you a quote.`,
-  `If you hire one of them, you pay their quote through ilovelawyer, nothing more: ilovelawyer's fee comes out of what the lawyer receives. ${WHAT_HIRING_SHARES}`,
+  `If you hire one of them, you pay the solicitor directly. ilovelawyer takes no part of their fee. ${WHAT_HIRING_SHARES}`,
   LAWYER_KEEPS_COPY,
 ].join("\n\n");
 
@@ -37,14 +37,14 @@ export const CLIENT_REQUEST_DIRECT_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** What a client agrees to when asking one lawyer by name. Same DRAFT status and review as the text
  * above, which it follows, and which applies if the request goes wider. Its own version: bump it
  * whenever this text changes. */
-export const CLIENT_REQUEST_DIRECT_CONSENT_VERSION = "2026-11-24-direct-draft-4";
+export const CLIENT_REQUEST_DIRECT_CONSENT_VERSION = "uk-2026-12-01-direct-pay-named";
 
 // Laid out like CLIENT_REQUEST_CONSENT_TEXT, paragraph for paragraph and about as long, so the two
 // forms look the same and fit the same screen.
 export const CLIENT_REQUEST_DIRECT_CONSENT_TEXT = [
   "We'll share an anonymised summary of your case with the lawyer you chose, and only them at first. It leaves out names and documents.",
   `If they take it up, they'll also see the names of the people and organisations in your case, only to check for conflicts, and can send you a quote. If not within 24 hours, up to ${CLIENT_REQUEST_MAX_LAWYERS} other matching lawyers can.`,
-  `If you hire a lawyer, you pay their quote through ilovelawyer, nothing more: ilovelawyer's fee comes out of what the lawyer receives. ${WHAT_HIRING_SHARES}`,
+  `If you hire a lawyer, you pay the solicitor directly. ilovelawyer takes no part of their fee. ${WHAT_HIRING_SHARES}`,
   LAWYER_KEEPS_COPY,
 ].join("\n\n");
 
@@ -52,7 +52,7 @@ export const CLIENT_REQUEST_DIRECT_CONSENT_TEXT = [
  * pending the same review as the consent text (#846): the client pays the lawyer's quote through
  * ilovelawyer, nothing more; ilovelawyer's fee is deducted from what the lawyer receives. */
 export const CLIENT_REQUEST_REFERRAL_DISCLOSURE =
-  "You pay the lawyer's quoted fee, nothing more, through ilovelawyer. ilovelawyer's platform fee comes out of what the lawyer receives, so it adds nothing to what you pay.";
+  "You pay the solicitor directly. ilovelawyer does not collect or share their fee.";
 
 /**
  * The KR site's wording: what a KR client agrees to and is shown, in Korean, for KR lawyers. Its own
@@ -85,7 +85,7 @@ export const KR_CLIENT_REQUEST_REFERRAL_DISCLOSURE =
 
 /** Sites where the client pays the hired lawyer directly (FORHU/ilovelawyer-api#695): accepting a
  * quote engages the lawyer at once, nothing is paid through ilovelawyer, and no fee is taken. */
-const PAYS_LAWYER_DIRECTLY_SITES: ReadonlySet<string> = new Set(["KR"]);
+const PAYS_LAWYER_DIRECTLY_SITES: ReadonlySet<string> = new Set(["UK", "PH", "KR"]);
 
 export function paysLawyerDirectly(site: string | null | undefined): boolean {
   return !!site && PAYS_LAWYER_DIRECTLY_SITES.has(site);
@@ -94,6 +94,14 @@ export function paysLawyerDirectly(site: string | null | undefined): boolean {
 /** What a client on `site` agrees to and is shown about asking for a lawyer: the KR site's Korean, or
  * the UK's. */
 export function requestWordingFor(site: string) {
+  if (site === "PH") {
+    const disclosure = "You pay the lawyer directly. ilovelawyer does not collect the lawyer's fee and takes no part of it.";
+    return {
+      consent: { version: "ph-direct-pay-v1", consentText: disclosure },
+      directConsent: { version: "ph-direct-pay-named-v1", consentText: disclosure },
+      referralDisclosure: disclosure, sharingNotice: "",
+    };
+  }
   return site === "KR"
     ? {
         consent: { version: KR_CLIENT_REQUEST_CONSENT_VERSION, consentText: KR_CLIENT_REQUEST_CONSENT_TEXT },

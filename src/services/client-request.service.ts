@@ -173,7 +173,7 @@ function toDto(r: ClientRequestForClient, refund: ClientRefundSummary | null = n
   const one = oneLawyer(r);
   const lawyers = r.claims.map((c) => ({ claimId: c.id, joinedAt: c.claimedAt, lawyer: lawyerDto(c), quote: quoteDto(c), quotation: quotationFor(c) }));
   const hasQuote = lawyers.some((l) => l.quote);
-  const direct = paysLawyerDirectly(site);
+  const direct = !refund && paysLawyerDirectly(site);
   return {
     id: r.id,
     workflow: r.consentVersion === KR_CONSULTATION_VERSION ? "KR_DIRECT" : "LEGACY",
@@ -399,6 +399,8 @@ export default class ClientRequestSvc {
       throw new HttpError("Read and acknowledge how ilovelawyer is paid before accepting.", 400, "DISCLOSURE_NOT_ACKNOWLEDGED");
     }
     const request = await ClientRequestSvc.load(clientId, id);
+    const site = await siteOfClient(clientId);
+    if (site === "PH") throw new HttpError("Lawyer quotes are unavailable in the Philippines.", 410, "QUOTATIONS_REMOVED");
     const claimId = input.quotationId ? (request.claims.find((c) => c.quotation?.id === input.quotationId)?.id ?? "-") : input.claimId;
     const chosen = ClientRequestSvc.quoteToAnswer(request, claimId, "This lawyer can't be confirmed now.");
     if (!chosen.quotation) throw new HttpError("This lawyer can't be confirmed now.", 409, "INVALID_REQUEST_STATUS", { status: statusForClient(request) });
@@ -421,7 +423,7 @@ export default class ClientRequestSvc {
     const free = accepted.quotation.acceptedAmountMinor === 0;
     // Nothing to pay through ilovelawyer: a free quote, or a site where the client pays the lawyer
     // directly (KR). Either way the lawyer is engaged now.
-    const paidDirectly = !free && paysLawyerDirectly(await siteOfClient(clientId));
+    const paidDirectly = !free && paysLawyerDirectly(site);
     if (!free && !paidDirectly) {
       await NotificationSvc.create({
         userId: lawyerId,

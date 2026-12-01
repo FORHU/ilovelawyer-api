@@ -540,6 +540,7 @@ export default class ClientRequestLawyerSvc {
    * so no card on file is needed.
    */
   static async saveQuotation(lawyer: LawyerContext, id: string, input: QuotationInput) {
+    if (lawyer.tenantCode === "PH") throw new HttpError("Lawyer quotes are unavailable in the Philippines.", 410, "QUOTATIONS_REMOVED");
     const now = new Date();
     const draft = ClientRequestLawyerSvc.draftOf(input, now, lawyer.tenantCode);
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
@@ -584,6 +585,7 @@ export default class ClientRequestLawyerSvc {
    * after joining and before its expiry. The client sees it with the lawyer's public profile.
    */
   static async sendQuotation(lawyer: LawyerContext, id: string) {
+    if (lawyer.tenantCode === "PH") throw new HttpError("Lawyer quotes are unavailable in the Philippines.", 410, "QUOTATIONS_REMOVED");
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
     if (request.consentVersion === KR_CONSULTATION_VERSION) throw new HttpError("이 요청에서는 견적을 사용할 수 없습니다.", 410, "QUOTATIONS_REMOVED");
     const now = new Date();
@@ -599,6 +601,7 @@ export default class ClientRequestLawyerSvc {
    * defaults to QUOTATION_DEFAULT_VALIDITY_DAYS from now.
    */
   static async quote(lawyer: LawyerContext, id: string, input: Omit<QuotationInput, "expiresAt"> & { expiresAt?: QuotationInput["expiresAt"] }) {
+    if (lawyer.tenantCode === "PH") throw new HttpError("Lawyer quotes are unavailable in the Philippines.", 410, "QUOTATIONS_REMOVED");
     const now = new Date();
     const draft = ClientRequestLawyerSvc.draftOf({ ...input, expiresAt: input.expiresAt ?? new Date(now.getTime() + QUOTATION_DEFAULT_VALIDITY_DAYS * DAY_MS) }, now, lawyer.tenantCode);
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);

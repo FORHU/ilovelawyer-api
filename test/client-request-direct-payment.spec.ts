@@ -94,7 +94,8 @@ describe("KR: the client pays the lawyer directly", () => {
 
   it("is KR only", () => {
     expect(paysLawyerDirectly("KR")).to.equal(true);
-    for (const site of ["UK", "PH", null, undefined]) expect(paysLawyerDirectly(site)).to.equal(false);
+    for (const site of ["UK", "PH"]) expect(paysLawyerDirectly(site)).to.equal(true);
+    for (const site of [null, undefined]) expect(paysLawyerDirectly(site)).to.equal(false);
   });
 
   it("engages the lawyer as soon as the client accepts, with nothing paid through ilovelawyer", async () => {
