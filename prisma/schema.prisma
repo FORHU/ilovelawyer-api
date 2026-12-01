@@ -4772,6 +4772,13 @@ enum SupportOutcomeKind {
 }
 
 model SupportTicket {
+  privacyRequestId      String?
+  privacyRequesterRole  Role?
+  privacyDueAt          DateTime?
+  privacyAcknowledgedAt DateTime?
+  privacyRoutedAt       DateTime?
+  privacyAckNextAt      DateTime?
+  privacyRouteNextAt    DateTime?
   tenantCode    String?
   id            String              @id @default(uuid())
   userId        String?
@@ -4792,6 +4799,9 @@ model SupportTicket {
   user     User?                  @relation(fields: [userId], references: [id], onDelete: Cascade)
   messages SupportTicketMessage[]
 
+  @@unique([userId, privacyRequestId])
+  @@index([privacyAckNextAt])
+  @@index([privacyRouteNextAt])
   @@index([status, lastMessageAt])
   @@index([tenantCode, status, lastMessageAt])
   @@index([userId])

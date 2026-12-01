@@ -12,6 +12,10 @@ const context = Joi.object({
 });
 
 export const clientTicketMessageSchema = Joi.object({ body: body.required(), context });
+export const privacyComplaintSchema = Joi.object<{ message: string; requestId: string }>({
+  message: body.required(),
+  requestId: Joi.string().guid().lowercase().required(),
+});
 
 export const visitorTicketSchema = Joi.object({
   email: Joi.string().trim().email().max(254).required(),
