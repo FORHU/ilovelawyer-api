@@ -30,6 +30,7 @@ const DEFAULTS: PayoutTerms = {
 
 /** A site's starting terms, in its own currency: GBP on UK (and PH, which has no requests), KRW on KR. */
 function defaultsFor(code: string | null | undefined): PayoutTerms {
+  if (code === "PH") return { ...DEFAULTS, currency: "PHP", platformFeeBps: 0, minPlatformFeeMinor: 0 };
   if (code !== "KR") return DEFAULTS;
   const d = PAYOUT_SETTINGS_DEFAULTS_KRW;
   return { platformFeeBps: d.platformFeeBps, minPlatformFeeMinor: d.minPlatformFeeMinor, earningsHoldDays: d.earningsHoldDays, minWithdrawalMinor: d.minWithdrawalMinor, currency: d.currency };
@@ -37,7 +38,7 @@ function defaultsFor(code: string | null | undefined): PayoutTerms {
 
 /** What a site's requests are quoted and paid in (FEE_CURRENCY_BY_COUNTRY), for an amount an admin sets. */
 function currencyFor(code: string | null | undefined): string {
-  return code === "KR" ? FEE_CURRENCY_BY_COUNTRY.KR : DEFAULTS.currency;
+  return code === "KR" || code === "PH" ? FEE_CURRENCY_BY_COUNTRY[code] : DEFAULTS.currency;
 }
 
 async function tenantIdOf(code: TenantCode): Promise<string> {

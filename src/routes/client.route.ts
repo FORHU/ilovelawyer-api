@@ -5,6 +5,7 @@ import multer from "multer";
 import rateLimit from "express-rate-limit";
 import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
+import quotationsRemoved from "../middleware/quotations-removed.middleware";
 import requireClientAccount from "../middleware/require-client-account.middleware";
 import requireConsent from "../middleware/require-consent.middleware";
 import { requireClientAi, requireClientRequests } from "../middleware/require-client-site-feature.middleware";
@@ -215,18 +216,20 @@ router.get("/lawyers/:id", requireClientRequests, asyncHandler(ClientLawyerCtrl.
 // Asking for a lawyer on one of the client's cases (the UK client-to-lawyer hand-off).
 router.get("/lawyer-requests/consent", asyncHandler(ClientRequestCtrl.consent));
 router.get("/lawyer-requests/eligibility", requireClientRequests, asyncHandler(ClientRequestCtrl.eligibility));
-// The request's anonymised brief is AI-written (#508), so creating one needs AI-processing consent.
-router.post("/lawyer-requests", requireClientRequests, requireConsent("AI_PROCESSING"), asyncHandler(ClientRequestCtrl.create));
+// The named Korean request uses a catalogue-only brief. Other sites generate a brief with AI.
+const requestAiConsent = requireConsent("AI_PROCESSING");
+router.post("/lawyer-requests", requireClientRequests, (req, res, next) => clientWorkspaceOf(req).tenantCode === "KR" ? next() : requestAiConsent(req, res, next), asyncHandler(ClientRequestCtrl.create));
+router.post("/lawyer-requests/:id/approval-consents", requireClientRequests, asyncHandler(ClientRequestCtrl.approvalConsents));
 router.get("/lawyer-requests", asyncHandler(ClientRequestCtrl.list));
 router.get("/lawyer-requests/:id", asyncHandler(ClientRequestCtrl.get));
 router.post("/lawyer-requests/:id/withdraw", asyncHandler(ClientRequestCtrl.withdraw));
-// Answering the lawyer's quote (#513): confirming charges their organization the per-case fee.
-router.post("/lawyer-requests/:id/confirm", asyncHandler(ClientRequestCtrl.confirm));
-router.post("/lawyer-requests/:id/decline", asyncHandler(ClientRequestCtrl.decline));
-// A lawyer's quotation by its id: accepting it fixes the amount, then the client pays it through
-// ilovelawyer (a Stripe PaymentIntent); paying engages the request.
-router.post("/lawyer-requests/:id/quotations/:quotationId/accept", asyncHandler(ClientRequestCtrl.acceptQuotation));
-router.post("/lawyer-requests/:id/quotations/:quotationId/reject", asyncHandler(ClientRequestCtrl.rejectQuotation));
+// Answering a lawyer's quote. Quotes are removed: accepting, rejecting, confirming and declining one
+// answer 409 QUOTATIONS_REMOVED. Paying one that was already accepted still works (below).
+router.post("/lawyer-requests/:id/confirm", quotationsRemoved);
+router.post("/lawyer-requests/:id/decline", quotationsRemoved);
+router.post("/lawyer-requests/:id/quotations/:quotationId/accept", quotationsRemoved);
+router.post("/lawyer-requests/:id/quotations/:quotationId/reject", quotationsRemoved);
+// Paying a quotation the client accepted before: a Stripe PaymentIntent; paying engages the request.
 router.post("/lawyer-requests/:id/quotations/:quotationId/payment", asyncHandler(ClientRequestCtrl.payQuotation));
 router.get("/lawyer-requests/:id/payment", asyncHandler(ClientRequestCtrl.payment));
 // The client's side of closing the engagement, and rating the lawyer afterwards (#519).

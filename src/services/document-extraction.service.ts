@@ -1,3 +1,4 @@
+import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { Prisma, RagStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { emitToUser, type DocumentSocketEvent, type DocumentSocketPayload } from "../lib/socket";
@@ -141,6 +142,8 @@ export default class DocumentExtractionSvc {
         await DocumentRepo.updateRagStatus(documentId, "PENDING");
       }
 
+      const tenantCode = doc.organization?.tenant?.code ?? doc.user?.tenant?.code;
+      doc.name = maskResidentNumbers(doc.name, tenantCode);
       logger.info("Document extraction: started", { documentId, name: doc.name });
       if (doc.fileSize) options.onFileSize?.(doc.fileSize);
       // Also resets a re-run FAILED row's badge back to "indexing" on a connected client.
@@ -190,7 +193,7 @@ export default class DocumentExtractionSvc {
       if (trimmedPages.length === 0 && isImageDocument(doc.mimeType, doc.name) && doc.file.s3Key) {
         const downloadedBytes = download?.bytes ?? doc.fileSize ?? 0;
         let description: string | null = null;
-        if (downloadedBytes <= VISION_FALLBACK_MAX_BYTES) {
+        if (tenantCode !== "KR" && downloadedBytes <= VISION_FALLBACK_MAX_BYTES) {
           // #159: a case-evidence image gets the structured extraction (sender/date/amount for an
           // email screenshot, falling back to the same free-text description otherwise) instead of
           // the plain describeImage call — same vision-fallback slot, richer result when the photo
@@ -219,7 +222,7 @@ export default class DocumentExtractionSvc {
               consultationId: doc.consultationId,
             });
           }
-        } else {
+        } else if (downloadedBytes > VISION_FALLBACK_MAX_BYTES) {
           logger.warn("Document extraction: image exceeds vision fallback size limit, skipping", { documentId, bytes: downloadedBytes });
         }
         if (description) {
@@ -234,6 +237,7 @@ export default class DocumentExtractionSvc {
         }
       }
 
+      trimmedPages = trimmedPages.map(page => ({ ...page, text: maskResidentNumbers(page.text, tenantCode) }));
       await DocumentRepo.updateExtractionMeta(documentId, {
         pageCount: pages.length,
         extractionMethod: method,

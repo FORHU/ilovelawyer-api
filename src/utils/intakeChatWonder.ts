@@ -1,3 +1,4 @@
+import { maskResidentNumbers } from "./kr-resident-number";
 import WebSocket from "ws";
 import { routingTenantHeaders } from "./routing-tenant-headers";
 import { CHAT_WONDER_WS_URL } from "../config";
@@ -143,12 +144,12 @@ export function streamIntakeChatWonderMessage(
         jurisdiction?: TenantCode;
       } = {
         type: "chat",
-        user_input: `${INTAKE_TAG} ${userInput}`,
+        user_input: `${INTAKE_TAG} ${maskResidentNumbers(userInput, tenantCode)}`,
         client_app: true,
         session_id: sessionId,
         use_full_legal_chain: false,
       };
-      if (documentContext) payload.document_context = documentContext;
+      if (documentContext) payload.document_context = maskResidentNumbers(documentContext, tenantCode);
       if (caseId) payload.case_id = caseId;
       if (userId) payload.user_id = userId;
       const jurisdiction = intakeJurisdictionFor(tenantCode);

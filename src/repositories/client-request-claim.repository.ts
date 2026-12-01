@@ -14,6 +14,13 @@ export const CLAIM_REMINDER_LEAD_MS = 2 * 60 * 60 * 1000;
 /** Rolls the transaction back when the request or claim had already moved on. */
 class RequestMovedOn extends Error {}
 
+/** Rolls an approval back because the request still has a quotation waiting on someone. */
+class HasOpenQuote extends Error {}
+
+/** Why a lawyer couldn't approve: MOVED_ON (the request isn't ROUTED to them any more, or their hold
+ * ended) or HAS_OPEN_QUOTE (a quote is still live on the request). */
+export type ApproveRefusal = "MOVED_ON" | "HAS_OPEN_QUOTE";
+
 /** Why a lawyer couldn't join: CLOSED (not routed, its 48h over, or they're excluded from it), FULL
  * (CLIENT_REQUEST_MAX_LAWYERS already on it), or JOINED (they already are). */
 export type JoinRefusal = "CLOSED" | "FULL" | "JOINED";
@@ -38,18 +45,19 @@ export async function lockRouted(tx: Tx, requestId: string, now: Date, where: Pr
  * After a claim ends without an engagement: the lawyer isn't offered the request again, and its place
  * is free for another lawyer while the 48h are open. With no claim left open, the request goes back in
  * the pool for a fresh 48h, to be announced again, as when one lawyer held it; one the client sent to
- * a lawyer by name goes to every matching lawyer then, as they agreed. With no quote left open,
+ * a lawyer by name doesn't: it ends (see below). With no quote left open,
  * there's nothing for the client to pick, so no pick-by date.
  */
 export async function afterClaimEnded(tx: Tx, requestId: string, lawyerId: string, now: Date) {
   const open = await tx.clientRequestClaim.findMany({ where: { requestId, outcome: null }, select: { quotedAt: true } });
-  const request = await tx.clientRequest.findUniqueOrThrow({ where: { id: requestId }, select: { consentVersion: true } });
+  const request = await tx.clientRequest.findUniqueOrThrow({ where: { id: requestId }, select: { consentVersion: true, requestedOnly: true } });
   const endDirect = request.consentVersion === KR_CONSULTATION_VERSION;
   await tx.clientRequest.update({
     where: { id: requestId },
     data: {
       excludedLawyerIds: { push: lawyerId },
-      ...(open.length === 0 && !endDirect ? { routedAt: now, routingExpiresAt: new Date(now.getTime() + ROUTING_WINDOW_MS), announcedAt: null, requestedOnly: false } : {}),
+      ...(open.length === 0 && !request.requestedOnly ? { routedAt: now, routingExpiresAt: new Date(now.getTime() + ROUTING_WINDOW_MS), announcedAt: null, requestedOnly: false } : {}),
+      ...(request.requestedOnly && !endDirect && open.length === 0 ? { routingExpiresAt: now } : {}),
       ...(endDirect && open.length === 0 ? { status: "EXPIRED" as const, routingExpiresAt: now } : {}),
       ...(open.every((c) => !c.quotedAt) ? { pickByAt: null } : {}),
     },
@@ -105,6 +113,45 @@ export default class ClientRequestClaimRepo {
       });
       return { claim, joined: held.length + 1 };
     });
+  }
+
+  /**
+   * The lawyer the client chose approves the case: the request goes ROUTED -> ENGAGED and their claim
+   * ENGAGED, both or neither. Only a request limited to this lawyer (requestedOnly, a direct request),
+   * while their claim is open and, unless quoted before, inside its 24h; and only with no quotation
+   * still live (DRAFT, SENT or ACCEPTED) on the request, so a request never has two ways to engage.
+   * The request row's lock is taken first (REQUEST_ROW_FIRST), so two approvals, or one racing the
+   * lapse sweep, are counted one after another: whoever comes second finds it moved on.
+   * `audit` is written in the same transaction (the case feed row with the lawyer's "no conflict"
+   * tick), so an approval never commits without its record: if the write fails, nothing changes.
+   */
+  static async approve(
+    claim: { id: string; requestId: string; lawyerId: string },
+    now: Date = new Date(),
+    audit?: { caseId: string; action: string; payload: object },
+  ): Promise<{ approved: true } | { refused: ApproveRefusal }> {
+    try {
+      await prisma.$transaction(async (tx) => {
+        const engaged = await tx.clientRequest.updateMany({
+          where: { id: claim.requestId, status: "ROUTED", requestedOnly: true, requestedLawyerId: claim.lawyerId },
+          data: { status: "ENGAGED", engagedAt: now, pickByAt: null },
+        });
+        if (engaged.count !== 1) throw new RequestMovedOn();
+        const live = await tx.quotation.count({ where: { requestId: claim.requestId, status: { in: ["DRAFT", "SENT", "ACCEPTED"] } } });
+        if (live > 0) throw new HasOpenQuote();
+        const ended = await tx.clientRequestClaim.updateMany({
+          where: { id: claim.id, outcome: null, OR: [{ quotedAt: { not: null } }, { expiresAt: { gt: now } }] },
+          data: { outcome: "ENGAGED", openRequestId: null },
+        });
+        if (ended.count !== 1) throw new RequestMovedOn();
+        if (audit) await tx.auditEvent.create({ data: { caseId: audit.caseId, actorId: claim.lawyerId, action: audit.action, payload: audit.payload } });
+      });
+      return { approved: true };
+    } catch (err) {
+      if (err instanceof RequestMovedOn) return { refused: "MOVED_ON" };
+      if (err instanceof HasOpenQuote) return { refused: "HAS_OPEN_QUOTE" };
+      throw err;
+    }
   }
 
   /** Open, unquoted claims ending within the next 2h whose reminder hasn't gone out (#510). Only an

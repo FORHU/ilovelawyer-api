@@ -79,9 +79,9 @@ export default class AccountLimitsSvc {
   static async assertCanTakeClientRequest(userId: string, db: typeof prisma = prisma, now: Date = new Date()) {
     const user = await db.user.findUnique({
       where: { id: userId },
-      select: { role: true, planTrialEndsAt: true, paymentPlan: { select: { clientRequestLimit: true } } },
+      select: { role: true, tenant: { select: { code: true } }, planTrialEndsAt: true, paymentPlan: { select: { clientRequestLimit: true } } },
     });
-    if (user?.role !== "LAWYER") return;
+    if (user?.role !== "LAWYER" || user.tenant?.code === "KR") return;
     await PlanGateSvc.assertOpen(userId, db);
     if (await AccountLimitsSvc.planTrialOver(userId, user.planTrialEndsAt, db, now)) {
       throw new HttpError("Your free trial has ended. Choose a plan to take on new clients.", 403, "PLAN_TRIAL_ENDED");

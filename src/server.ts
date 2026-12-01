@@ -1,4 +1,5 @@
 import { scheduleFileCleanup } from "./queues/file-cleanup.queue";
+import { scheduleFinancialRetention } from "./queues/financial-retention.queue";
 // src/server.ts
 import app from "./app";
 import DocumentExtractionQueue from "./queues/document-extraction.queue";
@@ -55,6 +56,7 @@ AccountDeletionQueue.start();
 ConsultationDeletionQueue.start();
 startClientCaseDeletion();
 scheduleFileCleanup();
+scheduleFinancialRetention();
 OrganizationDeletionQueue.start();
 GoogleCalendarSyncQueue.start();
 CaseCopyQueue.start();

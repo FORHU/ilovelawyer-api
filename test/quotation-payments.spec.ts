@@ -11,6 +11,7 @@ import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import Stripe from "stripe";
 import app from "../src/app";
+import legacyQuoteApp, { useHistoricalUkPaymentPolicy } from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import { redis } from "../src/lib/redis";
 import { givePracticeArea } from "./support/practice-area-fixture";
@@ -32,6 +33,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
 describe("quotation payments", function () {
+  useHistoricalUkPaymentPolicy();
   // Several real requests per test, some through the admin routes.
   this.timeout(15_000);
   const lawyerId = crypto.randomUUID();
@@ -49,11 +51,11 @@ describe("quotation payments", function () {
   const auth = (id: string) => ({ Authorization: `Bearer ${loginToken(id, false).accessToken}` });
   const asLawyer = { ...auth(lawyerId), "X-Organization-Id": orgId };
   const lawyerView = () => request(app).get(`/api/client-requests/${requestId}`).set(asLawyer);
-  const draft = (body: object) => request(app).put(`/api/client-requests/${requestId}/quotation`).set(asLawyer).send(body);
-  const send = () => request(app).post(`/api/client-requests/${requestId}/quotation/send`).set(asLawyer);
+  const draft = (body: object) => request(legacyQuoteApp).put(`/api/client-requests/${requestId}/quotation`).set(asLawyer).send(body);
+  const send = () => request(legacyQuoteApp).post(`/api/client-requests/${requestId}/quotation/send`).set(asLawyer);
   const clientView = () => request(app).get(`/api/client/lawyer-requests/${requestId}`).set(auth(clientId));
   const accept = (quotationId: string, body: object = { disclosureAcknowledged: true }) =>
-    request(app).post(`/api/client/lawyer-requests/${requestId}/quotations/${quotationId}/accept`).set(auth(clientId)).send(body);
+    request(legacyQuoteApp).post(`/api/client/lawyer-requests/${requestId}/quotations/${quotationId}/accept`).set(auth(clientId)).send(body);
   const pay = (quotationId: string, body: object = {}) => request(app).post(`/api/client/lawyer-requests/${requestId}/quotations/${quotationId}/payment`).set(auth(clientId)).send(body);
   const wallet = (as = lawyerId) => request(app).get(`/api/organizations/${orgId}/wallet`).set(auth(as));
   const withdraw = (amountMinor: number, key = crypto.randomUUID(), as = lawyerId) =>
@@ -198,7 +200,7 @@ describe("quotation payments", function () {
       expect(client.status).to.equal("QUOTED");
       expect(client.quotation).to.deep.include({ status: "SENT", expiresAt: new Date(expiresAt).toISOString() });
       expect(client.quotation.total.amountMinor).to.equal(60000);
-      expect(client.referralDisclosure).to.include("You pay the lawyer's quoted fee, nothing more");
+      expect(client.referralDisclosure).to.include("You pay the solicitor directly.");
       const row = await prisma.clientRequest.findUniqueOrThrow({ where: { id: requestId }, include: { claims: true } });
       expect(row.pickByAt?.toISOString()).to.equal(new Date(expiresAt).toISOString());
       expect(row.claims[0]!.quotedAt).to.be.instanceOf(Date);
@@ -215,7 +217,7 @@ describe("quotation payments", function () {
 
   describe("the one-step quote older apps send", () => {
     it("takes a quote with no expiry, valid for the default 7 days", async () => {
-      const { body } = await request(app)
+      const { body } = await request(legacyQuoteApp)
         .post(`/api/client-requests/${requestId}/quote`)
         .set(asLawyer)
         .send({ type: "FIXED_FEE", amount: { amountMinor: 60000, currency: "GBP" }, message: "I can take this on for a fixed fee." })

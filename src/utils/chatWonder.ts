@@ -1,3 +1,5 @@
+import { maskResidentNumbers } from "./kr-resident-number";
+import type { CaseDamagesChatContext } from "../services/damage-claim.service";
 import axios from "axios";
 import WebSocket from "ws";
 import { routingTenantHeaders } from "./routing-tenant-headers";
@@ -71,11 +73,11 @@ async function relevantChunkIdsFor(caseDocumentId: string, query: string): Promi
  * into this turn's context — see docs/adr/0005. Lets chat-wonder-v2-api tell the model an
  * exhibit exists (and fetch it on demand via get_case_document) even when it didn't make the
  * relevance/budget cut. Best-effort: a lookup failure returns [] rather than failing the turn. */
-async function manifestFor(caseDocumentIds: string[]): Promise<{ id: string; name: string; category: string | null }[]> {
+async function manifestFor(caseDocumentIds: string[], tenantCode?: TenantCode): Promise<{ id: string; name: string; category: string | null }[]> {
   if (!caseDocumentIds.length) return [];
   try {
     const docs = await DocumentRepo.findManifestByIds(caseDocumentIds);
-    return docs.map((d) => ({ id: d.id, name: d.name, category: d.category ?? null }));
+    return docs.map((d) => ({ id: d.id, name: maskResidentNumbers(d.name, tenantCode), category: d.category ? maskResidentNumbers(d.category, tenantCode) : null }));
   } catch (err) {
     logger.warn("Chat Wonder case document manifest lookup failed", { err });
     return [];
@@ -139,6 +141,7 @@ export async function callChatWonderRest(
     usage?: ChatWonderUsageOptions;
   },
 ): Promise<{ response?: string; intermediate_response?: string; source_metadata?: unknown; reasoning?: ReasoningExplanation }> {
+  prompt = maskResidentNumbers(prompt, tenantCode);
   const resolved = normalizeGrounding(grounding);
   const payload: {
     client_app: boolean;
@@ -178,7 +181,7 @@ export async function callChatWonderRest(
           ? await relevantChunkIdsFor(resolved.caseDocumentIds[0], prompt)
           : []);
     if (chunkIds.length) payload.case_document_chunk_ids = chunkIds;
-    payload.case_document_manifest = await manifestFor(resolved.caseDocumentIds);
+    payload.case_document_manifest = await manifestFor(resolved.caseDocumentIds, tenantCode);
   }
 
 
@@ -729,7 +732,7 @@ function streamChatWonderMessageOnce(
     /** Sent as `case_damages`: the case's Damages & Remedies model (DamageClaimSvc.chatContext),
      * which chat-wonder's legal personas inject so answers quote the lawyer's own figures. A
      * chat-wonder build that doesn't know the field drops it. */
-    caseDamages?: unknown;
+    caseDamages?: CaseDamagesChatContext;
     /** Sent as `trace_turn_id`: this turn's id (the user Message that asked), which chat-wonder
      * stamps on every trace event it emits so TraceCollectorSvc can attribute them to the turn and
      * its user. Only real chat turns set it — background generators don't, and a chat-wonder build
@@ -753,6 +756,7 @@ function streamChatWonderMessageOnce(
     pin?: Awaited<ReturnType<typeof resolveLawyerTierPin>>;
   },
 ): Promise<ChatWonderStreamResult> {
+  userInput = maskResidentNumbers(userInput, tenantCode);
   if (signal?.aborted) return Promise.reject(new GenerationCancelledError());
   return new Promise((resolve, reject) => {
     const streamStartedAt = Date.now();
@@ -806,7 +810,7 @@ function streamChatWonderMessageOnce(
           : resolved.caseDocumentIds.length === 1
             ? relevantChunkIdsFor(resolved.caseDocumentIds[0], userInput)
             : Promise.resolve<string[]>([]);
-    const manifestPromise = manifestFor(resolved?.caseDocumentIds ?? []);
+    const manifestPromise = manifestFor(resolved?.caseDocumentIds ?? [], tenantCode);
 
     const finish = () => {
       if (settled) return;
@@ -922,7 +926,7 @@ function streamChatWonderMessageOnce(
             ...(caseId && { case_id: caseId }),
           };
           if (documentContext) {
-            payload.document_context = documentContext;
+            payload.document_context = maskResidentNumbers(documentContext, tenantCode);
           }
           if (replyLanguage) {
             payload.reply_language = replyLanguage;
@@ -941,13 +945,20 @@ function streamChatWonderMessageOnce(
             payload.skip_legal_verify = true;
           }
           if (opts?.caseDamages) {
-            payload.case_damages = opts.caseDamages;
+            const damages = opts.caseDamages;
+            payload.case_damages = tenantCode === "KR" ? {
+              ...damages,
+              pendingEvidence: damages.pendingEvidence.map(text => maskResidentNumbers(text, tenantCode)),
+              heads: damages.heads.map(head => ({ ...head, category: maskResidentNumbers(head.category, tenantCode),
+                label: maskResidentNumbers(head.label, tenantCode), basis: head.basis && maskResidentNumbers(head.basis, tenantCode),
+                pendingEvidence: head.pendingEvidence && maskResidentNumbers(head.pendingEvidence, tenantCode) })),
+            } : damages;
           }
           if (opts?.traceTurnId) {
             payload.trace_turn_id = opts.traceTurnId;
           }
           if (opts?.mindMapContext) {
-            payload.case_mind_map_context = opts.mindMapContext;
+            payload.case_mind_map_context = maskResidentNumbers(opts.mindMapContext, tenantCode);
           }
           // Always send case_document_ids (including []) so chat-wonder replaces
           // session-scoped active_case_documents instead of keeping prior-case docs.
@@ -956,7 +967,7 @@ function streamChatWonderMessageOnce(
           if (resolved) {
             if (chunkIds.length) payload.case_document_chunk_ids = chunkIds;
             payload.case_document_manifest = manifest;
-            if (fullTexts.length) payload.case_document_texts = fullTexts;
+            if (fullTexts.length) payload.case_document_texts = fullTexts.map(doc => ({ ...doc, name: maskResidentNumbers(doc.name, tenantCode), text: maskResidentNumbers(doc.text, tenantCode) }));
           }
           // What this call sent the model, for its usage row (LlmUsage): the text fields, not the ids.
           if (opts?.usageProbe) {

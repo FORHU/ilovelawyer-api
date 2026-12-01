@@ -52,11 +52,11 @@ const rejection = async (run: () => Promise<unknown>) => {
 describe("client requests a lawyer may take on", () => {
   /** One lawyer, their tier's monthly limit, a free trial (ended or not) and what they've taken on:
    * the count the claim query would return, captured so the test can check what it asked for. */
-  const world = (opts: { role?: string; limit?: number; taken?: number; trialEndsAt?: Date | null; liveSubscription?: boolean }) => {
+  const world = (opts: { role?: string; tenantCode?: string; limit?: number; taken?: number; trialEndsAt?: Date | null; liveSubscription?: boolean }) => {
     const asked: any[] = [];
     const db = {
       user: {
-        findUnique: async () => ({ role: opts.role ?? "LAWYER", planTrialEndsAt: opts.trialEndsAt ?? null, paymentPlan: { clientRequestLimit: opts.limit ?? 0 } }),
+        findUnique: async () => ({ role: opts.role ?? "LAWYER", tenant: { code: opts.tenantCode ?? "UK" }, planTrialEndsAt: opts.trialEndsAt ?? null, paymentPlan: { clientRequestLimit: opts.limit ?? 0 } }),
       },
       paymentPlanSubscription: { findFirst: async () => (opts.liveSubscription ? { id: "sub" } : null) },
       clientRequestClaim: { count: async (args: unknown) => (asked.push(args), opts.taken ?? 0) },
@@ -64,6 +64,12 @@ describe("client requests a lawyer may take on", () => {
     return { db, asked };
   };
   const NOW = new Date("2026-11-20T10:00:00Z");
+
+  it("keeps Korean requests independent of subscription, trial and legacy caps", async () => {
+    const { db, asked } = world({ tenantCode: "KR", limit: 1, taken: 24, trialEndsAt: new Date(0) });
+    await AccountLimitsSvc.assertCanTakeClientRequest("u", db, NOW);
+    expect(asked).to.be.empty;
+  });
 
   it("lets a lawyer under their tier's monthly limit take one on", async () => {
     const { db } = world({ limit: 3, taken: 2 });

@@ -1,3 +1,4 @@
+import { openField, sealField } from "../utils/field-crypto";
 import { CLIENT_REQUEST_DIRECT_WINDOW_MS } from "../constants/client-request.constants";
 import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
 import HttpError from "../utils/http-error";
@@ -13,18 +14,18 @@ export const CLOSED_REQUEST_STATUSES: ClientRequestStatus[] = ["CLOSED", "EXPIRE
 /** How long a routed request stays open to lawyers joining it before EXPIRED (#510) acts on it. */
 export const ROUTING_WINDOW_MS = 48 * 60 * 60 * 1000;
 
-/** A routed request has run out when its 48h are over with no lawyer on it, or when the client
- * hasn't picked a quote by its pick-by date (several lawyers, phase 5). One still limited to the
- * lawyer the client named doesn't run out when its window ends: it goes to every matching lawyer
- * instead (findDirectDue, openToAll). */
+/** A routed request has run out when its window is over with no lawyer on it (the 24h of the lawyer
+ * the client named, or the 48h of one from before requests went to one lawyer only), or when the
+ * client hasn't picked a quote by its pick-by date (several lawyers, phase 5). A request limited to
+ * the lawyer the client named no longer goes wider: it expires, and the client asks another lawyer. */
 function expiredWhere(now: Date): Prisma.ClientRequestWhereInput {
   return {
     status: "ROUTED",
-    OR: [{ OR: [{ requestedOnly: false }, { consentVersion: KR_CONSULTATION_VERSION }], routingExpiresAt: { lte: now }, claims: { none: { outcome: null } } }, { pickByAt: { lte: now } }],
+    OR: [{ routingExpiresAt: { lte: now }, claims: { none: { outcome: null } } }, { pickByAt: { lte: now } }],
   };
 }
 
-/** A request limited to the client's named lawyer that nobody is on: what openToAll acts on. */
+/** A request limited to the client's named lawyer that nobody is on: what endDirect acts on. */
 function directWhere(): Prisma.ClientRequestWhereInput {
   return { status: "ROUTED", requestedOnly: true, consentVersion: { not: KR_CONSULTATION_VERSION }, claims: { none: { outcome: null } } };
 }
@@ -35,6 +36,7 @@ const ENDED_OUTCOMES: ClaimOutcome[] = ["RELEASED", "LAPSED", "DECLINED", "REASS
 /** What the lawyer app reads of a request (#511): the case's practice area and jurisdiction for
  * matching, and every claim on it, newest first, with the claiming lawyer's name. */
 const FOR_LAWYER = {
+  sharingConsents: { select: { purpose: true, version: true, lawyerId: true } },
   case: { select: { caseName: true, caseAreas: true, ukJurisdiction: true, organizationId: true, organization: { select: { name: true } } } },
   // The client's site is the request's: who it's for, and the currency it's quoted in.
   client: { select: { id: true, name: true, username: true, tenant: { select: { code: true } } } },
@@ -47,6 +49,7 @@ const FOR_LAWYER = {
  * (an open claim, quoted or not) or engaged on it, oldest first, with what the client may see of the
  * lawyer and their firm. */
 const FOR_CLIENT = {
+  sharingConsents: { select: { purpose: true, version: true, lawyerId: true } },
   claims: {
     where: { OR: [{ outcome: null }, { outcome: "ENGAGED" }] },
     orderBy: { claimedAt: "asc" },
@@ -83,6 +86,8 @@ export default class ClientRequestRepo {
     excludedLawyerIds?: string[];
     brief?: Prisma.InputJsonValue;
     briefGeneratedAt?: Date;
+    conflictNames?: string[];
+    sharingConsents?: Prisma.KrRequestConsentUncheckedCreateNestedManyWithoutRequestInput;
   }) {
     return prisma.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<{id: string}[]>`SELECT id FROM "Case" WHERE id = ${data.caseId} AND "clientPurgeAt" IS NULL FOR UPDATE`;
@@ -90,7 +95,8 @@ export default class ClientRequestRepo {
       if (data.consentVersion === KR_CONSULTATION_VERSION) {
         if (await ClientRequestRepo.findOpenForCase(data.caseId, tx)) throw new HttpError("이미 진행 중인 요청이 있습니다.", 409, "REQUEST_ALREADY_OPEN");
         const routedAt = new Date();
-        return tx.clientRequest.create({ data: { ...data, requestedOnly: true, status: "ROUTED", routedAt,
+        const conflictNames = data.conflictNames?.map((name) => sealField(name, "ClientRequest.conflictNames", true));
+        return tx.clientRequest.create({ data: { ...data, conflictNames, requestedOnly: true, status: "ROUTED", routedAt,
           routingExpiresAt: new Date(routedAt.getTime() + CLIENT_REQUEST_DIRECT_WINDOW_MS) } });
       }
       return tx.clientRequest.create({ data: { ...data, requestedOnly: !!data.requestedLawyerId } });
@@ -342,25 +348,11 @@ export default class ClientRequestRepo {
     });
   }
 
-  /** Requests limited to the client's named lawyer whose window ended with nobody on them: due to go
-   * to every matching lawyer (openToAll). */
-  static async findDirectDue(now: Date) {
-    return prisma.clientRequest.findMany({
-      where: { ...directWhere(), routingExpiresAt: { lte: now } },
-      select: { id: true, clientId: true, requestedLawyerId: true },
-      orderBy: { routingExpiresAt: "asc" },
-    });
-  }
-
-  /** A request limited to the client's named lawyer goes to every matching lawyer, as the client
-   * agreed: open for a fresh 48h, to be announced again (ClientRequestNotifySvc.announceDue). Only
-   * while it's still limited and nobody is on it, so a lawyer who joined first wins. True when this
-   * call opened it. */
-  static async openToAll(id: string, now: Date): Promise<boolean> {
-    const { count } = await prisma.clientRequest.updateMany({
-      where: { id, ...directWhere() },
-      data: { requestedOnly: false, routedAt: now, routingExpiresAt: new Date(now.getTime() + ROUTING_WINDOW_MS), announcedAt: null, pickByAt: null },
-    });
+  /** The lawyer the client named passed on the request: its window is over now, so the sweep expires
+   * it (ClientRequestNotifySvc.expireDue) and the client can ask another lawyer. Only while it's still
+   * limited and nobody is on it. True when this call ended it. */
+  static async endDirect(id: string, now: Date): Promise<boolean> {
+    const { count } = await prisma.clientRequest.updateMany({ where: { id, ...directWhere() }, data: { routingExpiresAt: now, pickByAt: null } });
     return count === 1;
   }
 
@@ -386,8 +378,9 @@ export default class ClientRequestRepo {
         routingExpiresAt: { gt: now },
         briefGeneratedAt: { not: null },
         NOT: { excludedLawyerIds: { has: lawyerId } },
-        // One the client sent to a lawyer by name is only theirs until it goes wider.
-        OR: [{ requestedOnly: false }, { requestedLawyerId: lawyerId }],
+        // Requests go to one lawyer, the one the client named: only theirs.
+        requestedOnly: true,
+        requestedLawyerId: lawyerId,
         client: { tenant: { code: areas.country } },
         case:
           areas.country === "UK"
@@ -426,10 +419,12 @@ export default class ClientRequestRepo {
   }
 
   /** Routed requests with a brief that nobody has been told about yet, still inside their 48h: the
-   * brief landed before routing, a send failed, or a claim ended and put it back in the pool. */
+   * brief landed before routing or a send failed. Only requests sent to a lawyer by name: one from
+   * before direct-only that a claim ended put back in the pool has no inbox to open it from, so
+   * announcing it would be a dead-end email. */
   static async findUnannounced(now: Date) {
     return prisma.clientRequest.findMany({
-      where: { status: "ROUTED", announcedAt: null, briefGeneratedAt: { not: null }, routingExpiresAt: { gt: now } },
+      where: { status: "ROUTED", requestedOnly: true, announcedAt: null, briefGeneratedAt: { not: null }, routingExpiresAt: { gt: now } },
       select: { id: true },
       orderBy: { routedAt: "asc" },
     });
@@ -463,6 +458,7 @@ export default class ClientRequestRepo {
         consentVersion: true,
         routedAt: true,
         pickByAt: true,
+        requestedOnly: true,
         case: { select: { caseAreas: true, ukJurisdiction: true } },
         client: { select: { email: true, tenant: { select: { code: true } } } },
       },
@@ -486,6 +482,25 @@ export default class ClientRequestRepo {
 
   /** The names behind the anonymised brief, for the claiming lawyer's conflict check (#512): the
    * client, and the case's other parties as the client entered them. */
+  static async recordApprovalConsents(clientId: string, id: string, lawyerId: string, receipts: {purpose: string; version: string}[]) {
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM "ClientRequest" WHERE id = ${id} AND "clientId" = ${clientId} FOR UPDATE`);
+      const request = await tx.clientRequest.findFirst({ where: { id, clientId, requestedLawyerId: lawyerId, consentVersion: KR_CONSULTATION_VERSION, status: "ROUTED", claims: { some: { lawyerId, outcome: null, expiresAt: { gt: new Date() } } } }, select: { id: true } });
+      if (!request) throw new HttpError("상담 요청을 확인하세요.", 409, "INVALID_REQUEST_STATUS");
+      await tx.krRequestConsent.createMany({ data: receipts.map((r) => ({ ...r, requestId: id, lawyerId })), skipDuplicates: true });
+    });
+  }
+
+  static async consentedConflictNames(id: string, lawyerId: string, version: string) {
+    const row = await prisma.clientRequest.findFirst({ where: { id, requestedLawyerId: lawyerId, sharingConsents: { some: { lawyerId, purpose: "CONFLICT_NAMES", version } } }, select: { conflictNames: true } });
+    if (!row) return null;
+    return { conflictNames: row.conflictNames.map((value) => {
+      const name = openField(value, "ClientRequest.conflictNames");
+      if (name === null) throw new HttpError("이름을 확인할 수 없습니다.", 503);
+      return name;
+    }) };
+  }
+
   static async findParties(id: string) {
     return prisma.clientRequest.findUnique({
       where: { id },

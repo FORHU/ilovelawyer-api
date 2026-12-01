@@ -1,13 +1,15 @@
 import Joi from "joi";
+import { Prisma } from "@prisma/client";
+import { DEEPSEEK_MODELS, audiences, applyDeepSeekPolicy, newDeepSeekNotice, readDeepSeekNotices, type Audience, type DeepSeekNotice } from "../markets/ph/deepseek-notice";
 import prisma from "../lib/prisma";
 import { type TenantCode } from "../types/tenant-code";
 import HttpError from "../utils/http-error";
 import { tierModelOptions } from "../constants/tier-model.constants";
 
 export const OPENAI_MODELS = ["gpt-5.6-luna", "gpt-6-luna", "gpt-5.6-terra"];
-const MODELS = [...OPENAI_MODELS, "deepseek-chat", "deepseek-reasoner"];
+const MODELS = [...OPENAI_MODELS, ...DEEPSEEK_MODELS];
 const KEY = "ai.approvedModels";
-export type Audience = "clients" | "lawyers";
+export type { Audience };
 interface Policy { clients: string[]; lawyers: string[] }
 
 export function validatePolicy(tenant: TenantCode, value: unknown): Policy {
@@ -18,21 +20,38 @@ export function validatePolicy(tenant: TenantCode, value: unknown): Policy {
   return result.value;
 }
 
-export async function modelPolicy(tenant: TenantCode) {
-  const row = await prisma.tenantSetting.findFirst({ where: { tenant: { code: tenant }, key: KEY }, select: { value: true } });
-  const defaults = { clients: OPENAI_MODELS, lawyers: OPENAI_MODELS };
-  if (row) {
-    try { return { tenant, ...validatePolicy(tenant, row.value) }; } catch (err) {
-      if (!(err instanceof HttpError)) throw err;
-    }
-  }
-  return { tenant, ...defaults };
+function objectFields(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-export async function savePolicy(tenant: TenantCode, input: unknown, actorId: string) {
-  const value = validatePolicy(tenant, input);
-  const { id: tenantId } = await prisma.tenant.findUniqueOrThrow({ where: { code: tenant }, select: { id: true } });
-  await prisma.$transaction(async tx => {
+export async function modelPolicy(tenant: TenantCode, db: Prisma.TransactionClient = prisma) {
+  const row = await db.tenantSetting.findFirst({ where: { tenant: { code: tenant }, key: KEY }, select: { value: true } });
+  const { deepSeekNotices, ...raw } = objectFields(row?.value);
+  let lists: Policy = { clients: OPENAI_MODELS, lawyers: OPENAI_MODELS };
+  try { lists = validatePolicy(tenant, raw); } catch (err) {
+    if (!(err instanceof HttpError)) throw err;
+  }
+  const notices = tenant === "PH" ? readDeepSeekNotices(deepSeekNotices) : [];
+  if (tenant === "PH") {
+    for (const audience of audiences) {
+      // Legacy approvals without publication evidence fail closed.
+      lists[audience] = lists[audience].filter(model => !DEEPSEEK_MODELS.includes(model) ||
+        notices.some(n => n.active && n.audience === audience && n.model === model && Date.parse(n.effectiveAfter) <= Date.now()));
+    }
+  }
+  return { tenant, ...lists, deepSeekNotices: notices };
+}
+
+type StoredPolicy = Policy & { deepSeekNotices: DeepSeekNotice[] };
+async function editPolicy(tenant: TenantCode, actorId: string, event: string,
+  edit: (current: StoredPolicy) => StoredPolicy) {
+  return prisma.$transaction(async tx => {
+    const [row] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Tenant" WHERE code = ${tenant} FOR UPDATE`;
+    if (!row) throw new HttpError("Unknown tenant", 404);
+    const tenantId = row.id;
+    const current = await modelPolicy(tenant, tx);
+    const { clients, lawyers, deepSeekNotices } = edit(current);
+    const value = { clients, lawyers, ...(tenant === "PH" ? { deepSeekNotices } : {}) };
     await tx.tenantSetting.upsert({
       where: { tenantId_key: { tenantId, key: KEY } },
       create: { tenantId, key: KEY, value: { ...value }, updatedById: actorId },
@@ -40,10 +59,48 @@ export async function savePolicy(tenant: TenantCode, input: unknown, actorId: st
     });
     await tx.securityAuditEvent.create({ data: {
       action: "admin.settings.ai_model_policy_changed", actorId, adminTenantCode: tenant, tenantCode: tenant,
-      targetType: "tenant", targetId: tenant, payload: { ...value },
+      targetType: "tenant", targetId: tenant, payload: { ...value, event,
+        ...(tenant === "PH" ? { previousNotices: current.deepSeekNotices } : {}) },
     } });
+    return { tenant, clients, lawyers, deepSeekNotices };
   });
-  return { tenant, ...value };
+}
+
+export function savePolicy(tenant: TenantCode, input: unknown, actorId: string) {
+  const { confirmActivation, noticePublishedAt, ...fields } = objectFields(input);
+  const lists = validatePolicy(tenant, fields);
+  return editPolicy(tenant, actorId, "save", current => ({
+    ...lists, deepSeekNotices: tenant === "PH"
+      ? applyDeepSeekPolicy(current, lists, current.deepSeekNotices, { confirmActivation, noticePublishedAt }, new Date()) : [],
+  }));
+}
+
+export function publishNotice(tenant: TenantCode, actorId: string, input: unknown) {
+  if (tenant !== "PH") throw new HttpError("This notice applies to PH", 400);
+  return editPolicy(tenant, actorId, "publish_notice_contract_confirmed", current => {
+    const notice = newDeepSeekNotice(input, new Date());
+    if (current.deepSeekNotices.some(n => n.audience === notice.audience && n.model === notice.model))
+      throw new HttpError("A notice already exists for this audience and model", 409);
+    return { ...current, deepSeekNotices: [...current.deepSeekNotices, notice] };
+  });
+}
+
+export function withdrawNotice(tenant: TenantCode, actorId: string, audience: string, model: string, publishedAt: unknown) {
+  if (tenant !== "PH") throw new HttpError("This notice applies to PH", 400);
+  return editPolicy(tenant, actorId, "withdraw_notice", current => {
+    const notice = current.deepSeekNotices.find(n => n.audience === audience && n.model === model);
+    if (!notice || notice.publishedAt !== publishedAt) throw new HttpError("The notice has changed", 409);
+    return { ...current, [notice.audience]: current[notice.audience].filter(m => m !== model),
+      deepSeekNotices: current.deepSeekNotices.filter(n => n !== notice) };
+  });
+}
+
+export async function accountModelNotices(userId: string) {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, tenant: { select: { code: true } } } });
+  if (user?.tenant?.code !== "PH" || !["USER", "LAWYER"].includes(user.role)) return { notices: [] };
+  const audience = user.role === "USER" ? "clients" : "lawyers";
+  const policy = await modelPolicy("PH");
+  return { notices: policy.deepSeekNotices.filter(n => n.audience === audience) };
 }
 
 export async function approvedTierOptions(tenant: TenantCode) {

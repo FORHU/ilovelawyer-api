@@ -16,11 +16,17 @@ export const createClientRequestSchema = Joi.object({
   consentVersion: Joi.string().required(),
   // Not `valid(true)`: false gets its own CONSENT_REQUIRED answer from the service.
   consentAccepted: Joi.boolean().required(),
+  sharing: Joi.object({
+    version: Joi.string().required(), purposes: Joi.array().items(Joi.string().max(40)).max(5).unique().required(),
+    names: Joi.array().items(Joi.string().trim().allow("").max(120)).max(20).required(),
+  }).optional(),
   // Asking one lawyer by name, from the marketplace (with the direct consent version).
   lawyerId: Joi.string().uuid().optional(),
 });
 
 /** GET /client/lawyer-requests/consent: `direct` for asking one lawyer by name. */
+export const approvalConsentSchema = Joi.object({ lawyerId: Joi.string().uuid().required(), version: Joi.string().required(), purposes: Joi.array().length(2).items(Joi.string()).unique().required() });
+
 export const clientRequestConsentSchema = Joi.object({
   direct: Joi.boolean().default(false),
 });
@@ -56,6 +62,12 @@ export const releaseClientRequestSchema = Joi.object({
     .valid(...RELEASE_REASONS)
     .required(),
   note: Joi.string().trim().allow("").max(CLIENT_REQUEST_RELEASE_NOTE_MAX_LENGTH).optional(),
+});
+
+/** POST /client-requests/:id/approve: the lawyer's own tick that they have checked for a conflict. It
+ * must be true: approving without it is refused. Recorded in the audit log only. */
+export const approveClientRequestSchema = Joi.object({
+  noConflict: Joi.boolean().valid(true).required().messages({ "any.only": "Confirm you have checked for a conflict before approving.", "any.required": "Confirm you have checked for a conflict before approving." }),
 });
 
 /** PUT /client-requests/:id/quotation (a draft) and POST /client-requests/:id/quote (draft and send

@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import { isFreeConsultationRoute } from "../markets/kr/free-consultation-routes";
 import PlanGateSvc from "../services/plan-gate.service";
 import { ACCESS_TOKEN_SECRET } from "../config";
 
@@ -28,7 +29,7 @@ export async function planGate(req: Request, _res: Response, next: NextFunction)
     } catch {
       return next();
     }
-    if (userId) await PlanGateSvc.assertOpenForRequest(userId);
+    if (userId) await PlanGateSvc.assertOpenForRequest(userId, isFreeConsultationRoute(req.method, path));
     next();
   } catch (err) {
     next(err);

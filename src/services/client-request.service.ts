@@ -1,5 +1,5 @@
 import ClientRequestNotifySvc from "./client-request-notify.service";
-import { KR_CONSULTATION_VERSION, krConsultationConsent } from "../markets/kr/consultation";
+import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION, requestPermissions, approvalPermissions, krConsultationConsent } from "../markets/kr/consultation";
 import CaseAreaSvc from "./case-area.service";
 import type { ClientRequestStatus, LawyerExit, QuotationPayment, QuotationRefund } from "@prisma/client";
 import { needsUkRegion } from "../constants/client-sites.constants";
@@ -38,6 +38,7 @@ import {
   CLIENT_REQUEST_MAX_LAWYERS,
   paysLawyerDirectly,
   requestWordingFor,
+  requestWorkflow,
 } from "../constants/client-request.constants";
 
 /** A client's site: their account's (UK for one from before sites). */
@@ -70,6 +71,7 @@ export interface NewClientRequest {
   note?: string;
   consentVersion: string;
   consentAccepted: boolean;
+  sharing?: { version: string; purposes: string[]; names: string[] };
   /** The lawyer the client asked for by name, from the marketplace: only they are offered it at first. */
   lawyerId?: string;
 }
@@ -172,10 +174,11 @@ function toDto(r: ClientRequestForClient, refund: ClientRefundSummary | null = n
   const one = oneLawyer(r);
   const lawyers = r.claims.map((c) => ({ claimId: c.id, joinedAt: c.claimedAt, lawyer: lawyerDto(c), quote: quoteDto(c), quotation: quotationFor(c) }));
   const hasQuote = lawyers.some((l) => l.quote);
-  const direct = paysLawyerDirectly(site);
+  const direct = !refund && paysLawyerDirectly(site);
   return {
     id: r.id,
-    workflow: r.consentVersion === KR_CONSULTATION_VERSION ? "KR_DIRECT" : "LEGACY",
+    workflow: requestWorkflow(site, r),
+    approvalConsented: approvalPermissions.every(({purpose}) => r.sharingConsents?.some((receipt) => receipt.lawyerId === r.requestedLawyer?.id && receipt.purpose === purpose && receipt.version === KR_SHARING_VERSION)),
     caseId: r.caseId,
     status: statusForClient(r),
     note: r.note,
@@ -254,10 +257,15 @@ export default class ClientRequestSvc {
   static async create(workspace: ClientWorkspace, clientId: string, input: NewClientRequest) {
     if (!input.consentAccepted) throw new HttpError("Agree to the consent to ask for a lawyer.", 400, "CONSENT_REQUIRED");
     const korean = workspace.tenantCode === "KR";
-    if (korean && !input.lawyerId) throw new HttpError("상담을 요청할 변호사를 선택하세요.", 400, "LAWYER_REQUIRED");
+    // A request goes to one lawyer, the one the client chooses: there is no quote to pick between lawyers.
+    // Checked before the consent version, so a missing lawyer isn't reported as a stale consent.
+    if (!input.lawyerId) throw new HttpError("Choose the lawyer you want to ask.", 400, "LAWYER_REQUIRED");
     const consent = ClientRequestSvc.consent(!!input.lawyerId, workspace.tenantCode);
     if (input.consentVersion !== consent.version) {
       throw new HttpError("The consent text has changed. Read it again before sending.", 409, "CONSENT_VERSION_STALE", { version: consent.version });
+    }
+    if (korean && (input.sharing?.version !== KR_SHARING_VERSION || !requestPermissions.every(({ purpose }) => input.sharing!.purposes.includes(purpose)))) {
+      throw new HttpError("각 항목을 확인하고 동의해 주세요.", 409, "CONSENT_VERSION_STALE");
     }
     const check = await ClientRequestSvc.eligibility(workspace, input.caseId);
     if (check.reason) {
@@ -287,6 +295,10 @@ export default class ClientRequestSvc {
     }
     const created = await ClientRequestRepo.create({
       ...manual,
+      ...(korean && requestedLawyer && input.sharing ? {
+        conflictNames: input.sharing.names.filter(Boolean),
+        sharingConsents: { create: requestPermissions.map(({ purpose }) => ({ purpose, version: KR_SHARING_VERSION, lawyerId: requestedLawyer.id })) },
+      } : {}),
       caseId: input.caseId,
       clientId,
       note: input.note?.trim() ?? "",
@@ -303,7 +315,7 @@ export default class ClientRequestSvc {
     const routed = korean ? created : await ClientRequestMatchingSvc.route(created.id, requestedLawyer ? CLIENT_REQUEST_DIRECT_WINDOW_MS : undefined);
     if (korean) ClientRequestNotifySvc.announceInBackground(created.id);
     // Brand new, so nobody has claimed or quoted it.
-    return toDto({ ...routed, claims: [], feedback: null, requestedLawyer }, null, workspace.tenantCode);
+    return toDto({ ...routed, claims: [], feedback: null, requestedLawyer, sharingConsents: [] }, null, workspace.tenantCode);
   }
 
   /** The lawyer a client asks for by name: verified, taking requests, and taking cases like this one
@@ -331,6 +343,14 @@ export default class ClientRequestSvc {
     const refunds = await refundsFor(data);
     const site = await siteOfClient(clientId);
     return { total, data: data.map((r) => toDto(r, refunds.get(r.id) ?? null, site)) };
+  }
+
+  static async approvalConsents(clientId: string, id: string, body: { lawyerId: string; version: string; purposes: string[] }) {
+    if (body.version !== KR_SHARING_VERSION || !approvalPermissions.every(({purpose}) => body.purposes.includes(purpose))) throw new HttpError("승인 단계의 동의가 필요합니다.", 409, "CONSENT_REQUIRED");
+    await ClientRequestRepo.recordApprovalConsents(clientId, id, body.lawyerId, approvalPermissions.map(({purpose}) => ({ purpose, version: body.version })));
+    const updated: ClientRequestUpdatedEvent = { requestId: id, status: "CLAIMED", updatedAt: new Date().toISOString() };
+    emitToUser(body.lawyerId, "client-request:updated", updated);
+    return ClientRequestSvc.view(clientId, id);
   }
 
   static async get(clientId: string, id: string) {
@@ -382,6 +402,8 @@ export default class ClientRequestSvc {
       throw new HttpError("Read and acknowledge how ilovelawyer is paid before accepting.", 400, "DISCLOSURE_NOT_ACKNOWLEDGED");
     }
     const request = await ClientRequestSvc.load(clientId, id);
+    const site = await siteOfClient(clientId);
+    if (site === "PH") throw new HttpError("Lawyer quotes are unavailable in the Philippines.", 410, "QUOTATIONS_REMOVED");
     const claimId = input.quotationId ? (request.claims.find((c) => c.quotation?.id === input.quotationId)?.id ?? "-") : input.claimId;
     const chosen = ClientRequestSvc.quoteToAnswer(request, claimId, "This lawyer can't be confirmed now.");
     if (!chosen.quotation) throw new HttpError("This lawyer can't be confirmed now.", 409, "INVALID_REQUEST_STATUS", { status: statusForClient(request) });
@@ -404,7 +426,7 @@ export default class ClientRequestSvc {
     const free = accepted.quotation.acceptedAmountMinor === 0;
     // Nothing to pay through ilovelawyer: a free quote, or a site where the client pays the lawyer
     // directly (KR). Either way the lawyer is engaged now.
-    const paidDirectly = !free && paysLawyerDirectly(await siteOfClient(clientId));
+    const paidDirectly = !free && paysLawyerDirectly(site);
     if (!free && !paidDirectly) {
       await NotificationSvc.create({
         userId: lawyerId,

@@ -65,6 +65,7 @@ export const SECURITY_AUDIT_ACTIONS = [
   "admin.user.tenant_changed",
   "admin.user.deleted",
   "admin.settings.ai_model_policy_changed",
+  "admin.rating.hidden",
   "admin.settings.signup_auto_approve_changed",
   "admin.settings.account_topup_fee_changed",
   "admin.settings.account_topup_rate_changed",
@@ -116,6 +117,7 @@ export const SECURITY_AUDIT_ACTIONS = [
   // Client requests (the UK client-to-lawyer hand-off, docs/adr/0016): a lawyer's claim gives
   // them the claim-scoped party lookup, so taking it and losing it are both access changes.
   "client_request.claimed",
+  "client_request.approved",
   "client_request.claim_lapsed",
   "client_request.parties_viewed",
   "client_request.intake_package_viewed",
@@ -278,6 +280,7 @@ export const SECURITY_AUDIT_ACTION_LABELS: Record<SecurityAuditAction, string> =
   "admin.support_ticket.reopened": "Support ticket reopened",
   "system.support_ticket.auto_resolved": "Support ticket closed automatically after 7 days without a reply",
   "admin.settings.ai_model_policy_changed": "Tenant approved AI models changed",
+  "admin.rating.hidden": "Lawyer rating hidden",
   "admin.persona_routing_override.updated": "Persona's model-routing override changed",
   "admin.jurisdiction_module.toggled": "Jurisdiction module switched",
   "admin.lawyer.verified": "Lawyer's client-request profile verified by ilovelawyer",
@@ -290,6 +293,7 @@ export const SECURITY_AUDIT_ACTION_LABELS: Record<SecurityAuditAction, string> =
   "wallet.payout_account_started": "Payout account set up or updated",
   "wallet.withdrawal_requested": "Withdrawal from the wallet requested",
   "client_request.claimed": "Client request accepted",
+  "client_request.approved": "Client request approved by the lawyer the client chose (conflict check confirmed)",
   "client_request.claim_lapsed": "Hold on a client request lapsed",
   "client_request.parties_viewed": "Party names viewed for a conflict check",
   "client_request.intake_package_viewed": "Client's intake package viewed",

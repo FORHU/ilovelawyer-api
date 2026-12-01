@@ -1,4 +1,6 @@
 import express from "express";
+import { accountModelNotices } from "../services/ai-model-policy.service";
+import LawyerAddendumSvc from "../services/lawyer-addendum.service";
 import multer from "multer";
 import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
@@ -21,6 +23,15 @@ const router = express.Router();
 router.use(validSession);
 
 router.get("/me", asyncHandler(UsersCtrl.me));
+router.get("/me/ai-model-notices", asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "private, no-store").json(await accountModelNotices(req.user.userId));
+}));
+router.post("/me/lawyer-terms", asyncHandler(async (req, res) => {
+  res.json(await UsersSvc.acceptLawyerTerms(req.user.userId, req.body?.site, req.body?.version));
+}));
+router.post("/me/lawyer-addendum", asyncHandler(async (req, res) => {
+  res.json(await LawyerAddendumSvc.accept(req.user.userId, req.body?.version));
+}));
 // The account's free AI credit and what it has spent of it; { creditUsd: null } when it has none.
 // `display` is the credit and what's left in the site's currency (won on KR, at its top-up rate), so
 // the app never shows a KR lawyer dollars.

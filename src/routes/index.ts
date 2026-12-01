@@ -1,4 +1,5 @@
 import express from "express";
+import LawyerAddendumSvc from "../services/lawyer-addendum.service";
 import authRoute from "./auth.route";
 import trialRoute from "./trial.route";
 import { blockTrialWrites } from "../middleware/trial.middleware";
@@ -49,6 +50,7 @@ import intakeCaseRoute from "./intake-case.route";
 import supportRoute from "./support.route";
 
 const router = express.Router();
+router.get("/legal-notices/kr/lawyer-addendum", (_req, res) => res.json(LawyerAddendumSvc.document()));
 
 // An account that has spent its free AI credit starts no new work anywhere (freeCreditLimit).
 router.use(freeCreditLimit);
@@ -104,7 +106,7 @@ router.use("/jurisdictions", jurisdictionRouter);
 router.use("/integrations", integrationRouter);
 router.use("/persona-routing", personaRoutingRoute);
 router.get("/ai-model-policy", apiKeyMiddleware, asyncHandler(async (_req, res) => {
-  res.json({ policies: await Promise.all(TENANT_CODES.map(modelPolicy)) });
+  res.json({ policies: await Promise.all(TENANT_CODES.map(tenant => modelPolicy(tenant))) });
 }));
 router.use("/tier-model-budget", tierModelBudgetRoute);
 router.use("/practice-areas", practiceAreaRoute);

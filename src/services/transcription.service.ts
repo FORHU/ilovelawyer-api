@@ -16,6 +16,8 @@ import { AWS_S3_BUCKET } from "../config";
 import { awsClientConfig } from "../lib/aws-client-config";
 import SecurityAuditSvc from "./security-audit.service";
 import type { WorkspaceScope } from "../utils/workspace";
+import type { TenantCode } from "../types/tenant-code";
+import { maskResidentNumbers } from "../utils/kr-resident-number";
 
 const SUPPORTED_FORMATS = ["mp3", "wav", "flac", "ogg", "webm", "weba", "m4a", "mp4", "amr"];
 
@@ -166,7 +168,7 @@ export default class TranscriptionSvc {
     return item;
   }
 
-  static async create(scope: WorkspaceScope, userId: string, data: {
+  static async create(scope: WorkspaceScope & { tenantCode?: TenantCode }, userId: string, data: {
     title?: string;
     audioFileId?: string;
     transcript?: string;
@@ -180,6 +182,7 @@ export default class TranscriptionSvc {
     if (data.caseId) await CaseAccess.assertCanContribute(data.caseId, userId);
     // Same for filing it on a consultation, which reads it into that chat's answers.
     if (data.consultationId) await ChatSvc.assertConsultationWritable(scope, userId, data.consultationId);
+    if (data.transcript) data.transcript = maskResidentNumbers(data.transcript, scope.tenantCode);
     return TranscriptionRepo.create(scope, userId, {
       title: data.title ?? "Untitled Transcription",
       ...data,
@@ -209,7 +212,7 @@ export default class TranscriptionSvc {
     return { jobName, status: "IN_PROGRESS" };
   }
 
-  static async pollJobStatus(id: string, scope: WorkspaceScope, userId: string) {
+  static async pollJobStatus(id: string, scope: WorkspaceScope & { tenantCode?: TenantCode }, userId: string) {
     const item = await TranscriptionSvc.loadVisible(id, scope, userId);
     if (!item.jobName) throw new HttpError("No transcription job started for this record", 400);
 
@@ -226,6 +229,7 @@ export default class TranscriptionSvc {
     }
 
     if (result.status === "COMPLETED" && result.transcript !== undefined) {
+      result.transcript = maskResidentNumbers(result.transcript, scope.tenantCode);
       await TranscriptionRepo.update(id, scope, { status: result.status, transcript: result.transcript });
     } else if (result.status === "FAILED") {
       logger.error("AWS Transcribe job failed", { transcriptionId: id, jobName: item.jobName, failureReason: result.failureReason });
@@ -234,7 +238,7 @@ export default class TranscriptionSvc {
     return result;
   }
 
-  static async update(id: string, scope: WorkspaceScope, userId: string, data: {
+  static async update(id: string, scope: WorkspaceScope & { tenantCode?: TenantCode }, userId: string, data: {
     title?: string;
     transcript?: string;
     duration?: number;
@@ -247,6 +251,7 @@ export default class TranscriptionSvc {
     if (data.consultationId && data.consultationId !== item.consultationId) {
       await ChatSvc.assertConsultationWritable(scope, userId, data.consultationId);
     }
+    if (data.transcript) data.transcript = maskResidentNumbers(data.transcript, scope.tenantCode);
     await TranscriptionRepo.update(id, scope, data);
     return TranscriptionRepo.findById(id, scope);
   }

@@ -9,7 +9,7 @@ import SecurityAuditSvc from "../src/services/security-audit.service";
 import GmailConnectionSvc from "../src/services/gmail-connection.service";
 import DocumentExtractionQueue from "../src/queues/document-extraction.queue";
 import HttpError from "../src/utils/http-error";
-import { CONSENT_VERSIONS } from "../src/constants/consent.constants";
+import { CONSENT_VERSIONS, SITE_CONSENT_VERSIONS } from "../src/constants/consent.constants";
 import { CLIENT_TERMS_VERSION, TERMS_VERSION } from "../src/constants/auth.constants";
 
 type Row = {
@@ -25,7 +25,6 @@ describe("ConsentSvc", () => {
     findTerms: ConsentRepo.findTerms,
     set: ConsentRepo.set,
     find: ConsentRepo.find,
-    findRole: ConsentRepo.findRole,
     findPendingDocumentIds: ConsentRepo.findPendingDocumentIds,
     enqueueMany: DocumentExtractionQueue.enqueueMany,
   };
@@ -33,7 +32,7 @@ describe("ConsentSvc", () => {
   let role: string | null;
   let pending: string[];
   let queued: string[][];
-  let terms: { termsAcceptedAt: Date | null; termsVersion: string | null; role?: string } | null;
+  let terms: { termsAcceptedAt: Date | null; termsVersion: string | null; role?: string; tenant?: { code: string } } | null;
   let sets: Array<{ purpose: ConsentPurpose; granted: boolean; version: string; source: string }>;
 
   beforeEach(() => {
@@ -44,11 +43,10 @@ describe("ConsentSvc", () => {
     pending = [];
     queued = [];
     ConsentRepo.find = (async (_u: string, purpose: ConsentPurpose) => rows.find((r) => r.purpose === purpose) ?? null) as unknown as typeof ConsentRepo.find;
-    ConsentRepo.findRole = (async () => role) as unknown as typeof ConsentRepo.findRole;
     ConsentRepo.findPendingDocumentIds = async () => pending;
     DocumentExtractionQueue.enqueueMany = (ids: string[]) => void queued.push(ids);
     ConsentRepo.findByUser = (async () => rows) as unknown as typeof ConsentRepo.findByUser;
-    ConsentRepo.findTerms = (async () => terms) as unknown as typeof ConsentRepo.findTerms;
+    ConsentRepo.findTerms = (async () => terms && { ...terms, role: terms.role ?? role }) as unknown as typeof ConsentRepo.findTerms;
     ConsentRepo.set = (async (_u: string, purpose: ConsentPurpose, granted: boolean, version: string, source: string) => {
       sets.push({ purpose, granted, version, source });
       rows = rows.filter((r) => r.purpose !== purpose);
@@ -62,7 +60,6 @@ describe("ConsentSvc", () => {
     ConsentRepo.findTerms = original.findTerms;
     ConsentRepo.set = original.set;
     ConsentRepo.find = original.find;
-    ConsentRepo.findRole = original.findRole;
     ConsentRepo.findPendingDocumentIds = original.findPendingDocumentIds;
     DocumentExtractionQueue.enqueueMany = original.enqueueMany;
   });
@@ -196,6 +193,28 @@ describe("ConsentSvc", () => {
       }
       return undefined;
     };
+
+    it("requires both current grants for a Korean client and stops on withdrawal or an unpublished version", async () => {
+      const previous = process.env.KR_PUBLISHED_AI_TRANSFER_VERSION;
+      try {
+        terms = { role: "USER", tenant: { code: "KR" }, termsVersion: null, termsAcceptedAt: null };
+        const policies = SITE_CONSENT_VERSIONS.KR;
+        process.env.KR_PUBLISHED_AI_TRANSFER_VERSION = policies.OVERSEAS_TRANSFER_AI;
+        expect(await ConsentSvc.mayRunAi("kr")).to.equal(false);
+        await ConsentSvc.set("kr", "SENSITIVE_INFO", true);
+        expect(await ConsentSvc.mayRunAi("kr")).to.equal(false);
+        await ConsentSvc.set("kr", "OVERSEAS_TRANSFER_AI", true);
+        expect(await ConsentSvc.mayRunAi("kr")).to.equal(true);
+        await ConsentSvc.set("kr", "SENSITIVE_INFO", false);
+        expect(await ConsentSvc.mayRunAi("kr")).to.equal(false);
+        await ConsentSvc.set("kr", "SENSITIVE_INFO", true);
+        delete process.env.KR_PUBLISHED_AI_TRANSFER_VERSION;
+        expect(await ConsentSvc.mayRunAi("kr")).to.equal(false);
+      } finally {
+        if (previous === undefined) delete process.env.KR_PUBLISHED_AI_TRANSFER_VERSION;
+        else process.env.KR_PUBLISHED_AI_TRANSFER_VERSION = previous;
+      }
+    });
 
     it("asks a client to agree to sensitive information first, and names that purpose in the refusal", async () => {
       role = "USER";

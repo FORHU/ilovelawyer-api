@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import axios from "axios";
-import { CHAT_WONDER_API_URL, TRACE_STREAM_API_KEY } from "../config";
+import { TRACE_STREAM_API_KEY } from "../config";
 import { caseFiles, unreferencedFile } from "../repositories/case-file-cleanup";
 import IntakeChatSvc from "./intake-chat.service";
 import logger from "../utils/logger";
@@ -14,6 +14,27 @@ import HttpError from "../utils/http-error";
 type Notify = Parameters<typeof ClientRequestNotifySvc.tellCaseDeleted>[0];
 const missing = () => new HttpError("Case not found", 404);
 const holdDays = 30;
+
+/** Deployment supplies every independently addressable session-owning worker. */
+async function eraseRuntimeSessions(caseId: string) {
+  const configured = process.env.CASE_SESSION_ERASURE_TARGETS;
+  if (!configured?.trim()) throw new Error("Case session erasure targets are not configured");
+  const targets = configured.split(",").map(value => {
+    const url = new URL(value.trim());
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if ((url.protocol !== "https:" && !(local && url.protocol === "http:")) ||
+        url.pathname !== "/" || url.username || url.password || url.search || url.hash) {
+      throw new Error("Invalid case session erasure target");
+    }
+    return url.origin;
+  });
+  for (const origin of new Set(targets)) {
+    const response = await axios.delete(`${origin}/internal/case-sessions/${encodeURIComponent(caseId)}`, {
+      headers: { "x-api-key": TRACE_STREAM_API_KEY }, timeout: 10000, maxRedirects: 0,
+    });
+    if (response.status !== 204) throw new Error("Case session erasure was not confirmed");
+  }
+}
 
 export default class ClientCaseDeletionSvc {
   static list(organizationId: string, userId: string) {
@@ -75,9 +96,7 @@ export default class ClientCaseDeletionSvc {
   static async purge(id: string, now: Date) {
     const due = { id, clientPurgeAt: { lte: now }, organization: { isPersonal: true }, user: { role: "USER" as const } };
     if (!(await prisma.case.updateMany({ where: due, data: { clientPurgeStarted: true } })).count) return;
-    await axios.delete(`${CHAT_WONDER_API_URL}/internal/case-sessions/${encodeURIComponent(id)}`, {
-      headers: { "x-api-key": TRACE_STREAM_API_KEY }, timeout: 10000,
-    });
+    await eraseRuntimeSessions(id);
     await IntakeChatSvc.forgetSession(id);
     const notice = await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "Case" WHERE id = ${id} FOR UPDATE`;
@@ -94,6 +113,8 @@ export default class ClientCaseDeletionSvc {
       await tx.consultation.deleteMany({ where: owned });
       await tx.case.delete({ where: { id } });
       for (const s3Key of artifacts.keys) {
+        const stillInChat = await tx.intakeMessage.findFirst({ where: { OR: [{ audioKey: s3Key }, { replyAudioKey: s3Key }] }, select: { id: true } });
+        if (stillInChat) continue;
         const voiceFile = await tx.file.upsert({ where: { s3Key }, create: { s3Key }, update: {}, select: { id: true } });
         fileIds.push(voiceFile.id);
       }

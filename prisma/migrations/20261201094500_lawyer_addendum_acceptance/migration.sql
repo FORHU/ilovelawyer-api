@@ -1,0 +1,6 @@
+CREATE TABLE "LawyerAddendumAcceptance" (
+  "userId" TEXT NOT NULL REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+  "version" TEXT NOT NULL,
+  "acceptedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY ("userId", "version")
+);

@@ -68,7 +68,8 @@ export default class TranscriptionRepo {
   /** Unscoped — ownership is already checked at the controller/service boundary
    * before the chunk pipeline (a background-ish step, mirrors DocumentRepo.findByIdWithFile). */
   static async findByIdAny(id: string) {
-    return prisma.transcription.findUnique({ where: { id } });
+    const market = { select: { tenant: { select: { code: true } } } } as const;
+    return prisma.transcription.findUnique({ where: { id }, include: { organization: market, user: market } });
   }
 
   static async updateRagStatus(id: string, ragStatus: RagStatus) {

@@ -33,7 +33,7 @@ export const PAYOUT_LIMITS = {
   minWithdrawalMinor: { min: 100, max: 1_000_000 },
 } as const;
 
-export const payoutSettingsCacheKey = (tenantId: string) => `payout-settings:v1:${tenantId}`;
+export const payoutSettingsCacheKey = (tenantId: string) => `payout-settings:v2:${tenantId}`;
 /**
  * The currencies a wallet can be paid out in, and the country its Stripe Connect account is made in.
  * Stripe can't make payout accounts in Korea ("KR is not currently supported"), so a won wallet

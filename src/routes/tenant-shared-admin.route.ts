@@ -5,7 +5,8 @@ import { isTenantCode } from "../types/tenant-code";
 import SupportContent from "../controllers/support-content-admin.controller";
 import SupportTicket from "../controllers/support-ticket-admin.controller";
 import Routing from "../controllers/persona-routing-override.controller";
-import { modelPolicy, savePolicy } from "../services/ai-model-policy.service";
+import RatingModeration from "../controllers/rating-moderation.controller";
+import { modelPolicy, publishNotice, savePolicy, withdrawNotice } from "../services/ai-model-policy.service";
 
 const router = express.Router({ mergeParams: true });
 router.use((req, res, next) => {
@@ -28,11 +29,19 @@ router.post("/support/tickets/:id/resolve", asyncHandler(SupportTicket.resolve))
 router.post("/support/tickets/:id/reopen", asyncHandler(SupportTicket.reopen));
 router.get("/support/report", asyncHandler(SupportTicket.report));
 router.get("/persona-routing", asyncHandler(Routing.listForAdmin));
+router.get("/lawyer-ratings", asyncHandler(RatingModeration.list));
+router.post("/lawyer-ratings/:id/hide", asyncHandler(RatingModeration.hide));
 router.get("/ai-model-policy", asyncHandler(async (_req, res) => {
   res.json(await modelPolicy(supportTenant.getStore()!));
 }));
 router.put("/ai-model-policy", asyncHandler(async (req, res) => {
   res.json(await savePolicy(supportTenant.getStore()!, req.body, req.user.userId));
+}));
+router.post("/ai-model-policy/notices", asyncHandler(async (req, res) => {
+  res.json(await publishNotice(supportTenant.getStore()!, req.user.userId, req.body));
+}));
+router.delete("/ai-model-policy/notices/:audience/:model", asyncHandler(async (req, res) => {
+  res.json(await withdrawNotice(supportTenant.getStore()!, req.user.userId, req.params.audience, req.params.model, req.body?.publishedAt));
 }));
 router.patch("/persona-routing/:persona", asyncHandler(Routing.update));
 

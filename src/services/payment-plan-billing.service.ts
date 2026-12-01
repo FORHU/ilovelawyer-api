@@ -435,7 +435,8 @@ export default class PaymentPlanBillingSvc {
     }
   }
 
-  private static async notify(userId: string, title: string, message: string) {
+  private static async notify(userId: string | null, title: string, message: string) {
+    if (!userId) return;
     const notification = await prisma.notification.create({ data: { userId, type: "SYSTEM", title, message } });
     emitToUser(userId, "notification:new", notification);
   }

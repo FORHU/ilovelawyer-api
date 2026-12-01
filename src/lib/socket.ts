@@ -3,6 +3,7 @@ import type { Server as HTTPServer } from "http";
 import jwt from "jsonwebtoken";
 import { ACCESS_TOKEN_SECRET, CLIENT_URL } from "../config";
 import CaseAccess from "../utils/case-access";
+import LawyerAddendumSvc from "../services/lawyer-addendum.service";
 import logger from "../utils/logger";
 import { registerDictationHandlers } from "../sockets/client-dictation.socket";
 
@@ -98,7 +99,7 @@ export function initSocket(server: HTTPServer): IOServer {
         return next(new Error("Unauthorized"));
       }
       socket.data.userId = (payload as { userId: string }).userId;
-      next();
+      LawyerAddendumSvc.assertAccepted(socket.data.userId).then(() => next(), () => next(new Error("Lawyer processing agreement required")));
     });
   });
 

@@ -4,7 +4,6 @@ import GoogleCalendarSvc from "./google-calendar.service";
 import GmailConnectionSvc from "./gmail-connection.service";
 import NotificationSvc from "./notification.service";
 import SecurityAuditSvc from "./security-audit.service";
-import OrganizationRepo from "../repositories/organization.repository";
 import OrganizationMemberRepo from "../repositories/organization-member.repository";
 import { sendEmail } from "../utils/mailer";
 import { renderTemplate } from "../utils/template";
@@ -22,13 +21,8 @@ export default class AccountDeletionSvc {
     await GmailConnectionSvc.releaseForDeletedUser(userId);
     await AvatarSvc.releaseForDeletedUser(userId);
 
-    await AuthRepo.deleteSessionsByUserId(userId);
-    // Their own workspace (no organization) goes with them; a firm keeps its cases.
-    await OrganizationRepo.deleteOwnWorkspace(userId);
-    // No actorId: the row is deleted next, and AuditEvent.actorId would be nulled anyway. The id
-    // goes in the payload so the event still says whose account it was.
-    await AuditSvc.record({ action: AuditAction.AccountPurged, payload: { userId } });
-    await AuthRepo.deleteUser(userId);
+    // The target is gone by the time the audit is written.
+    if (await AuthRepo.deleteUser(userId)) await AuditSvc.record({ action: AuditAction.AccountPurged, payload: { userId } });
   }
 
   /** AccountDeletionQueue's variant of purge: re-checks right before touching anything that the
@@ -45,8 +39,6 @@ export default class AccountDeletionSvc {
     await GmailConnectionSvc.releaseForDeletedUser(userId);
     await AvatarSvc.releaseForDeletedUser(userId);
 
-    await AuthRepo.deleteSessionsByUserId(userId);
-    await OrganizationRepo.deleteOwnWorkspace(userId, cutoff);
     const deleted = await AuthRepo.deleteUserIfDeletionDue(userId, cutoff);
     if (deleted) {
       await SecurityAuditSvc.record({

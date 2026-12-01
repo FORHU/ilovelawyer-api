@@ -22,7 +22,7 @@ export const TERMS_VERSION = "2026-10";
 
 // The client app's (ilovelawyer-client, USER accounts) own Terms, versioned independently of the
 // lawyer Terms above. Bump this whenever ilovelawyer-client/src/lib/auth/terms.ts materially changes.
-export const CLIENT_TERMS_VERSION = "client-2026-10.3";
+export const CLIENT_TERMS_VERSION = "client-2026-12-direct-pay";
 
 /** The site a client account (USER) is opened in when the request doesn't come from one site's own
  * client host (utils/tenant-host.ts CLIENT_HOST_TENANT_MAP): localhost:3004, client-local, and the
@@ -42,7 +42,7 @@ export const VERIFY_BEFORE_PLAN_TENANTS: ReadonlySet<TenantCode> = new Set(["UK"
 const SITE_TERMS = {
   UK: { client: CLIENT_TERMS_VERSION, lawyer: TERMS_VERSION },
   PH: { client: CLIENT_TERMS_VERSION, lawyer: TERMS_VERSION },
-  KR: { client: CLIENT_TERMS_VERSION, lawyer: TERMS_VERSION },
+  KR: { client: "kr-client-2026-12.1", lawyer: TERMS_VERSION },
 };
 
 export function termsVersionFor(role: string, site?: TenantCode | null): string {

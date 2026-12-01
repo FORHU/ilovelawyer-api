@@ -24,6 +24,7 @@ enum ApprovalStatus {
 }
 
 model User {
+  lawyerAddendumAcceptances LawyerAddendumAcceptance[]
   id                   String    @id @default(uuid())
   // Always stored trimmed + lowercased (see normalizeEmail in src/utils/auth.utils.ts and the
   // normalize_user_emails migration) — @unique is therefore effectively case-insensitive.
@@ -1350,10 +1351,13 @@ model ClientPromo {
 // payment is taken before its case exists: `usedAt` marks it spent (so it creates one case only) and
 // `caseId` is set once the case is made.
 model ClientPayment {
+  retentionMarket String?
+  retainedAt      DateTime?
+  @@index([retentionMarket, retainedAt])
   tenantId String?
   @@index([tenantId, createdAt])
   id            String              @id @default(uuid())
-  userId        String
+  userId        String?
   caseId        String?
   kind          ClientPaymentKind
   provider      String
@@ -1369,7 +1373,7 @@ model ClientPayment {
   usedAt        DateTime?
   createdAt     DateTime            @default(now())
 
-  user    User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user    User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
   case    Case?          @relation(fields: [caseId], references: [id], onDelete: SetNull)
   refunds ClientRefund[]
 
@@ -1429,8 +1433,11 @@ enum AccountAiTopUpStatus {
 // idempotency fence: the allowance increment is applied at most once, inside the same transaction
 // that flips status PENDING -> SUCCEEDED (AccountAiTopUpRepo.settle).
 model AccountAiTopUp {
+  retentionMarket String?
+  retainedAt      DateTime?
+  @@index([retentionMarket, retainedAt])
   id                String               @id @default(cuid())
-  userId            String
+  userId            String?
   // The AI usage this top-up adds, in US dollars (extraAiAllowanceUsd). On a US-dollar site it's
   // the amount paid; on KR it's the won paid at the site's rate (AccountTopUpPricingSvc).
   topUpAmountUsd    Float
@@ -1451,7 +1458,7 @@ model AccountAiTopUp {
   grantedAt         DateTime?
   createdAt         DateTime             @default(now())
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([externalId])
   @@index([userId])
@@ -1475,7 +1482,19 @@ enum ClientRequestStatus {
 // per case. The client agreed to the consent text of `consentVersion` (CLIENT_REQUEST_CONSENT_VERSION)
 // at `consentAcceptedAt`. Later issues add the brief (#508), routing (#509), the claim (#511), the
 // quote (#512), the charge (#513) and the engagement (#514).
+model KrRequestConsent {
+  requestId String
+  lawyerId String
+  purpose String
+  version String
+  acceptedAt DateTime @default(now())
+  request ClientRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  @@id([requestId, lawyerId, purpose])
+}
+
 model ClientRequest {
+  sharingConsents KrRequestConsent[]
+  conflictNames String[] @default([])
   tenantId String?
   @@index([tenantId, createdAt])
   id                      String                 @id @default(uuid())
@@ -1598,6 +1617,7 @@ model EngagementMessage {
 
 // The client's rating of the lawyer after an engagement closes (#519), once per request.
 model EngagementFeedback {
+  hiddenAt  DateTime?
   id        String   @id @default(uuid())
   requestId String   @unique
   rating    Int
@@ -3861,6 +3881,15 @@ model Organization {
 // file when paymentMethodId is set.
 // A solo lawyer's card, for the per-case fee on client requests they claim while they have no
 // firm (docs/adr/0022). The same fields as OrganizationBilling.
+model LawyerAddendumAcceptance {
+  userId     String
+  version    String
+  acceptedAt DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, version])
+}
+
 model UserBilling {
   userId          String   @id
   // STRIPE, or DUMMY for the test card LAWYER_PAYMENT_PROVIDER=dummy saves.
@@ -4122,8 +4151,11 @@ model PaymentPlanStripePrice {
 // One row per checkout attempt / Stripe subscription, mirroring AccountAiTopUp's PENDING->settled
 // shape. userId is the payer (billing is per-lawyer, not per-organization, in v1).
 model PaymentPlanSubscription {
+  retentionMarket String?
+  retainedAt      DateTime?
+  @@index([retentionMarket, retainedAt])
   id                   String                        @id @default(cuid())
-  userId               String
+  userId               String?
   paymentPlanId        String
   // STRIPE, or DUMMY for LAWYER_PAYMENT_PROVIDER=dummy in tests/dev.
   provider             String
@@ -4151,7 +4183,7 @@ model PaymentPlanSubscription {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user        User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
   paymentPlan PaymentPlan @relation(fields: [paymentPlanId], references: [id])
 
   @@index([userId, status])
@@ -4318,6 +4350,7 @@ enum ConsentPurpose {
   // client searches or asks the AI to suggest emails. Opt-in: blocked until answered.
   EMAIL_IMPORT
   SENSITIVE_INFO
+  OVERSEAS_TRANSFER_AI
 }
 
 model Consent {

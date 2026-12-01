@@ -48,6 +48,7 @@ import { ChatGenerationJob, ChatGenerationSource, chatGenerationQueueFor } from 
 import { getProxyFileUrl } from "../utils/s3";
 import CaseMindMapSvc from "./case-mind-map.service";
 import DamageClaimSvc, { type CaseDamagesChatContext } from "./damage-claim.service";
+import { maskResidentNumbers } from "../utils/kr-resident-number";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import DecisionRecordRepo from "../repositories/decision-record.repository";
 import { emitToUser } from "../lib/socket";
@@ -478,6 +479,8 @@ export default class ChatSvc {
   ): Promise<{ messageId: string; sessionId: string; replyStatus: "PENDING" }> {
     const t0 = Date.now();
     logger.info("Chat: enqueueChatGeneration started", { consultationId });
+    userInput = maskResidentNumbers(userInput, tenantCode);
+    if (documentContext) documentContext = maskResidentNumbers(documentContext, tenantCode);
 
     const consultation = await ChatRepo.findConsultationWithCase(consultationId);
     if (!consultation || !consultationInWorkspace(consultation, scope)) {
