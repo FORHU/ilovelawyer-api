@@ -5,6 +5,7 @@ import { MAX_CASES_PER_ACCOUNT, CASE_SPEND_LIMIT_USD } from "../config";
 import { emitToUser } from "../lib/socket";
 import AuthRepo from "../repositories/auth.repository";
 import PlanGateSvc from "./plan-gate.service";
+import { tierHoldsMicros } from "./tier-model-budget.service";
 
 type DbClient = Prisma.TransactionClient | typeof prisma;
 
@@ -159,7 +160,7 @@ export default class AccountLimitsSvc {
         tenantId: true,
         allowancePeriodStart: true,
         planTrialEndsAt: true,
-        paymentPlan: { select: { includedAllowanceUsd: true } },
+        paymentPlan: { select: { includedAllowanceUsd: true, defaultAiModel: true } },
       },
     });
     if (user?.role !== "LAWYER") {
@@ -188,7 +189,10 @@ export default class AccountLimitsSvc {
       where: { userId, ...(user.allowancePeriodStart ? { createdAt: { gte: user.allowancePeriodStart } } : {}) },
       _sum: { estimatedCostUsd: true },
     });
-    const spent = _sum.estimatedCostUsd ?? 0;
+    const reserved = user.paymentPlan?.defaultAiModel
+      ? await tierHoldsMicros(db, userId, user.allowancePeriodStart)
+      : 0;
+    const spent = (_sum.estimatedCostUsd ?? 0) + reserved / 1_000_000;
     return {
       info: {
         limited: true,

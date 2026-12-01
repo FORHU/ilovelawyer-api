@@ -129,7 +129,7 @@ export class ChatGenerationQueueWorker {
   enqueue(job: ChatGenerationJob): void {
     if (!job?.jobId) return;
     job.enqueuedAt = job.enqueuedAt ?? Date.now();
-    job.source = job.source ?? this.source;
+    job.source = this.source;
 
     sendMessage(this.queueUrl(), JSON.stringify(job))
       .catch((err) => {

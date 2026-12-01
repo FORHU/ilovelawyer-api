@@ -34,6 +34,7 @@ import terminalRoute from "./terminal.route";
 import organizationRoute from "./organization.route";
 import { jurisdictionRouter, integrationRouter } from "./jurisdiction.route";
 import personaRoutingRoute from "./persona-routing.route";
+import tierModelBudgetRoute from "./tier-model-budget.route";
 import adminRoute from "./admin.route";
 import lawRoute from "./law.route";
 import clientRoute from "./client.route";
@@ -98,6 +99,7 @@ router.use("/terminal", terminalRoute);
 router.use("/jurisdictions", jurisdictionRouter);
 router.use("/integrations", integrationRouter);
 router.use("/persona-routing", personaRoutingRoute);
+router.use("/tier-model-budget", tierModelBudgetRoute);
 router.use("/practice-areas", practiceAreaRoute);
 router.use("/lawyer-matching", lawyerMatchingRoute);
 // The client app (ilovelawyer-client): client accounts only.

@@ -1,6 +1,7 @@
 import axios from "axios";
 import WebSocket from "ws";
 import { routingTenantHeaders } from "./routing-tenant-headers";
+import { resolveLawyerTierPin } from "../lib/lawyer-tier-action";
 import { CHAT_WONDER_API_URL, CHAT_WONDER_WS_URL } from "../config";
 import HttpError from "./http-error";
 import logger from "./logger";
@@ -174,6 +175,7 @@ export async function callChatWonderRest(
   }
 
   logger.info("Chat Wonder REST payload", { url: `${CHAT_WONDER_API_URL}/chat`, ...payload });
+  const pin = await resolveLawyerTierPin(tenantCode);
   // Subscribed before the call goes out (chat-wonder fans trace events out live, with no replay).
   const collector = opts?.trace ? await TraceCollectorSvc.startRun(opts.trace, sessionId) : undefined;
   let reasoning: ReasoningExplanation | undefined;
@@ -182,8 +184,8 @@ export async function callChatWonderRest(
   let reply = "";
   let reported: ReportedUsage | undefined;
   try {
-    const { data } = await axios.post(`${CHAT_WONDER_API_URL}/chat`, payload, {
-      headers: routingTenantHeaders(tenantCode),
+    const { data } = await axios.post(`${CHAT_WONDER_API_URL}${pin ? "/chat/tier" : "/chat"}`, payload, {
+      headers: { ...routingTenantHeaders(pin?.tenant ?? tenantCode), ...(pin && { "x-routing-tier": pin.header }) },
       timeout: CHAT_WONDER_REST_TIMEOUT_MS,
     });
     if (data?.usage) logger.info("Chat Wonder usage", data.usage);
@@ -194,7 +196,7 @@ export async function callChatWonderRest(
     return data;
   } finally {
     // The one usage row for this call (LlmUsage). REST turns report no [TRACE] frames, so no passes.
-    recordChatWonderUsage({
+    if (!pin) recordChatWonderUsage({
       usage: opts?.usage,
       trace: opts?.trace,
       startedAt,
@@ -608,14 +610,15 @@ export async function streamChatWonderMessage(...args: Parameters<typeof streamC
   // One usage row per call, written however it ends (LlmUsage, epic #399). A retry on a fresh
   // session is a second call to this function and gets its own row.
   const probe: ChatWonderUsageProbe = { inputChars: 0, outputChars: 0, traceStarts: 0 };
+  const pin = await resolveLawyerTierPin(args[6]);
   const startedAt = Date.now();
   let success = false;
   try {
-    const result = await streamChatWonderMessageTraced(...(withUsageProbe(args, probe) as typeof args));
+    const result = await streamChatWonderMessageTraced(...withUsageProbe(args, probe, pin));
     success = true;
     return result;
   } finally {
-    recordChatWonderUsage({
+    if (!pin) recordChatWonderUsage({
       usage: args[10]?.usage,
       trace: args[10]?.trace,
       startedAt,
@@ -628,9 +631,9 @@ export async function streamChatWonderMessage(...args: Parameters<typeof streamC
   }
 }
 
-function withUsageProbe(args: Parameters<typeof streamChatWonderMessageOnce>, usageProbe: ChatWonderUsageProbe) {
+function withUsageProbe(args: Parameters<typeof streamChatWonderMessageOnce>, usageProbe: ChatWonderUsageProbe, pin: Awaited<ReturnType<typeof resolveLawyerTierPin>>) {
   const withProbe = [...args] as typeof args;
-  withProbe[10] = { ...args[10], usageProbe };
+  withProbe[10] = { ...args[10], usageProbe, pin };
   return withProbe;
 }
 
@@ -728,13 +731,19 @@ function streamChatWonderMessageOnce(
     usage?: ChatWonderUsageOptions;
     /** Internal: set by streamChatWonderMessage, filled in here as the call runs. */
     usageProbe?: ChatWonderUsageProbe;
+    pin?: Awaited<ReturnType<typeof resolveLawyerTierPin>>;
   },
 ): Promise<ChatWonderStreamResult> {
   if (signal?.aborted) return Promise.reject(new GenerationCancelledError());
   return new Promise((resolve, reject) => {
     const streamStartedAt = Date.now();
     logger.info("Chat Wonder: WS connecting", { sessionId, url: CHAT_WONDER_WS_URL });
-    const ws = new WebSocket(CHAT_WONDER_WS_URL, { headers: routingTenantHeaders(tenantCode) });
+    const pin = opts?.pin;
+    const ws = new WebSocket(CHAT_WONDER_WS_URL, { headers: {
+      ...routingTenantHeaders(pin?.tenant ?? tenantCode), ...(pin && { "x-routing-tier": pin.header }),
+    } });
+    let tierAcknowledged = false;
+    if (pin) ws.once("upgrade", response => { tierAcknowledged = response.headers["x-tier-routing-version"] === "1"; });
     let accumulated = "";
     let sourcesDropped = false;
     let settled = false;
@@ -861,6 +870,7 @@ function streamChatWonderMessageOnce(
     };
 
     ws.onopen = () => {
+      if (pin && !tierAcknowledged) return fail(new Error("Chat Wonder could not confirm the selected tier route"));
       Promise.all([chunkIdsPromise, manifestPromise])
         .then(async ([chunkIds, manifest]) => {
           // Before the payload goes out: Chat Wonder may call back for these ids at once.

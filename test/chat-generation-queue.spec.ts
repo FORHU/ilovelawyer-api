@@ -21,6 +21,7 @@ import * as sqs from "../src/lib/sqs";
 import * as socketLib from "../src/lib/socket";
 import * as config from "../src/config";
 import ChatSvc from "../src/services/chat.service";
+import TierModelBudgetSvc from "../src/services/tier-model-budget.service";
 import ChatRepo from "../src/repositories/chat.repository";
 import DocumentRepo from "../src/repositories/document.repository";
 import DocumentChunkRepo from "../src/repositories/document-chunk.repository";
@@ -47,6 +48,7 @@ const baseJob: ChatGenerationJob = {
   consultationId: "c1",
   sessionId: "sess-1",
   userInput: "Hello, I need help.",
+  source: "lawyer",
   effectiveCaseId: null,
 };
 
@@ -340,8 +342,10 @@ describe("ChatSvc.processChatGenerationJob", () => {
   // on; it would make these tests call TypeSafe for real and push them past mocha's timeout. Off
   // here, and the original value is put back afterwards.
   const originalTriageFlag = process.env.USE_JEV_MESSAGE_TRIAGE;
+  const originalOpen = TierModelBudgetSvc.open;
 
   before(async () => {
+    TierModelBudgetSvc.open = async () => null;
     delete process.env.USE_JEV_MESSAGE_TRIAGE;
     server = new WebSocketServer({ port: 0 });
     server.on("connection", (socket: WebSocket) => {
@@ -355,6 +359,7 @@ describe("ChatSvc.processChatGenerationJob", () => {
   });
 
   after(() => {
+    TierModelBudgetSvc.open = originalOpen;
     if (originalTriageFlag === undefined) delete process.env.USE_JEV_MESSAGE_TRIAGE;
     else process.env.USE_JEV_MESSAGE_TRIAGE = originalTriageFlag;
     (config as any).CHAT_WONDER_WS_URL = originalWsUrl;
@@ -595,7 +600,22 @@ describe("ChatSvc.processChatGenerationJob", () => {
     expect(doneEvents[1].payload.assistantMessageId).to.equal("m-assistant-1");
   });
 
-  it("Test 10 — cache hit: a cached response still produces exactly one durable assistant message, with no AI call made", async () => {
+  it("keeps client and legacy queue jobs on their existing model path", async () => {
+    let opens = 0;
+    const original = TierModelBudgetSvc.open;
+    TierModelBudgetSvc.open = async () => { opens++; return null; };
+    try {
+      await ChatSvc.processChatGenerationJob({ ...baseJob, source: "client" });
+      await ChatSvc.processChatGenerationJob({ ...baseJob, source: undefined });
+      expect(opens).to.equal(0);
+      await ChatSvc.processChatGenerationJob(baseJob);
+      expect(opens).to.equal(1);
+    } finally {
+      TierModelBudgetSvc.open = original;
+    }
+  });
+
+  it("routes the current lawyer turn even when an earlier model's answer exists in Redis", async () => {
     let wsConnected = false;
     server.once("connection", () => {
       wsConnected = true;
@@ -616,11 +636,11 @@ describe("ChatSvc.processChatGenerationJob", () => {
 
     await ChatSvc.processChatGenerationJob(baseJob);
 
-    expect(created).to.equal("Cached answer.");
+    expect(created).to.equal("The full answer.");
     expect(createCalls).to.equal(1);
-    expect(wsConnected).to.equal(false); // no Chat Wonder call for a cache hit
+    expect(wsConnected).to.equal(true);
     const chunks = emitted.filter((e) => e.event === "chat:chunk").map((e) => e.payload.chunk);
-    expect(chunks).to.deep.equal(["Cached answer."]); // cache replay still streams live
+    expect(chunks.join("")).to.equal("The full answer.");
     expect(emitted.some((e) => e.event === "chat:done")).to.equal(true);
   });
 
