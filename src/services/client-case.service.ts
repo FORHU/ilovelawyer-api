@@ -1,4 +1,4 @@
-import { ClientRequestStatus, ClientSide, DocumentNoteAuthor, OrganizationRole, Prisma, RagStatus } from "@prisma/client";
+import { ClientRequestStatus, ClientSide, DocumentFailureReason, DocumentNoteAuthor, OrganizationRole, Prisma, RagStatus } from "@prisma/client";
 import { openDocumentNote } from "../repositories/document-note.repository";
 import ClientCaseRepo, { type ClientCaseRow } from "../repositories/client-case.repository";
 import type { CaseData } from "../repositories/case.repository";
@@ -113,6 +113,7 @@ function toDocumentDto(d: {
   id: string;
   name: string;
   ragStatus: RagStatus;
+  failureReason?: DocumentFailureReason | null;
   fileSize: number | null;
   createdAt: Date;
   clientNote?: string | null;
@@ -129,6 +130,8 @@ function toDocumentDto(d: {
     // #159: the uploading/processing/done/failed vocabulary the evidence UI wants, alongside the
     // existing `status` field rather than replacing it — older clients keep reading `status`.
     syncStatus: evidenceSyncStatus(d.ragStatus),
+    // #193: why a FAILED document couldn't be read (CORRUPTED, UNSUPPORTED, PROCESSING_FAILED).
+    failureReason: d.failureReason ?? null,
     size: d.fileSize ?? null,
     uploadedAt: d.createdAt,
     createdAt: d.createdAt,

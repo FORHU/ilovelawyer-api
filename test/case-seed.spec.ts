@@ -100,6 +100,23 @@ describe("CaseSeedSvc", () => {
       }
     });
 
+    it("leaves out a document that couldn't be read, so the lawyer never gets it (#193)", async () => {
+      const clientId = await makeUser("Gia Client");
+      const lawyerId = await makeUser("Hal Lawyer");
+      const source = await CaseRepo.create(ownScope(clientId), clientId, { caseName: "One read, one broken" });
+      const readFile = await prisma.file.create({ data: { filename: "read.pdf", s3Key: `documents/cases/${source.id}/1-rr.pdf` } });
+      const brokenFile = await prisma.file.create({ data: { filename: "broken.pdf", s3Key: `documents/cases/${source.id}/2-xx.pdf` } });
+      await prisma.document.create({ data: { userId: clientId, caseId: source.id, name: "read.pdf", fileId: readFile.id, ragStatus: "READY" } });
+      await prisma.document.create({
+        data: { userId: clientId, caseId: source.id, name: "broken.pdf", fileId: brokenFile.id, ragStatus: "FAILED", failureReason: "CORRUPTED" },
+      });
+
+      const { caseId } = await CaseSeedSvc.seed({ sourceCaseId: source.id, lawyerId, organizationId: null });
+
+      const copiedDocs = await prisma.document.findMany({ where: { caseId } });
+      expect(copiedDocs.map((d) => d.name)).to.deep.equal(["read.pdf"]);
+    });
+
     it("skips a document whose source file can't be read instead of throwing", async () => {
       const clientId = await makeUser("Eve Client");
       const lawyerId = await makeUser("Finn Lawyer");

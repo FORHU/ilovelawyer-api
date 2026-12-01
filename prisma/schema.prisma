@@ -2100,6 +2100,7 @@ model Document {
   fileSize             Int?
   mimeType             String?
   ragStatus            RagStatus @default(PENDING)
+  failureReason        DocumentFailureReason?
   language             String    @default("en")
   pageCount            Int?
   extractionMethod     String?
@@ -2151,6 +2152,12 @@ enum RagStatus {
   PENDING
   READY
   FAILED
+}
+
+enum DocumentFailureReason {
+  CORRUPTED
+  UNSUPPORTED
+  PROCESSING_FAILED
 }
 
 enum DocumentStatus {

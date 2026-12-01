@@ -62,6 +62,7 @@ describe("DocumentExtractionSvc socket events", () => {
 
   let emitted: Emitted[];
   let statusWrites: string[];
+  let failureReasons: (string | undefined)[];
   let doc: typeof baseDoc | null;
   let pages: { pageNumber: number; text: string }[];
   let insertedCount: number;
@@ -74,6 +75,7 @@ describe("DocumentExtractionSvc socket events", () => {
   beforeEach(() => {
     emitted = [];
     statusWrites = [];
+    failureReasons = [];
     aiAllowed = true;
     (ConsentSvc as any).mayRunAi = async () => aiAllowed;
     doc = { ...baseDoc };
@@ -84,8 +86,9 @@ describe("DocumentExtractionSvc socket events", () => {
       emitted.push({ userId, event, payload });
     };
     DocumentRepo.findByIdWithFile = (async () => doc) as any;
-    DocumentRepo.updateRagStatus = (async (id: string, ragStatus: string) => {
+    DocumentRepo.updateRagStatus = (async (id: string, ragStatus: string, failureReason?: string) => {
       statusWrites.push(ragStatus);
+      failureReasons.push(failureReason);
       return { ...baseDoc, id, ragStatus };
     }) as any;
     DocumentRepo.updateExtractionMeta = (async () => ({})) as any;
@@ -306,6 +309,44 @@ describe("DocumentExtractionSvc socket events", () => {
     await DocumentExtractionSvc.process("doc1");
 
     expect(emitted.map((e) => e.event)).to.deep.equal(["document:started", "document:failed"]);
+  });
+
+  describe("failure reason (#193)", () => {
+    it("is CORRUPTED when the document has no file", async () => {
+      doc = { ...baseDoc, file: null } as any;
+      await DocumentExtractionSvc.process("doc1");
+      expect(failureReasons).to.deep.equal(["CORRUPTED"]);
+    });
+
+    it("is CORRUPTED when no text could be extracted", async () => {
+      pages = [{ pageNumber: 1, text: "   " }];
+      await DocumentExtractionSvc.process("doc1");
+      expect(failureReasons).to.deep.equal(["CORRUPTED"]);
+    });
+
+    it("is CORRUPTED when reading the file throws", async () => {
+      (textExtraction as any).extractPagesFromFile = async () => {
+        throw new Error("bad xref table");
+      };
+      await DocumentExtractionSvc.process("doc1");
+      expect(statusWrites).to.deep.equal(["FAILED"]);
+      expect(failureReasons).to.deep.equal(["CORRUPTED"]);
+    });
+
+    it("is PROCESSING_FAILED when a later step throws", async () => {
+      (embedding as any).embedTexts = async () => {
+        throw new Error("boom");
+      };
+      await DocumentExtractionSvc.process("doc1");
+      expect(statusWrites).to.deep.equal(["FAILED"]);
+      expect(failureReasons).to.deep.equal(["PROCESSING_FAILED"]);
+    });
+
+    it("writes no reason on READY", async () => {
+      await DocumentExtractionSvc.process("doc1");
+      expect(statusWrites).to.deep.equal(["READY"]);
+      expect(failureReasons).to.deep.equal([undefined]);
+    });
   });
 
   it("emits document:retrying and leaves the row PENDING on a 429", async () => {
