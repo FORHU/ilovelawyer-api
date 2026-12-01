@@ -9,6 +9,7 @@ import { expect } from "chai";
 import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import app from "../src/app";
+import legacyQuoteApp, { useHistoricalUkPaymentPolicy } from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import { givePracticeArea } from "./support/practice-area-fixture";
 import loginToken from "../src/utils/loginToken";
@@ -20,6 +21,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
 describe("engagement completion", function () {
+  useHistoricalUkPaymentPolicy();
   this.timeout(20_000);
   const lawyerId = crypto.randomUUID();
   const clientId = crypto.randomUUID();
@@ -122,9 +124,9 @@ describe("engagement completion", function () {
     requestId = created.id;
     await prisma.clientRequestClaim.create({ data: { requestId, lawyerId, organizationId: orgId, claimedAt: now, expiresAt: new Date(now.getTime() + 24 * HOUR_MS) } });
     // Quoted, accepted and paid: ENGAGED.
-    await request(app).put(`/api/client-requests/${requestId}/quotation`).set(asLawyer).send(FIXED_FEE).expect(200);
-    const quotationId = (await request(app).post(`/api/client-requests/${requestId}/quotation/send`).set(asLawyer).expect(200)).body.quotation.id;
-    await request(app).post(`/api/client/lawyer-requests/${requestId}/quotations/${quotationId}/accept`).set(auth(clientId)).send({ disclosureAcknowledged: true }).expect(200);
+    await request(legacyQuoteApp).put(`/api/client-requests/${requestId}/quotation`).set(asLawyer).send(FIXED_FEE).expect(200);
+    const quotationId = (await request(legacyQuoteApp).post(`/api/client-requests/${requestId}/quotation/send`).set(asLawyer).expect(200)).body.quotation.id;
+    await request(legacyQuoteApp).post(`/api/client/lawyer-requests/${requestId}/quotations/${quotationId}/accept`).set(auth(clientId)).send({ disclosureAcknowledged: true }).expect(200);
     await request(app).post(`/api/client/lawyer-requests/${requestId}/quotations/${quotationId}/payment`).set(auth(clientId)).send({}).expect(200);
     await prisma.notification.deleteMany({ where: { userId: { in: [lawyerId, clientId] } } });
 

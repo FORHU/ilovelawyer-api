@@ -9,6 +9,7 @@ import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import type Stripe from "stripe";
 import app from "../src/app";
+import legacyQuoteApp, { useHistoricalUkPaymentPolicy } from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import { sentQuotation, cleanQuotationMoney } from "./support/quotation-fixture";
 import { givePracticeArea } from "./support/practice-area-fixture";
@@ -29,6 +30,7 @@ const DECLINED = (req: CardChargeRequest): CardChargeResult => ({ status: "FAILE
 const PENDING = (req: CardChargeRequest): CardChargeResult => ({ status: "PENDING", paymentIntentId: `pi_${req.chargeId}_${req.attempt}`, receiptUrl: null, failureReason: null });
 
 describe("engagement AI top-ups", () => {
+  useHistoricalUkPaymentPolicy();
   const lawyerId = crypto.randomUUID();
   const clientId = crypto.randomUUID();
   const orgId = crypto.randomUUID();
@@ -67,7 +69,7 @@ describe("engagement AI top-ups", () => {
 
   const auth = (id: string) => ({ Authorization: `Bearer ${loginToken(id, false).accessToken}` });
   const asLawyer = { ...auth(lawyerId), "X-Organization-Id": orgId };
-  const confirm = () => request(app).post(`/api/client/lawyer-requests/${requestId}/confirm`).set(auth(clientId)).send({ disclosureAcknowledged: true });
+  const confirm = () => request(legacyQuoteApp).post(`/api/client/lawyer-requests/${requestId}/confirm`).set(auth(clientId)).send({ disclosureAcknowledged: true });
   const aiBudget = () => request(app).get(`/api/client-requests/${requestId}/ai-budget`).set(asLawyer);
   const topUp = (body: object = { packId: PACK.id, approved: true }) => request(app).post(`/api/client-requests/${requestId}/ai-top-ups`).set(asLawyer).send(body);
   const fees = () => request(app).get(`/api/organizations/${orgId}/billing/fees?kind=AI_TOP_UP`).set(asLawyer);

@@ -12,6 +12,7 @@ import { emitToUser } from "../lib/socket";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 import { moneyText } from "../utils/money-text";
+import { paysLawyerDirectly } from "../constants/client-request.constants";
 import { PAYOUT_COUNTRY_BY_CURRENCY, payoutsAvailableFor } from "../constants/payout.constants";
 import { CLIENT_HANDOFF_SOCKET_EVENTS, type WalletUpdatedEvent } from "../types/client-handoff";
 
@@ -158,6 +159,8 @@ export default class WalletSvc {
    * once). Audited, as changing where money goes.
    */
   static async startOnboarding(owner: WalletOwner, userId: string, returnUrl: string) {
+    const site = await siteOfOwner(owner);
+    if (site !== "KR" && paysLawyerDirectly(site)) throw new HttpError("Clients pay their lawyer directly on this site.", 409, "LAWYER_FEES_DIRECT");
     let wallet = await WalletSvc.walletOf(owner);
     assertPayoutsAvailable(wallet);
     const provider = wallet.provider ? payoutProviderNamed(wallet.provider) : payoutProvider();
@@ -167,7 +170,7 @@ export default class WalletSvc {
       const country = PAYOUT_COUNTRY_BY_CURRENCY[wallet.currency];
       // Under the owner's site's own Stripe account once it has one, else the shared one: where that
       // site's clients' quote payments land, so its transfers have a balance to come out of.
-      const stripeTenant = tenantFor(await siteOfOwner(owner));
+      const stripeTenant = tenantFor(site);
       const account = await provider.createAccount({ walletId: wallet.id, ownerType: owner.ownerType, ownerId: owner.ownerId, stripeTenant, email, name, country });
       wallet = await WalletRepo.setAccount(wallet.id, {
         provider: provider.name,

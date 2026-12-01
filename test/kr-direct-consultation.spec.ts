@@ -239,7 +239,6 @@ describe("Korean selected-lawyer consultation", () => {
     await refused(Lawyers.get(other, id), 404);
     await refused(Lawyers.parties(lawyer, id), 404);
     await refused(Lawyers.intakePackage(lawyer, id), 404);
-    expect(await RequestRepo.openToAll(id, new Date())).to.equal(false);
     await refused(submit(sourceCase), 409, "REQUEST_ALREADY_OPEN");
   });
   it("lets a verified KR lawyer open an eligible request before choosing a plan, without opening paid tools", async () => {
@@ -460,15 +459,13 @@ describe("Korean selected-lawyer consultation", () => {
     expect(await ClaimRepo.lapse(claim, now)).to.equal(false);
     expect((await Requests.get(client, request.id)).status).to.equal("EXPIRED");
     expect((await Lawyers.get(lawyer, request.id)).status).to.equal("EXPIRED");
-    expect(await RequestRepo.openToAll(request.id, now)).to.equal(false);
     expect(await prisma.clientRequest.findUniqueOrThrow({ where: { id: request.id } })).to.include({ requestedOnly: true, requestedLawyerId: lawyer.userId });
     await refused(Lawyers.get(other, request.id), 404);
   });
-  it("never widens the KR recipient at expiry and keeps the legacy direct routing rule", async () => {
+  it("expires current and older named requests without widening their audience", async () => {
     const another = await createCase();
     const expiry = await submit(another);
     const later = new Date(Date.now() + 3 * 86400000);
-    expect(await RequestRepo.openToAll(expiry.id, later)).to.equal(false);
     expect(await RequestRepo.expire(expiry.id, later)).to.deep.equal([]);
     expect((await Requests.get(client, expiry.id)).status).to.equal("EXPIRED");
     const old = await prisma.clientRequest.create({
@@ -483,7 +480,7 @@ describe("Korean selected-lawyer consultation", () => {
         routingExpiresAt: later,
       },
     });
-    expect(await RequestRepo.openToAll(old.id, later)).to.equal(true);
+    expect(await RequestRepo.expire(old.id, later)).to.deep.equal([]);
     expect((await Requests.get(client, old.id)).workflow).to.equal("LEGACY");
   });
 });

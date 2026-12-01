@@ -117,6 +117,7 @@ export const SECURITY_AUDIT_ACTIONS = [
   // Client requests (the UK client-to-lawyer hand-off, docs/adr/0016): a lawyer's claim gives
   // them the claim-scoped party lookup, so taking it and losing it are both access changes.
   "client_request.claimed",
+  "client_request.approved",
   "client_request.claim_lapsed",
   "client_request.parties_viewed",
   "client_request.intake_package_viewed",
@@ -292,6 +293,7 @@ export const SECURITY_AUDIT_ACTION_LABELS: Record<SecurityAuditAction, string> =
   "wallet.payout_account_started": "Payout account set up or updated",
   "wallet.withdrawal_requested": "Withdrawal from the wallet requested",
   "client_request.claimed": "Client request accepted",
+  "client_request.approved": "Client request approved by the lawyer the client chose (conflict check confirmed)",
   "client_request.claim_lapsed": "Hold on a client request lapsed",
   "client_request.parties_viewed": "Party names viewed for a conflict check",
   "client_request.intake_package_viewed": "Client's intake package viewed",
