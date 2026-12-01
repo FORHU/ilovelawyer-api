@@ -112,7 +112,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CaseRefreshSvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "caseRefresh", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "caseRefresh", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "caseRefresh");
     return res.status(202).json(status);
   }
@@ -205,7 +205,7 @@ export default class CaseTerminalCtrl {
     const userId = req.user.userId;
     logger.info("Timeline generate: requested", { caseId, userId });
     await CaseTimelineSvc.beginQueuedGenerate(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "timelineGenerate", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "timelineGenerate", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "timelineGenerate");
     return res.status(202).json(status);
   }
@@ -222,7 +222,7 @@ export default class CaseTerminalCtrl {
     const userId = req.user.userId;
     const kind = CATEGORY_REGENERATE_KIND[value.category as RegenerableCategory];
     await CaseFindingAiSvc.beginCategory(caseId, userId, value.category);
-    AiGenerationQueue.enqueue({ kind, caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind, caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, kind);
     return res.status(202).json(status);
   }
@@ -231,7 +231,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CaseStrategySvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "caseStrategyRefresh", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "caseStrategyRefresh", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "caseStrategyRefresh");
     return res.status(202).json(status);
   }
@@ -310,7 +310,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await EvidenceIntelligenceSvc.beginQueuedScan(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "contradictions", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "contradictions", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "contradictions");
     return res.status(202).json(status);
   }
@@ -328,7 +328,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await MissingEvidenceAiSvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "missingEvidence", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "missingEvidence", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "missingEvidence");
     return res.status(202).json(status);
   }
@@ -372,7 +372,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await ClaimExtractSvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "claimExtract", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "claimExtract", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "claimExtract");
     return res.status(202).json(status);
   }
@@ -382,7 +382,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CitationGroundSvc.beginQueuedMap(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "citationGrounds", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "citationGrounds", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "citationGrounds");
     return res.status(202).json(status);
   }
@@ -591,7 +591,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await WitnessScoringSvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "witnessScoring", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "witnessScoring", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "witnessScoring");
     return res.status(202).json(status);
   }
@@ -607,7 +607,7 @@ export default class CaseTerminalCtrl {
     const { caseId, id: witnessId } = req.params;
     const userId = req.user.userId;
     await CrossExaminationSvc.beginQueued(caseId, witnessId, userId);
-    AiGenerationQueue.enqueue({ kind: "crossExamination", caseId, userId, witnessId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "crossExamination", caseId, userId, witnessId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "crossExamination");
     return res.status(202).json(status);
   }
@@ -704,7 +704,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CaseReconstructionSvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "caseReconstruction", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "caseReconstruction", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "caseReconstruction");
     return res.status(202).json(status);
   }
@@ -722,7 +722,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CaseReconstructionSvc.beginQueuedScenes(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "caseReconstructionScenes", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "caseReconstructionScenes", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "caseReconstructionScenes");
     return res.status(202).json(status);
   }
@@ -733,7 +733,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CaseReconstructionSvc.beginQueuedEvents(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "caseReconstructionEvents", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "caseReconstructionEvents", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "caseReconstructionEvents");
     return res.status(202).json(status);
   }
@@ -758,7 +758,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await RedTeamSvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "redTeam", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "redTeam", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "redTeam");
     return res.status(202).json(status);
   }
@@ -797,7 +797,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CaseOutlookAiSvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "caseOutlookGenerate", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "caseOutlookGenerate", caseId, userId });
     return res.status(202).json(await AiGenerationLockSvc.getStatus(caseId, "caseOutlook"));
   }
 
@@ -805,7 +805,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await WitnessScoringSvc.beginRefresh(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "witnessRefresh", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "witnessRefresh", caseId, userId });
     return res.status(202).json(await AiGenerationLockSvc.getStatus(caseId, "witnessRefresh"));
   }
 
@@ -813,7 +813,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await DamagesExtractSvc.beginRefresh(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "damagesRefresh", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "damagesRefresh", caseId, userId });
     return res.status(202).json(await AiGenerationLockSvc.getStatus(caseId, "damagesRefresh"));
   }
 
@@ -972,7 +972,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CaseTheorySvc.beginQueuedPropose(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "caseTheoryPropose", caseId, userId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "caseTheoryPropose", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "caseTheoryPropose");
     return res.status(202).json(status);
   }
@@ -991,7 +991,7 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await TheoryDiffSvc.beginQueuedDiff(caseId, userId);
-    AiGenerationQueue.enqueue({ kind: "theoryDiff", caseId, userId, theoryAId: value.theoryAId, theoryBId: value.theoryBId });
+    AiGenerationQueue.enqueueLawyerAction({ kind: "theoryDiff", caseId, userId, theoryAId: value.theoryAId, theoryBId: value.theoryBId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "theoryDiff");
     return res.status(202).json(status);
   }

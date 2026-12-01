@@ -1,4 +1,8 @@
 import CaseRefreshSvc from "../services/case-refresh.service";
+import { randomUUID } from "node:crypto";
+import { runLawyerTierAction } from "../lib/lawyer-tier-action";
+import { getRequestContext } from "../lib/request-context";
+import { asTenantCode, type TenantCode } from "../types/tenant-code";
 import RedTeamSvc from "../services/red-team.service";
 import WitnessScoringSvc from "../services/witness-scoring.service";
 import WitnessExtractSvc from "../services/witness-extract.service";
@@ -60,6 +64,9 @@ export type QueuedAiGenerationKind =
   | "clientIntake";
 
 export interface QueuedAiGenerationJob {
+  /** Only set by lawyer-facing Generate actions. Old messages and automatic jobs inherit routing. */
+  lawyerActionId?: string;
+  tenantCode?: TenantCode;
   kind: QueuedAiGenerationKind;
   caseId: string;
   userId: string;
@@ -182,6 +189,11 @@ function sleep(ms: number) {
  * RUNNERS dispatch table is less to maintain than three copies of this same SQS plumbing.
  */
 export default class AiGenerationQueue {
+  static enqueueLawyerAction(job: Omit<QueuedAiGenerationJob, "lawyerActionId">): void {
+    const site = getRequestContext()?.tenantCode();
+    this.enqueue({ ...job, lawyerActionId: randomUUID(), tenantCode: site ? asTenantCode(site) : undefined });
+  }
+
   private static running = false;
   private static active = 0;
   private static memoryWait: WaitItem[] = [];
@@ -291,7 +303,12 @@ export default class AiGenerationQueue {
         });
         return;
       }
-      return RUNNERS[item.job.kind](item.job);
+      const { job } = item;
+      const run = () => RUNNERS[job.kind](job);
+      if (!job.lawyerActionId) return run();
+      return runLawyerTierAction({
+        actionId: job.lawyerActionId, userId: job.userId, tenantCode: job.tenantCode, caseId: job.caseId, feature: job.kind,
+      }, run);
     })
       // The runner already records FAILED on the AiGenerationJob row (AiGenerationLockSvc
       // .finishWith) — this catch only stops the rejection from going unhandled.

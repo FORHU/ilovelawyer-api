@@ -5,6 +5,7 @@ import LawSvc, { parseLawCategory } from "../services/law.service";
 import TenantSettingSvc from "../services/tenant-setting.service";
 import AccountTopUpPricingSvc from "../services/account-topup-pricing.service";
 import PaymentPlanSvc from "../services/payment-plan.service";
+import { tierModelOptions } from "../constants/tier-model.constants";
 import TenantRepo from "../repositories/tenant.repository";
 import BulkApprovalRunner from "../queues/bulk-approval.runner";
 import SecurityAuditSvc from "../services/security-audit.service";
@@ -221,6 +222,7 @@ export default class AdminCtrl {
         planCurrency: plans?.planCurrency ?? PLAN_CURRENCY_DEFAULT_BY_TENANT[parseTenantCode(t.code)],
         defaultPlanCurrency: PLAN_CURRENCY_DEFAULT_BY_TENANT[parseTenantCode(t.code)],
         paymentPlans: plans?.paymentPlans ?? [],
+        tierModelOptions: plans?.tierModelOptions ?? [],
       };
     });
     // What the Payment plans page's currency picker offers.
@@ -254,6 +256,7 @@ export default class AdminCtrl {
     const plans = await PaymentPlanSvc.listForTenant(tenant.id);
     return res.status(200).json({
       planCurrency: currencyOfTiers(plans, code),
+      tierModelOptions: tierModelOptions(code),
       paymentPlans: plans.map((p) => {
         const price = planPrice(p);
         return { ...p, priceMinor: price.amountMinor, currency: price.currency };

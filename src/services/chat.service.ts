@@ -13,6 +13,7 @@ import TranscriptionChunkSvc from "./transcription-chunk.service";
 import { mapDocumentToDto } from "./document.service";
 import { enrichRelatedCaseTitles } from "../utils/related-case-titles";
 import { generateTitleViaWs, streamChatWonderMessage, getChatWonderSessionId, GenerationCancelledError, RelatedCase, CaseDocumentGrounding, ChatWonderStage } from "../utils/chatWonder";
+import { runLawyerTierAction } from "../lib/lawyer-tier-action";
 import TraceCollectorSvc, { TraceTurn } from "./trace-collector.service";
 import { redis } from "../lib/redis";
 import HttpError from "../utils/http-error";
@@ -1148,7 +1149,12 @@ export default class ChatSvc {
         const result =
           generationKind && effectiveCaseId
             ? await AiGenerationLockSvc.run(effectiveCaseId, generationKind, runStream)
-            : await runStream();
+            : job.source === "lawyer" && !generationKind
+              ? await runLawyerTierAction({
+                  userId, tenantCode, consultationId, caseId: effectiveCaseId ?? null,
+                  organizationId: scope.organizationId, feature: "chat", actionId: parentMessageId,
+                }, runStream)
+              : await runStream();
         logger.info("Chat: AI call finished", {
           consultationId,
           messageId: parentMessageId,

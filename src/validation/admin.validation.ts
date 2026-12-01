@@ -95,6 +95,7 @@ export const updateTenantSettingsSchema = Joi.object({
   .or("autoApproveSignups", "accountTopUpFeeType", "accountTopUpRate");
 
 export const createPaymentPlanSchema = Joi.object({
+  defaultAiModel: Joi.string().max(80).allow(null).optional(),
   code: Joi.string().trim().min(1).max(40).required(),
   name: Joi.string().trim().min(1).max(100).required(),
   // Shown to the lawyer on the plan picker.
@@ -114,6 +115,7 @@ export const createPaymentPlanSchema = Joi.object({
 
 // No `code`: it's the stable slug signup and upgrades refer to, set once at create.
 export const updatePaymentPlanSchema = Joi.object({
+  defaultAiModel: Joi.string().max(80).allow(null).optional(),
   name: Joi.string().trim().min(1).max(100).optional(),
   description: Joi.string().trim().max(300).allow("").optional(),
   adminNotes: Joi.string().trim().max(1000).allow("").optional(),

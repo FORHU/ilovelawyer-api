@@ -4015,6 +4015,7 @@ enum PaymentPlanSubscriptionStatus {
 // PaymentPlanSvc). Real columns, not a Json blob, so User.paymentPlanId can hold a real FK and
 // admin CRUD doesn't need to hand-roll ids/ordering inside an array.
 model PaymentPlan {
+  defaultAiModel         String?
   id                     String          @id @default(uuid())
   tenantId               String
   planType               PaymentPlanType @default(B2B_SUBSCRIPTION)
@@ -4462,6 +4463,9 @@ enum LlmUsageSource {
 // never delete their usage history, so the ids are plain strings. Unlike SecurityAuditEvent this
 // table holds usage counts. At insert, the database snapshots any attributable tenant.
 model LlmUsage {
+  tierActionId String?
+  tierPlanId   String?
+  tierCallId   String? @unique
   /// Tenant responsible at the time of the call. Unattributed events stay outside tenant reports.
   tenantId String?
   id        String   @id @default(uuid())
@@ -4510,6 +4514,43 @@ model LlmUsage {
   @@index([tenantId, createdAt])
   @@index([feature])
   @@index([caseId])
+}
+
+/// Per-action cap in micro-USD. Expired holds are reclaimed on the next reservation.
+model TierModelAction {
+  id             String @id
+  userId         String
+  tenantId       String
+  tenant         String
+  planId         String
+  model          String
+  feature        String
+  caseId         String?
+  consultationId String?
+  organizationId String?
+  periodStart    DateTime?
+  startedAt      DateTime @default(now())
+  expiresAt      DateTime
+  closedAt       DateTime?
+  budgetMicros   Int
+  calls          TierModelCall[]
+  @@index([userId, closedAt, expiresAt])
+}
+
+model TierModelCall {
+  id              String @id
+  actionId        String
+  action          TierModelAction @relation(fields: [actionId], references: [id])
+  model           String
+  inputBound      Int
+  outputBound     Int
+  inputRate       Float
+  cachedInputRate Float
+  outputRate      Float
+  reservedMicros  Int
+  settledMicros   Int?
+  providerCostMicros Int?
+  @@index([actionId])
 }
 
 model JurisdictionModule {
