@@ -63,7 +63,7 @@ export default class PaymentPlanSubscriptionRepo {
       });
       if (count !== 1) return false;
       const row = await tx.paymentPlanSubscription.findUniqueOrThrow({ where: { id }, select: { userId: true, paymentPlanId: true } });
-      await AccountLimitsSvc.startAllowancePeriod(row.userId, row.paymentPlanId, period.currentPeriodStart, tx);
+      if (row.userId) await AccountLimitsSvc.startAllowancePeriod(row.userId, row.paymentPlanId, period.currentPeriodStart, tx);
       return true;
     });
   }
@@ -78,7 +78,7 @@ export default class PaymentPlanSubscriptionRepo {
       });
       if (count !== 1) return false;
       const row = await tx.paymentPlanSubscription.findUniqueOrThrow({ where: { id }, select: { userId: true, paymentPlanId: true } });
-      await AccountLimitsSvc.startAllowancePeriod(row.userId, row.paymentPlanId, period.currentPeriodStart, tx);
+      if (row.userId) await AccountLimitsSvc.startAllowancePeriod(row.userId, row.paymentPlanId, period.currentPeriodStart, tx);
       return true;
     });
   }
@@ -101,7 +101,7 @@ export default class PaymentPlanSubscriptionRepo {
       if (row.scheduledPaymentPlanId === data.paymentPlanId) {
         await tx.paymentPlanSubscription.update({ where: { id }, data: { scheduledPaymentPlanId: null, stripeScheduleId: null } });
       }
-      if (LIVE_STATUSES.includes(data.status)) await tx.user.update({ where: { id: row.userId }, data: { paymentPlanId: data.paymentPlanId } });
+      if (row.userId && LIVE_STATUSES.includes(data.status)) await tx.user.update({ where: { id: row.userId }, data: { paymentPlanId: data.paymentPlanId } });
     });
   }
 
@@ -118,7 +118,7 @@ export default class PaymentPlanSubscriptionRepo {
       const { count } = await tx.paymentPlanSubscription.updateMany({ where: { id, status: { in: LIVE_STATUSES } }, data: { status: "CANCELED" } });
       if (count !== 1) return false;
       const row = await tx.paymentPlanSubscription.findUniqueOrThrow({ where: { id }, select: { userId: true } });
-      await tx.user.update({ where: { id: row.userId }, data: { paymentPlanId: null } });
+      if (row.userId) await tx.user.update({ where: { id: row.userId }, data: { paymentPlanId: null } });
       return true;
     });
   }

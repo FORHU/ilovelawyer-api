@@ -2,10 +2,15 @@
 
 /** Capture the keys whose last owner will disappear when cases are deleted. Some chat artifacts
  * survive case deletion because consultations detach, so their references remain authoritative. */
-export async function flagCaseFiles(tx: Prisma.TransactionClient, where: Prisma.CaseWhereInput) {
+export const unreferencedFile: Prisma.FileWhereInput = {
+  users: { none: {} }, caseDocuments: { none: {} }, transcriptions: { none: {} },
+  caseReconstructionAudio: { none: {} }, caseReconstructionTableRead: { none: {} },
+  audioOverviews: { none: {} }, caseBriefExports: { none: {} }, generatedDocuments: { none: {} },
+};
+
+export async function caseFiles(tx: Prisma.TransactionClient, where: Prisma.CaseWhereInput) {
   const cases = await tx.case.findMany({ where, select: { id: true } });
   const caseId = { in: cases.map(c => c.id) };
-  if (!caseId.in.length) return;
   const [briefs, audio, recon, generated, voice] = await Promise.all([
     tx.caseBriefExport.findMany({ where: { caseId }, select: { fileId: true } }),
     tx.messageAudioOverview.findMany({ where: { caseId }, select: { audioFileId: true } }),
@@ -16,9 +21,14 @@ export async function flagCaseFiles(tx: Prisma.TransactionClient, where: Prisma.
   ]);
   const ids = [...briefs.map(b => b.fileId), ...audio.map(a => a.audioFileId),
     ...recon.flatMap(r => [r.audioFileId, r.tableReadFileId]), ...generated.map(g => g.fileId)].filter((id): id is string => !!id);
+  const keys = new Set(voice.flatMap(m => [m.audioKey, m.replyAudioKey].filter((k): k is string => !!k && k.startsWith(`voice-messages/${m.caseId}/`) && !k.includes(".."))));
+  return { ids, keys };
+}
+
+export async function flagCaseFiles(tx: Prisma.TransactionClient, where: Prisma.CaseWhereInput) {
+  const { ids, keys } = await caseFiles(tx, where);
   const deletedAt = new Date();
   await tx.file.updateMany({ where: { id: { in: ids } }, data: { fileStatus: "FOR_DELETION", deletedAt } });
-  const keys = new Set(voice.flatMap(m => [m.audioKey, m.replyAudioKey].filter((k): k is string => !!k && k.startsWith(`voice-messages/${m.caseId}/`) && !k.includes(".."))));
   for (const s3Key of keys) await tx.file.upsert({ where: { s3Key },
     create: { s3Key, fileStatus: "FOR_DELETION", deletedAt }, update: { fileStatus: "FOR_DELETION", deletedAt } });
 }

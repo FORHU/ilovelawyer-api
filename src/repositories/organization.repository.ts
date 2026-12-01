@@ -251,56 +251,6 @@ export default class OrganizationRepo {
     });
   }
 
-  /** Permanently deletes a lawyer's own workspace (no organization, docs/adr/0022) as their account
-   * goes: its standalone and case consultations through the same purge as a deleted consultation,
-   * then its cases, documents and transcriptions, marking files nothing else references
-   * FOR_DELETION. Without this, Case.user being SetNull would leave the cases behind with no owner.
-   * With `dueBy`, does nothing unless the account's deletion is still due by then (the user may
-   * have signed in meanwhile — see AccountDeletionSvc.purgeIfStillDue). */
-  static async deleteOwnWorkspace(userId: string, dueBy?: Date) {
-    const stillDue = async () =>
-      !dueBy || !!(await prisma.user.findFirst({ where: { id: userId, deletionRequestedAt: { lte: dueBy } }, select: { id: true } }));
-    if (!(await stillDue())) return null;
-
-    const consultations = await prisma.consultation.findMany({ where: { userId, organizationId: null }, select: { id: true } });
-    let filesMarkedForDeletion = 0;
-    for (const { id } of consultations) {
-      filesMarkedForDeletion += (await ChatRepo.deleteConsultationPermanently(id)).filesMarkedForDeletion;
-    }
-
-    return prisma.$transaction(async (tx) => {
-      const own = { userId, organizationId: null };
-      const [documents, transcriptions] = await Promise.all([
-        tx.document.findMany({ where: { ...own, fileId: { not: null } }, select: { fileId: true } }),
-        tx.transcription.findMany({ where: { ...own, audioFileId: { not: null } }, select: { audioFileId: true } }),
-      ]);
-      const fileIds = new Set<string>([
-        ...documents.flatMap((d) => (d.fileId ? [d.fileId] : [])),
-        ...transcriptions.flatMap((t) => (t.audioFileId ? [t.audioFileId] : [])),
-      ]);
-
-      await flagCaseFiles(tx, own);
-      const { count: casesDeleted } = await tx.case.deleteMany({ where: own });
-      await tx.document.deleteMany({ where: own });
-      await tx.transcription.deleteMany({ where: own });
-
-      if (fileIds.size > 0) {
-        const [stillDocuments, stillTranscriptions] = await Promise.all([
-          tx.document.findMany({ where: { fileId: { in: [...fileIds] } }, select: { fileId: true } }),
-          tx.transcription.findMany({ where: { audioFileId: { in: [...fileIds] } }, select: { audioFileId: true } }),
-        ]);
-        for (const { fileId } of stillDocuments) if (fileId) fileIds.delete(fileId);
-        for (const { audioFileId } of stillTranscriptions) if (audioFileId) fileIds.delete(audioFileId);
-        const { count } = await tx.file.updateMany({
-          where: { id: { in: [...fileIds] } },
-          data: { fileStatus: "FOR_DELETION", deletedAt: new Date() },
-        });
-        filesMarkedForDeletion += count;
-      }
-      return { casesDeleted, consultationsDeleted: consultations.length, filesMarkedForDeletion };
-    });
-  }
-
   /** Whether anything has been made in the organization yet: cases, consultations, documents,
    * transcriptions, calendar entries, notes, client-request claims or charges. */
   static async hasWork(organizationId: string): Promise<boolean> {
