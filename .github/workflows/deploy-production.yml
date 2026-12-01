@@ -1,7 +1,13 @@
-name: Deploy Production (dev host)
+name: Deploy Production
 
-# ilovelawyer production on the shared host, replacing the SSH deploy to
-# i-09ee0651b89dbdca5.
+# ilovelawyer production on its own host, i-0a9a91eafe89b59bb (54.254.111.215),
+# built 2026-11-27 and pointed here on 2026-12-01.
+#
+# It ran briefly on the shared dev host instead, after the SSH deploy to
+# i-09ee0651b89dbdca5; that arrangement is over. Production no longer shares a
+# host with the eighteen dev containers, so the name collision that forced the
+# -dev suffix is gone, and `docker network ilovelawyer-prod` holds only this
+# brand's containers and its own Redis.
 #
 # WHAT CHANGES FROM deploy-production.yml
 #   - SSM instead of SSH. That host takes no SSH, and SSM needs no key, no open
@@ -16,8 +22,18 @@ name: Deploy Production (dev host)
 #
 # WHAT DOES NOT CHANGE
 #   - Still arm64, still the same ECR repository and image tags.
-#   - Still the production Redis (ElastiCache in vpc-054c2352d14a9d40c, reached
-#     over peering pcx-092ea3c5a64ee8d76) and the production SQS queues.
+#   - Still the production SQS queues.
+#
+# REDIS CHANGED, AND THE OLD VALUE IS A TRAP
+#   This used to read the ElastiCache cluster in vpc-054c2352d14a9d40c over
+#   peering pcx-092ea3c5a64ee8d76. That cluster no longer exists — there is no
+#   ElastiCache in ap-southeast-1 at all as of 2026-12-01, and the hostname does
+#   not resolve. A stale REDIS_URL fails at connect time, not at deploy time, so
+#   the deploy goes green and the app is broken.
+#
+#   This host runs its own Redis container on the ilovelawyer-prod network, the
+#   same shape the dev host has always used. The secret must be:
+#       REDIS_URL = redis://redis:6379/0
 #   - Still AWS_ACCESS_KEY / AWS_SECRET_ACCESS_KEY. Those are deliberate here and
 #     must NOT be removed: the host's instance role is scoped to `dev-*` queues
 #     and buckets, so production would get AccessDenied on every queue. Giving the
@@ -51,10 +67,10 @@ concurrency:
 env:
   AWS_REGION: ap-southeast-1
   ACCOUNT_ID: "617163942417"
-  INSTANCE_ID: i-0f95a93145ea25e7a
+  INSTANCE_ID: i-0a9a91eafe89b59bb
   ECR_REPOSITORY: ilovelawyer-api
   CONTAINER: ilovelawyer-api
-  NETWORK: forhu-dev
+  NETWORK: ilovelawyer-prod
   HOST_PORT: "4034"
   APP_PORT: "3001"
   ENV_PARAM: /forhu-dev/ilovelawyer-prod-api/env
@@ -199,17 +215,13 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           TYPESAFE_DEFAULT_MODEL: ${{ vars.TYPESAFE_DEFAULT_MODEL }}
-          # Payments: each provider unset means its dummy (charges and pays out nothing). This is staging:
+          # Client app payments: unset means the dummy provider (charges nothing). This is staging:
           # test-mode keys only. deploy-uk.yml reads the same environment, so its keys are UK_-prefixed.
           CLIENT_PAYMENT_PROVIDER: ${{ vars.CLIENT_PAYMENT_PROVIDER }}
           LAWYER_PAYMENT_PROVIDER: ${{ vars.LAWYER_PAYMENT_PROVIDER }}
-          QUOTATION_PAYMENT_PROVIDER: ${{ vars.QUOTATION_PAYMENT_PROVIDER }}
-          PAYOUT_PROVIDER: ${{ vars.PAYOUT_PROVIDER }}
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
           STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
-          # Signs /api/webhooks/stripe-connect (lawyers' payouts): a second endpoint in Stripe, its own secret.
-          STRIPE_CONNECT_WEBHOOK_SECRET: ${{ secrets.STRIPE_CONNECT_WEBHOOK_SECRET }}
           # Who's emailed when client requests expire unclaimed (comma-separated). Unset: logged only.
           OPS_ALERT_EMAILS: ${{ vars.OPS_ALERT_EMAILS }}
           USE_JEV_PROPOSITION: ${{ vars.USE_JEV_PROPOSITION }}
@@ -229,7 +241,6 @@ jobs:
           USE_JEV_CASE_STRATEGY: ${{ vars.USE_JEV_CASE_STRATEGY }}
           USE_FULL_CONTRADICTION_SCAN: ${{ vars.USE_FULL_CONTRADICTION_SCAN }}
           USE_GROUNDING_VERIFIER: ${{ vars.USE_GROUNDING_VERIFIER }}
-          CONFIDENCE_VIEW_ENABLED: ${{ vars.CONFIDENCE_VIEW_ENABLED }}
           GROUNDING_MAX_ASSERTIONS: ${{ vars.GROUNDING_MAX_ASSERTIONS }}
           JURIS_PH_API_URL: ${{ secrets.JURIS_PH_API_URL }}
           UK_CASELAW_BASE_URL: ${{ secrets.UK_CASELAW_BASE_URL }}
@@ -240,8 +251,6 @@ jobs:
           FREE_CREDIT_USD: ${{ vars.FREE_CREDIT_USD }}
           MAX_CASES_PER_ACCOUNT: ${{ vars.MAX_CASES_PER_ACCOUNT }}
           CASE_SPEND_LIMIT_USD: ${{ vars.CASE_SPEND_LIMIT_USD }}
-          # Cloudflare Turnstile secret for the signed-out Support Ticket form. Unset: signed-out tickets are refused.
-          TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
         run: |
           set -euo pipefail
           umask 077
@@ -275,8 +284,7 @@ jobs:
             DOCUMENT_EXTRACTION_QUEUE_URL CITATION_EXTRACTION_QUEUE_URL \
             AUDIO_OVERVIEW_QUEUE_URL CASE_RECONSTRUCTION_AUDIO_QUEUE_URL \
             AI_GENERATION_QUEUE_URL MESSAGE_PERSISTENCE_QUEUE_URL \
-            CLIENT_CHAT_GENERATION_QUEUE_URL \
-            CASE_GRAPH_PROMOTION_QUEUE_URL \
+            CLIENT_CHAT_GENERATION_QUEUE_URL CASE_GRAPH_PROMOTION_QUEUE_URL \
             CLOUDFRONT_URL FILE_TOKEN_SECRET OPENAI_API_KEY \
             TYPESAFE_API_KEY TYPESAFE_DEFAULT_MODEL \
             USE_JEV_PROPOSITION USE_JEV_VALIDITY USE_JEV_MESSAGE_TRIAGE \
@@ -286,13 +294,10 @@ jobs:
             USE_JEV_LEGAL_ISSUES USE_JEV_STRENGTHS USE_JEV_WEAKNESSES \
             USE_JEV_RECONSTRUCTION USE_JEV_CASE_STRATEGY \
             USE_FULL_CONTRADICTION_SCAN USE_GROUNDING_VERIFIER \
-            CONFIDENCE_VIEW_ENABLED \
             GROUNDING_MAX_ASSERTIONS \
             JURIS_PH_API_URL UK_CASELAW_BASE_URL UK_LEGISLATION_BASE_URL \
             TRIAL_MESSAGE_LIMIT TRIAL_DURATION_HOURS TRIAL_SAMPLE_CASE_ID FREE_CREDIT_USD \
-            MAX_CASES_PER_ACCOUNT CASE_SPEND_LIMIT_USD             CLIENT_PAYMENT_PROVIDER LAWYER_PAYMENT_PROVIDER STRIPE_SECRET_KEY STRIPE_PUBLISHABLE_KEY STRIPE_WEBHOOK_SECRET OPS_ALERT_EMAILS \
-            QUOTATION_PAYMENT_PROVIDER PAYOUT_PROVIDER STRIPE_CONNECT_WEBHOOK_SECRET \
-            TURNSTILE_SECRET_KEY
+            MAX_CASES_PER_ACCOUNT CASE_SPEND_LIMIT_USD             CLIENT_PAYMENT_PROVIDER LAWYER_PAYMENT_PROVIDER STRIPE_SECRET_KEY STRIPE_PUBLISHABLE_KEY STRIPE_WEBHOOK_SECRET OPS_ALERT_EMAILS
           do
             add "$name" "$(printenv "$name" || true)"
           done
