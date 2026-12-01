@@ -24,19 +24,19 @@ export default class ClientCaseRepo {
   /** A client's cases, all in their personal workspace, most recently changed first. */
   static async list(organizationId: string, status: CaseStatus = "ACTIVE") {
     return prisma.case.findMany({
-      where: { organizationId, status },
+      where: { organizationId, status, clientPurgeAt: null },
       orderBy: { updatedAt: "desc" },
       include: CLIENT_CASE_INCLUDE,
     });
   }
 
   static async findById(id: string, organizationId: string) {
-    return prisma.case.findFirst({ where: { id, organizationId, status: "ACTIVE" }, include: CLIENT_CASE_INCLUDE });
+    return prisma.case.findFirst({ where: { id, organizationId, status: "ACTIVE", clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
   }
 
   /** Active or archived: for restoring and deleting an archived case. */
   static async findAnyById(id: string, organizationId: string) {
-    return prisma.case.findFirst({ where: { id, organizationId }, include: CLIENT_CASE_INCLUDE });
+    return prisma.case.findFirst({ where: { id, organizationId, clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
   }
 
   /** Forgets the stored check, so the next read asks Jev again (the case's details changed). */

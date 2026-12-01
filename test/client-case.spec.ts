@@ -507,7 +507,7 @@ describe("Client app cases", () => {
 
       it("withdraws an open request nobody has committed to before it deletes", async () => {
         live = { id: "req-1", status: "ROUTED" };
-        await ClientCaseSvc.remove(workspace, "u1", "case-1");
+        await ClientCaseSvc.rollbackCreatedCase(workspace, "u1", "case-1");
         expect(calls.withdrawBeforeCaseDeleted).to.deep.equal(["u1", "req-1"]);
         expect(calls.withdraw).to.equal(undefined);
         expect(calls.caseDelete).to.deep.equal(["case-1", { organizationId: "org-personal", ownerId: null }, "u1"]);
@@ -521,7 +521,7 @@ describe("Client app cases", () => {
           calls.tellCaseDeleted = args;
         };
         live = { id: "req-1", status: "CLAIMED" };
-        await ClientCaseSvc.remove(workspace, "u1", "case-1");
+        await ClientCaseSvc.rollbackCreatedCase(workspace, "u1", "case-1");
         expect(calls.tellCaseDeleted).to.deep.equal([{ requestId: "req-1", heldBy: ["lawyer-1"], matching: ["lawyer-2"] }]);
         expect(order).to.deep.equal(["deleted", "told"]);
       });
@@ -531,12 +531,12 @@ describe("Client app cases", () => {
           throw new Error("database down");
         };
         live = { id: "req-1", status: "ROUTED" };
-        await errorOf(ClientCaseSvc.remove(workspace, "u1", "case-1"));
+        await errorOf(ClientCaseSvc.rollbackCreatedCase(workspace, "u1", "case-1"));
         expect(calls.tellCaseDeleted).to.equal(undefined);
       });
 
       it("tells nobody about a case with no open request, or one that is only archived", async () => {
-        await ClientCaseSvc.remove(workspace, "u1", "case-1");
+        await ClientCaseSvc.rollbackCreatedCase(workspace, "u1", "case-1");
         live = { id: "req-1", status: "ROUTED" };
         await ClientCaseSvc.archive(workspace, "u1", "case-1");
         expect(calls.tellCaseDeleted).to.equal(undefined);
@@ -548,14 +548,14 @@ describe("Client app cases", () => {
           throw new Error("socket down");
         };
         live = { id: "req-1", status: "ROUTED" };
-        await ClientCaseSvc.remove(workspace, "u1", "case-1");
+        await ClientCaseSvc.rollbackCreatedCase(workspace, "u1", "case-1");
         expect(calls.caseDelete).to.not.equal(undefined);
       });
 
       it("refuses to delete or archive while a lawyer is confirmed or engaged", async () => {
         for (const status of ["CONFIRMED", "ENGAGED"]) {
           live = { id: "req-1", status };
-          expect(await errorOf(ClientCaseSvc.remove(workspace, "u1", "case-1"))).to.deep.equal({ status: 409, code: "CASE_HAS_ACTIVE_ENGAGEMENT" });
+          expect(await errorOf(ClientCaseSvc.rollbackCreatedCase(workspace, "u1", "case-1"))).to.deep.equal({ status: 409, code: "CASE_HAS_ACTIVE_ENGAGEMENT" });
           expect(await errorOf(ClientCaseSvc.archive(workspace, "u1", "case-1"))).to.deep.equal({ status: 409, code: "CASE_HAS_ACTIVE_ENGAGEMENT" });
         }
         expect(calls.caseDelete).to.equal(undefined);
@@ -564,7 +564,7 @@ describe("Client app cases", () => {
 
       it("answers 404 for a case that is not the client's", async () => {
         row = null;
-        expect(await errorOf(ClientCaseSvc.remove(workspace, "u1", "case-1"))).to.deep.include({ status: 404 });
+        expect(await errorOf(ClientCaseSvc.rollbackCreatedCase(workspace, "u1", "case-1"))).to.deep.include({ status: 404 });
         expect(await errorOf(ClientCaseSvc.unarchive(workspace, "u1", "case-1"))).to.deep.include({ status: 404 });
       });
 
@@ -692,6 +692,8 @@ describe("Client app cases", () => {
       "GET /limits",
       "GET /case-areas",
       "GET /cases",
+      "GET /cases/pending-deletion",
+      "POST /cases/:caseId/restore-deletion",
       "POST /cases",
       "POST /cases/story",
       "POST /cases/:caseId/story",

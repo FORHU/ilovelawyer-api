@@ -54,7 +54,7 @@ let pendingTurn: boolean;
 let failMessage: boolean;
 
 function stubStoryDeps() {
-  stash(ClientCaseSvc, ["create", "remove", "load"]);
+  stash(ClientCaseSvc, ["create", "rollbackCreatedCase", "load"]);
   stash(IntakeChatRepo, ["createMessage", "hasPendingTurn"]);
   stash(IntakeChatSvc, ["forgetSession"]);
   stash(ClientIntakeSvc, ["scheduleAuto", "get"]);
@@ -73,7 +73,7 @@ function stubStoryDeps() {
     created.push(input);
     return { id: CASE_ID, title: input.title };
   };
-  (ClientCaseSvc as any).remove = async (_ws: ClientWorkspace, _userId: string, caseId: string) => void removed.push(caseId);
+  (ClientCaseSvc as any).rollbackCreatedCase = async (_ws: ClientWorkspace, _userId: string, caseId: string) => void removed.push(caseId);
   (ClientCaseSvc as any).load = async (ws: ClientWorkspace, caseId: string) => {
     if (caseId !== CASE_ID || ws.id !== workspace.id) throw Object.assign(new Error("Case not found"), { statusCode: 404 });
     return { id: CASE_ID };
@@ -282,6 +282,8 @@ describe("Client story", () => {
     const longStory = `${"Then my manager said something else that matters. ".repeat(100)}The end.`;
 
     it("the intake reading gets the whole first message, and later ones cut", async () => {
+      stash(ClientCaseSvc, ["workspaceFor"]);
+      ClientCaseSvc.workspaceFor = async () => ({ id: "org-personal", role: "OWNER", tenantCode: "UK" });
       stash(ClientIntakeRepo, ["findCaseForIntake"]);
       stash(IntakeChatRepo, ["listByCase"]);
       stash(CaseAreaSvc, ["refsOf"]);

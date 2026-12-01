@@ -12,6 +12,7 @@ import ClientStorySvc from "../services/client-story.service";
 import ClientQuestionsSvc, { type AnswerVia } from "../services/client-questions.service";
 import ClientEvidenceSvc from "../services/client-evidence.service";
 import HttpError from "../utils/http-error";
+import ClientCaseDeletionSvc from "../services/client-case-deletion.service";
 import { contentDisposition } from "../utils/content-disposition";
 import { ALLOWED_DOCUMENT_EXTENSIONS, DOCUMENT_UPLOAD_BATCH_MAX_BYTES } from "../constants";
 import {
@@ -155,7 +156,22 @@ export default class ClientCaseCtrl {
   }
 
   static async remove(req: Request, res: Response) {
-    await ClientCaseSvc.remove(clientWorkspaceOf(req), req.user.userId, req.params.caseId);
+    const workspace = clientWorkspaceOf(req);
+    if (req.query.now !== undefined) {
+      if (req.query.now !== "true" || req.body?.confirm !== true) throw new HttpError("Confirm immediate deletion", 400);
+      await ClientCaseDeletionSvc.deleteNow(workspace.id, req.user.userId, req.params.caseId);
+    } else {
+      await ClientCaseSvc.remove(workspace, req.user.userId, req.params.caseId);
+    }
+    res.status(204).end();
+  }
+
+  static async pending(req: Request, res: Response) {
+    res.json(await ClientCaseDeletionSvc.list(clientWorkspaceOf(req).id, req.user.userId));
+  }
+
+  static async restore(req: Request, res: Response) {
+    await ClientCaseDeletionSvc.restore(clientWorkspaceOf(req).id, req.user.userId, req.params.caseId);
     res.status(204).end();
   }
 

@@ -126,6 +126,8 @@ router.get("/limits", asyncHandler(ClientCaseCtrl.limits));
 router.get("/case-areas", asyncHandler(ClientCaseCtrl.caseAreas));
 
 router.get("/cases", asyncHandler(ClientCaseCtrl.list));
+router.get("/cases/pending-deletion", asyncHandler(ClientCaseCtrl.pending));
+router.post("/cases/:caseId/restore-deletion", asyncHandler(ClientCaseCtrl.restore));
 router.post("/cases", asyncHandler(ClientCaseCtrl.create));
 // The story-first way in (the new-client flow): a case made from the client's story, which the AI
 // reads straight away, and their fix to it. Both start AI work, so both need AI-processing consent.

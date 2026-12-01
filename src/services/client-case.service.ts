@@ -11,6 +11,7 @@ import CaseSvc from "./case.service";
 import IntakeChatSvc from "./intake-chat.service";
 import ClientRequestSvc from "./client-request.service";
 import ClientRequestNotifySvc from "./client-request-notify.service";
+import ClientCaseDeletionSvc from "./client-case-deletion.service";
 import DocumentSvc, { documentFileUrl } from "./document.service";
 import OrganizationSvc from "./organization.service";
 import HttpError from "../utils/http-error";
@@ -407,9 +408,12 @@ export default class ClientCaseSvc {
     return ClientCaseSvc.get(workspace, caseId);
   }
 
-  /** Deletes the case with its chat, documents and any lawyer request on it. Payments are kept (the
-   * payment row only loses its link to the case), and credits aren't refunded. */
   static async remove(workspace: ClientWorkspace, userId: string, caseId: string) {
+    return ClientCaseDeletionSvc.schedule(workspace.id, userId, caseId);
+  }
+
+  /** Undo a failed creation before the client has been given the case. */
+  static async rollbackCreatedCase(workspace: ClientWorkspace, userId: string, caseId: string) {
     const row = await ClientCaseRepo.findAnyById(caseId, workspace.id);
     if (!row) throw new HttpError("Case not found", 404);
     const lawyersToTell = await ClientCaseSvc.stepAsideRequest(userId, caseId, true);

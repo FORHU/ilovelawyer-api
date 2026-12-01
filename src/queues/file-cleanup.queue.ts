@@ -4,16 +4,12 @@ import prisma from "../lib/prisma";
 import { withCronLock } from "../lib/cron-lock";
 import { deleteFromS3 } from "../utils/s3";
 import logger from "../utils/logger";
+import { unreferencedFile } from "../repositories/case-file-cleanup";
 
-const orphan: Prisma.FileWhereInput = {
-  users: { none: {} }, caseDocuments: { none: {} }, transcriptions: { none: {} },
-  caseReconstructionAudio: { none: {} }, caseReconstructionTableRead: { none: {} },
-  audioOverviews: { none: {} }, caseBriefExports: { none: {} }, generatedDocuments: { none: {} },
-};
 
 /** Local tests supply a fake object store. A failure leaves the row flagged for the next run. */
 export async function purgeFlaggedFiles(remove = deleteFromS3, now = new Date()) {
-  const where: Prisma.FileWhereInput = { fileStatus: "FOR_DELETION", deletedAt: { lt: new Date(now.getTime() - 86_400_000) }, ...orphan };
+  const where: Prisma.FileWhereInput = { fileStatus: "FOR_DELETION", deletedAt: { lt: new Date(now.getTime() - 86_400_000) }, ...unreferencedFile };
   let after: string | undefined;
   for (;;) {
     const rows: { id: string }[] = await prisma.file.findMany({ where: { ...where, id: { gt: after } }, orderBy: { id: "asc" }, select: { id: true }, take: 100 });

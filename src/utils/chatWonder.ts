@@ -142,6 +142,7 @@ export async function callChatWonderRest(
   const resolved = normalizeGrounding(grounding);
   const payload: {
     client_app: boolean;
+    case_id?: string;
     session_id: string;
     user_input: string;
     case_document_ids?: string[];
@@ -157,6 +158,8 @@ export async function callChatWonderRest(
     user_input: prompt,
   };
   if (tenantCode) payload.jurisdiction = tenantCode;
+  const caseId = opts?.usage?.caseId ?? opts?.trace?.caseId;
+  if (caseId) payload.case_id = caseId;
   if (opts?.trace) payload.trace_turn_id = opts.trace.turnId;
   // Lets Chat Wonder pull chunks itself via GET /api/v1/case-document/:caseDocumentId
   // instead of us inlining the full document text into the prompt. Chunk ids are ranked
@@ -896,6 +899,7 @@ function streamChatWonderMessageOnce(
           const payload: {
             type: string;
             user_input: string;
+            case_id?: string;
             session_id: string;
             use_full_legal_chain: boolean;
             document_context?: string;
@@ -915,6 +919,7 @@ function streamChatWonderMessageOnce(
             user_input: withLegalTag(userInput, tenantCode) + (caseId ? MINDMAP_RULE : ""),
             session_id: sessionId,
             use_full_legal_chain: false,
+            ...(caseId && { case_id: caseId }),
           };
           if (documentContext) {
             payload.document_context = documentContext;

@@ -286,7 +286,8 @@ export default class CaseLawyerInviteSvc {
       // Correctness depends on Postgres's default READ COMMITTED isolation (each statement sees rows
       // committed before it started): under REPEATABLE READ/SERIALIZABLE the recheck below would
       // read this transaction's older snapshot and could miss the other writer's commit.
-      await tx.$queryRaw(Prisma.sql`SELECT id FROM "Case" WHERE id = ${invite.caseId} FOR UPDATE`);
+      const available = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Case" WHERE id = ${invite.caseId} AND "clientPurgeAt" IS NULL FOR UPDATE`;
+      if (!available.length) throw new HttpError("Case not found", 404);
       const stillOpen = await ClientRequestRepo.findOpenForCase(invite.caseId, tx);
       if (stillOpen) throw new HttpError("This case already has a lawyer.", 409, "CASE_ALREADY_HAS_LAWYER");
 

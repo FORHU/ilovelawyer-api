@@ -84,16 +84,17 @@ export default class ClientRequestRepo {
     brief?: Prisma.InputJsonValue;
     briefGeneratedAt?: Date;
   }) {
-    if (data.consentVersion === KR_CONSULTATION_VERSION) {
-      return prisma.$transaction(async (tx) => {
-        await tx.$queryRaw(Prisma.sql`SELECT id FROM "Case" WHERE id = ${data.caseId} FOR UPDATE`);
+    return prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<{id: string}[]>`SELECT id FROM "Case" WHERE id = ${data.caseId} AND "clientPurgeAt" IS NULL FOR UPDATE`;
+      if (!rows.length) throw new HttpError("Case not found", 404);
+      if (data.consentVersion === KR_CONSULTATION_VERSION) {
         if (await ClientRequestRepo.findOpenForCase(data.caseId, tx)) throw new HttpError("이미 진행 중인 요청이 있습니다.", 409, "REQUEST_ALREADY_OPEN");
         const routedAt = new Date();
         return tx.clientRequest.create({ data: { ...data, requestedOnly: true, status: "ROUTED", routedAt,
           routingExpiresAt: new Date(routedAt.getTime() + CLIENT_REQUEST_DIRECT_WINDOW_MS) } });
-      });
-    }
-    return prisma.clientRequest.create({ data: { ...data, requestedOnly: !!data.requestedLawyerId } });
+      }
+      return tx.clientRequest.create({ data: { ...data, requestedOnly: !!data.requestedLawyerId } });
+    });
   }
 
   /** The case's open request with its status, for deciding what a change to the case may do. */
