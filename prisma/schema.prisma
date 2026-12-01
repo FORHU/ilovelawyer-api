@@ -24,6 +24,7 @@ enum ApprovalStatus {
 }
 
 model User {
+  lawyerAddendumAcceptances LawyerAddendumAcceptance[]
   id                   String    @id @default(uuid())
   // Always stored trimmed + lowercased (see normalizeEmail in src/utils/auth.utils.ts and the
   // normalize_user_emails migration) — @unique is therefore effectively case-insensitive.
@@ -3842,6 +3843,15 @@ model Organization {
 // file when paymentMethodId is set.
 // A solo lawyer's card, for the per-case fee on client requests they claim while they have no
 // firm (docs/adr/0022). The same fields as OrganizationBilling.
+model LawyerAddendumAcceptance {
+  userId     String
+  version    String
+  acceptedAt DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, version])
+}
+
 model UserBilling {
   userId          String   @id
   // STRIPE, or DUMMY for the test card LAWYER_PAYMENT_PROVIDER=dummy saves.
