@@ -181,8 +181,8 @@ export default class ClientRequestSweepQueue {
     await NotificationSvc.create({
       userId: claim.lawyerId,
       type: "CLIENT_REQUEST",
-      title: lapsedWording.title,
-      message: lapsedWording.message,
+      title: direct ? "지정 상담 요청 검토 기한이 만료되었습니다" : lapsedWording.title,
+      message: direct ? "24시간 안에 검토가 완료되지 않아 지정 상담 요청이 종료되었습니다." : lapsedWording.message,
       // ilovelawyer-app's Client Requests page; it opens on the inbox (no tab in the URL yet).
       link: "/homepage/client-requests",
     }).catch((err) => logger.error("Client request sweep: failed to create notification", { err, claimId: claim.id }));
