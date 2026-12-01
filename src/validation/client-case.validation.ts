@@ -152,7 +152,7 @@ export const dismissEvidenceSuggestionSchema = Joi.object({
 export const presignClientDocumentSchema = Joi.object({
   filename,
   contentType: Joi.string().required(),
-  fileSize: fileSize.optional(),
+  fileSize: fileSize.required(),
 });
 
 export const presignVoiceMessageSchema = Joi.object({

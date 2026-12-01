@@ -1,4 +1,5 @@
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
+import { maskResidentNumbers } from "../utils/kr-resident-number";
 import ClientIntakeSvc from "./client-intake.service";
 import CaseQuestionsRepo, { type CaseQuestionsRow } from "../repositories/case-questions.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
@@ -176,7 +177,7 @@ export default class ClientQuestionsSvc {
    */
   static async answer(workspace: ClientWorkspace, userId: string, caseId: string, input: { questionId: string; text: string; via: AnswerVia }): Promise<QuestionsState> {
     const { row, question, onFollowUp } = await ClientQuestionsSvc.onQuestion(workspace, caseId, input.questionId);
-    const text = input.text.trim();
+    const text = maskResidentNumbers(input.text.trim(), workspace.tenantCode);
     const asked = onFollowUp ? question.followUp! : question;
     const caseChanges: { ukJurisdiction?: string | null; outsideUk?: boolean; where?: string } = {};
 
@@ -217,7 +218,7 @@ export default class ClientQuestionsSvc {
       question.status = "SKIPPED";
       question.answer = null;
     }
-    return ClientQuestionsSvc.record(workspace, userId, caseId, row, { asked: asked.question, said: input.text?.trim() || DEFAULT_SKIP_TEXT, caseChanges: {} });
+    return ClientQuestionsSvc.record(workspace, userId, caseId, row, { asked: asked.question, said: maskResidentNumbers(input.text?.trim() || DEFAULT_SKIP_TEXT, workspace.tenantCode), caseChanges: {} });
   }
 
   /** The case's list and the question the client is on, checked against the one they answered. */
@@ -294,7 +295,7 @@ export default class ClientQuestionsSvc {
         await getChatWonderSessionId(),
         undefined,
         workspace.tenantCode,
-        { usage: { feature: "clientQuestionsCheck", userId, caseId } },
+        { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } },
       );
       return parseAnswerCheck(String(reply.response ?? reply.intermediate_response ?? ""), language);
     } catch (err) {
@@ -343,7 +344,7 @@ export default class ClientQuestionsSvc {
       let parsed: Omit<QuestionPlan, "version"> | null = null;
       try {
         const reply = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode, {
-          usage: { feature: "clientQuestions", userId, caseId: caseRow.id },
+          audience: "clients", usage: { feature: "clientQuestions", userId, caseId: caseRow.id },
         });
         parsed = parseQuestionsReply(String(reply.response ?? reply.intermediate_response ?? ""), { details: forAi, tenantCode: workspace.tenantCode, language });
       } catch (err) {

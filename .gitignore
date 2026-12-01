@@ -23,3 +23,6 @@ mirror-api/
 
 # Local scratch git worktrees (superpowers subagent-driven-development)
 .worktrees/
+
+# Local audit indexes for rotated application logs
+.*-audit.json

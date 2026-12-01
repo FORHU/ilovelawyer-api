@@ -90,6 +90,11 @@ describe("PATCH /api/v1/intake-cases/:caseId", () => {
       .send({ userId, title: "x" });
 
     expect(res.status).to.equal(404);
+    const unchanged = await prisma.case.findUniqueOrThrow({
+      where: { id: otherCaseId },
+      select: { userId: true, caseName: true },
+    });
+    expect(unchanged).to.deep.equal({ userId: otherUserId, caseName: "Placeholder case" });
   });
 
   it("rejects a missing or wrong x-api-key", async () => {

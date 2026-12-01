@@ -2,6 +2,7 @@ import prisma from "../lib/prisma";
 import TranscriptionRepo from "../repositories/transcription.repository";
 import TranscriptionChunkRepo from "../repositories/transcription-chunk.repository";
 import { chunkText } from "../utils/chunking";
+import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { embedTexts } from "../utils/embedding";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
@@ -23,7 +24,7 @@ export default class TranscriptionExtractionSvc {
     const transcription = await TranscriptionRepo.findByIdAny(transcriptionId);
     if (!transcription) throw new HttpError("Transcription not found", 404);
 
-    const trimmed = (transcription.transcript ?? "").trim();
+    const trimmed = maskResidentNumbers((transcription.transcript ?? "").trim(), transcription.organization?.tenant?.code ?? transcription.user?.tenant?.code);
 
     // Empty transcript (job never completed, or AWS returned nothing) counts as failed, not ready.
     if (!trimmed) {

@@ -112,7 +112,7 @@ function directFallbackEnabled(): boolean {
  * always have. UK_LEGISLATION_DIRECT_FALLBACK=false turns the fallback off. */
 async function withDirectFallback<T>(tool: string, err: unknown, direct: () => Promise<T>): Promise<T> {
   if (!(err instanceof UkLegalMcpUnavailableError) || !directFallbackEnabled()) throw err;
-  logger.warn(`UK Legal MCP ${tool} failed (${err.message}); trying legislation.gov.uk directly`);
+  logger.warn("UK Legal MCP lookup failed; trying legislation.gov.uk", { tool, err });
   try {
     return await direct();
   } catch (directErr) {
@@ -274,7 +274,7 @@ export async function legislationTitleLookup(args: {
       const direct = await searchLegislationDirect(args);
       if (direct.results.length) return direct;
     } catch (err) {
-      logger.warn(`direct legislation.gov.uk title lookup failed (${err instanceof Error ? err.message : err}); trying the UK Legal MCP`);
+      logger.warn("Direct legislation lookup failed; trying UK Legal MCP", { err });
     }
   }
   return legislationSearch(args);

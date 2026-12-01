@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import FilesRepo from "../repositories/files.repository";
+import LawyerAddendumSvc from "./lawyer-addendum.service";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 import { uploadToS3, getPresignedGetUrl, FileTokenPayload } from "../utils/s3";
@@ -37,13 +38,13 @@ function firstResolveOf(token: string, expiresAtMs: number, now = Date.now()): b
 
 export default class FilesSvc {
   static async upload(originalName: string, buffer: Buffer, mimeType: string) {
-    const key = `${crypto.randomUUID()}-${originalName}`;
+    const key = `uploads/${crypto.randomUUID()}`;
 
     let fileUrl: string;
     try {
       fileUrl = await uploadToS3(key, buffer, mimeType);
     } catch (err) {
-      logger.error("Failed to upload file to S3", { err, key, mimeType, size: buffer.length });
+      logger.error("Failed to upload file to S3", { mimeType, size: buffer.length });
       throw new HttpError(
         `Failed to upload file to storage${err instanceof Error ? `: ${err.message}` : ""}`,
         502,
@@ -74,6 +75,7 @@ export default class FilesSvc {
 
     // Avatars and other links minted without an audit target aren't client data and aren't logged.
     const { audit } = payload;
+    if (payload.uid && audit) await LawyerAddendumSvc.assertAccepted(payload.uid);
     if (audit && firstResolveOf(token, ((payload as { exp?: number }).exp ?? 0) * 1000)) {
       await SecurityAuditSvc.record({
         action: "file.accessed",

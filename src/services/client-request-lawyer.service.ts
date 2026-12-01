@@ -1,4 +1,4 @@
-import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
+import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION, approvalPermissions } from "../markets/kr/consultation";
 import logger from "../utils/logger";
 import KrApprovalEmail from "../markets/kr/approval-alert";
 import approveKrConsultation from "../markets/kr/approve-consultation";
@@ -168,6 +168,7 @@ function toDto(r: LawyerRequest, lawyerId: string, terms: LawyerTerms, brief: un
   const mine = r.claims.find((c) => c.lawyerId === lawyerId);
   return {
     id: r.id,
+    approvalConsented: approvalPermissions.every(({ purpose }) => r.sharingConsents?.some((receipt) => receipt.lawyerId === lawyerId && receipt.version === KR_SHARING_VERSION && receipt.purpose === purpose)),
     workflow: r.consentVersion === KR_CONSULTATION_VERSION ? "KR_DIRECT" : "LEGACY",
     status: statusFor(r, mine),
     brief,
@@ -395,6 +396,12 @@ export default class ClientRequestLawyerSvc {
    */
   static async parties(lawyer: LawyerContext, id: string) {
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
+    if (request.consentVersion === KR_CONSULTATION_VERSION) {
+      const granted = await ClientRequestRepo.consentedConflictNames(id, lawyer.userId, KR_SHARING_VERSION);
+      if (!granted) throw new HttpError("이름 제공 동의가 필요합니다.", 403, "CONSENT_REQUIRED");
+      await SecurityAuditSvc.record({ action: "client_request.parties_viewed", actorId: lawyer.userId, organizationId: lawyer.organizationId, targetType: "case", targetId: request.caseId, caseId: request.caseId, payload: { requestId: id, claimId: claim.id, parties: granted.conflictNames.length } });
+      return { parties: granted.conflictNames.map((name) => ({ name })) };
+    }
     const found = await ClientRequestRepo.findParties(id);
     if (!found) throw NOT_FOUND();
     const parties = [
@@ -410,7 +417,7 @@ export default class ClientRequestLawyerSvc {
       caseId: request.caseId,
       payload: { requestId: id, claimId: claim.id, parties: parties.length },
     });
-    return { parties: request.consentVersion === KR_CONSULTATION_VERSION ? parties.map(({ name }) => ({ name })) : parties };
+    return { parties };
   }
 
   /**

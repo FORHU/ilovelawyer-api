@@ -26,6 +26,6 @@ export default class FilesRepo {
   static async markForDeletionIfOrphaned(fileId: string): Promise<void> {
     const stillReferenced = await prisma.document.findFirst({ where: { fileId }, select: { id: true } });
     if (stillReferenced) return;
-    await prisma.file.update({ where: { id: fileId }, data: { fileStatus: "FOR_DELETION" } });
+    await prisma.file.update({ where: { id: fileId }, data: { fileStatus: "FOR_DELETION", deletedAt: new Date() } });
   }
 }

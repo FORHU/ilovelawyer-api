@@ -1,4 +1,7 @@
 import bcrypt from "bcrypt";
+import prisma from "../lib/prisma";
+import { publishedNoticeVersion } from "../constants/auth.constants";
+import { isTenantCode } from "../types/tenant-code";
 import AuthRepo from "../repositories/auth.repository";
 import SecurityAuditSvc from "./security-audit.service";
 import HttpError from "../utils/http-error";
@@ -10,6 +13,7 @@ import { ACCOUNT_DELETION_GRACE_PERIOD_DAYS, accountDeletionDueAt } from "../con
 import { BCRYPT_SALT_ROUNDS } from "../constants";
 import AuditSvc, { AuditAction } from "./audit.service";
 import PlanGateSvc from "./plan-gate.service";
+import LawyerAddendumSvc from "./lawyer-addendum.service";
 import DeletionBlockSvc from "./deletion-block.service";
 
 function formatDate(date: Date): string {
@@ -23,7 +27,21 @@ export default class UsersSvc {
   static async getMe(userId: string) {
     const user = await AuthRepo.findById(userId);
     if (!user) throw new HttpError("User not found", 404);
-    return { ...user, planGate: await PlanGateSvc.stateOf(userId) };
+    const current = publishedNoticeVersion(user.role, isTenantCode(user.tenant?.code) ? user.tenant.code : null);
+    const [planGate, lawyerAddendum] = await Promise.all([PlanGateSvc.stateOf(userId), LawyerAddendumSvc.status(userId)]);
+    return { ...user, privacyNoticeNeedsReview: !!current && current !== user.privacyNoticeVersion, planGate, lawyerAddendum };
+  }
+
+  static async dismissPrivacyNotice(userId: string) {
+    const user = await AuthRepo.findById(userId);
+    if (!user) throw new HttpError("User not found", 404);
+    const version = publishedNoticeVersion(user.role, isTenantCode(user.tenant?.code) ? user.tenant.code : null);
+    if (version && version !== user.privacyNoticeVersion) {
+      await prisma.user.updateMany({ where: { id: userId, privacyNoticeVersion: user.privacyNoticeVersion, tenant: { code: user.tenant!.code } },
+        data: { privacyNoticeVersion: version, privacyNoticeShownAt: new Date() } });
+    }
+    const current = await UsersSvc.getMe(userId);
+    return { privacyNoticeVersion: current.privacyNoticeVersion, privacyNoticeShownAt: current.privacyNoticeShownAt, privacyNoticeNeedsReview: current.privacyNoticeNeedsReview };
   }
 
   static async updateMe(userId: string, data: { name?: string; username?: string }) {

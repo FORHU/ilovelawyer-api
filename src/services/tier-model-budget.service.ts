@@ -1,3 +1,4 @@
+import { modelPolicy } from "./ai-model-policy.service";
 import { Prisma, type TierModelAction } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { signTierClaim, type TierModelClaim } from "../lib/tier-model-claim";
@@ -90,6 +91,7 @@ export default class TierModelBudgetSvc {
         if (user.planTrialEndsAt) throw new HttpError("Your trial has ended. Choose a plan to use AI.", 403, "PLAN_TRIAL_ENDED");
         return null;
       }
+      if (!(await modelPolicy(tenant)).lawyers.includes(plan.defaultAiModel)) return null;
       requireTierModel(tenant, plan.defaultAiModel);
       const usage = await tx.llmUsage.aggregate({ where: { userId: input.userId,
         ...(user.allowancePeriodStart && { createdAt: { gte: user.allowancePeriodStart } }),
@@ -120,6 +122,7 @@ export default class TierModelBudgetSvc {
         const plan = await tx.paymentPlan.findUniqueOrThrow({ where: { id: action.planId }, select: { code: true } });
         if (!supportsLawyerTierModel(claim.tenant, plan.code)) throw new HttpError("PH Student uses tenant routing", 403);
       }
+      if (!(await modelPolicy(claim.tenant)).lawyers.includes(auth.model)) throw new HttpError("Model approval changed", 403);
       const price = requireTierModel(claim.tenant, auth.model);
       const prior = await tx.tierModelCall.findUnique({ where: { id: auth.callId } });
       if (prior) throw new HttpError("Provider attempt already authorized", 409);

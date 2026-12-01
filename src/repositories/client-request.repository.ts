@@ -1,3 +1,4 @@
+import { openField, sealField } from "../utils/field-crypto";
 import { CLIENT_REQUEST_DIRECT_WINDOW_MS } from "../constants/client-request.constants";
 import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
 import HttpError from "../utils/http-error";
@@ -35,6 +36,7 @@ const ENDED_OUTCOMES: ClaimOutcome[] = ["RELEASED", "LAPSED", "DECLINED", "REASS
 /** What the lawyer app reads of a request (#511): the case's practice area and jurisdiction for
  * matching, and every claim on it, newest first, with the claiming lawyer's name. */
 const FOR_LAWYER = {
+  sharingConsents: { select: { purpose: true, version: true, lawyerId: true } },
   case: { select: { caseName: true, caseAreas: true, ukJurisdiction: true, organizationId: true, organization: { select: { name: true } } } },
   // The client's site is the request's: who it's for, and the currency it's quoted in.
   client: { select: { id: true, name: true, username: true, tenant: { select: { code: true } } } },
@@ -47,6 +49,7 @@ const FOR_LAWYER = {
  * (an open claim, quoted or not) or engaged on it, oldest first, with what the client may see of the
  * lawyer and their firm. */
 const FOR_CLIENT = {
+  sharingConsents: { select: { purpose: true, version: true, lawyerId: true } },
   claims: {
     where: { OR: [{ outcome: null }, { outcome: "ENGAGED" }] },
     orderBy: { claimedAt: "asc" },
@@ -83,13 +86,16 @@ export default class ClientRequestRepo {
     excludedLawyerIds?: string[];
     brief?: Prisma.InputJsonValue;
     briefGeneratedAt?: Date;
+    conflictNames?: string[];
+    sharingConsents?: Prisma.KrRequestConsentUncheckedCreateNestedManyWithoutRequestInput;
   }) {
     if (data.consentVersion === KR_CONSULTATION_VERSION) {
       return prisma.$transaction(async (tx) => {
         await tx.$queryRaw(Prisma.sql`SELECT id FROM "Case" WHERE id = ${data.caseId} FOR UPDATE`);
         if (await ClientRequestRepo.findOpenForCase(data.caseId, tx)) throw new HttpError("이미 진행 중인 요청이 있습니다.", 409, "REQUEST_ALREADY_OPEN");
         const routedAt = new Date();
-        return tx.clientRequest.create({ data: { ...data, requestedOnly: true, status: "ROUTED", routedAt,
+        const conflictNames = data.conflictNames?.map((name) => sealField(name, "ClientRequest.conflictNames", true));
+        return tx.clientRequest.create({ data: { ...data, conflictNames, requestedOnly: true, status: "ROUTED", routedAt,
           routingExpiresAt: new Date(routedAt.getTime() + CLIENT_REQUEST_DIRECT_WINDOW_MS) } });
       });
     }
@@ -485,6 +491,25 @@ export default class ClientRequestRepo {
 
   /** The names behind the anonymised brief, for the claiming lawyer's conflict check (#512): the
    * client, and the case's other parties as the client entered them. */
+  static async recordApprovalConsents(clientId: string, id: string, lawyerId: string, receipts: {purpose: string; version: string}[]) {
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM "ClientRequest" WHERE id = ${id} AND "clientId" = ${clientId} FOR UPDATE`);
+      const request = await tx.clientRequest.findFirst({ where: { id, clientId, requestedLawyerId: lawyerId, consentVersion: KR_CONSULTATION_VERSION, status: "ROUTED", claims: { some: { lawyerId, outcome: null, expiresAt: { gt: new Date() } } } }, select: { id: true } });
+      if (!request) throw new HttpError("상담 요청을 확인하세요.", 409, "INVALID_REQUEST_STATUS");
+      await tx.krRequestConsent.createMany({ data: receipts.map((r) => ({ ...r, requestId: id, lawyerId })), skipDuplicates: true });
+    });
+  }
+
+  static async consentedConflictNames(id: string, lawyerId: string, version: string) {
+    const row = await prisma.clientRequest.findFirst({ where: { id, requestedLawyerId: lawyerId, sharingConsents: { some: { lawyerId, purpose: "CONFLICT_NAMES", version } } }, select: { conflictNames: true } });
+    if (!row) return null;
+    return { conflictNames: row.conflictNames.map((value) => {
+      const name = openField(value, "ClientRequest.conflictNames");
+      if (name === null) throw new HttpError("이름을 확인할 수 없습니다.", 503);
+      return name;
+    }) };
+  }
+
   static async findParties(id: string) {
     return prisma.clientRequest.findUnique({
       where: { id },

@@ -3,6 +3,7 @@
  * Postgres: repositories/services are monkeypatched on their CommonJS module objects, same
  * idiom as test/client-case-overview.spec.ts. */
 import { expect } from "chai";
+import CaseAccess from "../src/utils/case-access";
 import { describe, it, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import app from "../src/app";
@@ -42,6 +43,8 @@ let intakeSource: any;
 
 describe("ClientIntakeSvc", () => {
   beforeEach(() => {
+    stash(CaseAccess, ["resolveTenantCode"]);
+    CaseAccess.resolveTenantCode = async () => "UK";
     stash(ClientCaseRepo, ["findById"]);
     stash(ClientIntakeRepo, ["find", "findCaseForIntake", "claimDailyRun", "saveResult"]);
     stash(AiGenerationJobRepo, ["findBySubjectAndKind"]);

@@ -58,6 +58,12 @@ describe("Client app pricing, edited by admins", () => {
   });
   afterEach(() => restore());
 
+  it("offers 50 free credits and no purchasable packs for Korea", async () => {
+    expect(await ClientPricingSvc.priceList("tenant-kr")).to.deep.equal({ case: { credits: 50 }, topUpPacks: [], defaultPackId: null });
+    expect(await errorOf(ClientPricingSvc.updateCase("KR", { credits: 10 }, "admin-1"))).to.deep.equal({ status: 409, code: "KR_FREE_CASE_CREDITS_FIXED" });
+    expect(writes).to.be.empty;
+  });
+
   describe("new-case credits", () => {
     it("saves the credits a new case starts with and records who changed them from what", async () => {
       await ClientPricingSvc.updateCase("UK", { credits: 60 }, "admin-1");

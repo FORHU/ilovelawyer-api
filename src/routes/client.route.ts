@@ -213,8 +213,10 @@ router.get("/lawyers/:id", requireClientRequests, asyncHandler(ClientLawyerCtrl.
 // Asking for a lawyer on one of the client's cases (the UK client-to-lawyer hand-off).
 router.get("/lawyer-requests/consent", asyncHandler(ClientRequestCtrl.consent));
 router.get("/lawyer-requests/eligibility", requireClientRequests, asyncHandler(ClientRequestCtrl.eligibility));
-// The request's anonymised brief is AI-written (#508), so creating one needs AI-processing consent.
-router.post("/lawyer-requests", requireClientRequests, requireConsent("AI_PROCESSING"), asyncHandler(ClientRequestCtrl.create));
+// The named Korean request uses a catalogue-only brief. Other sites generate a brief with AI.
+const requestAiConsent = requireConsent("AI_PROCESSING");
+router.post("/lawyer-requests", requireClientRequests, (req, res, next) => clientWorkspaceOf(req).tenantCode === "KR" ? next() : requestAiConsent(req, res, next), asyncHandler(ClientRequestCtrl.create));
+router.post("/lawyer-requests/:id/approval-consents", requireClientRequests, asyncHandler(ClientRequestCtrl.approvalConsents));
 router.get("/lawyer-requests", asyncHandler(ClientRequestCtrl.list));
 router.get("/lawyer-requests/:id", asyncHandler(ClientRequestCtrl.get));
 router.post("/lawyer-requests/:id/withdraw", asyncHandler(ClientRequestCtrl.withdraw));

@@ -61,6 +61,14 @@ describe("streamIntakeChatWonderMessage payload", () => {
     expect(payload.user_input).to.equal("[intake] 월급을 못 받았어요");
   });
 
+  it("marks masked Korean intake as client traffic on the wire", async () => {
+    await streamIntakeChatWonderMessage("sess-1", "ID 900101-1234568", () => {}, "Doc 900101-1234568", undefined, undefined, "case-1", "user-1", "KR");
+
+    expect(JSON.parse(received[0])).to.include({
+      client_app: true, jurisdiction: "KR", user_input: "[intake] ID 900101-*******", document_context: "Doc 900101-*******",
+    });
+  });
+
   it("sends jurisdiction UK for a UK client, so chat-wonder's tenant language clamp has it (chat-wonder-v2-api#145)", async () => {
     await streamIntakeChatWonderMessage("sess-1", "hello", () => {}, undefined, undefined, undefined, "case-1", "user-1", "UK");
 

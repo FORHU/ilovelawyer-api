@@ -1,3 +1,5 @@
+import { modelPolicy, OPENAI_MODELS } from "./ai-model-policy.service";
+import HttpError from "../utils/http-error";
 import { RoutingMode } from "@prisma/client";
 import { assertModelAllowedForPersona, blocksDeepSeek, isDeepSeekModel } from "../constants/ai-model-policy.constants";
 import { supportTenant } from "../lib/support-tenant";
@@ -82,6 +84,9 @@ export default class PersonaRoutingOverrideSvc {
       assertModelAllowedForPersona(persona, model, tenant);
     }
 
+    const policy = tenant ? await modelPolicy(tenant) : { clients: OPENAI_MODELS, lawyers: OPENAI_MODELS };
+    const approved = persona.startsWith("intake") ? policy.clients : persona.startsWith("legal") ? policy.lawyers : policy.clients.filter(model => policy.lawyers.includes(model));
+    if ([input.manualPinnedModel, ...Object.values(input.toolOverrides ?? {})].some(model => model && !approved.includes(model))) throw new HttpError("Model is not approved for this audience", 400);
     const before = await PersonaRoutingOverrideRepo.find(persona);
     const updated = await PersonaRoutingOverrideRepo.upsert(
       persona,

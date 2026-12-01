@@ -105,6 +105,9 @@ async function tenantIdOf(code: TenantCode): Promise<string> {
  * (ClientPayment.amountMinor).
  */
 export default class ClientPricingSvc {
+  private static requirePackSales(code: string) {
+    if (code === "KR") throw new HttpError("Paid client credit packs are unavailable in Korea", 403, "CLIENT_PACK_SALES_DISABLED");
+  }
   /** The tenant whose prices apply to this client. */
   static async tenantIdForClient(userId: string): Promise<string> {
     const tenantId = await ClientPaymentRepo.findTenantId(userId);
@@ -113,6 +116,9 @@ export default class ClientPricingSvc {
   }
 
   static async priceList(tenantId: string): Promise<ClientPriceList> {
+    if ((await TenantRepo.findById(tenantId))?.code === "KR") {
+      return { case: { credits: 50 }, topUpPacks: [], defaultPackId: null };
+    }
     const cached = await redis.get<ClientPriceList>(clientPricingCacheKey(tenantId));
     if (cached) return cached;
 
@@ -174,6 +180,9 @@ export default class ClientPricingSvc {
 
   /** The chat credits a new case starts with. Cases are free, so there's no price to set. */
   static async updateCase(tenantCode: TenantCode, input: CasePriceInput, adminId: string) {
+    if (tenantCode === "KR" && input.credits !== 50) {
+      throw new HttpError("Korean cases include 50 free credits", 409, "KR_FREE_CASE_CREDITS_FIXED");
+    }
     const tenantId = await tenantIdOf(tenantCode);
     const before = (await ClientPricingRepo.listPrices(tenantId)).find((r) => r.planType === "B2C_CASE");
     if (!before) throw new HttpError(`${tenantCode} has no new-case credits set up`, 500, "CLIENT_PRICING_MISSING");
@@ -188,6 +197,7 @@ export default class ClientPricingSvc {
   }
 
   static async createPack(tenantCode: TenantCode, input: NewPackInput, adminId: string) {
+    ClientPricingSvc.requirePackSales(tenantCode);
     const tenantId = await tenantIdOf(tenantCode);
     const code = input.code.trim().toLowerCase();
     if (!PACK_CODE.test(code)) throw new HttpError("A pack code is lowercase letters, digits, - or _, up to 32", 400);
@@ -222,6 +232,7 @@ export default class ClientPricingSvc {
   static async updatePack(id: string, patch: ClientPricePatch, adminId: string) {
     const before = await ClientPricingRepo.findPrice(id);
     if (!before || before.planType !== "B2C_TOP_UP") throw new HttpError("Unknown top-up pack", 404);
+    ClientPricingSvc.requirePackSales(before.tenant.code);
     if (patch.isActive === false && before.isDefault) {
       throw new HttpError("This is the default pack. Make another pack the default before turning it off.", 409, "DEFAULT_PACK_REQUIRED");
     }
@@ -241,6 +252,7 @@ export default class ClientPricingSvc {
   static async setDefaultPack(id: string, adminId: string) {
     const pack = await ClientPricingRepo.findPrice(id);
     if (!pack || pack.planType !== "B2C_TOP_UP") throw new HttpError("Unknown top-up pack", 404);
+    ClientPricingSvc.requirePackSales(pack.tenant.code);
     if (!pack.isActive) throw new HttpError("Turn the pack on before making it the default", 409);
     await ClientPricingRepo.setDefaultPack(pack.tenantId, id, adminId);
     await ClientPricingSvc.changed(pack.tenantId, "admin.settings.client_price_changed", adminId, "client_price", `${pack.tenant.code}:${pack.code}`, {
@@ -249,6 +261,7 @@ export default class ClientPricingSvc {
   }
 
   static async createPromo(tenantCode: TenantCode, input: NewPromoInput, adminId: string) {
+    ClientPricingSvc.requirePackSales(tenantCode);
     const tenantId = await tenantIdOf(tenantCode);
     const code = input.code.trim().toUpperCase();
     if (!PROMO_CODE.test(code)) throw new HttpError("A promo code is 3 to 32 letters, digits, - or _", 400);
@@ -280,6 +293,7 @@ export default class ClientPricingSvc {
   static async updatePromo(id: string, patch: Partial<ClientPromoData>, adminId: string) {
     const before = await ClientPricingRepo.findPromo(id);
     if (!before) throw new HttpError("Unknown promo code", 404);
+    ClientPricingSvc.requirePackSales(before.tenant.code);
     ClientPricingSvc.assertPromo({ ...before, ...patch });
 
     const promo = await ClientPricingRepo.updatePromo(

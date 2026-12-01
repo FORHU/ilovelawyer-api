@@ -5,7 +5,7 @@ import { TERMS_VERSION } from "./auth.constants";
  * the database enum (removing enum values needs a migration) but nothing in the system uses them,
  * so they are not listed, cannot be set, and have no version. Add a purpose here, with a version,
  * in the same change that adds the code that needs it. */
-export const ACTIVE_CONSENT_PURPOSES: readonly ConsentPurpose[] = ["TERMS_OF_SERVICE", "AI_PROCESSING", "SENSITIVE_INFO", "EMAIL_IMPORT"];
+export const ACTIVE_CONSENT_PURPOSES: readonly ConsentPurpose[] = ["TERMS_OF_SERVICE", "AI_PROCESSING", "SENSITIVE_INFO", "EMAIL_IMPORT", "OVERSEAS_TRANSFER_AI"];
 
 /** Version of the policy text behind each purpose a user can answer for. Bump one when its text
  * materially changes, so an old answer can be told apart from one given to the current text.
@@ -17,6 +17,11 @@ export const CONSENT_VERSIONS: Partial<Record<ConsentPurpose, string>> = {
   EMAIL_IMPORT: "2026-11",
   // The client app's separate consent step for sensitive information (ilovelawyer-client#173).
   SENSITIVE_INFO: "2026-11",
+};
+
+/** Keep legacy versions valid until the text changes on that site. */
+export const SITE_CONSENT_VERSIONS = {
+  UK: { ...CONSENT_VERSIONS }, PH: { ...CONSENT_VERSIONS }, KR: { ...CONSENT_VERSIONS, SENSITIVE_INFO: "kr-sensitive-2026-12-v1", OVERSEAS_TRANSFER_AI: "kr-ai-transfer-2026-12-v1" },
 };
 
 /** What a purpose allows for someone who has never answered it. AI processing is on by default:
@@ -32,11 +37,12 @@ export const CONSENT_WHEN_UNANSWERED: Partial<Record<ConsentPurpose, "allowed" |
   // records): PIPA Art. 23, UK GDPR Art. 9 and the Philippine DPA need a separate, explicit yes
   // before the AI reads it, so it is never assumed. Only client accounts are asked (ConsentSvc.mayRunAi).
   SENSITIVE_INFO: "blocked",
+  OVERSEAS_TRANSFER_AI: "blocked",
 };
 
 /** Purposes a user may grant or withdraw through the consent endpoint. Terms of Service is
  * excluded: withdrawing it means closing the account, which has its own flow. */
-export const SELF_SERVICE_CONSENT_PURPOSES: readonly ConsentPurpose[] = ["AI_PROCESSING", "SENSITIVE_INFO", "EMAIL_IMPORT"];
+export const SELF_SERVICE_CONSENT_PURPOSES: readonly ConsentPurpose[] = ["AI_PROCESSING", "SENSITIVE_INFO", "EMAIL_IMPORT", "OVERSEAS_TRANSFER_AI"];
 
 /** Where an answer was given, stored with it. "gmail" is the client app's Gmail connect step
  * (agreeing) or its Disconnect (withdrawing). "case_step" is the client app's sensitive-information

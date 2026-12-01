@@ -1,3 +1,4 @@
+import { approvedTierOptions, modelPolicy } from "./ai-model-policy.service";
 import { getAdminTenant, tenantOwnership } from "../context/admin-tenant";
 import { requireTierModel, supportsLawyerTierModel, tierModelOptions } from "../constants/tier-model.constants";
 import { PaymentPlan, PaymentPlanType, Prisma } from "@prisma/client";
@@ -40,12 +41,13 @@ export interface PaymentPlanInput {
 /** `code` is set once at create: it's the stable slug signup and upgrades refer to. */
 export type PaymentPlanPatch = Partial<Omit<PaymentPlanInput, "code">>;
 
-function validateTierModel(code: TenantCode, planCode: string, model: string | null | undefined) {
+async function validateTierModel(code: TenantCode, planCode: string, model: string | null | undefined) {
   if (model === undefined) return;
   if (getAdminTenant()?.code !== code) throw new HttpError("Choose the tenant before editing its model", 403);
   if (model !== null) {
     if (!supportsLawyerTierModel(code, planCode)) throw new HttpError("PH Student uses tenant routing", 400, "TIER_MODEL_UNAVAILABLE");
     requireTierModel(code, model);
+    if (!(await modelPolicy(code)).lawyers.includes(model)) throw new HttpError("Model is not approved for this site", 400);
   }
 }
 
@@ -130,7 +132,7 @@ export default class PaymentPlanSvc {
         include: { updatedBy: { select: { name: true, email: true } } },
       }),
     ]);
-    return tenants.map((tenant) => {
+    return Promise.all(tenants.map(async (tenant) => {
       const code = asTenantCode(tenant.code);
       const tiers = plans.filter((p) => p.tenantId === tenant.id);
       return {
@@ -138,17 +140,17 @@ export default class PaymentPlanSvc {
         name: tenant.name,
         // The site's currency: what its tiers are priced in, and what a new tier is priced in.
         planCurrency: currencyOfTiers(tiers, code),
-        tierModelOptions: tierModelOptions(code),
+        tierModelOptions: await approvedTierOptions(code),
         paymentPlans: tiers.map((p) => {
             const price = planPrice(p);
             return { ...p, priceMinor: price.amountMinor, currency: price.currency };
           }),
       };
-    });
+    }));
   }
 
   static async create(code: TenantCode, input: PaymentPlanInput, adminId: string): Promise<PaymentPlan> {
-    validateTierModel(code, input.code, input.defaultAiModel);
+    await validateTierModel(code, input.code, input.defaultAiModel);
     const tenant = await TenantRepo.findByCode(code);
     if (!tenant) throw new HttpError(`Unknown tenant ${code}`, 404);
     if (!input.code.trim() || !input.name.trim()) throw new HttpError("Code and name are required", 400);
@@ -204,7 +206,7 @@ export default class PaymentPlanSvc {
     const before = await prisma.paymentPlan.findUnique({ where: { id: planId }, include: { tenant: { select: { code: true } } } });
     // The client app's B2C rows share this table; they're edited through ClientPricingSvc.
     if (!before || before.planType !== "B2B_SUBSCRIPTION") throw new HttpError("Unknown subscription tier", 404);
-    validateTierModel(asTenantCode(before.tenant.code), before.code, patch.defaultAiModel);
+    await validateTierModel(asTenantCode(before.tenant.code), before.code, patch.defaultAiModel);
     const currency = await PaymentPlanSvc.siteCurrency(before.tenantId, asTenantCode(before.tenant.code));
     validateNumbers(patch, currency);
 

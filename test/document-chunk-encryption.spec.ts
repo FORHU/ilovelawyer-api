@@ -54,7 +54,7 @@ describe("document chunk encryption (real database and Redis)", () => {
     cfg.FIELD_ENCRYPTION_ENABLED = true;
     cfg.FIELD_ENCRYPTION_KEY = KEY;
     cfg.FIELD_ENCRYPTION_OLD_KEYS = undefined;
-    await redis.del(`case_document_chunks:${documentId}`);
+    await redis.del(`case_document_chunks:masked:${documentId}`);
     await insertChunks();
   });
 
@@ -62,7 +62,7 @@ describe("document chunk encryption (real database and Redis)", () => {
     cfg.FIELD_ENCRYPTION_ENABLED = saved.enabled;
     cfg.FIELD_ENCRYPTION_KEY = saved.key;
     cfg.FIELD_ENCRYPTION_OLD_KEYS = saved.oldKeys;
-    await redis.del(`case_document_chunks:${documentId}`);
+    await redis.del(`case_document_chunks:masked:${documentId}`);
     await prisma.document.deleteMany({ where: { userId } });
     await prisma.case.deleteMany({ where: { userId } });
     await prisma.organizationMember.deleteMany({ where: { userId } });
@@ -110,11 +110,11 @@ describe("document chunk encryption (real database and Redis)", () => {
   });
 
   it("does not leave readable document text in the Redis cache", async () => {
-    await redis.del(`case_document_chunks:${documentId}`);
+    await redis.del(`case_document_chunks:masked:${documentId}`);
     const served = await DocumentChunkSvc.listByDocument(documentId);
     expect(served.chunks.map((c) => c.chunkText)).to.deep.equal(TEXTS);
 
-    const cached = await redis.get<{ chunks: { chunkText: string }[] }>(`case_document_chunks:${documentId}`);
+    const cached = await redis.get<{ chunks: { chunkText: string }[] }>(`case_document_chunks:masked:${documentId}`);
     expect(cached, "the document should be cached").to.not.equal(null);
     expect(cached!.chunks.every((c) => c.chunkText.startsWith("enc1:"))).to.equal(true);
 
