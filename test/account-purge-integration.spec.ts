@@ -15,11 +15,19 @@ describe("financial retention periods", () => {
     assert.equal(financialRetentionCutoff("UK", now, {})?.toISOString(), "2026-02-28T00:00:00.000Z");
     assert.equal(financialRetentionCutoff("KR", now, {})?.getUTCFullYear(), 2027);
     assert.equal(financialRetentionCutoff("PH", now, {}), null);
+    assert.equal(financialRetentionCutoff("PH", now, { FINANCIAL_RETENTION_YEARS_PH: "5" }), null);
     assert.equal(financialRetentionCutoff("KR", now, { FINANCIAL_RETENTION_YEARS_KR: "-1" }), null);
   });
 });
 
 (local ? describe : describe.skip)("account purge in a disposable database", () => {
+  const previousPhPeriod = process.env.FINANCIAL_RETENTION_YEARS_PH;
+  before(() => { process.env.FINANCIAL_RETENTION_YEARS_PH = "5"; });
+  after(() => {
+    if (previousPhPeriod === undefined) delete process.env.FINANCIAL_RETENTION_YEARS_PH;
+    else process.env.FINANCIAL_RETENTION_YEARS_PH = previousPhPeriod;
+  });
+
   for (const market of ["UK", "KR", "PH"] as const) {
     it(`erases personal content, keeps accounting and respects the ${market} archive period`, async () => {
       const suffix = randomUUID();
@@ -43,8 +51,9 @@ describe("financial retention periods", () => {
         { userId, caseId, format: "pdf", fileId: shared.id },
         { userId: lawyer.id, caseId: copy.id, format: "pdf", fileId: shared.id },
       ] });
-      const payment = await prisma.clientPayment.create({ data: { userId, caseId, kind: "CASE", provider: "fixture", currency: "GBP", amountMinor: 500, credits: 1, status: "SUCCEEDED" } });
-      const refund = await prisma.clientRefund.create({ data: { paymentId: payment.id, amountMinor: 100, currency: "GBP", reason: user.email, status: "SUCCEEDED" } });
+      const currency = { PH: "PHP", UK: "GBP", KR: "KRW" }[market];
+      const payment = await prisma.clientPayment.create({ data: { userId, caseId, kind: "CASE", provider: "fixture", currency, amountMinor: 500, credits: 1, status: "SUCCEEDED" } });
+      const refund = await prisma.clientRefund.create({ data: { paymentId: payment.id, amountMinor: 100, currency, reason: user.email, status: "SUCCEEDED" } });
       const topUp = await prisma.accountAiTopUp.create({ data: { userId, topUpAmountUsd: 10, feeAmountUsd: 1, totalChargedUsd: 11, provider: "fixture", status: "SUCCEEDED" } });
       const plan = await prisma.paymentPlan.create({ data: { tenantId: tenant.id, code: suffix, name: "Fixture", feeUsd: 1, includedAllowanceUsd: 1 } });
       const sub = await prisma.paymentPlanSubscription.create({ data: { userId, paymentPlanId: plan.id, provider: "fixture", lastPeriodInvoiceId: suffix, status: "CANCELED" } });
@@ -62,8 +71,8 @@ describe("financial retention periods", () => {
       assert.equal((await prisma.file.findUniqueOrThrow({ where: { id: shared.id } })).fileStatus, "ACTIVE");
       assert.equal(await prisma.caseBriefExport.count({ where: { caseId: copy.id, fileId: shared.id } }), 1);
       const archived = await prisma.clientPayment.findUniqueOrThrow({ where: { id: payment.id }, include: { refunds: true } });
-      assert.deepEqual([archived.userId, archived.caseId, archived.retentionMarket, archived.amountMinor], [null, null, market, 500]);
-      assert.deepEqual([archived.refunds[0].id, archived.refunds[0].reason, archived.refunds[0].amountMinor], [refund.id, "Account closed", 100]);
+      assert.deepEqual([archived.userId, archived.caseId, archived.retentionMarket, archived.amountMinor, archived.currency], [null, null, market, 500, currency]);
+      assert.deepEqual([archived.refunds[0].id, archived.refunds[0].reason, archived.refunds[0].amountMinor, archived.refunds[0].currency], [refund.id, "Account closed", 100, currency]);
       assert.equal((await prisma.accountAiTopUp.findUniqueOrThrow({ where: { id: topUp.id } })).userId, null);
       const subscription = await prisma.paymentPlanSubscription.findUniqueOrThrow({ where: { id: sub.id } });
       assert.deepEqual([subscription.userId, subscription.lastPeriodInvoiceId], [null, suffix]);

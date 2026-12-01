@@ -3,7 +3,9 @@ import prisma from "../lib/prisma";
 type Market = "UK" | "KR" | "PH";
 
 export function financialRetentionCutoff(market: Market, now: Date, settings = process.env) {
-  const value = settings[`FINANCIAL_RETENTION_YEARS_${market}`] ?? { UK: "6", KR: "5", PH: "" }[market];
+  // PH expiry depends on tax filing and hold records. retainedAt only records account closure.
+  if (market === "PH") return null;
+  const value = settings[`FINANCIAL_RETENTION_YEARS_${market}`] ?? { UK: "6", KR: "5" }[market];
   if (!/^[1-9]\d*$/.test(value)) return null;
   const cutoff = new Date(now);
   cutoff.setUTCFullYear(cutoff.getUTCFullYear() - Number(value));
