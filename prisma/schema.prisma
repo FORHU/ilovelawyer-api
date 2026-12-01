@@ -1470,7 +1470,19 @@ enum ClientRequestStatus {
 // per case. The client agreed to the consent text of `consentVersion` (CLIENT_REQUEST_CONSENT_VERSION)
 // at `consentAcceptedAt`. Later issues add the brief (#508), routing (#509), the claim (#511), the
 // quote (#512), the charge (#513) and the engagement (#514).
+model KrRequestConsent {
+  requestId String
+  lawyerId String
+  purpose String
+  version String
+  acceptedAt DateTime @default(now())
+  request ClientRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  @@id([requestId, lawyerId, purpose])
+}
+
 model ClientRequest {
+  sharingConsents KrRequestConsent[]
+  conflictNames String[] @default([])
   tenantId String?
   @@index([tenantId, createdAt])
   id                      String                 @id @default(uuid())
@@ -4313,6 +4325,7 @@ enum ConsentPurpose {
   // client searches or asks the AI to suggest emails. Opt-in: blocked until answered.
   EMAIL_IMPORT
   SENSITIVE_INFO
+  OVERSEAS_TRANSFER_AI
 }
 
 model Consent {

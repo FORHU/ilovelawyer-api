@@ -68,18 +68,21 @@ describe("ConsentSvc.isAllowed", () => {
 
 describe("requireConsent middleware", () => {
   const original = ConsentRepo.find;
+  const originalTerms = ConsentRepo.findTerms;
   let seenUser: string | undefined;
   let row: { withdrawnAt: Date | null } | null;
 
   beforeEach(() => {
     row = null;
     seenUser = undefined;
+    ConsentRepo.findTerms = async () => ({ role: "LAWYER", tenant: { code: "UK" }, termsVersion: null, termsAcceptedAt: null });
     (ConsentRepo as any).find = async (userId: string) => {
       seenUser = userId;
       return row;
     };
   });
   afterEach(() => {
+    ConsentRepo.findTerms = originalTerms;
     (ConsentRepo as any).find = original;
   });
 

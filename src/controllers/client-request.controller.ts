@@ -6,6 +6,7 @@ import EngagementMessageSvc from "../services/engagement-message.service";
 import HttpError from "../utils/http-error";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import {
+  approvalConsentSchema,
   clientRequestConsentSchema,
   clientRequestEligibilitySchema,
   acceptQuotationSchema,
@@ -54,6 +55,12 @@ export default class ClientRequestCtrl {
 
   static async get(req: Request, res: Response) {
     res.status(200).json(await ClientRequestSvc.get(req.user.userId, req.params.id));
+  }
+
+  static async approvalConsents(req: Request, res: Response) {
+    if (clientWorkspaceOf(req).tenantCode !== "KR") throw new HttpError("Unavailable", 404);
+    const body = validate(approvalConsentSchema, req.body);
+    res.status(200).json(await ClientRequestSvc.approvalConsents(req.user.userId, req.params.id, body));
   }
 
   static async confirm(req: Request, res: Response) {

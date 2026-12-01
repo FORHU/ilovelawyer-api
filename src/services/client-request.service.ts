@@ -1,5 +1,5 @@
 import ClientRequestNotifySvc from "./client-request-notify.service";
-import { KR_CONSULTATION_VERSION, krConsultationConsent } from "../markets/kr/consultation";
+import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION, requestPermissions, approvalPermissions, krConsultationConsent } from "../markets/kr/consultation";
 import CaseAreaSvc from "./case-area.service";
 import type { ClientRequestStatus, LawyerExit, QuotationPayment, QuotationRefund } from "@prisma/client";
 import { needsUkRegion } from "../constants/client-sites.constants";
@@ -70,6 +70,7 @@ export interface NewClientRequest {
   note?: string;
   consentVersion: string;
   consentAccepted: boolean;
+  sharing?: { version: string; purposes: string[]; names: string[] };
   /** The lawyer the client asked for by name, from the marketplace: only they are offered it at first. */
   lawyerId?: string;
 }
@@ -176,6 +177,7 @@ function toDto(r: ClientRequestForClient, refund: ClientRefundSummary | null = n
   return {
     id: r.id,
     workflow: r.consentVersion === KR_CONSULTATION_VERSION ? "KR_DIRECT" : "LEGACY",
+    approvalConsented: approvalPermissions.every(({purpose}) => r.sharingConsents?.some((receipt) => receipt.lawyerId === r.requestedLawyer?.id && receipt.purpose === purpose && receipt.version === KR_SHARING_VERSION)),
     caseId: r.caseId,
     status: statusForClient(r),
     note: r.note,
@@ -259,6 +261,9 @@ export default class ClientRequestSvc {
     if (input.consentVersion !== consent.version) {
       throw new HttpError("The consent text has changed. Read it again before sending.", 409, "CONSENT_VERSION_STALE", { version: consent.version });
     }
+    if (korean && (input.sharing?.version !== KR_SHARING_VERSION || !requestPermissions.every(({ purpose }) => input.sharing!.purposes.includes(purpose)))) {
+      throw new HttpError("각 항목을 확인하고 동의해 주세요.", 409, "CONSENT_VERSION_STALE");
+    }
     const check = await ClientRequestSvc.eligibility(workspace, input.caseId);
     if (check.reason) {
       const refusal = REFUSALS[check.reason];
@@ -287,6 +292,10 @@ export default class ClientRequestSvc {
     }
     const created = await ClientRequestRepo.create({
       ...manual,
+      ...(korean && requestedLawyer && input.sharing ? {
+        conflictNames: input.sharing.names.filter(Boolean),
+        sharingConsents: { create: requestPermissions.map(({ purpose }) => ({ purpose, version: KR_SHARING_VERSION, lawyerId: requestedLawyer.id })) },
+      } : {}),
       caseId: input.caseId,
       clientId,
       note: input.note?.trim() ?? "",
@@ -303,7 +312,7 @@ export default class ClientRequestSvc {
     const routed = korean ? created : await ClientRequestMatchingSvc.route(created.id, requestedLawyer ? CLIENT_REQUEST_DIRECT_WINDOW_MS : undefined);
     if (korean) ClientRequestNotifySvc.announceInBackground(created.id);
     // Brand new, so nobody has claimed or quoted it.
-    return toDto({ ...routed, claims: [], feedback: null, requestedLawyer }, null, workspace.tenantCode);
+    return toDto({ ...routed, claims: [], feedback: null, requestedLawyer, sharingConsents: [] }, null, workspace.tenantCode);
   }
 
   /** The lawyer a client asks for by name: verified, taking requests, and taking cases like this one
@@ -331,6 +340,14 @@ export default class ClientRequestSvc {
     const refunds = await refundsFor(data);
     const site = await siteOfClient(clientId);
     return { total, data: data.map((r) => toDto(r, refunds.get(r.id) ?? null, site)) };
+  }
+
+  static async approvalConsents(clientId: string, id: string, body: { lawyerId: string; version: string; purposes: string[] }) {
+    if (body.version !== KR_SHARING_VERSION || !approvalPermissions.every(({purpose}) => body.purposes.includes(purpose))) throw new HttpError("승인 단계의 동의가 필요합니다.", 409, "CONSENT_REQUIRED");
+    await ClientRequestRepo.recordApprovalConsents(clientId, id, body.lawyerId, approvalPermissions.map(({purpose}) => ({ purpose, version: body.version })));
+    const updated: ClientRequestUpdatedEvent = { requestId: id, status: "CLAIMED", updatedAt: new Date().toISOString() };
+    emitToUser(body.lawyerId, "client-request:updated", updated);
+    return ClientRequestSvc.view(clientId, id);
   }
 
   static async get(clientId: string, id: string) {

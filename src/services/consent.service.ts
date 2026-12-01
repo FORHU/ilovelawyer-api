@@ -68,6 +68,7 @@ export default class ConsentSvc {
     const missing = await ConsentSvc.missingForAi(userId);
     if (missing === null) return;
     if (missing === "AI_PROCESSING") return ConsentSvc.assertAllowed(userId, missing);
+    if (missing === "OVERSEAS_TRANSFER_AI") throw new HttpError("AI 국외 이전 동의가 필요합니다.", 403, "CONSENT_REQUIRED", { purpose: missing });
     throw new HttpError(
       "Before the AI reads your case, you need to agree to how sensitive information is handled.",
       403,
@@ -78,9 +79,18 @@ export default class ConsentSvc {
 
   private static async missingForAi(userId: string): Promise<ConsentPurpose | null> {
     if (!(await ConsentSvc.isAllowed(userId, "AI_PROCESSING"))) return "AI_PROCESSING";
-    if (await ConsentSvc.isAllowed(userId, "SENSITIVE_INFO")) return null;
-    // Not agreed to: that only matters for a client account.
-    return (await ConsentRepo.findRole(userId)) === "USER" ? "SENSITIVE_INFO" : null;
+    const account = await ConsentRepo.findTerms(userId);
+    if (!account) return "SENSITIVE_INFO";
+    if (account.role === "USER" && account.tenant?.code === "KR") {
+      if (process.env.KR_PUBLISHED_AI_TRANSFER_VERSION !== SITE_CONSENT_VERSIONS.KR.OVERSEAS_TRANSFER_AI) return "OVERSEAS_TRANSFER_AI";
+      const rows = await ConsentRepo.findByUser(userId);
+      for (const purpose of ["SENSITIVE_INFO", "OVERSEAS_TRANSFER_AI"] as const) {
+        if (!rows.some((r) => r.purpose === purpose && !r.withdrawnAt && r.version === SITE_CONSENT_VERSIONS.KR[purpose])) return purpose;
+      }
+      return null;
+    }
+    if (account?.role !== "USER") return null;
+    return (await ConsentSvc.isAllowed(userId, "SENSITIVE_INFO")) ? null : "SENSITIVE_INFO";
   }
 
   /** Every purpose, in the enum's order, so a client can render the full list without guessing
@@ -91,7 +101,7 @@ export default class ConsentSvc {
     const byPurpose = new Map(rows.map((row) => [row.purpose, row]));
 
     const site = isTenantCode(terms?.tenant?.code) ? terms.tenant.code : "UK";
-    return ACTIVE_CONSENT_PURPOSES.map((purpose) => {
+    return ACTIVE_CONSENT_PURPOSES.filter((p) => p !== "OVERSEAS_TRANSFER_AI" || (site === "KR" && terms?.role === "USER")).map((purpose) => {
       const current = SITE_CONSENT_VERSIONS[site][purpose];
 
       if (purpose === "TERMS_OF_SERVICE") {
@@ -128,7 +138,11 @@ export default class ConsentSvc {
     }
     const account = await ConsentRepo.findTerms(userId);
     const site = isTenantCode(account?.tenant?.code) ? account.tenant.code : "UK";
+    if (purpose === "OVERSEAS_TRANSFER_AI" && (site !== "KR" || account?.role !== "USER")) throw new HttpError("Consent purpose unavailable", 400);
     const version = SITE_CONSENT_VERSIONS[site][purpose]!;
+    if (purpose === "OVERSEAS_TRANSFER_AI" && granted && process.env.KR_PUBLISHED_AI_TRANSFER_VERSION !== version) {
+      throw new HttpError("The Korean AI transfer notice is awaiting publication.", 409, "NOTICE_UNPUBLISHED");
+    }
     // Withdrawing email import stops it for good, not just for the next request: the Gmail grant
     // is revoked at Google and the stored tokens cleared (#989).
     if (purpose === "EMAIL_IMPORT" && !granted) await GmailConnectionSvc.disconnectIfConnected(userId);
@@ -142,7 +156,7 @@ export default class ConsentSvc {
       payload: { purpose, granted, version, source },
     });
     // Documents added while the AI couldn't read them were held back from indexing; index them now.
-    if (granted && (purpose === "AI_PROCESSING" || purpose === "SENSITIVE_INFO")) await ConsentSvc.releaseHeldDocuments(userId);
+    if (granted && (purpose === "AI_PROCESSING" || purpose === "SENSITIVE_INFO" || purpose === "OVERSEAS_TRANSFER_AI")) await ConsentSvc.releaseHeldDocuments(userId);
     return ConsentSvc.list(userId);
   }
 

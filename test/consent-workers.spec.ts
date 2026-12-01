@@ -6,6 +6,7 @@
 import { expect } from "chai";
 import { describe, it, beforeEach, afterEach } from "mocha";
 import AiGenerationQueue from "../src/queues/ai-generation.queue";
+import ConsentRepo from "../src/repositories/consent.repository";
 import ConsentSvc from "../src/services/consent.service";
 import ChatSvc from "../src/services/chat.service";
 import ChatRepo from "../src/repositories/chat.repository";
@@ -18,6 +19,7 @@ import CaseFindingAiSvc from "../src/services/case-finding-ai.service";
 describe("AiGenerationQueue worker and AI processing consent", () => {
   const originals = {
     isAllowed: ConsentSvc.isAllowed,
+    findTerms: ConsentRepo.findTerms,
     refresh: CaseRefreshSvc.runQueued,
     witness: WitnessExtractSvc.runQueued,
     damages: DamagesExtractSvc.runQueued,
@@ -29,6 +31,7 @@ describe("AiGenerationQueue worker and AI processing consent", () => {
   let ran: string[];
 
   beforeEach(() => {
+    ConsentRepo.findTerms = async () => ({ role: "USER", tenant: { code: "UK" }, termsVersion: null, termsAcceptedAt: null });
     allowed = true;
     checkedFor = [];
     ran = [];
@@ -44,6 +47,7 @@ describe("AiGenerationQueue worker and AI processing consent", () => {
   });
 
   afterEach(() => {
+    ConsentRepo.findTerms = originals.findTerms;
     (ConsentSvc as any).isAllowed = originals.isAllowed;
     (CaseRefreshSvc as any).runQueued = originals.refresh;
     (WitnessExtractSvc as any).runQueued = originals.witness;
@@ -57,6 +61,12 @@ describe("AiGenerationQueue worker and AI processing consent", () => {
     (AiGenerationQueue as any).runOne({ job: { kind, caseId: "case-1", userId: "user-1" }, receiptHandle: null });
     await new Promise((resolve) => setTimeout(resolve, 20));
   };
+
+  it("skips queued work when the client account has been removed", async () => {
+    ConsentRepo.findTerms = async () => null;
+    await run("caseRefresh");
+    expect(ran).to.deep.equal([]);
+  });
 
   // Includes the four that no route starts: they are enqueued by services.
   const KINDS = ["caseRefresh", "witnessExtract", "damagesExtract", "caseMindMapResync", "caseFinding"];
@@ -81,6 +91,7 @@ describe("AiGenerationQueue worker and AI processing consent", () => {
 describe("ChatSvc.processChatGenerationJob and AI processing consent", () => {
   const originals = {
     isAllowed: ConsentSvc.isAllowed,
+    findTerms: ConsentRepo.findTerms,
     setReplyStatus: ChatRepo.setReplyStatus,
     runChat: (ChatSvc as any).runChatGenerationJob,
   };
@@ -89,6 +100,7 @@ describe("ChatSvc.processChatGenerationJob and AI processing consent", () => {
   let generated: number;
 
   beforeEach(() => {
+    ConsentRepo.findTerms = async () => ({ role: "USER", tenant: { code: "UK" }, termsVersion: null, termsAcceptedAt: null });
     allowed = true;
     statuses = [];
     generated = 0;
@@ -98,6 +110,7 @@ describe("ChatSvc.processChatGenerationJob and AI processing consent", () => {
   });
 
   afterEach(() => {
+    ConsentRepo.findTerms = originals.findTerms;
     (ConsentSvc as any).isAllowed = originals.isAllowed;
     (ChatRepo as any).setReplyStatus = originals.setReplyStatus;
     (ChatSvc as any).runChatGenerationJob = originals.runChat;

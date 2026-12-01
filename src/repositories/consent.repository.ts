@@ -15,12 +15,6 @@ export default class ConsentRepo {
     return prisma.user.findUnique({ where: { id: userId }, select: { termsAcceptedAt: true, termsVersion: true, role: true, tenant: { select: { code: true } } } });
   }
 
-  /** The account's role: a client account ("USER") is asked for SENSITIVE_INFO, a lawyer's is not. */
-  static async findRole(userId: string) {
-    const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
-    return user?.role ?? null;
-  }
-
   /** Documents this person added that are waiting to be indexed: what was held back while they
    * could not run AI (DocumentExtractionSvc), queued again once they can. */
   static async findPendingDocumentIds(userId: string) {

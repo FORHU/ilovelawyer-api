@@ -7,7 +7,7 @@ import KrApprovalEmail from "../src/markets/kr/approval-alert";
 import Bell from "../src/services/notification.service";
 import { listNotificationsSchema } from "../src/validation/notification.validation";
 import prisma from "../src/lib/prisma";
-import { KR_CONSULTATION_VERSION } from "../src/markets/kr/consultation";
+import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION, krSharingPurposes } from "../src/markets/kr/consultation";
 import Requests from "../src/services/client-request.service";
 import Lawyers, {
   LawyerContext,
@@ -80,6 +80,7 @@ describe("Korean selected-lawyer consultation", () => {
       lawyerId: lawyer.userId,
       consentVersion: KR_CONSULTATION_VERSION,
       consentAccepted: true,
+      sharing: { version: KR_SHARING_VERSION, purposes: krSharingPurposes.map((p) => p.purpose), names: [`Consented party ${suffix}`] },
     });
   const announce = Notifications.announceInBackground;
   const generate = Briefs.generateInBackground;
@@ -234,8 +235,10 @@ describe("Korean selected-lawyer consultation", () => {
       status: "ROUTED",
       consentVersion: KR_CONSULTATION_VERSION,
     });
+    expect(await prisma.krRequestConsent.count({ where: { requestId: id, lawyerId: lawyer.userId, version: KR_SHARING_VERSION } })).to.equal(3);
     expect(result.requestedLawyer?.id).to.equal(lawyer.userId);
     expect(result.consentAcceptedAt).to.be.instanceOf(Date);
+    expect(krSharingPurposes.map((p) => p.text).join(" ")).not.to.match(/draft|익명|조건에 맞는/i);
     const before = await Lawyers.get(lawyer, id);
     expect(JSON.stringify(before)).not.to.include("Private");
     const brief = await Briefs.generate(id);
@@ -252,9 +255,7 @@ describe("Korean selected-lawyer consultation", () => {
     await Lawyers.claim(lawyer, id);
     expect((await Requests.get(client, id)).status).to.equal("CLAIMED");
     const parties = await Lawyers.parties(lawyer, id);
-    expect(parties.parties.map((p) => p.name)).to.include(
-      `Private party ${suffix}`,
-    );
+    expect(parties.parties.map((p) => p.name)).to.deep.equal([`Consented party ${suffix}`]);
     expect(
       parties.parties.every((person) => Object.keys(person).length === 1),
     ).to.equal(true);
@@ -284,6 +285,13 @@ describe("Korean selected-lawyer consultation", () => {
   });
   it("persists an owned matter and one conflict confirmation across reads and approval retries", async () => {
     await refused(Lawyers.approve(other, id, true), 404);
+    await refused(Lawyers.approve(lawyer, id, true), 403, "CONSENT_REQUIRED");
+    expect(await prisma.case.count({ where: { copiedFromCaseId: sourceCase } })).to.equal(0);
+    const approval = { lawyerId: lawyer.userId, version: KR_SHARING_VERSION, purposes: ["APPROVAL_CASE", "APPROVAL_SENSITIVE"] };
+    await refused(Requests.approvalConsents(other.userId, id, approval), 409, "INVALID_REQUEST_STATUS");
+    await Requests.approvalConsents(client, id, approval);
+    await Requests.approvalConsents(client, id, approval);
+    expect(await prisma.krRequestConsent.count({ where: { requestId: id } })).to.equal(5);
     const file = await prisma.file.create({
       data: { filename: "private.pdf", s3Key: `kr-test/${suffix}.pdf` },
     });

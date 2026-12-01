@@ -42,7 +42,7 @@ export const VERIFY_BEFORE_PLAN_TENANTS: ReadonlySet<TenantCode> = new Set(["UK"
 const SITE_TERMS = {
   UK: { client: CLIENT_TERMS_VERSION, lawyer: TERMS_VERSION },
   PH: { client: CLIENT_TERMS_VERSION, lawyer: TERMS_VERSION },
-  KR: { client: CLIENT_TERMS_VERSION, lawyer: TERMS_VERSION },
+  KR: { client: "kr-client-2026-12.1", lawyer: TERMS_VERSION },
 };
 
 export function termsVersionFor(role: string, site?: TenantCode | null): string {
