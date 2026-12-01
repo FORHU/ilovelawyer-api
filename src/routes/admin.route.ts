@@ -15,10 +15,11 @@ import PracticeAreaAdminCtrl from "../controllers/practice-area-admin.controller
 import CaseAreaAdminCtrl from "../controllers/case-area-admin.controller";
 import SupportContentAdminCtrl from "../controllers/support-content-admin.controller";
 import SupportTicketAdminCtrl from "../controllers/support-ticket-admin.controller";
+import { enterAdminTenant, registerTenantParams } from "../middleware/admin-tenant.middleware";
+import { tenantSharedAdminRouter } from "./tenant-shared-admin.route";
 
 const router = express.Router();
-
-router.use(validSession, requireAdmin);
+registerTenantParams(router);
 
 router.get("/users", asyncHandler(AdminCtrl.listUsers));
 router.get("/audit-events", asyncHandler(AdminCtrl.listAuditEvents));
@@ -133,4 +134,10 @@ router.get("/wallets", asyncHandler(PayoutAdminCtrl.listWallets));
 // Lawyers' monthly plan subscriptions: who's on which plan, behind on payment, or cancelling.
 router.get("/lawyer-subscriptions", asyncHandler(PayoutAdminCtrl.listLawyerSubscriptions));
 
-export default router;
+const admin = express.Router();
+admin.use(validSession, requireAdmin);
+// Legacy per-tenant bulk approval predates the tenant namespace.
+admin.post("/tenants/:code/approve-pending", asyncHandler(AdminCtrl.approvePending));
+admin.use("/tenants/:code", enterAdminTenant, tenantSharedAdminRouter, router, (_req, res) => { res.sendStatus(404); });
+admin.use(router);
+export default admin;

@@ -1,3 +1,4 @@
+import { tenantOwnership } from "../context/admin-tenant";
 import type { Earning, Prisma, QuotationPayment, QuotationPaymentStatus, QuotationRefund } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { createEarningTx, reverseEarningTx } from "./wallet.repository";
@@ -279,6 +280,7 @@ export default class QuotationPaymentRepo {
 
   /** Payments that took money (and the attempts that didn't, when `status` asks for them), newest first. */
   static async list(where: Prisma.QuotationPaymentWhereInput, page: number, limit: number) {
+    where = { ...where, ...tenantOwnership() };
     const [total, data] = await prisma.$transaction([
       prisma.quotationPayment.count({ where }),
       prisma.quotationPayment.findMany({ where, include: { refunds: { orderBy: { createdAt: "desc" } } }, orderBy: [{ createdAt: "desc" }, { id: "asc" }], skip: (page - 1) * limit, take: limit }),

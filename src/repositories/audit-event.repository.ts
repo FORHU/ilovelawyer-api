@@ -1,3 +1,4 @@
+import { tenantOwnership, tenantCases } from "../context/admin-tenant";
 import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 
@@ -40,6 +41,7 @@ export default class AuditEventRepo {
     const { page, limit, sortDir, q, actorId } = params;
 
     const where: Prisma.AuditEventWhereInput = {
+      ...tenantOwnership(),
       ...(actorId ? { actorId } : {}),
       ...(q
         ? {
@@ -75,9 +77,9 @@ export default class AuditEventRepo {
     const caseIds = [...new Set([...data.map((row) => row.caseId).filter((id): id is string => !!id), ...idsAt(payloads, ["caseId"])])];
 
     const [organizations, users, cases] = await Promise.all([
-      organizationIds.length ? prisma.organization.findMany({ where: { id: { in: organizationIds } }, select: { id: true, name: true } }) : [],
-      userIds.length ? prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, email: true, name: true } }) : [],
-      caseIds.length ? prisma.case.findMany({ where: { id: { in: caseIds } }, select: { id: true, caseName: true } }) : [],
+      organizationIds.length ? prisma.organization.findMany({ where: { id: { in: organizationIds }, ...tenantOwnership() }, select: { id: true, name: true } }) : [],
+      userIds.length ? prisma.user.findMany({ where: { id: { in: userIds }, ...tenantOwnership() }, select: { id: true, email: true, name: true } }) : [],
+      caseIds.length ? prisma.case.findMany({ where: { id: { in: caseIds }, ...tenantCases() }, select: { id: true, caseName: true } }) : [],
     ]);
 
     const resolved: ResolvedAuditReferences = {

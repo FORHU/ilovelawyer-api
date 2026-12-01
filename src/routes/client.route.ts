@@ -1,4 +1,6 @@
 import express from "express";
+import { supportTenant } from "../lib/support-tenant";
+import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import multer from "multer";
 import rateLimit from "express-rate-limit";
 import asyncHandler from "../utils/async-handler";
@@ -86,6 +88,7 @@ const gmailSuggestLimiter = rateLimit({
 const router = express.Router();
 
 router.use(validSession, asyncHandler(requireClientAccount));
+router.use("/support", (req, _res, next) => supportTenant.run(clientWorkspaceOf(req).tenantCode, next));
 
 router.get("/pricing", asyncHandler(ClientCaseCtrl.pricing));
 

@@ -137,7 +137,7 @@ describe("Support tickets", () => {
       expect(res.body.messages[0]).to.deep.include({ author: "CLIENT", body: "My top-up never arrived" });
 
       const [ticket] = await ticketsOf(clientId);
-      expect(ticket).to.deep.include({ source: "SIGNED_IN", openUserId: clientId, flowId: "topup-missing", email: clientEmail, name: "Cleo Client" });
+      expect(ticket).to.deep.include({ source: "SIGNED_IN", openUserId: `UK:${clientId}`, flowId: "topup-missing", email: clientEmail, name: "Cleo Client" });
       expect(ticket.context).to.deep.equal({
         name: "Cleo Client",
         email: clientEmail,
@@ -249,7 +249,7 @@ describe("Support tickets", () => {
       await admin.resolve(second.id).expect(200);
       const reopened = await admin.reopen(first.id).expect(200);
       expect(reopened.body.status).to.equal("OPEN");
-      expect((await prisma.supportTicket.findUniqueOrThrow({ where: { id: first.id } })).openUserId).to.equal(clientId);
+      expect((await prisma.supportTicket.findUniqueOrThrow({ where: { id: first.id } })).openUserId).to.equal(`UK:${clientId}`);
       expect(auditRows.find((r) => r.action === "admin.support_ticket.reopened")).to.deep.include({ actorId: adminId, targetId: first.id });
 
       expect((await admin.reopen(first.id).expect(409)).body.code).to.equal("TICKET_NOT_RESOLVED");

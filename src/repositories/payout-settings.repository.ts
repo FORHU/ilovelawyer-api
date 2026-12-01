@@ -1,3 +1,4 @@
+import { tenantOwnership } from "../context/admin-tenant";
 import prisma from "../lib/prisma";
 
 export interface PayoutSettingsPatch {
@@ -14,7 +15,7 @@ export default class PayoutSettingsRepo {
   }
 
   static async listAll() {
-    return prisma.payoutSettings.findMany();
+    return prisma.payoutSettings.findMany({ where: tenantOwnership() });
   }
 
   /** Writes the patch over what's there, starting from `base` (the defaults) when the tenant has no row. */

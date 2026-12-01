@@ -1,4 +1,5 @@
 import prisma from "../lib/prisma";
+import { ticketScope } from "../lib/support-tenant";
 import SupportContentSvc from "./support-content.service";
 import { redactBrief } from "../utils/brief-redaction";
 import { SUPPORT_REPORT_TOP_UNMATCHED, SUPPORT_UNMATCHED_TEXT_MAX_LENGTH } from "../constants/support-ticket.constants";
@@ -22,14 +23,14 @@ export default class SupportOutcomeSvc {
     const rows = events.flatMap((event) => {
       const text = event.kind === "UNMATCHED" && event.text ? redactForReport(event.text) : null;
       if (event.kind === "UNMATCHED" && !text) return [];
-      return [{ kind: event.kind, flowId: event.flowId ?? null, contentVersion: event.contentVersion ?? null, text }];
+      return [{ ...ticketScope(), kind: event.kind, flowId: event.flowId ?? null, contentVersion: event.contentVersion ?? null, text }];
     });
     if (rows.length > 0) await prisma.supportOutcome.createMany({ data: rows });
   }
 
   /** Counts for [from, to): per flow (worst first), the overall escalation rate, and the most typed phrases that matched nothing. */
   static async report(from: Date, to: Date) {
-    const where = { createdAt: { gte: from, lt: to } };
+    const where = { ...ticketScope(), createdAt: { gte: from, lt: to } };
     const [byFlow, unmatched, titles] = await Promise.all([
       prisma.supportOutcome.groupBy({ by: ["flowId", "kind"], where: { ...where, flowId: { not: null } }, _count: { _all: true } }),
       prisma.supportOutcome.groupBy({

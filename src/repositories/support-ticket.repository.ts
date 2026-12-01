@@ -1,5 +1,10 @@
 import type { Prisma, SupportMessageAuthor, SupportTicketSource, SupportTicketStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
+import { supportTenant, ticketScope } from "../lib/support-tenant";
+
+function openKey(userId: string, site: string | null | undefined = supportTenant.getStore()) {
+  return site ? `${site}:${userId}` : userId;
+}
 
 const WITH_MESSAGES = { messages: { orderBy: { createdAt: "asc" } } } satisfies Prisma.SupportTicketInclude;
 
@@ -23,19 +28,19 @@ export interface TicketFilter {
 export default class SupportTicketRepo {
   /** The client's one unresolved ticket, if they have one. */
   static async findOpenForUser(userId: string) {
-    return prisma.supportTicket.findUnique({ where: { openUserId: userId }, include: WITH_MESSAGES });
+    return prisma.supportTicket.findUnique({ where: { openUserId: openKey(userId), ...ticketScope() }, include: WITH_MESSAGES });
   }
 
   /** The client's open ticket, else their latest one. */
   static async findCurrentForUser(userId: string) {
     return (
       (await SupportTicketRepo.findOpenForUser(userId)) ??
-      prisma.supportTicket.findFirst({ where: { userId, source: "SIGNED_IN" }, orderBy: { createdAt: "desc" }, include: WITH_MESSAGES })
+      prisma.supportTicket.findFirst({ where: { userId, source: "SIGNED_IN", ...ticketScope() }, orderBy: { createdAt: "desc" }, include: WITH_MESSAGES })
     );
   }
 
   static async findById(id: string) {
-    return prisma.supportTicket.findUnique({ where: { id }, include: WITH_MESSAGES });
+    return prisma.supportTicket.findUnique({ where: { id, ...ticketScope() }, include: WITH_MESSAGES });
   }
 
   /** Opens a ticket with its first message. A signed-in client's `openUserId` is what keeps them to one
@@ -55,6 +60,8 @@ export default class SupportTicketRepo {
     return prisma.supportTicket.create({
       data: {
         ...ticket,
+        ...ticketScope(),
+        openUserId: ticket.openUserId ? openKey(ticket.openUserId) : null,
         lastMessageAt: now,
         clientReadAt: ticket.source === "SIGNED_IN" ? now : null,
         messages: { create: { author: firstMessage.author, authorUserId: firstMessage.authorUserId ?? null, body: firstMessage.body, createdAt: now } },
@@ -76,7 +83,7 @@ export default class SupportTicketRepo {
   static async appendAdminReply(ticketId: string, body: string, adminId: string, now: Date) {
     return prisma.$transaction(async (tx) => {
       const { count } = await tx.supportTicket.updateMany({
-        where: { id: ticketId, status: { in: ["OPEN", "ANSWERED"] } },
+        where: { id: ticketId, ...ticketScope(), status: { in: ["OPEN", "ANSWERED"] } },
         data: { status: "ANSWERED", answeredAt: now, lastMessageAt: now },
       });
       if (count !== 1) return null;
@@ -91,17 +98,17 @@ export default class SupportTicketRepo {
   /** Returns false if it was already resolved. */
   static async resolve(ticketId: string, now: Date): Promise<boolean> {
     const { count } = await prisma.supportTicket.updateMany({
-      where: { id: ticketId, status: { not: "RESOLVED" } },
+      where: { id: ticketId, ...ticketScope(), status: { not: "RESOLVED" } },
       data: { status: "RESOLVED", resolvedAt: now, openUserId: null },
     });
     return count === 1;
   }
 
   /** Returns false if it wasn't resolved. A client who has since opened another ticket makes this throw the unique violation. */
-  static async reopen(ticket: { id: string; userId: string | null; source: SupportTicketSource }, now: Date): Promise<boolean> {
+  static async reopen(ticket: { id: string; userId: string | null; source: SupportTicketSource; tenantCode?: string | null }, now: Date): Promise<boolean> {
     const { count } = await prisma.supportTicket.updateMany({
-      where: { id: ticket.id, status: "RESOLVED" },
-      data: { status: "OPEN", resolvedAt: null, answeredAt: null, lastMessageAt: now, openUserId: ticket.source === "SIGNED_IN" ? ticket.userId : null },
+      where: { id: ticket.id, ...ticketScope(), status: "RESOLVED" },
+      data: { status: "OPEN", resolvedAt: null, answeredAt: null, lastMessageAt: now, openUserId: ticket.source === "SIGNED_IN" && ticket.userId ? openKey(ticket.userId, ticket.tenantCode) : null },
     });
     return count === 1;
   }
@@ -127,6 +134,7 @@ export default class SupportTicketRepo {
   static async list(filter: TicketFilter) {
     const q = filter.q?.trim();
     const where: Prisma.SupportTicketWhereInput = {
+      ...ticketScope(),
       ...(filter.status ? { status: filter.status } : {}),
       ...(q ? { OR: [{ email: { contains: q, mode: "insensitive" } }, { name: { contains: q, mode: "insensitive" } }] } : {}),
     };
@@ -149,7 +157,8 @@ export default class SupportTicketRepo {
 
   /** A client account (USER) with this email, to link a signed-out ticket to. */
   static async findClientIdByEmail(email: string) {
-    return (await prisma.user.findFirst({ where: { email, role: "USER" }, select: { id: true } }))?.id ?? null;
+    const code = supportTenant.getStore();
+    return (await prisma.user.findFirst({ where: { email, role: "USER", ...(code ? { tenant: { code } } : {}) }, select: { id: true } }))?.id ?? null;
   }
 
   static async ownedCase(workspaceId: string, caseId: string) {

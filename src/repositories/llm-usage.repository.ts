@@ -7,6 +7,7 @@ import { LLM_USAGE_TOP_N } from "../constants/llm-usage.constants";
 export const LLM_USAGE_NONE = "none";
 
 export interface LlmUsageFilter {
+  tenantId?: string;
   /** Inclusive. */
   from?: Date;
   /** Exclusive. */
@@ -27,6 +28,7 @@ export interface LlmUsageFilter {
 
 function toWhere(filter: LlmUsageFilter): Prisma.LlmUsageWhereInput {
   const where: Prisma.LlmUsageWhereInput = {};
+  if (filter.tenantId) where.tenantId = filter.tenantId;
   if (filter.provider) where.provider = filter.provider;
   if (filter.model) where.model = filter.model;
   if (filter.feature) where.feature = filter.feature;
@@ -43,6 +45,7 @@ function toWhere(filter: LlmUsageFilter): Prisma.LlmUsageWhereInput {
 /** The same filter as raw SQL conditions, for the per-day query. */
 function toSqlConditions(filter: LlmUsageFilter): Prisma.Sql[] {
   const conditions: Prisma.Sql[] = [];
+  if (filter.tenantId) conditions.push(Prisma.sql`"tenantId" = ${filter.tenantId}`);
   if (filter.from) conditions.push(Prisma.sql`"createdAt" >= ${filter.from}`);
   if (filter.to) conditions.push(Prisma.sql`"createdAt" < ${filter.to}`);
   if (filter.provider) conditions.push(Prisma.sql`"provider" = ${filter.provider}::"LlmProvider"`);
@@ -211,7 +214,7 @@ export default class LlmUsageRepo {
    * Each list ignores its own filter, so choosing one never empties the list it was chosen from.
    * Ids come from the ledger, so a deleted account still appears, nameless. */
   static async distinctPeople(filter: LlmUsageFilter) {
-    const range = toWhere({ from: filter.from, to: filter.to });
+    const range = toWhere({ from: filter.from, to: filter.to, tenantId: filter.tenantId });
     const inOrganization = toWhere({ organizationId: filter.organizationId });
     const byUser = toWhere({ userId: filter.userId });
     const [users, orgs, noUser, noOrg] = await Promise.all([

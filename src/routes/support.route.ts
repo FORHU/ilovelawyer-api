@@ -1,4 +1,6 @@
 import express from "express";
+import { supportTenant } from "../lib/support-tenant";
+import { resolveClientTenantFromHost } from "../utils/tenant-host";
 import rateLimit from "express-rate-limit";
 import asyncHandler from "../utils/async-handler";
 import SupportContentCtrl from "../controllers/support-content.controller";
@@ -7,6 +9,14 @@ import SupportTicketCtrl from "../controllers/support-ticket.controller";
 
 /** The Support Chat for people who aren't signed in: no session. */
 const router = express.Router();
+router.use((req, res, next) => {
+  res.vary("Origin");
+  res.vary("Referer");
+  const origin = req.get("Origin") ?? req.get("Referer");
+  if (!origin || !URL.canParse(origin)) return next();
+  const site = resolveClientTenantFromHost(new URL(origin).hostname);
+  return site ? supportTenant.run(site, next) : next();
+});
 
 const publicContentLimiter = rateLimit({
   windowMs: 60 * 1000,

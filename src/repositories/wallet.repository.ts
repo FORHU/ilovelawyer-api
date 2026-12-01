@@ -1,3 +1,4 @@
+import { getAdminTenant } from "../context/admin-tenant";
 import { Prisma, type Earning, type Wallet, type WalletBucket, type WalletEntryKind, type WalletOwnerType, type Withdrawal } from "@prisma/client";
 import prisma from "../lib/prisma";
 
@@ -178,16 +179,23 @@ export default class WalletRepo {
 
   /** Every wallet, for the admin app, newest first. */
   static async listAll(page: number, limit: number) {
-    const [total, data] = await prisma.$transaction([
-      prisma.wallet.count(),
-      prisma.wallet.findMany({ orderBy: [{ createdAt: "desc" }, { id: "asc" }], skip: (page - 1) * limit, take: limit }),
-    ]);
-    return { total, data };
+    const tenant = getAdminTenant();
+    return prisma.$transaction(async (tx) => {
+      const from = tenant
+        ? Prisma.sql`FROM "Wallet" w JOIN "AdminMarketWallet" v ON v.id=w.id WHERE v."tenantId"=${tenant.id}`
+        : Prisma.sql`FROM "Wallet" w`;
+      const [counts, data] = await Promise.all([
+        tx.$queryRaw<{ total: number }[]>`SELECT count(*)::int AS total ${from}`,
+        tx.$queryRaw<Wallet[]>`SELECT w.* ${from} ORDER BY w."createdAt" DESC, w.id LIMIT ${limit} OFFSET ${(page - 1) * limit}`,
+      ]);
+      const balances = await WalletRepo.balancesFor(tx, data.map((w) => w.id));
+      return { total: counts[0].total, data, balances };
+    }, { isolationLevel: "RepeatableRead" });
   }
 
-  static async balancesFor(walletIds: string[]): Promise<Map<string, Balances>> {
+  private static async balancesFor(tx: Tx, walletIds: string[]): Promise<Map<string, Balances>> {
     if (!walletIds.length) return new Map();
-    const sums = await prisma.walletLedgerEntry.groupBy({ by: ["walletId", "bucket"], where: { walletId: { in: walletIds } }, _sum: { amountMinor: true } });
+    const sums = await tx.walletLedgerEntry.groupBy({ by: ["walletId", "bucket"], where: { walletId: { in: walletIds } }, _sum: { amountMinor: true } });
     const out = new Map(walletIds.map((id) => [id, { ...EMPTY }]));
     for (const s of sums) out.get(s.walletId)![s.bucket] = s._sum.amountMinor ?? 0;
     return out;

@@ -1,3 +1,4 @@
+import { tenantOwnership } from "../context/admin-tenant";
 import prisma from "../lib/prisma";
 import { ApprovalStatus, Prisma, Role } from "@prisma/client";
 import { redis } from "../lib/redis";
@@ -687,6 +688,7 @@ export default class AuthRepo {
     // Admins manage regular signups here, not other admin accounts: lawyers, clients, or both.
     const where: Prisma.UserWhereInput = {
       role: role ?? { not: "ADMIN" },
+      ...tenantOwnership(),
       ...(q
         ? {
             OR: [
@@ -732,7 +734,10 @@ export default class AuthRepo {
    * deleteUnverifiedPendingUser can still clean them up — they're auto-approved at verifyOtp
    * instead if the Tenant's switch is on. */
   private static approvablePendingWhere(tenantId: string): Prisma.UserWhereInput {
-    return { tenantId, role: { not: "ADMIN" }, approvalStatus: "PENDING", isEmailVerified: true };
+    return {
+      tenantId, role: { not: "ADMIN" }, approvalStatus: "PENDING", isEmailVerified: true,
+      ...(tenantOwnership().tenantId && { organizationMemberships: { none: { organization: { tenantId: { not: tenantId } } } } }),
+    };
   }
 
   static async countApprovablePending(tenantId: string) {
