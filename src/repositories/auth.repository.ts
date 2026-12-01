@@ -18,6 +18,8 @@ import { DAY_MS, LIVE_SUBSCRIPTION_STATUSES, PLAN_TRIAL_DAYS } from "../constant
 const PUBLIC_USER_SELECT = {
   id: true,
   username: true,
+  termsVersion: true,
+  termsAcceptedAt: true,
   privacyNoticeVersion: true,
   privacyNoticeShownAt: true,
   tenant: { select: { code: true } },
