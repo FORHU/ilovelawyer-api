@@ -2,6 +2,7 @@ import express from "express";
 import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
 import resolveOrganization from "../middleware/resolve-organization.middleware";
+import quotationsRemoved from "../middleware/quotations-removed.middleware";
 import ClientRequestLawyerCtrl from "../controllers/client-request-lawyer.controller";
 
 // The lawyer app's side of the UK client-to-lawyer hand-off (#511, #512). The client app's side is
@@ -13,17 +14,18 @@ router.use(validSession, asyncHandler(resolveOrganization));
 router.get("/", asyncHandler(ClientRequestLawyerCtrl.list));
 router.get("/:id", asyncHandler(ClientRequestLawyerCtrl.get));
 router.post("/:id/claim", asyncHandler(ClientRequestLawyerCtrl.claim));
+// The lawyer approves the case: the client chose them, so this engages the request. No quote.
 router.post("/:id/approve", asyncHandler(ClientRequestLawyerCtrl.approve));
 router.post("/:id/pass", asyncHandler(ClientRequestLawyerCtrl.pass));
-// The conflict check, giving it back, and the quote (#512).
+// The conflict check and giving it back (#512).
 router.get("/:id/parties", asyncHandler(ClientRequestLawyerCtrl.parties));
 router.post("/:id/release", asyncHandler(ClientRequestLawyerCtrl.release));
-router.post("/:id/quote", asyncHandler(ClientRequestLawyerCtrl.quote));
-// The quotation in steps: a draft (priced with the platform fee, with the lawyer's expiry), sending
-// it, and taking it back before the client accepts.
-router.put("/:id/quotation", asyncHandler(ClientRequestLawyerCtrl.saveQuotation));
-router.post("/:id/quotation/send", asyncHandler(ClientRequestLawyerCtrl.sendQuotation));
-router.post("/:id/quotation/withdraw", asyncHandler(ClientRequestLawyerCtrl.withdrawQuotation));
+// Quotes are removed: these answer 409 QUOTATIONS_REMOVED (the quote, and the quotation in steps:
+// a draft, sending it, and taking it back).
+router.post("/:id/quote", quotationsRemoved);
+router.put("/:id/quotation", quotationsRemoved);
+router.post("/:id/quotation/send", quotationsRemoved);
+router.post("/:id/quotation/withdraw", quotationsRemoved);
 // Retrying the per-case fee after the card was declined and updated (#513). Only requests accepted
 // before quotation payments have one.
 router.post("/:id/charge/retry", asyncHandler(ClientRequestLawyerCtrl.retryCharge));

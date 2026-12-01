@@ -11,6 +11,7 @@ import { KR_CONSULTATION_VERSION } from "../src/markets/kr/consultation";
 import ClientRequestSweepQueue from "../src/queues/client-request-sweep.queue";
 import ClientRequestClaimRepo from "../src/repositories/client-request-claim.repository";
 import ClientRequestRepo from "../src/repositories/client-request.repository";
+import LawyerProfileRepo from "../src/repositories/lawyer-profile.repository";
 import OrganizationRepo from "../src/repositories/organization.repository";
 import NotificationSvc from "../src/services/notification.service";
 import ClientRequestNotifySvc from "../src/services/client-request-notify.service";
@@ -61,6 +62,7 @@ describe("ClientRequestSweepQueue.tick", () => {
   let securityAudits: any[];
   let audits: any[];
   let steps: string[];
+  let lawyerSite: string;
 
   beforeEach(() => {
     restore = [
@@ -71,8 +73,9 @@ describe("ClientRequestSweepQueue.tick", () => {
       stash(NotificationSvc, ["create"]),
       stash(SecurityAuditSvc, ["record"]),
       stash(socket, ["emitToUser"]),
-      stash(ClientRequestNotifySvc, ["openDirectDue", "expireDue", "remindDue", "announceDue"]),
+      stash(ClientRequestNotifySvc, ["expireDue", "remindDue", "announceDue"]),
       stash(QuotationPaymentSvc, ["expireDue"]),
+      stash(LawyerProfileRepo, ["findLawyerTenant"]),
       stash(WalletSvc, ["releaseDue", "resumeStalledPayouts"]),
       stash(EngagementCompletionSvc, ["closeDue"]),
     ];
@@ -83,10 +86,12 @@ describe("ClientRequestSweepQueue.tick", () => {
     (EngagementCompletionSvc as any).closeDue = async () => (steps.push("complete"), 0);
     (WalletSvc as any).releaseDue = async () => (steps.push("release"), 0);
     (WalletSvc as any).resumeStalledPayouts = async () => (steps.push("resume-payouts"), 0);
-    (ClientRequestNotifySvc as any).openDirectDue = async () => (steps.push("open-direct"), 0);
     (ClientRequestNotifySvc as any).expireDue = async () => (steps.push("expire"), 0);
     (ClientRequestNotifySvc as any).remindDue = async () => (steps.push("remind"), 0);
     (ClientRequestNotifySvc as any).announceDue = async () => (steps.push("announce"), 0);
+    // The lawyer's site decides the language of the lapse bell.
+    lawyerSite = "UK";
+    (LawyerProfileRepo as any).findLawyerTenant = async () => ({ role: "LAWYER", tenantCode: lawyerSite });
     due = [LAPSED];
     lapseWins = true;
     lapsed = [];
@@ -118,6 +123,16 @@ describe("ClientRequestSweepQueue.tick", () => {
     const result = await ClientRequestSweepQueue.tick(NOW);
     expect(result).to.deep.include({ lapsed: 1 });
     expect(lapsed).to.deep.equal([{ claimId: "claim-1", now: NOW }]);
+  });
+
+  it("tells a UK lawyer the request closed, with nothing about a quote or other lawyers; a KR lawyer in Korean", async () => {
+    await ClientRequestSweepQueue.tick(NOW);
+    expect(notifications[0]).to.deep.include({ title: "A client request closed", message: "The 24 hours ran out before you approved the request, so it has closed. You can no longer see the names." });
+
+    notifications = [];
+    lawyerSite = "KR";
+    await ClientRequestSweepQueue.tick(NOW);
+    expect(notifications[0]).to.deep.include({ title: "검토 시간이 끝났습니다", message: "24시간 안에 사건을 승인하지 않아 요청이 종료되었습니다." });
   });
 
   it("tells the lawyer their hold ended, in the bell and live, and the client the request moved", async () => {
@@ -169,9 +184,8 @@ describe("ClientRequestSweepQueue.tick", () => {
     expect(securityAudits).to.deep.equal([]);
   });
 
-  it("lapses, expires quotes, opens direct requests, then expires, reminds, announces, closes unanswered finished engagements, releases earnings and resumes stalled payouts, and says how many of each", async () => {
+  it("lapses, expires quotes, then expires, reminds, announces, closes unanswered finished engagements, releases earnings and resumes stalled payouts, and says how many of each", async () => {
     (ClientRequestClaimRepo as any).lapse = async () => (steps.push("lapse"), true);
-    (ClientRequestNotifySvc as any).openDirectDue = async () => (steps.push("open-direct"), 8);
     (ClientRequestNotifySvc as any).expireDue = async () => (steps.push("expire"), 2);
     (ClientRequestNotifySvc as any).remindDue = async () => (steps.push("remind"), 3);
     (ClientRequestNotifySvc as any).announceDue = async () => (steps.push("announce"), 4);
@@ -184,8 +198,8 @@ describe("ClientRequestSweepQueue.tick", () => {
     (WalletSvc as any).releaseDue = async () => (steps.push("release"), 6);
     (WalletSvc as any).resumeStalledPayouts = async () => (steps.push("resume-payouts"), 7);
 
-    expect(await ClientRequestSweepQueue.tick(NOW)).to.deep.equal({ lapsed: 1, unpaid: 1, quotesExpired: 5, openedToAll: 8, expired: 2, reminded: 3, announced: 4, completed: 9, released: 6, payoutsResumed: 7 });
-    expect(steps).to.deep.equal(["lapse", "unpaid", "quote-expiry", "open-direct", "expire", "remind", "announce", "complete", "release", "resume-payouts"]);
+    expect(await ClientRequestSweepQueue.tick(NOW)).to.deep.equal({ lapsed: 1, unpaid: 1, quotesExpired: 5, expired: 2, reminded: 3, announced: 4, completed: 9, released: 6, payoutsResumed: 7 });
+    expect(steps).to.deep.equal(["lapse", "unpaid", "quote-expiry", "expire", "remind", "announce", "complete", "release", "resume-payouts"]);
   });
 
   it("still runs the later steps when one fails", async () => {

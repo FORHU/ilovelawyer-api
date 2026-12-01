@@ -326,6 +326,7 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
     exempt: "A client paying the quote they accepted; stored as a QuotationPayment. The lawyer's access it leads to is audited as case.access_granted",
   },
   "POST /client-requests/:id/claim": ["client_request.claimed"],
+  "POST /client-requests/:id/approve": ["client_request.approved"],
   "POST /client-requests/:id/pass": { exempt: "A lawyer hiding a request from their own inbox; it gives them no access" },
   "POST /client-requests/:id/release": ["client_request.released"],
   "POST /client-requests/:id/charge/retry": { exempt: "Retries the firm's fee for a request the lawyer already holds; recorded in the case activity feed" },

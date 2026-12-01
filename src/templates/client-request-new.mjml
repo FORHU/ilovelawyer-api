@@ -10,7 +10,7 @@
 <mj-text font-size="18px" font-weight="bold" color="#0b0b0f">{{practiceArea}}, {{ukJurisdiction}}</mj-text>
 <mj-text>Urgency: {{urgency}}</mj-text>
 {{#if askedForYou}}
-<mj-text>It's yours to accept until {{routingExpiresAt}}. After that, or if you pass, it goes to other lawyers who match. Once you accept, you have 24 hours to send a quote.</mj-text>
+<mj-text>{{namedParagraph}}</mj-text>
 {{else}}
 <mj-text>It's open to accept until {{routingExpiresAt}}. The first lawyer to accept holds it for 24 hours.</mj-text>
 {{/if}}

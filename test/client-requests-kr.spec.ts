@@ -82,13 +82,13 @@ describe("Client requests on the KR site", () => {
         expect(kr.version).to.not.equal(uk.version);
         expect(kr.consentText).to.match(/[가-힣]/).and.not.include("UK");
         expect(kr).to.include({ workflow: "KR_DIRECT", referralDisclosure: "" });
-        if (!direct) expect(uk.consentText).to.include("UK");
+        expect(uk.consentText).not.to.match(/[?-?]/);
       }
       expect(ClientRequestSvc.consent(false, "KR").consentText).to.include("변호사 한 명에게만");
     });
 
     it("refuses a KR client's request agreed on the UK's wording", async () => {
-      const uk = ClientRequestSvc.consent(false, "UK");
+      const uk = ClientRequestSvc.consent(true, "UK");
       try {
         await ClientRequestSvc.create({ id: "org-kr", role: "OWNER", tenantCode: "KR" }, "client-1", {
           caseId: "case-1",
@@ -99,7 +99,7 @@ describe("Client requests on the KR site", () => {
         expect.fail("should have refused");
       } catch (e: any) {
         expect(e.code).to.equal("CONSENT_VERSION_STALE");
-        expect(e.details.version).to.equal(ClientRequestSvc.consent(false, "KR").version);
+        expect(e.details.version).to.equal(ClientRequestSvc.consent(true, "KR").version);
       }
     });
   });

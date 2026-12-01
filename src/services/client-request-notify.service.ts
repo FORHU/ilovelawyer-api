@@ -13,6 +13,7 @@ import logger from "../utils/logger";
 import { moneyText } from "../utils/money-text";
 import prisma from "../lib/prisma";
 import CaseAreaSvc from "./case-area.service";
+import { fill, wordingFor } from "../constants/request-wording";
 import type {
   ClientRequestClaimExpiringEvent,
   ClientRequestDeletedEvent,
@@ -98,9 +99,18 @@ export default class ClientRequestNotifySvc {
     // Sent to one lawyer by name: matching has only them (onlyLawyerOf).
     const askedForYou = request.requestedOnly;
     const subject = askedForYou ? `A client asked for you: ${practiceArea}, ${ukJurisdiction}` : `New client request: ${practiceArea}, ${ukJurisdiction}`;
-    const html = await renderTemplate("client-request-new", { askedForYou, practiceArea, ukJurisdiction, urgency: URGENCY_LABELS[urgency], routingExpiresAt: closes, inboxLink: lawyerInboxLink() });
+    const wording = wordingFor(site);
+    const html = await renderTemplate("client-request-new", {
+      askedForYou,
+      practiceArea,
+      ukJurisdiction,
+      urgency: URGENCY_LABELS[urgency],
+      routingExpiresAt: closes,
+      namedParagraph: fill(wording.announceNamedParagraph, { closes }),
+      inboxLink: lawyerInboxLink(),
+    });
     const text = askedForYou
-      ? `A client asked for you: ${practiceArea}, ${ukJurisdiction}. Urgency: ${URGENCY_LABELS[urgency]}. Yours to accept until ${closes}; after that it goes to other lawyers.\n\n${lawyerInboxLink()}`
+      ? `${fill(wording.announceNamed, { area: practiceArea, jurisdiction: ukJurisdiction, urgency: URGENCY_LABELS[urgency], closes })}\n\n${lawyerInboxLink()}`
       : `A client request matches you: ${practiceArea}, ${ukJurisdiction}. Urgency: ${URGENCY_LABELS[urgency]}. Open to accept until ${closes}.\n\n${lawyerInboxLink()}`;
     const emails = new Map((await LawyerProfileRepo.findEmails(lawyerIds)).map((u) => [u.id, u.email]));
 
@@ -144,8 +154,8 @@ export default class ClientRequestNotifySvc {
     const askedForYou = request.requestedOnly;
     const link = lawyerInboxLink("KR");
     const subject = askedForYou ? `의뢰인이 변호사님을 지정했습니다: ${practiceArea}` : `새 의뢰 요청: ${practiceArea}`;
-    const text = direct ? `지정 상담 요청이 도착했습니다. 상담 분야: ${practiceArea}. ${closes}까지 요청을 확인하세요.\n\n${link}` : askedForYou
-      ? `의뢰인이 변호사님께 의뢰를 요청했습니다: ${practiceArea}. 긴급도: ${URGENCY_LABELS_KO[urgency]}. ${closes}까지 수락할 수 있으며, 이후에는 요청 상태를 다시 확인하세요.\n\n${link}`
+    const text = askedForYou
+      ? `${fill(wordingFor("KR").announceNamed, { area: practiceArea, urgency: URGENCY_LABELS_KO[urgency], closes })}\n\n${link}`
       : `조건에 맞는 새 의뢰 요청이 있습니다: ${practiceArea}. 긴급도: ${URGENCY_LABELS_KO[urgency]}. ${closes}까지 수락할 수 있습니다.\n\n${link}`;
     const emails = new Map((await LawyerProfileRepo.findEmails(lawyerIds)).map((u) => [u.id, u.email]));
     const results = await Promise.allSettled(
@@ -185,30 +195,12 @@ export default class ClientRequestNotifySvc {
   }
 
   /**
-   * A request the client sent to one lawyer by name goes to every matching lawyer: the lawyer passed,
-   * or their 24h ended with nobody on it. The client's app is told, and the matching lawyers are told
-   * now rather than on the next sweep. False when it had already gone wider or a lawyer got on it first.
+   * The lawyer the client named passed on the request: it ends now instead of going to every matching
+   * lawyer. The sweep expires it within a minute (expireDue), which tells the client. False when a
+   * lawyer was already on it or it had ended.
    */
-  static async openToAll(requestId: string, clientId: string, now: Date = new Date()): Promise<boolean> {
-    if (!(await ClientRequestRepo.openToAll(requestId, now))) return false;
-    const updated: ClientRequestUpdatedEvent = { requestId, status: "ROUTED", updatedAt: now.toISOString() };
-    emitToUser(clientId, "client-request:updated", updated);
-    ClientRequestNotifySvc.announceInBackground(requestId);
-    return true;
-  }
-
-  /** The sweep: requests sent to one lawyer by name whose 24h ended with nobody on them go to every
-   * matching lawyer. How many went wider. */
-  static async openDirectDue(now: Date): Promise<number> {
-    let opened = 0;
-    for (const request of await ClientRequestRepo.findDirectDue(now)) {
-      try {
-        if (await ClientRequestNotifySvc.openToAll(request.id, request.clientId, now)) opened++;
-      } catch (err) {
-        logger.error("Client request: opening a direct request to every lawyer failed", { requestId: request.id, err });
-      }
-    }
-    return opened;
+  static async endDirect(requestId: string, now: Date = new Date()): Promise<boolean> {
+    return ClientRequestRepo.endDirect(requestId, now);
   }
 
   /**
@@ -238,7 +230,7 @@ export default class ClientRequestNotifySvc {
   /** Routed requests nobody claimed within 48h become EXPIRED. Their lawyers drop them, the
    * client is told they can ask again, and ops get one digest for the run. How many expired. */
   static async expireDue(now: Date): Promise<number> {
-    const expired: { id: string; practiceArea: string; ukJurisdiction: string; routedAt: string; matchingLawyers: number }[] = [];
+    const expired: { id: string; practiceArea: string; ukJurisdiction: string; routedAt: string; window: string; matchingLawyers: number }[] = [];
     const label = await CaseAreaSvc.labeller();
     for (const request of await ClientRequestRepo.findExpired(now)) {
       try {
@@ -255,18 +247,16 @@ export default class ClientRequestNotifySvc {
         // of this very claim doesn't match), so they're told directly.
         for (const lawyerId of notChosen) {
           emitToUser(lawyerId, "client-request:updated", updated);
-          const korean = (request.client?.tenant?.code ?? "UK") === "KR";
+          const closed = wordingFor(await siteOfUser(lawyerId)).requestClosedForLawyer;
           await NotificationSvc.create({
             userId: lawyerId,
             type: "CLIENT_REQUEST",
-            title: korean ? "의뢰인이 견적을 선택하지 않았습니다" : "The client didn't choose a quote",
-            message: korean
-              ? "의뢰인이 기한 내에 변호사를 선택하지 않아 요청이 종료되었습니다. 변호사님께 청구된 금액은 없습니다."
-              : "The client didn't pick a lawyer in time, so the request has closed. Nothing was charged to you.",
+            title: closed.title,
+            message: closed.message,
             link: `${LAWYER_INBOX_PATH}?view=history`,
           }).catch((err) => logger.error("Client request: failed to create notification", { err, requestId: request.id }));
         }
-        await ClientRequestNotifySvc.tellClientExpired(request.client.email, request.caseId, unpicked, request.client?.tenant?.code ?? "UK", request.consentVersion).catch((err) =>
+        await ClientRequestNotifySvc.tellClientExpired(request.client.email, request.caseId, request.client?.tenant?.code ?? "UK", request.requestedOnly).catch((err) =>
           logger.error("Client request: expiry email to the client failed", { err, requestId: request.id }),
         );
         // Ops hear about requests no lawyer took up, not ones the client let lapse.
@@ -276,6 +266,8 @@ export default class ClientRequestNotifySvc {
           practiceArea: areasLabel(label(request.case.caseAreas).map((a) => a.name)),
           ukJurisdiction: request.case.ukJurisdiction ?? "",
           routedAt: request.routedAt ? formatUk(request.routedAt) : "unknown",
+          // A request to one lawyer lasts 24 hours; an old one that went to several was given a fresh 48.
+          window: request.requestedOnly ? "24 hours" : "48 hours",
           matchingLawyers: lawyerIds.length,
         });
       } catch (err) {
@@ -299,14 +291,15 @@ export default class ClientRequestNotifySvc {
           site === "KR"
             ? sendEmail({
                 to: claim.lawyer.email,
-                subject: "의뢰 요청 보류 시간이 2시간 후 끝납니다",
-                text: `의뢰 요청에 대한 24시간 보류가 ${formatKr(claim.expiresAt)}에 끝납니다. 그 전에 요청 화면에서 다음 단계를 확인하세요.\n\n${lawyerInboxLink("KR")}`,
+                subject: wordingFor("KR").reminder.subject,
+                text: `${fill(wordingFor("KR").reminder.text, { ends: formatKr(claim.expiresAt) })}\n\n${lawyerInboxLink("KR")}`,
               })
             : (async () => {
                 const ends = formatUk(claim.expiresAt);
-                const html = await renderTemplate("client-request-claim-expiring", { claimExpiresAt: ends, inboxLink: lawyerInboxLink() });
-                const text = `Your 24-hour hold on a client request ends at ${ends}. Send a quote before then, or it goes back to other lawyers.\n\n${lawyerInboxLink()}`;
-                return sendEmail({ to: claim.lawyer.email, subject: "Your hold on a client request ends in 2 hours", text, html });
+                const reminder = wordingFor(site).reminder;
+                const html = await renderTemplate("client-request-claim-expiring", { claimExpiresAt: ends, reminderParagraph: reminder.paragraph, inboxLink: lawyerInboxLink() });
+                const text = `${fill(reminder.text, { ends })}\n\n${lawyerInboxLink()}`;
+                return sendEmail({ to: claim.lawyer.email, subject: reminder.subject, text, html });
               })();
         await sent.catch((err) =>
           logger.error("Client request: reminder email failed", { err, claimId: claim.id }),
@@ -425,6 +418,41 @@ export default class ClientRequestNotifySvc {
     }
   }
 
+  /**
+   * The lawyer the client chose approved the case: the client is told, in the bell and by email, with a
+   * link to the case. A KR client hears in Korean, text only. The wording is a working text, to be
+   * checked by Wren (UK) and Hana (KR). Best effort: a failure is logged, never thrown.
+   */
+  static async tellClientApproved(input: { requestId: string; caseId: string; clientId: string; lawyerName: string }) {
+    const site = await siteOfUser(input.clientId);
+    const kr = site === "KR";
+    const lawyer = kr ? (input.lawyerName ? `${input.lawyerName} 변호사` : "선택하신 변호사") : input.lawyerName || "Your lawyer";
+    const wording = wordingFor(site).approved;
+    const heading = fill(wording.heading, { lawyer });
+    const message = fill(wording.message, { lawyer });
+    const caseLink = clientCaseLink(input.caseId, kr ? "KR" : "UK");
+
+    await NotificationSvc.create({ userId: input.clientId, type: "CLIENT_REQUEST", title: heading, message, link: `/cases/${input.caseId}` }).catch((err) =>
+      logger.error("Client request: failed to create notification", { err, requestId: input.requestId }),
+    );
+    try {
+      const client = await prisma.user.findUnique({ where: { id: input.clientId }, select: { email: true } });
+      if (!client?.email) return;
+      if (kr) {
+        await sendEmail({ to: client.email, subject: heading, text: `${message}
+
+${caseLink}` });
+        return;
+      }
+      const html = await renderTemplate("client-request-approved-client", { heading, message, caseLink });
+      await sendEmail({ to: client.email, subject: heading, text: `${message}
+
+${caseLink}`, html });
+    } catch (err) {
+      logger.error("Client request: approval email failed", { err, requestId: input.requestId });
+    }
+  }
+
   private static async tellClientClosedKr(input: {
     requestId: string;
     caseId: string;
@@ -454,31 +482,24 @@ export default class ClientRequestNotifySvc {
     }
   }
 
-  /** `unpicked`: lawyers quoted, but the client didn't pick one in time (several lawyers, phase 5).
-   * A KR client hears in Korean, with a link to the KR site. */
-  private static async tellClientExpired(email: string, caseId: string, unpicked: boolean, site: string = "UK", consentVersion?: string) {
-    if (site === "KR" && consentVersion === KR_CONSULTATION_VERSION) {
-      await sendEmail({ to: email, subject: "지정 상담 요청이 종료되었습니다", text: `선택한 변호사가 상담 요청을 수락하지 않아 요청이 종료되었습니다. 사건 화면에서 다른 변호사를 선택해 다시 요청할 수 있습니다.\n\n${clientCaseLink(caseId, "KR")}` });
-      return;
-    }
+  /** The request closed with nobody having taken it on (the lawyer the client chose passed, gave it
+   * back, or didn't answer in time). A KR client hears in Korean, with a link to the KR site. */
+  private static async tellClientExpired(email: string, caseId: string, site: string = "UK", direct: boolean = true) {
+    // Only a client who chose a lawyer is told "the lawyer you chose"; an old request to several lawyers has no such lawyer.
+    const wording = wordingFor(site);
+    const { heading, reason } = direct ? wording.clientExpired : wording.clientExpiredBroadcast;
     if (site === "KR") {
-      const heading = unpicked ? "변호사 요청이 종료되었습니다" : "이번에는 변호사를 찾지 못했습니다";
-      const reason = unpicked ? "7일 이내에 견적을 선택하지 않아 요청이 종료되었습니다." : "48시간 이내에 요청을 수락한 변호사가 없어 요청이 종료되었습니다.";
-      await sendEmail({ to: email, subject: heading, text: `${reason} 사건 화면에서 다시 변호사를 요청할 수 있습니다.\n\n${clientCaseLink(caseId, "KR")}` });
+      await sendEmail({ to: email, subject: heading, text: `${reason}\n\n${clientCaseLink(caseId, "KR")}` });
       return;
     }
-    const caseLink = clientCaseLink(caseId);
-    const heading = unpicked ? "Your lawyer request has closed" : "We couldn't find a lawyer this time";
-    const reason = unpicked
-      ? "You didn't choose one of the quotes within 7 days, so your request has closed."
-      : "No lawyer accepted your request within 48 hours, so it has closed.";
+    const caseLink = clientCaseLink(caseId, site);
     const html = await renderTemplate("client-request-expired-client", { caseLink, heading, reason });
     const text = `${reason} You can ask for a lawyer again from your case.\n\n${caseLink}`;
     await sendEmail({ to: email, subject: heading, text, html });
   }
 
   /** One email per run to OPS_ALERT_EMAILS. Always logged, so an unset address still leaves a trace. */
-  private static async alertOps(expired: { id: string; practiceArea: string; ukJurisdiction: string; routedAt: string; matchingLawyers: number }[]) {
+  private static async alertOps(expired: { id: string; practiceArea: string; ukJurisdiction: string; routedAt: string; window: string; matchingLawyers: number }[]) {
     logger.warn("Client requests expired unclaimed", { count: expired.length, requestIds: expired.map((r) => r.id) });
     if (OPS_ALERT_EMAILS.length === 0) return;
     const subject = expired.length === 1 ? "1 client request expired unclaimed" : `${expired.length} client requests expired unclaimed`;

@@ -176,7 +176,7 @@ function toDto(r: ClientRequestForClient, refund: ClientRefundSummary | null = n
   const direct = !refund && paysLawyerDirectly(site);
   return {
     id: r.id,
-    workflow: r.consentVersion === KR_CONSULTATION_VERSION ? "KR_DIRECT" : "LEGACY",
+    workflow: r.consentVersion === KR_CONSULTATION_VERSION ? "KR_DIRECT" : site === "UK" && r.requestedOnly && !refund ? "DIRECT" : "LEGACY",
     approvalConsented: approvalPermissions.every(({purpose}) => r.sharingConsents?.some((receipt) => receipt.lawyerId === r.requestedLawyer?.id && receipt.purpose === purpose && receipt.version === KR_SHARING_VERSION)),
     caseId: r.caseId,
     status: statusForClient(r),
@@ -256,7 +256,9 @@ export default class ClientRequestSvc {
   static async create(workspace: ClientWorkspace, clientId: string, input: NewClientRequest) {
     if (!input.consentAccepted) throw new HttpError("Agree to the consent to ask for a lawyer.", 400, "CONSENT_REQUIRED");
     const korean = workspace.tenantCode === "KR";
-    if (korean && !input.lawyerId) throw new HttpError("상담을 요청할 변호사를 선택하세요.", 400, "LAWYER_REQUIRED");
+    // A request goes to one lawyer, the one the client chooses: there is no quote to pick between lawyers.
+    // Checked before the consent version, so a missing lawyer isn't reported as a stale consent.
+    if (!input.lawyerId) throw new HttpError("Choose the lawyer you want to ask.", 400, "LAWYER_REQUIRED");
     const consent = ClientRequestSvc.consent(!!input.lawyerId, workspace.tenantCode);
     if (input.consentVersion !== consent.version) {
       throw new HttpError("The consent text has changed. Read it again before sending.", 409, "CONSENT_VERSION_STALE", { version: consent.version });

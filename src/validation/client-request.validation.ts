@@ -64,6 +64,12 @@ export const releaseClientRequestSchema = Joi.object({
   note: Joi.string().trim().allow("").max(CLIENT_REQUEST_RELEASE_NOTE_MAX_LENGTH).optional(),
 });
 
+/** POST /client-requests/:id/approve: the lawyer's own tick that they have checked for a conflict. It
+ * must be true: approving without it is refused. Recorded in the audit log only. */
+export const approveClientRequestSchema = Joi.object({
+  noConflict: Joi.boolean().valid(true).required().messages({ "any.only": "Confirm you have checked for a conflict before approving.", "any.required": "Confirm you have checked for a conflict before approving." }),
+});
+
 /** PUT /client-requests/:id/quotation (a draft) and POST /client-requests/:id/quote (draft and send
  * in one). In the lawyer's site's currency (GBP on UK, KRW on KR), which the service checks. `amount` is what the client pays; the platform fee
  * is deducted from it and the lawyer receives the rest. A first consultation may be free

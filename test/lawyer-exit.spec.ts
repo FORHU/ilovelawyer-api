@@ -11,6 +11,7 @@ import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import Stripe from "stripe";
 import app from "../src/app";
+import legacyQuoteApp from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import { redis } from "../src/lib/redis";
 import { givePracticeArea } from "./support/practice-area-fixture";
@@ -26,7 +27,7 @@ import { setQuotationPaymentProvider, QUOTATION_PAYMENT_PURPOSE, type IntentQuot
 import { payoutSettingsCacheKey } from "../src/constants/payout.constants";
 import ClientRequestSvc from "../src/services/client-request.service";
 import ClientRequestBriefSvc from "../src/services/client-request-brief.service";
-import { CLIENT_REQUEST_CONSENT_VERSION, CLIENT_REQUEST_DIRECT_CONSENT_VERSION } from "../src/constants/client-request.constants";
+import { CLIENT_REQUEST_DIRECT_CONSENT_VERSION } from "../src/constants/client-request.constants";
 import HttpError from "../src/utils/http-error";
 import type { ClientWorkspace } from "../src/services/client-case.service";
 
@@ -48,9 +49,9 @@ describe("lawyer exit", function () {
 
   const auth = (id: string) => ({ Authorization: `Bearer ${loginToken(id, false).accessToken}` });
   const asLawyer = { ...auth(lawyerId), "X-Organization-Id": orgId };
-  const draft = (body: object) => request(app).put(`/api/client-requests/${requestId}/quotation`).set(asLawyer).send(body);
-  const send = () => request(app).post(`/api/client-requests/${requestId}/quotation/send`).set(asLawyer);
-  const accept = (quotationId: string) => request(app).post(`/api/client/lawyer-requests/${requestId}/quotations/${quotationId}/accept`).set(auth(clientId)).send({ disclosureAcknowledged: true });
+  const draft = (body: object) => request(legacyQuoteApp).put(`/api/client-requests/${requestId}/quotation`).set(asLawyer).send(body);
+  const send = () => request(legacyQuoteApp).post(`/api/client-requests/${requestId}/quotation/send`).set(asLawyer);
+  const accept = (quotationId: string) => request(legacyQuoteApp).post(`/api/client/lawyer-requests/${requestId}/quotations/${quotationId}/accept`).set(auth(clientId)).send({ disclosureAcknowledged: true });
   const pay = (quotationId: string) => request(app).post(`/api/client/lawyer-requests/${requestId}/quotations/${quotationId}/payment`).set(auth(clientId)).send({});
   const close = (body: object) => request(app).post(`/api/client-requests/${requestId}/close`).set(asLawyer).send(body);
   const confirmFinished = () => request(app).post(`/api/client/lawyer-requests/${requestId}/completion/confirm`).set(auth(clientId)).send({});
@@ -575,7 +576,7 @@ describe("lawyer exit", function () {
       await engaged();
       await close(CANT_CONTINUE).expect(200);
       expect((await ClientRequestSvc.eligibility(workspace, caseId)).eligible).to.equal(true);
-      const created = await ClientRequestSvc.create(workspace, clientId, { caseId, consentVersion: CLIENT_REQUEST_CONSENT_VERSION, consentAccepted: true });
+      const created = await ClientRequestSvc.create(workspace, clientId, { caseId, consentVersion: CLIENT_REQUEST_DIRECT_CONSENT_VERSION, consentAccepted: true, lawyerId: otherLawyerId });
       const row = await prisma.clientRequest.findUniqueOrThrow({ where: { id: created.id } });
       expect(row.excludedLawyerIds).to.include(lawyerId);
       expect(row.excludedLawyerIds).to.not.include(otherLawyerId);
