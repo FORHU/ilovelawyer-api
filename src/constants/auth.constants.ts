@@ -52,7 +52,7 @@ export function termsVersionFor(role: string, site?: TenantCode | null): string 
 
 /** Set a version only once the corresponding public notice has been published. */
 export function publishedNoticeVersion(role: string, site?: TenantCode | null): string | null {
-  if (!site) return null;
+  if (!site || (role !== "USER" && role !== "LAWYER")) return null;
   const audience = role === "USER" ? "CLIENT" : "LAWYER";
   return process.env[`PRIVACY_NOTICE_VERSION_${site}_${audience}`]?.trim() || null;
 }
