@@ -38,6 +38,7 @@ export async function seedTenants() {
           tenantId,
           planType: "B2B_SUBSCRIPTION",
           ...tier,
+          clientRequestLimit: tenant.code === "KR" ? 0 : tier.clientRequestLimit,
           priceMinor: amountMinor,
           currency: planCurrency,
           feeUsd: legacyFeeUsd(amountMinor, planCurrency),
