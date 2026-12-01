@@ -137,6 +137,10 @@ describe("quotations are removed", function () {
     ]);
     const client = (await request(app).get(base).set(auth(clientId)).expect(200)).body;
     const lawyer = (await request(app).get(`/api/client-requests/${requestId}`).set(asLawyer).expect(200)).body;
+    const list = (await request(app).get("/api/client-requests?view=mine").set(asLawyer).expect(200)).body;
+    expect(list.data.find((row: { id: string }) => row.id === requestId)?.workflow).to.equal("LEGACY");
+    expect(lawyer.workflow).to.equal("LEGACY");
+    expect(client.workflow).to.equal("LEGACY");
     expect(client.paysLawyerDirectly).to.equal(false);
     expect(client.refund).not.to.equal(null);
     expect(lawyer.paysLawyerDirectly).to.equal(false);

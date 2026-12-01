@@ -1,3 +1,4 @@
+import { CLIENT_REQUEST_DIRECT_CONSENT_VERSION } from "../src/constants/client-request.constants";
 /** The lawyer approves the case (POST /client-requests/:id/approve): the client chose one lawyer, the
  * lawyer accepted the request (claimed it) and ticks that they checked for a conflict; the request and
  * the claim become ENGAGED in one step, with no quotation, payment or earning. Also the direct-only
@@ -50,7 +51,7 @@ describe("the lawyer approves the case", function () {
       data: {
         caseId,
         clientId,
-        consentVersion: "test",
+        consentVersion: CLIENT_REQUEST_DIRECT_CONSENT_VERSION,
         consentAcceptedAt: new Date(),
         status: "ROUTED",
         routedAt: new Date(),
@@ -144,6 +145,9 @@ describe("the lawyer approves the case", function () {
     it("engages the request with no quotation, payment or earning, and gives the lawyer their own Case", async () => {
       await claim().expect(200);
       const { body } = await approve().expect(200);
+      const list = (await request(app).get("/api/client-requests?view=mine").set(asLawyer(lawyerId, orgId)).expect(200)).body;
+      expect(list.data.find((r: { id: string }) => r.id === requestId)?.workflow).to.equal("DIRECT");
+      expect(body.workflow).to.equal("DIRECT");
       expect(body.status).to.equal("ENGAGED");
       expect(body.engagement).to.not.equal(null);
       expect(body.engagement.lawyerCaseId).to.be.a("string");

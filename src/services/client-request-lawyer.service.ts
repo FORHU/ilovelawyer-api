@@ -33,7 +33,7 @@ import { emitToUser } from "../lib/socket";
 import HttpError from "../utils/http-error";
 import type { TenantCode } from "../types/tenant-code";
 import type { ClientRequestTakenEvent, ClientRequestUpdatedEvent, CloseOutcome, LawyerExitForLawyer, QuotationInvoice, QuoteTerms } from "../types/client-handoff";
-import { CLIENT_REQUEST_MAX_LAWYERS, paysLawyerDirectly, quoteMaxMinorOf } from "../constants/client-request.constants";
+import { CLIENT_REQUEST_MAX_LAWYERS, paysLawyerDirectly, requestWorkflow, quoteMaxMinorOf } from "../constants/client-request.constants";
 import { CLIENT_REQUESTS_OPEN_TENANTS, requestCurrencyOf } from "../constants/client-sites.constants";
 import ChatRepo from "../repositories/chat.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
@@ -170,7 +170,7 @@ function toDto(r: LawyerRequest, lawyerId: string, terms: LawyerTerms, brief: un
   return {
     id: r.id,
     approvalConsented: approvalPermissions.every(({ purpose }) => r.sharingConsents?.some((receipt) => receipt.lawyerId === lawyerId && receipt.version === KR_SHARING_VERSION && receipt.purpose === purpose)),
-    workflow: r.consentVersion === KR_CONSULTATION_VERSION ? "KR_DIRECT" : r.client.tenant?.code === "UK" && r.requestedOnly && !money?.paid ? "DIRECT" : "LEGACY",
+    workflow: requestWorkflow(r.client.tenant?.code, r),
     status: statusFor(r, mine),
     brief,
     routedAt: r.routedAt,

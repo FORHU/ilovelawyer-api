@@ -9,7 +9,7 @@ import { expect } from "chai";
 import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import app from "../src/app";
-import legacyQuoteApp from "./support/legacy-quote-app";
+import legacyQuoteApp, { useHistoricalUkPaymentPolicy } from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import { sentQuotation, cleanQuotationMoney } from "./support/quotation-fixture";
 import { givePracticeArea } from "./support/practice-area-fixture";
@@ -22,6 +22,7 @@ import { setOrganizationCardProvider, type CardChargeRequest, type CardChargeRes
 const INCLUDED_MINOR = Math.round(ENGAGEMENT_AI_BUDGET_INCLUDED_USD * ENGAGEMENT_AI_BUDGET_GBP_PER_USD * 100);
 
 describe("engagement AI budget", () => {
+  useHistoricalUkPaymentPolicy();
   const lawyerId = crypto.randomUUID();
   const clientId = crypto.randomUUID();
   const orgId = crypto.randomUUID();

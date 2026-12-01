@@ -8,7 +8,7 @@ import { expect } from "chai";
 import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import app from "../src/app";
-import legacyQuoteApp from "./support/legacy-quote-app";
+import legacyQuoteApp, { useHistoricalUkPaymentPolicy } from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import { givePracticeArea } from "./support/practice-area-fixture";
 import loginToken from "../src/utils/loginToken";
@@ -21,6 +21,7 @@ import { CLIENT_REQUEST_CONSENT_TEXT, CLIENT_REQUEST_DIRECT_CONSENT_TEXT, CLIENT
 const HOUR_MS = 60 * 60 * 1000;
 
 describe("client request conflict check, release and quote", () => {
+  useHistoricalUkPaymentPolicy();
   const lawyerId = crypto.randomUUID();
   const otherLawyerId = crypto.randomUUID();
   const clientId = crypto.randomUUID();

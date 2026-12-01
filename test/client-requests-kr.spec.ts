@@ -82,7 +82,7 @@ describe("Client requests on the KR site", () => {
         expect(kr.version).to.not.equal(uk.version);
         expect(kr.consentText).to.match(/[가-힣]/).and.not.include("UK");
         expect(kr).to.include({ workflow: "KR_DIRECT", referralDisclosure: "" });
-        expect(uk.consentText).not.to.match(/[?-?]/);
+        expect(uk.consentText).not.to.match(/[\uac00-\ud7a3]/);
       }
       expect(ClientRequestSvc.consent(false, "KR").consentText).to.include("변호사 한 명에게만");
     });
@@ -141,12 +141,12 @@ describe("Client requests on the KR site", () => {
       await forget();
     });
 
-    it("has none on KR, so a KR quote is priced with no fee, and keeps the UK's", async () => {
+    it("has none on KR, so a KR quote is priced with no fee, and UK also has no fee", async () => {
       const kr = await PayoutSettingsSvc.forTenantCode("KR");
       expect(kr).to.deep.include({ platformFeeBps: 0, minPlatformFeeMinor: 0 });
       expect(platformFeeOf(300_000, kr.platformFeeBps, kr.minPlatformFeeMinor)).to.equal(0);
       expect(await PayoutSettingsSvc.quoteTerms("KR")).to.deep.equal({ platformFeeBps: 0, minPlatformFee: { amountMinor: 0, currency: "KRW" } });
-      expect((await PayoutSettingsSvc.forTenantCode("UK")).platformFeeBps).to.be.greaterThan(0);
+      expect((await PayoutSettingsSvc.forTenantCode("UK")).platformFeeBps).to.equal(0);
     });
 
     it("ignores a fee left on a KR settings row from before", async () => {

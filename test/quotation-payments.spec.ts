@@ -11,7 +11,7 @@ import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import Stripe from "stripe";
 import app from "../src/app";
-import legacyQuoteApp from "./support/legacy-quote-app";
+import legacyQuoteApp, { useHistoricalUkPaymentPolicy } from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import { redis } from "../src/lib/redis";
 import { givePracticeArea } from "./support/practice-area-fixture";
@@ -33,6 +33,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
 describe("quotation payments", function () {
+  useHistoricalUkPaymentPolicy();
   // Several real requests per test, some through the admin routes.
   this.timeout(15_000);
   const lawyerId = crypto.randomUUID();
@@ -199,7 +200,7 @@ describe("quotation payments", function () {
       expect(client.status).to.equal("QUOTED");
       expect(client.quotation).to.deep.include({ status: "SENT", expiresAt: new Date(expiresAt).toISOString() });
       expect(client.quotation.total.amountMinor).to.equal(60000);
-      expect(client.referralDisclosure).to.include("You pay the lawyer's quoted fee, nothing more");
+      expect(client.referralDisclosure).to.include("You pay the solicitor directly.");
       const row = await prisma.clientRequest.findUniqueOrThrow({ where: { id: requestId }, include: { claims: true } });
       expect(row.pickByAt?.toISOString()).to.equal(new Date(expiresAt).toISOString());
       expect(row.claims[0]!.quotedAt).to.be.instanceOf(Date);

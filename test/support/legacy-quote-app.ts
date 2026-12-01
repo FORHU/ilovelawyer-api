@@ -36,3 +36,12 @@ legacyQuoteApp.use("/api/client", client);
 legacyQuoteApp.use(errorHandler);
 
 export default legacyQuoteApp;
+
+/** Recreate the UK fee policy only for suites exercising the pre-cutover Stripe lifecycle.
+ * The live routes and stored pre-cutover receipts are separately exercised without this fixture. */
+export function useHistoricalUkPaymentPolicy() {
+  const policy: typeof import("../../src/constants/client-request.constants") = require("../../src/constants/client-request.constants");
+  const current = policy.paysLawyerDirectly;
+  before(() => { policy.paysLawyerDirectly = (site) => site !== "UK" && current(site); });
+  after(() => { policy.paysLawyerDirectly = current; });
+}

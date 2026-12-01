@@ -10,7 +10,7 @@ import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import type Stripe from "stripe";
 import app from "../src/app";
-import legacyQuoteApp from "./support/legacy-quote-app";
+import legacyQuoteApp, { useHistoricalUkPaymentPolicy } from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import { givePracticeArea } from "./support/practice-area-fixture";
 import loginToken from "../src/utils/loginToken";
@@ -31,6 +31,7 @@ const CLIENT_REQUEST_PER_CASE_FEE_MINOR = LAWYER_PRICING_DEFAULTS.introFee.price
 const HOUR_MS = 60 * 60 * 1000;
 
 describe("client confirms and pays, and the engagement", () => {
+  useHistoricalUkPaymentPolicy();
   const lawyerId = crypto.randomUUID();
   const adminId = crypto.randomUUID();
   const memberId = crypto.randomUUID();
@@ -246,12 +247,16 @@ describe("client confirms and pays, and the engagement", () => {
       expect((await state()).status).to.equal("ROUTED");
     });
 
-    it("engages a UK solicitor directly without collecting a payment", async () => {
+    it("accepts the quote without charging the firm, and the client's payment engages the request", async () => {
       const { body } = await confirm().expect(200);
-      expect(body).to.deep.include({ status: "ENGAGED", awaitingPayment: false, paysLawyerDirectly: true });
+      expect(body).to.deep.include({ status: "CONFIRMED", awaitingPayment: true, paysLawyerDirectly: false });
+      expect(body.quotation).to.deep.include({ status: "ACCEPTED" });
       expect(chargeRequests).to.have.length(0);
-      expect((await pay().expect(409)).body.code).to.equal("LAWYER_FEES_DIRECT");
-      expect(await prisma.quotationPayment.count({ where: { quotationId } })).to.equal(0);
+      expect((await state()).charges).to.have.length(0);
+      expect((await notificationsFor(lawyerId)).map((n) => n.title)).to.deep.equal(["A client accepted your quote"]);
+
+      const paid = await pay().expect(200);
+      expect(paid.body.payment.status).to.equal("SUCCEEDED");
       const s = await state();
       expect(s.status).to.equal("ENGAGED");
       expect(s.engagedAt).to.be.instanceOf(Date);
@@ -261,7 +266,7 @@ describe("client confirms and pays, and the engagement", () => {
       const lawyer = (await lawyerView().expect(200)).body;
       expect(lawyer.charge).to.equal(null);
       expect(lawyer.quotation).to.deep.include({ status: "PAID" });
-      expect((await notificationsFor(lawyerId)).map((n) => n.title)).to.deep.equal(["You're engaged on a client request"]);
+      expect((await notificationsFor(lawyerId)).map((n) => n.title)).to.deep.equal(["A client accepted your quote", "You're engaged on a client request"]);
     });
 
     it("seeds the engaged lawyer their own Case instead of granting them CaseAccess into the client's", async () => {
@@ -587,10 +592,10 @@ describe("client confirms and pays, and the engagement", () => {
       expect((await confirm().expect(400)).body.code).to.equal("QUOTE_REQUIRED");
 
       const { body } = await confirm({ disclosureAcknowledged: true, claimId: secondClaimId }).expect(200);
-      expect(body).to.deep.include({ status: "ENGAGED" });
+      expect(body).to.deep.include({ status: "CONFIRMED" });
       expect(body.lawyer.id).to.equal(memberId);
       expect((await prisma.quotation.findUniqueOrThrow({ where: { id: quotationId } })).status).to.equal("NOT_CHOSEN");
-      await pay(secondQuotationId).expect(409);
+      await pay(secondQuotationId).expect(200);
 
       const s = await prisma.clientRequest.findUniqueOrThrow({ where: { id: requestId }, include: { claims: true, charges: true } });
       expect(s.status).to.equal("ENGAGED");

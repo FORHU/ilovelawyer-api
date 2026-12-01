@@ -38,6 +38,7 @@ import {
   CLIENT_REQUEST_MAX_LAWYERS,
   paysLawyerDirectly,
   requestWordingFor,
+  requestWorkflow,
 } from "../constants/client-request.constants";
 
 /** A client's site: their account's (UK for one from before sites). */
@@ -176,7 +177,7 @@ function toDto(r: ClientRequestForClient, refund: ClientRefundSummary | null = n
   const direct = !refund && paysLawyerDirectly(site);
   return {
     id: r.id,
-    workflow: r.consentVersion === KR_CONSULTATION_VERSION ? "KR_DIRECT" : site === "UK" && r.requestedOnly && !refund ? "DIRECT" : "LEGACY",
+    workflow: requestWorkflow(site, r),
     approvalConsented: approvalPermissions.every(({purpose}) => r.sharingConsents?.some((receipt) => receipt.lawyerId === r.requestedLawyer?.id && receipt.purpose === purpose && receipt.version === KR_SHARING_VERSION)),
     caseId: r.caseId,
     status: statusForClient(r),

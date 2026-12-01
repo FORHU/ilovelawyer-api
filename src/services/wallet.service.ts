@@ -12,6 +12,7 @@ import { emitToUser } from "../lib/socket";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 import { moneyText } from "../utils/money-text";
+import { paysLawyerDirectly } from "../constants/client-request.constants";
 import { PAYOUT_COUNTRY_BY_CURRENCY, payoutsAvailableFor } from "../constants/payout.constants";
 import { CLIENT_HANDOFF_SOCKET_EVENTS, type WalletUpdatedEvent } from "../types/client-handoff";
 
@@ -159,7 +160,7 @@ export default class WalletSvc {
    */
   static async startOnboarding(owner: WalletOwner, userId: string, returnUrl: string) {
     const site = await siteOfOwner(owner);
-    if (site === "UK" || site === "PH") throw new HttpError("Clients pay their lawyer directly on this site.", 409, "LAWYER_FEES_DIRECT");
+    if (site !== "KR" && paysLawyerDirectly(site)) throw new HttpError("Clients pay their lawyer directly on this site.", 409, "LAWYER_FEES_DIRECT");
     let wallet = await WalletSvc.walletOf(owner);
     assertPayoutsAvailable(wallet);
     const provider = wallet.provider ? payoutProviderNamed(wallet.provider) : payoutProvider();

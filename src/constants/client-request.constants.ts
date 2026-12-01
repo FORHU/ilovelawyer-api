@@ -1,3 +1,4 @@
+import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
 import { UK_WORDING } from "./request-wording/uk";
 import { PH_WORDING } from "./request-wording/ph";
 import { KR_WORDING } from "./request-wording/kr";
@@ -100,6 +101,18 @@ export function requestWordingFor(site: string) {
     referralDisclosure: CLIENT_REQUEST_REFERRAL_DISCLOSURE,
     sharingNotice: CLIENT_REQUEST_SHARING_NOTICE,
   };
+}
+
+/** Both list and detail have the stored consent and quotations. The cutover job clears
+ * quotedAt when it withdraws a named quote and keeps that lawyer's hold open for approval. */
+export function requestWorkflow(site: string | null | undefined, row: {
+  consentVersion: string; requestedOnly: boolean;
+  claims: { quotedAt: Date | null; quotation: { status: string } | null }[];
+}) {
+  if (row.consentVersion === KR_CONSULTATION_VERSION) return "KR_DIRECT";
+  if (site !== "UK" || !row.requestedOnly) return "LEGACY";
+  const movedToApproval = row.claims.some(c => c.quotation?.status === "WITHDRAWN" && c.quotedAt === null);
+  return row.consentVersion === CLIENT_REQUEST_DIRECT_CONSENT_VERSION || movedToApproval ? "DIRECT" : "LEGACY";
 }
 
 export const CLIENT_REQUEST_NOTE_MAX_LENGTH = 1000;

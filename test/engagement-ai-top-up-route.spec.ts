@@ -9,7 +9,7 @@ import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import type Stripe from "stripe";
 import app from "../src/app";
-import legacyQuoteApp from "./support/legacy-quote-app";
+import legacyQuoteApp, { useHistoricalUkPaymentPolicy } from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import { sentQuotation, cleanQuotationMoney } from "./support/quotation-fixture";
 import { givePracticeArea } from "./support/practice-area-fixture";
@@ -30,6 +30,7 @@ const DECLINED = (req: CardChargeRequest): CardChargeResult => ({ status: "FAILE
 const PENDING = (req: CardChargeRequest): CardChargeResult => ({ status: "PENDING", paymentIntentId: `pi_${req.chargeId}_${req.attempt}`, receiptUrl: null, failureReason: null });
 
 describe("engagement AI top-ups", () => {
+  useHistoricalUkPaymentPolicy();
   const lawyerId = crypto.randomUUID();
   const clientId = crypto.randomUUID();
   const orgId = crypto.randomUUID();

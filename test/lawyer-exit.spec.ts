@@ -11,7 +11,7 @@ import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import Stripe from "stripe";
 import app from "../src/app";
-import legacyQuoteApp from "./support/legacy-quote-app";
+import legacyQuoteApp, { useHistoricalUkPaymentPolicy } from "./support/legacy-quote-app";
 import prisma from "../src/lib/prisma";
 import { redis } from "../src/lib/redis";
 import { givePracticeArea } from "./support/practice-area-fixture";
@@ -35,6 +35,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
 describe("lawyer exit", function () {
+  useHistoricalUkPaymentPolicy();
   this.timeout(20_000);
   const lawyerId = crypto.randomUUID();
   const otherLawyerId = crypto.randomUUID();
