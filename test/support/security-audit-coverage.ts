@@ -107,6 +107,8 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /users/me/solo": UI_STATE,
   "POST /users/me/privacy-notice-seen": UI_STATE,
   "PUT /admin/tenants/:code/ai-model-policy": ["admin.settings.ai_model_policy_changed"],
+  "POST /admin/tenants/:code/ai-model-policy/notices": ["admin.settings.ai_model_policy_changed"],
+  "DELETE /admin/tenants/:code/ai-model-policy/notices/:audience/:model": ["admin.settings.ai_model_policy_changed"],
   "POST /admin/tenants/:code/lawyer-ratings/:id/hide": ["admin.rating.hidden"],
   "POST /users/me/billing/card/setup-session": ["account.payment_card_updated"],
   "POST /users/me/wallet/withdrawals": ["wallet.withdrawal_requested"],
