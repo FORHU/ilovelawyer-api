@@ -178,7 +178,7 @@ export default class PaymentPlanSvc {
           includedAllowanceUsd: input.includedAllowanceUsd,
           defaultAiModel: input.defaultAiModel,
           caseLimit: input.caseLimit,
-          clientRequestLimit: input.clientRequestLimit ?? 0,
+          clientRequestLimit: code === "KR" ? 0 : input.clientRequestLimit ?? 0,
           updatedById: adminId,
         },
       });
@@ -221,7 +221,7 @@ export default class PaymentPlanSvc {
         includedAllowanceUsd: patch.includedAllowanceUsd,
         defaultAiModel: patch.defaultAiModel,
         caseLimit: patch.caseLimit,
-        clientRequestLimit: patch.clientRequestLimit,
+        clientRequestLimit: before.tenant.code === "KR" ? 0 : patch.clientRequestLimit,
         updatedById: adminId,
       },
     });
