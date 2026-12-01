@@ -1,3 +1,4 @@
+import { tenantOwnership, tenantCases } from "../context/admin-tenant";
 import { FeedbackRating, FeedbackSource, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 
@@ -36,6 +37,7 @@ export default class FeedbackRepo {
     const { page, limit, sortDir, q, source, rating } = params;
 
     const where: Prisma.FeedbackWhereInput = {
+      ...tenantOwnership(),
       ...(source ? { source } : {}),
       ...(rating ? { rating } : {}),
       ...(q
@@ -74,8 +76,8 @@ export default class FeedbackRepo {
     const caseIds = [...new Set(data.map((row) => row.caseId).filter((id): id is string => !!id))];
 
     const [organizations, cases] = await Promise.all([
-      organizationIds.length ? prisma.organization.findMany({ where: { id: { in: organizationIds } }, select: { id: true, name: true } }) : [],
-      caseIds.length ? prisma.case.findMany({ where: { id: { in: caseIds } }, select: { id: true, caseName: true } }) : [],
+      organizationIds.length ? prisma.organization.findMany({ where: { id: { in: organizationIds }, ...tenantOwnership() }, select: { id: true, name: true } }) : [],
+      caseIds.length ? prisma.case.findMany({ where: { id: { in: caseIds }, ...tenantCases() }, select: { id: true, caseName: true } }) : [],
     ]);
 
     const resolved: ResolvedFeedbackReferences = {

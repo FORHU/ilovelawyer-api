@@ -1,3 +1,4 @@
+import { tenantOwnership } from "../context/admin-tenant";
 import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 
@@ -25,7 +26,7 @@ export default class LawyerPricingRepo {
   }
 
   static async listAllPrices() {
-    return prisma.paymentPlan.findMany({ where: LAWYER, orderBy: [{ tenantId: "asc" }, { planType: "asc" }, { level: "asc" }], include: UPDATED_BY });
+    return prisma.paymentPlan.findMany({ where: { ...LAWYER, ...tenantOwnership() }, orderBy: [{ tenantId: "asc" }, { planType: "asc" }, { level: "asc" }], include: UPDATED_BY });
   }
 
   static async findPrice(id: string) {

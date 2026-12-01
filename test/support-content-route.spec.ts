@@ -12,6 +12,7 @@ import prisma from "../src/lib/prisma";
 import { ACCESS_TOKEN_SECRET } from "../src/config";
 import SecurityAuditRepo from "../src/repositories/security-audit.repository";
 import SupportContentSvc from "../src/services/support-content.service";
+import { supportTenant } from "../src/lib/support-tenant";
 import { SUPPORT_ACTIONS, SUPPORT_ACTION_KEYS } from "../src/constants/support-actions.constants";
 import type { SupportContent } from "../src/types/support-content";
 
@@ -33,15 +34,15 @@ describe("Support Chat content", () => {
   let savedDraft: Awaited<ReturnType<typeof prisma.supportContentDraft.findUnique>>;
 
   const api = {
-    draft: () => request(app).get("/api/admin/support/content/draft").set(asAdmin),
-    save: (content: unknown, expectedUpdatedAt: unknown) => request(app).put("/api/admin/support/content/draft").set(asAdmin).send({ content, expectedUpdatedAt }),
-    validate: () => request(app).post("/api/admin/support/content/draft/validate").set(asAdmin),
-    publish: () => request(app).post("/api/admin/support/content/publish").set(asAdmin),
-    versions: () => request(app).get("/api/admin/support/content/versions").set(asAdmin),
-    version: (n: number) => request(app).get(`/api/admin/support/content/versions/${n}`).set(asAdmin),
-    rollback: (n: number) => request(app).post(`/api/admin/support/content/versions/${n}/rollback`).set(asAdmin),
+    draft: () => request(app).get("/api/admin/tenants/UK/support/content/draft").set(asAdmin),
+    save: (content: unknown, expectedUpdatedAt: unknown) => request(app).put("/api/admin/tenants/UK/support/content/draft").set(asAdmin).send({ content, expectedUpdatedAt }),
+    validate: () => request(app).post("/api/admin/tenants/UK/support/content/draft/validate").set(asAdmin),
+    publish: () => request(app).post("/api/admin/tenants/UK/support/content/publish").set(asAdmin),
+    versions: () => request(app).get("/api/admin/tenants/UK/support/content/versions").set(asAdmin),
+    version: (n: number) => request(app).get(`/api/admin/tenants/UK/support/content/versions/${n}`).set(asAdmin),
+    rollback: (n: number) => request(app).post(`/api/admin/tenants/UK/support/content/versions/${n}/rollback`).set(asAdmin),
     clientContent: () => request(app).get("/api/client/support/content").set(asClient),
-    publicContent: () => request(app).get("/api/support/content"),
+    publicContent: () => request(app).get("/api/support/content").set("Origin", "https://uk-client.ilovelawyer.com"),
   };
 
   /** Saves a changed copy of the current draft and returns the body the API answered with. */
@@ -64,27 +65,27 @@ describe("Support Chat content", () => {
     asClient = { Authorization: `Bearer ${tokenFor(clientId)}` };
     asLawyer = { Authorization: `Bearer ${tokenFor(lawyerId)}` };
 
-    await SupportContentSvc.ensureSeeded();
-    const latest = await prisma.supportContentVersion.findFirstOrThrow({ orderBy: { version: "desc" } });
+    await supportTenant.run("UK", () => SupportContentSvc.ensureSeeded());
+    const latest = await prisma.tenantSupportContentVersion.findFirstOrThrow({ where: { tenantCode: "UK" }, orderBy: { version: "desc" } });
     baseVersion = latest.version;
     baseContent = latest.content as unknown as SupportContent;
-    savedDraft = await prisma.supportContentDraft.findUnique({ where: { id: "default" } });
+    savedDraft = await prisma.supportContentDraft.findUnique({ where: { id: "tenant:UK" } });
     await prisma.supportContentDraft.upsert({
-      where: { id: "default" },
-      create: { id: "default", content: latest.content as object, basedOnVersion: baseVersion },
+      where: { id: "tenant:UK" },
+      create: { id: "tenant:UK", content: latest.content as object, basedOnVersion: baseVersion },
       update: { content: latest.content as object, basedOnVersion: baseVersion },
     });
   });
 
   after(async () => {
-    await prisma.supportContentVersion.deleteMany({ where: { version: { gt: baseVersion } } });
+    await prisma.tenantSupportContentVersion.deleteMany({ where: { tenantCode: "UK", version: { gt: baseVersion } } });
     if (savedDraft) {
       await prisma.supportContentDraft.update({
-        where: { id: "default" },
+        where: { id: "tenant:UK" },
         data: { content: savedDraft.content as object, basedOnVersion: savedDraft.basedOnVersion, updatedById: savedDraft.updatedById, updatedAt: savedDraft.updatedAt },
       });
     } else {
-      await prisma.supportContentDraft.deleteMany({ where: { id: "default" } });
+      await prisma.supportContentDraft.deleteMany({ where: { id: "tenant:UK" } });
     }
     await prisma.user.deleteMany({ where: { id: { in: [adminId, clientId, lawyerId] } } });
   });
@@ -225,6 +226,10 @@ describe("Support Chat content", () => {
     expect(seen.version).to.equal(baseVersion + 1);
     expect(seen.settings.greeting).to.equal(`Hello {firstName} (${mark})`);
     expect((await api.publicContent().expect(200)).body.settings.greeting).to.equal(`Hello {firstName} (${mark})`);
+    for (const site of ["kr", "ph"]) {
+      const result = await request(app).get("/api/support/content").set("Origin", `https://${site}-client.ilovelawyer.com`).expect(200);
+      expect(result.body.settings.greeting).not.to.equal(seen.settings.greeting);
+    }
 
     const draft = (await api.draft().expect(200)).body;
     expect(draft.hasUnpublishedChanges).to.equal(false);
@@ -246,7 +251,7 @@ describe("Support Chat content", () => {
     (SupportContentSvc as any).getDraft = async () => stale;
     let failure: any;
     try {
-      await SupportContentSvc.publish(adminId);
+      await supportTenant.run("UK", () => SupportContentSvc.publish(adminId));
     } catch (err) {
       failure = err;
     } finally {
@@ -255,7 +260,7 @@ describe("Support Chat content", () => {
 
     expect(failure).to.include({ statusCode: 409, code: "DRAFT_CONFLICT" });
     expect((await api.clientContent().expect(200)).body.version).to.equal(baseVersion + 1);
-    expect(await prisma.supportContentVersion.count({ where: { version: { gt: baseVersion + 1 } } })).to.equal(0);
+    expect(await prisma.tenantSupportContentVersion.count({ where: { tenantCode: "UK", version: { gt: baseVersion + 1 } } })).to.equal(0);
     expect((await api.draft().expect(200)).body.content.settings.greeting).to.equal(`Racing {firstName} (${mark})`);
     expect(auditRows.some((r) => r.action === "admin.support_content.published")).to.equal(false);
 

@@ -70,6 +70,48 @@ describe("admin LLM usage routes", () => {
   });
 
   describe("access", () => {
+    it("keeps historical usage, daily totals and people scoped after an account changes markets", async () => {
+      const feature = `tenant-usage-${crypto.randomUUID()}`;
+      const tenants = await Promise.all(["KR", "PH", "UK"].map((code) =>
+        prisma.tenant.upsert({ where: { code }, create: { code, name: code }, update: {} }),
+      ));
+      try {
+        for (const [index, tenant] of tenants.entries()) {
+          await prisma.user.update({ where: { id: namedUserId }, data: { tenantId: tenant.id } });
+          await prisma.llmUsage.create({ data: row({ feature, organizationId: null, totalTokens: index + 1 }) });
+        }
+        await prisma.llmUsage.create({ data: row({ feature, organizationId: null, userId: null, totalTokens: 999 }) });
+        for (const [index, tenant] of tenants.entries()) {
+          const path = `/tenants/${tenant.code}/llm-usage`;
+          const list = (await get(`${path}?feature=${feature}`).expect(200)).body;
+          expect(list.total).to.equal(1);
+          const summary = (await get(`${path}/summary?feature=${feature}`).expect(200)).body;
+          expect(summary.totals.tokens).to.equal(index + 1);
+          expect(summary.byDay[0].tokens).to.equal(index + 1);
+          const people = (await get(`${path}/people?userId=${namedUserId}`).expect(200)).body;
+          expect(people.users.map((user: { id: string }) => user.id)).to.deep.equal([namedUserId]);
+        }
+      } finally {
+        await prisma.llmUsage.deleteMany({ where: { feature } });
+      }
+    });
+    it("attributes a personal case call to its owner even when the acting user belongs elsewhere", async () => {
+      const feature = `personal-case-usage-${crypto.randomUUID()}`;
+      const [ph, kr] = await Promise.all(["PH", "KR"].map((code) =>
+        prisma.tenant.upsert({ where: { code }, create: { code, name: code }, update: {} }),
+      ));
+      await prisma.user.update({ where: { id: namedUserId }, data: { tenantId: ph.id } });
+      await prisma.user.update({ where: { id: memberId }, data: { tenantId: kr.id } });
+      const clientCase = await prisma.case.create({ data: { caseName: feature, userId: namedUserId } });
+      try {
+        const usage = await prisma.llmUsage.create({ data: row({ feature, organizationId: null, userId: memberId, caseId: clientCase.id }) });
+        expect(usage.tenantId).to.equal(ph.id);
+        expect((await get(`/tenants/KR/llm-usage?feature=${feature}`).expect(200)).body.total).to.equal(0);
+      } finally {
+        await prisma.llmUsage.deleteMany({ where: { feature } });
+        await prisma.case.delete({ where: { id: clientCase.id } });
+      }
+    });
     it("refuses a signed-out caller", async () => {
       await request(app).get("/api/admin/llm-usage").expect(401);
       await request(app).get("/api/admin/llm-usage/summary").expect(401);

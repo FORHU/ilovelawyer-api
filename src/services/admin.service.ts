@@ -1,3 +1,4 @@
+import { getAdminTenant } from "../context/admin-tenant";
 import crypto from "crypto";
 import AuthRepo from "../repositories/auth.repository";
 import OrganizationMemberRepo from "../repositories/organization-member.repository";
@@ -32,7 +33,7 @@ export default class AdminSvc {
    * what this list shows (see bustUsersList there) — so no caller has to remember to. */
   static async listUsers(params: ListUsersParams) {
     const version = (await redis.get<number>(USERS_LIST_VERSION_KEY)) ?? 0;
-    const cacheKey = `admin:users:v${version}:${JSON.stringify(params)}`;
+    const cacheKey = `admin:users:${getAdminTenant()?.id ?? "all"}:v${version}:${JSON.stringify(params)}`;
 
     const cached = await redis.get<{ data: unknown; total: number }>(cacheKey);
     if (cached) return cached;

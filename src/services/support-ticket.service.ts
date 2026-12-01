@@ -282,7 +282,7 @@ export default class SupportTicketSvc {
    * reply stays in the app. A visitor has no thread to open, so their email carries the reply itself. */
   private static async notifyReply(ticket: TicketWithMessages, messageId: string, body: string) {
     const signedIn = ticket.source === "SIGNED_IN" && !!ticket.userId;
-    const origin = emailLinkOriginForAccount({ role: "USER" }, null);
+    const origin = emailLinkOriginForAccount({ role: "USER", tenant: ticket.tenantCode ? { code: ticket.tenantCode } : null }, null);
     if (signedIn) {
       const event: SupportReplyEvent = { ticketId: ticket.id, messageId };
       emitToUser(ticket.userId as string, "support:reply", event);

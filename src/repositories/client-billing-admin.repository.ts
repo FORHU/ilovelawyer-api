@@ -1,3 +1,4 @@
+import { tenantCases, tenantOwnership, getAdminTenant } from "../context/admin-tenant";
 import { ClientPaymentKind, ClientPaymentStatus, ClientRefundStatus, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import HttpError from "../utils/http-error";
@@ -18,7 +19,7 @@ export interface ClientBillingFilter {
 }
 
 function toWhere(filter: ClientBillingFilter): Prisma.ClientPaymentWhereInput {
-  const where: Prisma.ClientPaymentWhereInput = {};
+  const where: Prisma.ClientPaymentWhereInput = tenantOwnership();
   if (filter.userId) where.userId = filter.userId;
   if (filter.caseId) where.caseId = filter.caseId;
   if (filter.status) where.status = filter.status;
@@ -34,6 +35,8 @@ function toWhere(filter: ClientBillingFilter): Prisma.ClientPaymentWhereInput {
 /** The same filter as raw SQL conditions on "ClientPayment" p (joined to "User" u), for the per-day query. */
 function toSqlConditions(filter: ClientBillingFilter): Prisma.Sql[] {
   const conditions: Prisma.Sql[] = [];
+  const tenant = getAdminTenant();
+  if (tenant) conditions.push(Prisma.sql`p."tenantId" = ${tenant.id}`);
   if (filter.from) conditions.push(Prisma.sql`p."createdAt" >= ${filter.from}`);
   if (filter.to) conditions.push(Prisma.sql`p."createdAt" < ${filter.to}`);
   if (filter.userId) conditions.push(Prisma.sql`p."userId" = ${filter.userId}`);
@@ -84,17 +87,23 @@ export default class ClientBillingAdminRepo {
   }
 
   static async findById(id: string): Promise<AdminClientPaymentRow | null> {
-    return prisma.clientPayment.findUnique({ where: { id }, include: PAYMENT_INCLUDE });
+    return prisma.clientPayment.findUnique({ where: { id, ...tenantOwnership() }, include: PAYMENT_INCLUDE });
   }
 
   static async findClient(userId: string) {
     return prisma.user.findUnique({ where: { id: userId }, select: { id: true, email: true, name: true, role: true, createdAt: true } });
   }
 
+  static async currentCaseIds(ids: string[]) {
+    if (!getAdminTenant()) return new Set(ids);
+    const rows = await prisma.case.findMany({ where: { id: { in: ids }, ...tenantCases() }, select: { id: true } });
+    return new Set(rows.map((row) => row.id));
+  }
+
   /** The client's cases with a balance or a payment on them, and their credits left. */
   static async clientCases(userId: string) {
     return prisma.case.findMany({
-      where: { userId, clientPayments: { some: {} } },
+      where: { userId, ...tenantCases(), clientPayments: { some: tenantOwnership() } },
       select: { id: true, caseName: true, clientCredits: true, createdAt: true },
       orderBy: { createdAt: "desc" },
     });
