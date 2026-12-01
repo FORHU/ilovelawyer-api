@@ -273,7 +273,7 @@ export default class LawyerProfileRepo {
   static async ratingsFor(lawyerIds: string[]): Promise<Map<string, { average: number; count: number }>> {
     if (lawyerIds.length === 0) return new Map();
     const rows = await prisma.engagementFeedback.findMany({
-      where: { request: { claims: { some: { lawyerId: { in: lawyerIds }, outcome: "ENGAGED" } } } },
+      where: { hiddenAt: null, request: { claims: { some: { lawyerId: { in: lawyerIds }, outcome: "ENGAGED" } } } },
       select: { rating: true, request: { select: { claims: { where: { outcome: "ENGAGED" }, select: { lawyerId: true } } } } },
     });
     const sums = new Map<string, { total: number; count: number }>();
@@ -290,7 +290,7 @@ export default class LawyerProfileRepo {
    * newest first, with the case's areas. Shown on their marketplace profile. */
   static async feedbackFor(lawyerId: string) {
     const rows = await prisma.engagementFeedback.findMany({
-      where: { request: { claims: { some: { lawyerId, outcome: "ENGAGED" } } } },
+      where: { hiddenAt: null, request: { claims: { some: { lawyerId, outcome: "ENGAGED" } } } },
       select: { rating: true, comment: true, createdAt: true, request: { select: { case: { select: { caseAreas: true } } } } },
       orderBy: { createdAt: "desc" },
     });

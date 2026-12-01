@@ -5,6 +5,7 @@ import { isTenantCode } from "../types/tenant-code";
 import SupportContent from "../controllers/support-content-admin.controller";
 import SupportTicket from "../controllers/support-ticket-admin.controller";
 import Routing from "../controllers/persona-routing-override.controller";
+import RatingModeration from "../controllers/rating-moderation.controller";
 import { modelPolicy, savePolicy } from "../services/ai-model-policy.service";
 
 const router = express.Router({ mergeParams: true });
@@ -28,6 +29,8 @@ router.post("/support/tickets/:id/resolve", asyncHandler(SupportTicket.resolve))
 router.post("/support/tickets/:id/reopen", asyncHandler(SupportTicket.reopen));
 router.get("/support/report", asyncHandler(SupportTicket.report));
 router.get("/persona-routing", asyncHandler(Routing.listForAdmin));
+router.get("/lawyer-ratings", asyncHandler(RatingModeration.list));
+router.post("/lawyer-ratings/:id/hide", asyncHandler(RatingModeration.hide));
 router.get("/ai-model-policy", asyncHandler(async (_req, res) => {
   res.json(await modelPolicy(supportTenant.getStore()!));
 }));

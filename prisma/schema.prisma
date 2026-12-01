@@ -1612,6 +1612,7 @@ model EngagementMessage {
 
 // The client's rating of the lawyer after an engagement closes (#519), once per request.
 model EngagementFeedback {
+  hiddenAt  DateTime?
   id        String   @id @default(uuid())
   requestId String   @unique
   rating    Int
