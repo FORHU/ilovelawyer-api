@@ -1345,10 +1345,13 @@ model ClientPromo {
 // payment is taken before its case exists: `usedAt` marks it spent (so it creates one case only) and
 // `caseId` is set once the case is made.
 model ClientPayment {
+  retentionMarket String?
+  retainedAt      DateTime?
+  @@index([retentionMarket, retainedAt])
   tenantId String?
   @@index([tenantId, createdAt])
   id            String              @id @default(uuid())
-  userId        String
+  userId        String?
   caseId        String?
   kind          ClientPaymentKind
   provider      String
@@ -1364,7 +1367,7 @@ model ClientPayment {
   usedAt        DateTime?
   createdAt     DateTime            @default(now())
 
-  user    User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user    User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
   case    Case?          @relation(fields: [caseId], references: [id], onDelete: SetNull)
   refunds ClientRefund[]
 
@@ -1424,8 +1427,11 @@ enum AccountAiTopUpStatus {
 // idempotency fence: the allowance increment is applied at most once, inside the same transaction
 // that flips status PENDING -> SUCCEEDED (AccountAiTopUpRepo.settle).
 model AccountAiTopUp {
+  retentionMarket String?
+  retainedAt      DateTime?
+  @@index([retentionMarket, retainedAt])
   id                String               @id @default(cuid())
-  userId            String
+  userId            String?
   // The AI usage this top-up adds, in US dollars (extraAiAllowanceUsd). On a US-dollar site it's
   // the amount paid; on KR it's the won paid at the site's rate (AccountTopUpPricingSvc).
   topUpAmountUsd    Float
@@ -1446,7 +1452,7 @@ model AccountAiTopUp {
   grantedAt         DateTime?
   createdAt         DateTime             @default(now())
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([externalId])
   @@index([userId])
@@ -4117,8 +4123,11 @@ model PaymentPlanStripePrice {
 // One row per checkout attempt / Stripe subscription, mirroring AccountAiTopUp's PENDING->settled
 // shape. userId is the payer (billing is per-lawyer, not per-organization, in v1).
 model PaymentPlanSubscription {
+  retentionMarket String?
+  retainedAt      DateTime?
+  @@index([retentionMarket, retainedAt])
   id                   String                        @id @default(cuid())
-  userId               String
+  userId               String?
   paymentPlanId        String
   // STRIPE, or DUMMY for LAWYER_PAYMENT_PROVIDER=dummy in tests/dev.
   provider             String
@@ -4146,7 +4155,7 @@ model PaymentPlanSubscription {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user        User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
   paymentPlan PaymentPlan @relation(fields: [paymentPlanId], references: [id])
 
   @@index([userId, status])

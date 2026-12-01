@@ -1,3 +1,4 @@
+import { purgeAccount } from "./account-purge.repository";
 import { tenantOwnership } from "../context/admin-tenant";
 import prisma from "../lib/prisma";
 import { ApprovalStatus, Prisma, Role } from "@prisma/client";
@@ -288,7 +289,7 @@ export default class AuthRepo {
   }
 
   static async deleteUser(userId: string) {
-    return bustUsersList(await prisma.user.delete({ where: { id: userId } }));
+    return bustUsersList(await purgeAccount(userId));
   }
 
   /** Marks (or, given `null`, unmarks) a user for self-service deletion — see
@@ -335,9 +336,8 @@ export default class AuthRepo {
   /** AccountDeletionQueue's final delete — only while the request is still due, so a user who
    * signed in a moment ago (clearing deletionRequestedAt) is never removed. */
   static async deleteUserIfDeletionDue(userId: string, cutoff: Date): Promise<boolean> {
-    const { count } = await prisma.user.deleteMany({ where: { id: userId, deletionRequestedAt: { lte: cutoff } } });
-    if (count > 0) await bustUsersList(null);
-    return count > 0;
+    const deleted = await purgeAccount(userId, cutoff);
+    return deleted ? bustUsersList(true) : false;
   }
 
   /** Self-service "use a different email" cleanup (AuthSvc.cancelSignup) — scoped narrowly so
