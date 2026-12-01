@@ -1,9 +1,10 @@
+import type { CategoryDisclosure } from "./export-disclosure";
 import PDFDocument from "pdfkit";
 
 export interface ExportReportListing {
   title: string;
   total: number;
-  shown: Array<{ label: string; when?: string }>;
+  shown: Array<{ label: string; when?: string; lastChanged?: string }>;
 }
 
 export interface ExportReportInput {
@@ -12,6 +13,7 @@ export interface ExportReportInput {
   /** Rows per table, only those with data. Keys are model names, shown in plain words. */
   counts: Record<string, number>;
   listings: ExportReportListing[];
+  disclosures: CategoryDisclosure[];
   files: {
     included: Array<{ path: string }>;
     skipped: Array<{ name: string; reason: string }>;
@@ -75,18 +77,22 @@ export function renderDataExportReport(input: ExportReportInput): Promise<Buffer
     line(`Username: ${input.account.username ?? "-"}`);
     line(`Account created: ${formatDate(input.account.createdAt)}`);
 
-    heading("What we hold about you");
-    const rows = Object.entries(input.counts).sort(([a], [b]) => a.localeCompare(b));
-    if (rows.length === 0) {
-      line("Nothing beyond your account details.");
-    } else {
-      for (const [model, count] of rows) line(`${humanizeModel(model)}: ${count}`);
+    heading("Where it came from and who received it");
+    muted("Recipients describe how a category is handled when a feature is used. This summary does not record individual transfers.");
+    for (const item of input.disclosures) {
+      const count = input.counts[item.model] ?? 1;
+      line(`${humanizeModel(item.model)} (${count})${item.lastChanged ? ` - last changed ${formatDate(item.lastChanged)}` : ""}`);
+      line(`Source: ${item.source}`);
+      line(`Recipients: ${item.recipients}`);
     }
-
+    if (!Object.keys(input.counts).length) line("Nothing beyond your account details.");
     for (const listing of input.listings) {
       if (listing.total === 0) continue;
       heading(`${listing.title} (${listing.total})`);
-      for (const item of listing.shown) line(item.when ? `${item.label}  -  ${item.when}` : item.label);
+      for (const item of listing.shown) {
+        const dates = [item.when, item.lastChanged && `last changed ${formatDate(item.lastChanged)}`].filter(Boolean);
+        line([item.label, ...dates].join("  -  "));
+      }
       if (listing.total > listing.shown.length) muted(`Showing ${listing.shown.length} of ${listing.total}. The full list is in data.json.`);
     }
 
