@@ -10,6 +10,7 @@ import { ACCOUNT_DELETION_GRACE_PERIOD_DAYS, accountDeletionDueAt } from "../con
 import { BCRYPT_SALT_ROUNDS } from "../constants";
 import AuditSvc, { AuditAction } from "./audit.service";
 import PlanGateSvc from "./plan-gate.service";
+import LawyerAddendumSvc from "./lawyer-addendum.service";
 import DeletionBlockSvc from "./deletion-block.service";
 
 function formatDate(date: Date): string {
@@ -23,7 +24,7 @@ export default class UsersSvc {
   static async getMe(userId: string) {
     const user = await AuthRepo.findById(userId);
     if (!user) throw new HttpError("User not found", 404);
-    return { ...user, planGate: await PlanGateSvc.stateOf(userId) };
+    return { ...user, planGate: await PlanGateSvc.stateOf(userId), lawyerAddendum: await LawyerAddendumSvc.status(userId) };
   }
 
   static async updateMe(userId: string, data: { name?: string; username?: string }) {
