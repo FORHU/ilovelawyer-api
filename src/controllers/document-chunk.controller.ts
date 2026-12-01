@@ -24,7 +24,7 @@ export default class DocumentChunkCtrl {
       throw new HttpError("Case document not found", 404);
     }
 
-    logger.info("Case document: get requested", { caseDocumentId: params.caseDocumentId, query: queryParams.query });
+    logger.info("Case document: get requested", { caseDocumentId: params.caseDocumentId });
     const result = await DocumentChunkSvc.listByDocument(params.caseDocumentId, queryParams.query);
     logger.info("Case document: get succeeded", { caseDocumentId: params.caseDocumentId, chunks: result.chunks.length, ragStatus: result.ragStatus });
     return res.status(200).json(result);

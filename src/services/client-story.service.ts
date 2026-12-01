@@ -1,3 +1,4 @@
+import { maskResidentNumbers } from "../utils/kr-resident-number";
 import ClientCaseSvc, { type ClientCaseDto, type ClientWorkspace } from "./client-case.service";
 import ClientIntakeSvc from "./client-intake.service";
 import IntakeChatSvc from "./intake-chat.service";
@@ -38,6 +39,7 @@ export interface StoryStarted {
 export default class ClientStorySvc {
   /** Makes the case from the story and starts reading it. */
   static async start(workspace: ClientWorkspace, userId: string, text: string): Promise<StoryStarted> {
+    text = maskResidentNumbers(text, workspace.tenantCode);
     // The intake persona and extraction are per site: never read a story on a site without them.
     assertClientAiOpen(workspace.tenantCode);
     // Placeholder details, as the chat's first message makes (the client app's describeCasePayload):
@@ -66,6 +68,7 @@ export default class ClientStorySvc {
 
   /** "Something's not right": adds the client's fix after the story and reads the case again. */
   static async correct(workspace: ClientWorkspace, userId: string, caseId: string, text: string): Promise<{ messageId: string; intake: CaseIntake }> {
+    text = maskResidentNumbers(text, workspace.tenantCode);
     assertClientAiOpen(workspace.tenantCode);
     await ClientCaseSvc.load(workspace, caseId);
 

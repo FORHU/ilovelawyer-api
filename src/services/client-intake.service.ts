@@ -11,6 +11,7 @@ import { isJobStale } from "../utils/ai-generation-lock.utils";
 import { CLIENT_INTAKE_AI_BUDGET_USD, CLIENT_INTAKE_DAILY_CAP } from "../config";
 import { CLIENT_STORY_MAX_LENGTH } from "../constants/client-case.constants";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
+import CaseAccess from "../utils/case-access";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import { excerptsWithHandles } from "../utils/case-document-handles";
 import { buildIntakePrompt, parseIntakeReply, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, type IntakeMessageInput } from "../utils/client-intake-extract";
@@ -162,7 +163,7 @@ export default class ClientIntakeSvc {
       });
 
       const session = await getChatWonderSessionId();
-      const reply = await callChatWonderRest(prompt, session, undefined, "UK", {
+      const reply = await callChatWonderRest(prompt, session, undefined, await CaseAccess.resolveTenantCode(caseId), {
         usage: { feature: "clientIntake", userId, caseId },
       });
       parsed = parseIntakeReply(
