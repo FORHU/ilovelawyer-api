@@ -8,6 +8,7 @@ import { rank as bm25Rank } from "../utils/bm25";
 import { RagStatus } from "@prisma/client";
 import { OMIT_EMBEDDING_RANKING } from "../constants";
 import logger from "../utils/logger";
+import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { openField, sealField } from "../utils/field-crypto";
 
 const CACHE_TTL_S = 300; // 5 minutes
@@ -33,9 +34,9 @@ const FALLBACK_CHUNKS_PER_DOCUMENT = 2;
 // grounding source (relevantChunksForDocument), where the "many documents crowd out a few"
 // failure mode this plan targets doesn't apply.
 const DEFAULT_SINGLE_DOCUMENT_CHUNK_LIMIT = 20;
-const cacheKey = (caseDocumentId: string) => `case_document_chunks:${caseDocumentId}`;
+const cacheKey = (caseDocumentId: string) => `case_document_chunks:masked:${caseDocumentId}`;
 const filterCacheKey = (filter: { caseId?: string; consultationId?: string }) =>
-  filter.caseId ? `case_document_chunks:case:${filter.caseId}` : `case_document_chunks:consultation:${filter.consultationId}`;
+  filter.caseId ? `case_document_chunks:masked:case:${filter.caseId}` : `case_document_chunks:masked:consultation:${filter.consultationId}`;
 
 export interface DocumentWithChunks {
   caseDocumentId: string;
@@ -76,7 +77,7 @@ export default class DocumentChunkSvc {
       logger.info("Case document: cache miss, fetching from DB", { caseDocumentId });
       const doc = await prisma.document.findUnique({
         where: { id: caseDocumentId },
-        select: { id: true, name: true, caseId: true, ragStatus: true, status: true },
+        select: { id: true, name: true, caseId: true, ragStatus: true, status: true, organization: { select: { tenant: { select: { code: true } } } }, user: { select: { tenant: { select: { code: true } } } } },
       });
       if (!doc) {
         logger.warn("Case document: not found", { caseDocumentId });
@@ -93,12 +94,13 @@ export default class DocumentChunkSvc {
       }
 
       const chunks = await DocumentChunkRepo.findByDocument(caseDocumentId);
+      const tenantCode = doc.organization?.tenant?.code ?? doc.user?.tenant?.code;
       result = {
         caseDocumentId: doc.id,
-        name: doc.name,
+        name: maskResidentNumbers(doc.name, tenantCode),
         caseId: doc.caseId,
         ragStatus: doc.ragStatus,
-        chunks,
+        chunks: chunks.map(chunk => ({ ...chunk, chunkText: maskResidentNumbers(chunk.chunkText, tenantCode) })),
       };
       logger.info("Case document: fetched from DB", { caseDocumentId, chunks: chunks.length, ragStatus: doc.ragStatus });
       await redis.set(key, sealedForCache(result), CACHE_TTL_S);
@@ -134,18 +136,22 @@ export default class DocumentChunkSvc {
       where: filter.caseId
         ? { caseId: filter.caseId, status: "ACTIVE" }
         : { consultationId: filter.consultationId, status: "ACTIVE" },
-      select: { id: true, name: true, caseId: true, ragStatus: true },
+      select: { id: true, name: true, caseId: true, ragStatus: true, organization: { select: { tenant: { select: { code: true } } } }, user: { select: { tenant: { select: { code: true } } } } },
       orderBy: { createdAt: "desc" },
     });
 
     const result: DocumentWithChunks[] = await Promise.all(
-      docs.map(async (doc) => ({
-        caseDocumentId: doc.id,
-        name: doc.name,
-        caseId: doc.caseId,
-        ragStatus: doc.ragStatus,
-        chunks: await DocumentChunkRepo.findByDocument(doc.id),
-      })),
+      docs.map(async (doc) => {
+        const tenantCode = doc.organization?.tenant?.code ?? doc.user?.tenant?.code;
+        const chunks = await DocumentChunkRepo.findByDocument(doc.id);
+        return {
+          caseDocumentId: doc.id,
+          name: maskResidentNumbers(doc.name, tenantCode),
+          caseId: doc.caseId,
+          ragStatus: doc.ragStatus,
+          chunks: chunks.map(chunk => ({ ...chunk, chunkText: maskResidentNumbers(chunk.chunkText, tenantCode) })),
+        };
+      }),
     );
 
     await redis.set(key, result.map(sealedForCache), CACHE_TTL_S);

@@ -1,3 +1,4 @@
+import { maskResidentNumbers } from "../utils/kr-resident-number";
 import type { ClientWorkspace } from "./client-case.service";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import DocumentRepo from "../repositories/document.repository";
@@ -130,6 +131,7 @@ export default class IntakeChatSvc {
     audioKey?: string,
   ): Promise<{ messageId: string; sessionId: string; replyStatus: "PENDING" }> {
     const { sessionId, fresh } = await IntakeChatSvc.resolveSession(caseId);
+    text = maskResidentNumbers(text, workspace.tenantCode);
     const userMessage = await IntakeChatRepo.createUserMessageIfNoPendingTurn(caseId, text, userId, documentIds, audioKey);
     if (!userMessage) {
       throw new HttpError("A reply is already generating for this case", 409);
@@ -306,8 +308,8 @@ export default class IntakeChatSvc {
         // speaker) would otherwise leak "[TS:0.82] [Speaker 0]: ..." tags into the chat transcript.
         const transcript = (await transcribeS3Media(job.audioS3Key, `voice-msg-${parentMessageId}`, { speakerLabels: false })).trim();
         if (!transcript) throw new Error("Transcribe returned an empty transcript");
-        userInput = transcript;
-        await IntakeChatRepo.setTranscribedContent(parentMessageId, transcript);
+        userInput = maskResidentNumbers(transcript, job.tenantCode);
+        await IntakeChatRepo.setTranscribedContent(parentMessageId, userInput);
         emitEvent("chat:voice-transcribed", {});
       } catch (err) {
         logger.error("Intake chat generation: voice transcription failed", { err, jobId: parentMessageId, caseId });
