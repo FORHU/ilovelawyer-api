@@ -3,6 +3,12 @@ import { supportTenant } from "../lib/support-tenant";
 import { Prisma, RoutingMode } from "@prisma/client";
 
 export default class PersonaRoutingOverrideRepo {
+  static listTenantSnapshot() {
+    return prisma.tenantPersonaRoutingOverride.findMany({
+      select: { tenantCode: true, persona: true, routingMode: true, manualPinnedModel: true, toolOverrides: true },
+    });
+  }
+
   static async listAll() {
     const tenantCode = supportTenant.getStore();
     if (tenantCode) return prisma.tenantPersonaRoutingOverride.findMany({ where: { tenantCode }, orderBy: { persona: "asc" } });

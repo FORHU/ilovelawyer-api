@@ -3,7 +3,6 @@ import { KoreanClientDeepSeekBlockedError } from "../constants/ai-model-policy.c
 import PersonaRoutingOverrideSvc, { ManualPinRequiredError } from "../services/persona-routing-override.service";
 import { updatePersonaRoutingOverrideSchema } from "../validation/persona-routing-override.validation";
 import HttpError from "../utils/http-error";
-import prisma from "../lib/prisma";
 import { supportTenant } from "../lib/support-tenant";
 
 const sitePersonas = {
@@ -42,9 +41,7 @@ export default class PersonaRoutingOverrideCtrl {
   static async listForChatWonder(req: Request, res: Response) {
     const overrides = await PersonaRoutingOverrideSvc.listForChatWonder();
     if (req.query.tenantScoped === "1") {
-      const tenantOverrides = await prisma.tenantPersonaRoutingOverride.findMany({
-        select: { tenantCode: true, persona: true, routingMode: true, manualPinnedModel: true, toolOverrides: true },
-      });
+      const tenantOverrides = await PersonaRoutingOverrideSvc.listTenantsForChatWonder();
       return res.status(200).json({ overrides, tenantOverrides });
     }
     return res.status(200).json({ overrides });

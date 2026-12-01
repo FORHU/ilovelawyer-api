@@ -5,7 +5,7 @@ import request from "supertest";
 import jwt from "jsonwebtoken";
 import app from "../src/app";
 import prisma from "../src/lib/prisma";
-import { ACCESS_TOKEN_SECRET } from "../src/config";
+import { ACCESS_TOKEN_SECRET, CHAT_WONDER_API_KEY } from "../src/config";
 
 describe("Admin tenant support and model routing", () => {
   const sites = ["KR", "PH", "UK"] as const;
@@ -15,6 +15,7 @@ describe("Admin tenant support and model routing", () => {
   const tickets = { KR: randomUUID(), PH: randomUUID(), UK: randomUUID() };
   const path = (site: string) => `/api/admin/tenants/${site}`;
   const siteOrigin = (site: string) => `https://${site.toLowerCase()}-client.ilovelawyer.com`;
+  const testedPersonas = ["auto", "legal_kr", "legal", "legal_uk"];
   let previousOverrides: Awaited<ReturnType<typeof prisma.tenantPersonaRoutingOverride.findMany>>;
 
   before(async () => {
@@ -22,13 +23,13 @@ describe("Admin tenant support and model routing", () => {
     await prisma.supportTicket.createMany({ data: sites.map(site => ({
       id: tickets[site], tenantCode: site, email: `${marker}-${site}@example.com`, source: "SIGNED_OUT", context: {},
     })) });
-    previousOverrides = await prisma.tenantPersonaRoutingOverride.findMany({ where: { persona: "auto" } });
+    previousOverrides = await prisma.tenantPersonaRoutingOverride.findMany({ where: { persona: { in: testedPersonas } } });
   });
 
   after(async () => {
     await prisma.supportTicket.deleteMany({ where: { id: { in: Object.values(tickets) } } });
     await prisma.supportOutcome.deleteMany({ where: { flowId: { startsWith: marker } } });
-    await prisma.tenantPersonaRoutingOverride.deleteMany({ where: { persona: "auto" } });
+    await prisma.tenantPersonaRoutingOverride.deleteMany({ where: { persona: { in: testedPersonas } } });
     for (const { toolOverrides, ...row } of previousOverrides) {
       await prisma.tenantPersonaRoutingOverride.create({ data: { ...row, ...(toolOverrides ? { toolOverrides: toolOverrides as object } : {}) } });
     }
@@ -77,5 +78,44 @@ describe("Admin tenant support and model routing", () => {
     await request(app).patch(`${path("PH")}/persona-routing/legal_kr`).set(auth).send({ routingMode: "AUTO" }).expect(400);
     await request(app).patch(`${path("KR")}/persona-routing/intake_kr`).set(auth)
       .send({ routingMode: "MANUAL", manualPinnedModel: "deepseek-reasoner" }).expect(400);
+  });
+
+  it("rejects DeepSeek pins and tools for every Korean persona, including legacy legal_kr writes", async () => {
+    for (const persona of ["auto", "intake_kr", "legal_kr"]) {
+      const route = `${path("KR")}/persona-routing/${persona}`;
+      await request(app).patch(route).set(auth).send({ routingMode: "MANUAL", manualPinnedModel: "deepseek-chat" }).expect(400);
+      await request(app).patch(route).set(auth).send({ routingMode: "AUTO", toolOverrides: { digest: "DeepSeek/DeepSeek-Reasoner" } }).expect(400);
+    }
+    await request(app).patch("/api/admin/persona-routing/legal_kr").set(auth)
+      .send({ routingMode: "MANUAL", manualPinnedModel: "deepseek-chat" }).expect(400);
+  });
+
+  it("returns an effective safe KR override to Admin and ChatWonder when an old pin or tool selects DeepSeek", async () => {
+    const tools = { stale: "deepseek-reasoner", kept: "gpt-5.6-luna" };
+    const personaBySite = { KR: "legal_kr", PH: "legal", UK: "legal_uk" };
+    for (const site of sites) {
+      const persona = personaBySite[site];
+      const data = { routingMode: "MANUAL" as const, manualPinnedModel: "deepseek-chat", toolOverrides: tools };
+      if (site === "KR") {
+        await prisma.tenantPersonaRoutingOverride.upsert({
+          where: { tenantCode_persona: { tenantCode: site, persona } },
+          create: { tenantCode: site, persona, ...data }, update: data,
+        });
+      } else {
+        await request(app).patch(`${path(site)}/persona-routing/${persona}`).set(auth).send(data).expect(200);
+      }
+    }
+    const { body: snapshot } = await request(app).get("/api/persona-routing?tenantScoped=1")
+      .set("x-api-key", CHAT_WONDER_API_KEY).expect(200);
+    for (const site of sites) {
+      const { body } = await request(app).get(`${path(site)}/persona-routing`).set(auth).expect(200);
+      const adminRow = body.overrides.find((r: { persona: string }) => r.persona === personaBySite[site]);
+      const polledRow = snapshot.tenantOverrides.find((r: { tenantCode: string; persona: string }) => r.tenantCode === site && r.persona === personaBySite[site]);
+      for (const row of [adminRow, polledRow]) {
+        expect(row.routingMode).to.equal(site === "KR" ? "AUTO" : "MANUAL");
+        expect(row.manualPinnedModel).to.equal(site === "KR" ? null : "deepseek-chat");
+        expect(row.toolOverrides).to.deep.equal(site === "KR" ? { kept: "gpt-5.6-luna" } : tools);
+      }
+    }
   });
 });
