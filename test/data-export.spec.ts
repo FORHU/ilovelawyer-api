@@ -13,6 +13,18 @@ import OrganizationMemberRepo from "../src/repositories/organization-member.repo
 import CaseAccess from "../src/utils/case-access";
 import EvidenceRepo from "../src/repositories/evidence.repository";
 import * as config from "../src/config";
+import { exportCategory } from "../src/utils/export-disclosure";
+
+describe("export disclosures", () => {
+  it("selects the account site's lawyer research recipients without inventing transfers or timestamps", () => {
+    const ph = exportCategory("Consultation", "PH", "LAWYER");
+    const uk = exportCategory("Consultation", "UK", "LAWYER");
+    expect(ph.recipients).to.contain("juris.ph").and.not.contain("UK Legal MCP");
+    expect(uk.recipients).to.contain("UK Legal MCP").and.not.contain("juris.ph");
+    expect(ph).not.to.have.property("lastChanged");
+    expect(exportCategory("Consultation", undefined, "LAWYER").recipients).not.to.contain("UK Legal MCP");
+  });
+});
 
 const models = Prisma.dmmf.datamodel.models;
 
@@ -120,7 +132,10 @@ describe("DataExportSvc.stream (real database)", () => {
 
   it("writes one valid JSON document", () => {
     const parsed = JSON.parse(output);
-    expect(parsed).to.have.keys(["exportedAt", "user", "notice", "data"]);
+    expect(parsed).to.have.keys(["exportedAt", "user", "notice", "data", "disclosures"]);
+    expect(parsed.disclosures.find((row: { model: string }) => row.model === "Case").lastChanged)
+      .to.equal(parsed.data.Case[0].updatedAt);
+    expect(parsed.disclosures.find((row: { model: string }) => row.model === "AuditEvent")).not.to.have.property("lastChanged");
     expect(parsed.user).to.include({ id: userId, email });
   });
 

@@ -5,6 +5,7 @@ import { getObjectStream } from "../utils/s3";
 import CaseAccess from "../utils/case-access";
 import { ZipWriter, type ZipSink } from "../utils/zip-stream";
 import { renderDataExportReport, toWinAnsi, type ExportReportListing } from "../utils/data-export-report";
+import { exportCategory, type CategoryDisclosure } from "../utils/export-disclosure";
 import { openRow } from "../utils/field-crypto";
 import { getAdminTenant, tenantOwnership } from "../context/admin-tenant";
 
@@ -251,7 +252,7 @@ class ReportCollector {
     const listing = this.listings.get(model);
     if (listing) {
       listing.total += 1;
-      if (listing.shown.length < LISTING_LIMIT) listing.shown.push({ label: rowLabel(model, row), when: whenOf(row) });
+      if (listing.shown.length < LISTING_LIMIT) listing.shown.push({ label: rowLabel(model, row), when: whenOf(row), lastChanged: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : undefined });
     }
     if (model === "AuditEvent") {
       this.activityTotal += 1;
@@ -299,10 +300,12 @@ export default class DataExportSvc {
     userId: string,
     write: (chunk: string) => void | Promise<void>,
     onRow?: (model: string, row: Row) => void,
+    onDisclosure?: (sections: CategoryDisclosure[]) => void,
   ): Promise<Record<string, number>> {
-    const user = await prisma.user.findUnique({ where: { id: userId, ...tenantOwnership() } });
-    if (!user) return {};
-
+    const account = await prisma.user.findUnique({ where: { id: userId, ...tenantOwnership() }, include: { tenant: { select: { code: true } } } });
+    if (!account) return {};
+    const { tenant, ...user } = account;
+    const sectionsHeld = [exportCategory("User", tenant?.code, user.role, user.updatedAt)];
     const counts: Record<string, number> = {};
     await write(
       `{"exportedAt":${JSON.stringify(new Date().toISOString())},"user":${JSON.stringify(redact(user), replacer)},"notice":${JSON.stringify(EXPORT_SCOPE_NOTICE)},"data":{`,
@@ -314,11 +317,14 @@ export default class DataExportSvc {
       await write(`${index === 0 ? "" : ","}${JSON.stringify(section.model)}:[`);
 
       let written = 0;
+      let lastChanged: Date | undefined;
       for (let skip = 0; ; skip += BATCH_SIZE) {
         // Sealed columns (privileged notes) are opened: the export is the person's own data, in readable form.
         const rows = (await delegate.findMany({ where: section.where, orderBy: section.orderBy, skip, take: BATCH_SIZE })).map((row) => openRow(section.model, row as Row));
         for (const row of rows) {
           await write(`${written === 0 ? "" : ","}${JSON.stringify(redact(row), replacer)}`);
+          const updatedAt = (row as Row).updatedAt;
+          if (updatedAt instanceof Date && (!lastChanged || updatedAt > lastChanged)) lastChanged = updatedAt;
           onRow?.(section.model, row as Row);
           written += 1;
         }
@@ -327,9 +333,11 @@ export default class DataExportSvc {
 
       await write("]");
       counts[section.model] = written;
+      if (written) sectionsHeld.push(exportCategory(section.model, tenant?.code, user.role, lastChanged));
     }
 
-    await write("}}");
+    await write(`},"disclosures":${JSON.stringify(sectionsHeld)}}`);
+    onDisclosure?.(sectionsHeld);
     return counts;
   }
 
@@ -375,7 +383,9 @@ export default class DataExportSvc {
     const collector = new ReportCollector();
 
     const json = await zip.startEntry("data.json");
-    const counts = await DataExportSvc.stream(userId, (chunk) => json.write(chunk), (model, row) => collector.add(model, row));
+    let disclosures: CategoryDisclosure[] = [];
+    const counts = await DataExportSvc.stream(userId, (chunk) => json.write(chunk),
+      (model, row) => collector.add(model, row), (sections) => { disclosures = sections; });
     await json.end();
 
     const included: Array<{ path: string }> = [];
@@ -410,6 +420,7 @@ export default class DataExportSvc {
       generatedAt: new Date(),
       account: { name: user.name, email: user.email, username: user.username, createdAt: user.createdAt },
       counts: nonEmpty,
+      disclosures,
       listings: collector.result(),
       files: { included, skipped },
       notice: EXPORT_SCOPE_NOTICE,
