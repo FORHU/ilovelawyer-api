@@ -1,5 +1,6 @@
 import { RoutingMode } from "@prisma/client";
-import { assertModelAllowedForPersona } from "../constants/ai-model-policy.constants";
+import { assertModelAllowedForPersona, blocksDeepSeek, isDeepSeekModel } from "../constants/ai-model-policy.constants";
+import { supportTenant } from "../lib/support-tenant";
 import PersonaRoutingOverrideRepo from "../repositories/persona-routing-override.repository";
 import SecurityAuditSvc from "./security-audit.service";
 
@@ -12,19 +13,36 @@ export interface PersonaRoutingOverrideDto {
   updatedById: string | null;
 }
 
-function toDto(row: {
+interface OverrideRow {
   persona: string;
   routingMode: RoutingMode;
   manualPinnedModel: string | null;
   toolOverrides: unknown;
+  tenantCode?: string;
+}
+
+/** Apply current policy to persisted overrides written by an earlier Admin version. */
+function effectiveOverride(row: OverrideRow) {
+  const tools = row.toolOverrides as Record<string, string> | null;
+  if (!blocksDeepSeek(row.persona, row.tenantCode)) {
+    return { routingMode: row.routingMode, manualPinnedModel: row.manualPinnedModel, toolOverrides: tools };
+  }
+  const blockedPin = isDeepSeekModel(row.manualPinnedModel);
+  const allowedTools = Object.entries(tools ?? {}).filter(([, model]) => !isDeepSeekModel(model));
+  return {
+    routingMode: blockedPin ? RoutingMode.AUTO : row.routingMode,
+    manualPinnedModel: blockedPin ? null : row.manualPinnedModel,
+    toolOverrides: allowedTools.length ? Object.fromEntries(allowedTools) : null,
+  };
+}
+
+function toDto(row: OverrideRow & {
   updatedAt: Date;
   updatedById: string | null;
 }): PersonaRoutingOverrideDto {
   return {
     persona: row.persona,
-    routingMode: row.routingMode,
-    manualPinnedModel: row.manualPinnedModel,
-    toolOverrides: (row.toolOverrides as Record<string, string> | null) ?? null,
+    ...effectiveOverride(row),
     updatedAt: row.updatedAt.toISOString(),
     updatedById: row.updatedById,
   };
@@ -45,6 +63,11 @@ export default class PersonaRoutingOverrideSvc {
     return rows.map(toDto);
   }
 
+  static async listTenantsForChatWonder() {
+    const rows = await PersonaRoutingOverrideRepo.listTenantSnapshot();
+    return rows.map(row => ({ ...row, ...effectiveOverride(row) }));
+  }
+
   static async update(
     persona: string,
     input: { routingMode: RoutingMode; manualPinnedModel?: string | null; toolOverrides?: Record<string, string> | null },
@@ -53,9 +76,10 @@ export default class PersonaRoutingOverrideSvc {
     if (input.routingMode === "MANUAL" && !input.manualPinnedModel) {
       throw new ManualPinRequiredError(persona);
     }
-    assertModelAllowedForPersona(persona, input.manualPinnedModel);
+    const tenant = supportTenant.getStore();
+    assertModelAllowedForPersona(persona, input.manualPinnedModel, tenant);
     for (const model of Object.values(input.toolOverrides ?? {})) {
-      assertModelAllowedForPersona(persona, model);
+      assertModelAllowedForPersona(persona, model, tenant);
     }
 
     const before = await PersonaRoutingOverrideRepo.find(persona);
