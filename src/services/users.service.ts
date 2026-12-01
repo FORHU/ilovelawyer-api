@@ -1,6 +1,6 @@
 import bcrypt from "bcrypt";
 import prisma from "../lib/prisma";
-import { publishedNoticeVersion } from "../constants/auth.constants";
+import { publishedNoticeVersion, termsVersionFor } from "../constants/auth.constants";
 import { isTenantCode } from "../types/tenant-code";
 import AuthRepo from "../repositories/auth.repository";
 import SecurityAuditSvc from "./security-audit.service";
@@ -20,6 +20,16 @@ function formatDate(date: Date): string {
   return date.toLocaleDateString("en-US", { dateStyle: "long" });
 }
 
+export function lawyerTermsReview(user: {
+  role: string; tenant?: { code: string } | null; trialExpiresAt: Date | null;
+  termsAcceptedAt: Date | null; termsVersion: string | null;
+}) {
+  const site = user.tenant?.code;
+  if (user.role !== "LAWYER" || user.trialExpiresAt || (site !== "UK" && site !== "PH")) return null;
+  const version = termsVersionFor("LAWYER", site);
+  return { site, version, required: !user.termsAcceptedAt || user.termsVersion !== version };
+}
+
 export default class UsersSvc {
   /** The account, plus its verify before plan gate (PlanGateSvc), so the lawyer app routes a held
    * lawyer without a second request. Only here and on the endpoints built on it (setup complete,
@@ -29,7 +39,28 @@ export default class UsersSvc {
     if (!user) throw new HttpError("User not found", 404);
     const current = publishedNoticeVersion(user.role, isTenantCode(user.tenant?.code) ? user.tenant.code : null);
     const [planGate, lawyerAddendum] = await Promise.all([PlanGateSvc.stateOf(userId), LawyerAddendumSvc.status(userId)]);
-    return { ...user, privacyNoticeNeedsReview: !!current && current !== user.privacyNoticeVersion, planGate, lawyerAddendum };
+    return { ...user, lawyerTerms: lawyerTermsReview(user), privacyNoticeNeedsReview: !!current && current !== user.privacyNoticeVersion, planGate, lawyerAddendum };
+  }
+
+  static async acceptLawyerTerms(userId: string, site: unknown, version: unknown) {
+    const user = await AuthRepo.findById(userId);
+    if (!user) throw new HttpError("User not found", 404);
+    const review = lawyerTermsReview(user);
+    if (!review || site !== review.site || version !== review.version) {
+      throw new HttpError("The displayed Terms have changed. Review the current Terms.", 409, "TERMS_VERSION_CHANGED");
+    }
+    if (review.required) {
+      // Only stamp the first acceptance of this version, including concurrent retries.
+      await prisma.user.updateMany({
+        where: { id: userId, role: "LAWYER", tenant: { code: review.site }, termsVersion: user.termsVersion, termsAcceptedAt: user.termsAcceptedAt },
+        data: { termsVersion: review.version, termsAcceptedAt: new Date() },
+      });
+    }
+    const updated = await AuthRepo.findById(userId);
+    const result = updated && lawyerTermsReview(updated);
+    if (!result || result.required || result.site !== site || result.version !== version)
+      throw new HttpError("Please review the current Terms.", 409, "TERMS_VERSION_CHANGED");
+    return result;
   }
 
   static async dismissPrivacyNotice(userId: string) {

@@ -22,6 +22,9 @@ const router = express.Router();
 router.use(validSession);
 
 router.get("/me", asyncHandler(UsersCtrl.me));
+router.post("/me/lawyer-terms", asyncHandler(async (req, res) => {
+  res.json(await UsersSvc.acceptLawyerTerms(req.user.userId, req.body?.site, req.body?.version));
+}));
 router.post("/me/lawyer-addendum", asyncHandler(async (req, res) => {
   res.json(await LawyerAddendumSvc.accept(req.user.userId, req.body?.version));
 }));
