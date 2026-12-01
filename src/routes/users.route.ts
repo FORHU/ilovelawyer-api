@@ -1,4 +1,5 @@
 import express from "express";
+import { accountModelNotices } from "../services/ai-model-policy.service";
 import LawyerAddendumSvc from "../services/lawyer-addendum.service";
 import multer from "multer";
 import asyncHandler from "../utils/async-handler";
@@ -22,6 +23,9 @@ const router = express.Router();
 router.use(validSession);
 
 router.get("/me", asyncHandler(UsersCtrl.me));
+router.get("/me/ai-model-notices", asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "private, no-store").json(await accountModelNotices(req.user.userId));
+}));
 router.post("/me/lawyer-terms", asyncHandler(async (req, res) => {
   res.json(await UsersSvc.acceptLawyerTerms(req.user.userId, req.body?.site, req.body?.version));
 }));

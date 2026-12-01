@@ -106,7 +106,7 @@ router.use("/jurisdictions", jurisdictionRouter);
 router.use("/integrations", integrationRouter);
 router.use("/persona-routing", personaRoutingRoute);
 router.get("/ai-model-policy", apiKeyMiddleware, asyncHandler(async (_req, res) => {
-  res.json({ policies: await Promise.all(TENANT_CODES.map(modelPolicy)) });
+  res.json({ policies: await Promise.all(TENANT_CODES.map(tenant => modelPolicy(tenant))) });
 }));
 router.use("/tier-model-budget", tierModelBudgetRoute);
 router.use("/practice-areas", practiceAreaRoute);
