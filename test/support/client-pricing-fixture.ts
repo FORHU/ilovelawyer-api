@@ -4,6 +4,7 @@
  * reads and returns a restore function, same stash idiom as the specs. */
 import ClientPricingRepo from "../../src/repositories/client-pricing.repository";
 import ClientPaymentRepo from "../../src/repositories/client-payment.repository";
+import TenantRepo from "../../src/repositories/tenant.repository";
 import { redis } from "../../src/lib/redis";
 
 export const TENANT_ID = "tenant-uk";
@@ -53,12 +54,14 @@ export function installClientPricing(state: ClientPricingState): () => void {
   const payments = ClientPaymentRepo as any;
   const cache = redis as any;
   const saved = {
+    tenant: TenantRepo.findById,
     listPrices: repo.listPrices,
     findPromoByCode: repo.findPromoByCode,
     countPromoRedemptions: payments.countPromoRedemptions,
     findTenantId: payments.findTenantId,
     get: cache.get,
   };
+  (TenantRepo as any).findById = async (id: string) => ({ id, code: id === "tenant-kr" ? "KR" : "UK" });
   // A local Redis would otherwise hand one spec the price list another spec cached.
   cache.get = async (key: string) => (key.startsWith("client-pricing:") ? null : saved.get(key));
   repo.listPrices = async (tenantId: string) => state.rows.filter((r) => r.tenantId === tenantId);
@@ -66,6 +69,7 @@ export function installClientPricing(state: ClientPricingState): () => void {
   payments.countPromoRedemptions = async (_tenantId: string, code: string, userId?: string) => state.redemptions[userId ? `${code}:${userId}` : code] ?? 0;
   payments.findTenantId = async () => TENANT_ID;
   return () => {
+    TenantRepo.findById = saved.tenant;
     repo.listPrices = saved.listPrices;
     repo.findPromoByCode = saved.findPromoByCode;
     payments.countPromoRedemptions = saved.countPromoRedemptions;

@@ -14,6 +14,8 @@ import { buildFactExcerptPack } from "../utils/case-document-excerpts";
 const NOTE_CONTENT_MAX_CHARS = 3000;
 const NOTE_STORY_MAX_CHARS = 1500;
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
+import CaseAccess from "../utils/case-access";
+import { maskResidentNumbers } from "../utils/kr-resident-number";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 
@@ -107,10 +109,10 @@ export default class ClientEvidenceSvc {
       if (!suggestions.length) return 0;
       const docs = await DocumentNoteRepo.listNeedingDraft(caseId);
       if (!docs.length) return 0;
+      const tenantCode = await CaseAccess.resolveTenantCode(caseId);
       const story = (await IntakeChatRepo.listByCase(caseId)).find((m) => m.role === "user")?.content ?? "";
       const language = languageOf(story);
 
-      const workspace = await ClientCaseSvc.workspaceFor(userId, "");
       let drafted = 0;
       for (const doc of docs) {
         let reply: string;
@@ -125,7 +127,7 @@ export default class ClientEvidenceSvc {
             language,
           });
           // A JSON-writing task, routed as the intake reading's is; the language is named in the prompt.
-          const answer = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode, {
+          const answer = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, tenantCode, {
             audience: "clients", usage: { feature: "clientDocumentNote", userId, caseId },
           });
           reply = String(answer.response ?? answer.intermediate_response ?? "");
@@ -150,7 +152,7 @@ export default class ClientEvidenceSvc {
   /** The client's own note on one of their documents, replacing any draft (empty clears it). */
   static async setNote(workspace: ClientWorkspace, caseId: string, documentId: string, note: string): Promise<{ documentId: string; note: string | null; noteBy: "CLIENT" }> {
     await ClientCaseSvc.load(workspace, caseId);
-    const text = note.trim();
+    const text = maskResidentNumbers(note.trim(), workspace.tenantCode);
     if (!(await DocumentNoteRepo.saveClientNote(documentId, caseId, text))) throw new HttpError("Document not found", 404);
     return { documentId, note: text || null, noteBy: "CLIENT" };
   }

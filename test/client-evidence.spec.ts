@@ -2,6 +2,7 @@
  * and its pure half (utils/client-evidence-plan.ts). No live Postgres: repositories and services are
  * monkeypatched on their CommonJS module objects, same idiom as test/client-questions.spec.ts. */
 import { expect } from "chai";
+import CaseAccess from "../src/utils/case-access";
 import { describe, it, beforeEach, afterEach } from "mocha";
 import request from "supertest";
 import app from "../src/app";
@@ -300,6 +301,8 @@ describe("Client evidence", () => {
       let fails: boolean;
 
       beforeEach(() => {
+        stash(CaseAccess, ["resolveTenantCode"]);
+        CaseAccess.resolveTenantCode = async () => "UK";
         stash(MissingEvidenceRepo, ["listClientIntake"]);
         stash(DocumentNoteRepo, ["listNeedingDraft", "saveDraft"]);
         stash(IntakeChatRepo, ["listByCase"]);

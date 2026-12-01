@@ -13,6 +13,7 @@ import { ACCOUNT_DELETION_GRACE_PERIOD_DAYS, accountDeletionDueAt } from "../con
 import { BCRYPT_SALT_ROUNDS } from "../constants";
 import AuditSvc, { AuditAction } from "./audit.service";
 import PlanGateSvc from "./plan-gate.service";
+import LawyerAddendumSvc from "./lawyer-addendum.service";
 import DeletionBlockSvc from "./deletion-block.service";
 
 function formatDate(date: Date): string {
@@ -27,7 +28,8 @@ export default class UsersSvc {
     const user = await AuthRepo.findById(userId);
     if (!user) throw new HttpError("User not found", 404);
     const current = publishedNoticeVersion(user.role, isTenantCode(user.tenant?.code) ? user.tenant.code : null);
-    return { ...user, privacyNoticeNeedsReview: !!current && current !== user.privacyNoticeVersion, planGate: await PlanGateSvc.stateOf(userId) };
+    const [planGate, lawyerAddendum] = await Promise.all([PlanGateSvc.stateOf(userId), LawyerAddendumSvc.status(userId)]);
+    return { ...user, privacyNoticeNeedsReview: !!current && current !== user.privacyNoticeVersion, planGate, lawyerAddendum };
   }
 
   static async dismissPrivacyNotice(userId: string) {

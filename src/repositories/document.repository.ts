@@ -245,7 +245,8 @@ export default class DocumentRepo {
   /** Unscoped by organizationId — used internally by extraction dispatch, which only ever receives an id
    * of a document it just created/confirmed itself, not a user-supplied id. */
   static async findByIdWithFile(id: string) {
-    return prisma.document.findUnique({ where: { id }, include: { file: true } });
+    const market = { select: { tenant: { select: { code: true } } } } as const;
+    return prisma.document.findUnique({ where: { id }, include: { file: true, organization: market, user: market } });
   }
 
   /** Most recently attached document for a consultation — lets chat auto-ground later turns
