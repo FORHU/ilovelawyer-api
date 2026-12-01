@@ -64,7 +64,7 @@ export default class PlanGateSvc {
 
   /** assertOpen for every API request (planGate middleware): an account that can never be held is
    * remembered, so it costs one read per process rather than one per request. */
-  static async assertOpenForRequest(userId: string) {
+  static async assertOpenForRequest(userId: string, freeConsultation = false) {
     if (NEVER_HELD.has(userId)) return;
     const facts = await PlanGateSvc.factsOf(userId);
     if (!facts) return;
@@ -73,7 +73,9 @@ export default class PlanGateSvc {
       NEVER_HELD.add(userId);
       return;
     }
-    PlanGateSvc.throwIfHeld(planGateOf(facts));
+    const state = planGateOf(facts);
+    if (state === "CHOOSE_PLAN" && freeConsultation && facts.verifiedKrLawyer) return;
+    PlanGateSvc.throwIfHeld(state);
   }
 
   /** The plan step's "go on without paying": a verified solo lawyer's free trial starts now
@@ -112,7 +114,7 @@ export default class PlanGateSvc {
 
   /** Null for no such account. A lawyer who isn't held costs this one read: the rest is only asked
    * of someone who is. `verifyBeforePlan` is the account's own flag, whatever its role. */
-  private static async factsOf(userId: string, db: typeof prisma = prisma): Promise<PlanGateFacts | null> {
+  private static async factsOf(userId: string, db: typeof prisma = prisma): Promise<(PlanGateFacts & { verifiedKrLawyer: boolean }) | null> {
     const user = await db.user.findUnique({
       where: { id: userId },
       select: {
@@ -122,15 +124,18 @@ export default class PlanGateSvc {
         planTrialEndsAt: true,
         soloChosenAt: true,
         organizationMemberships: { where: { status: "ACCEPTED" }, select: { role: true, organization: { select: { isPersonal: true } } } },
-        clientRequestProfile: { select: { firstVerifiedAt: true } },
+        tenant: { select: { code: true } },
+        clientRequestProfile: { select: { firstVerifiedAt: true, verificationStatus: true, country: true } },
       },
     });
     if (!user) return null;
     if (user.role !== "LAWYER" || !user.verifyBeforePlan) {
-      return { role: user.role, verifyBeforePlan: user.verifyBeforePlan, workspace: "NONE", everVerified: false, planChosen: false };
+      return { role: user.role, verifyBeforePlan: user.verifyBeforePlan, workspace: "NONE", verifiedKrLawyer: false, everVerified: false, planChosen: false };
     }
     const workspace = workspaceOf(user.soloChosenAt, user.organizationMemberships ?? []);
-    const facts = { role: user.role, verifyBeforePlan: user.verifyBeforePlan, workspace, everVerified: !!user.clientRequestProfile?.firstVerifiedAt, planChosen: false };
+    const profile = user.clientRequestProfile;
+    const verifiedKrLawyer = user.tenant?.code === "KR" && profile?.country === "KR" && profile.verificationStatus === "VERIFIED";
+    const facts = { verifiedKrLawyer, role: user.role, verifyBeforePlan: user.verifyBeforePlan, workspace, everVerified: !!user.clientRequestProfile?.firstVerifiedAt, planChosen: false };
     // The plan only matters to a held lawyer who's verified: anyone else is decided without it.
     if (planGateOf(facts) !== "CHOOSE_PLAN") return facts;
     const chosen = !!user.planChosenAt || !!user.planTrialEndsAt || (await AuthRepo.hasLiveSubscription(userId, db));

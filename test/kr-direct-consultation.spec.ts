@@ -1,8 +1,11 @@
+import request from "supertest";
+import jwt from "jsonwebtoken";
+import app from "../src/app";
 import { randomUUID } from "node:crypto";
 import { expect } from "chai";
 import { before, after, describe, it } from "mocha";
 import * as mailer from "../src/utils/mailer";
-import { USER_APP_URL } from "../src/config";
+import { ACCESS_TOKEN_SECRET, USER_APP_URL } from "../src/config";
 import KrApprovalEmail from "../src/markets/kr/approval-alert";
 import Bell from "../src/services/notification.service";
 import { listNotificationsSchema } from "../src/validation/notification.validation";
@@ -44,7 +47,6 @@ describe("Korean selected-lawyer consultation", () => {
   let other: LawyerContext;
   let org: string;
   let area: string;
-  let plan: string;
   let id: string;
   let sourceCase: string;
   let fileId: string;
@@ -102,16 +104,6 @@ describe("Korean selected-lawyer consultation", () => {
       create: { code: "KR", name: "대한민국" },
       update: {},
     });
-    const tier = await prisma.paymentPlan.create({
-      data: {
-        tenantId: tenant.id,
-        code: suffix,
-        name: "KR integration test",
-        feeUsd: 0,
-        includedAllowanceUsd: 0,
-      },
-    });
-    plan = tier.id;
     const practice = await prisma.practiceArea.create({
       data: { name: `KR ${suffix}`, country: "KR", caseArea: "EMPLOYMENT" },
     });
@@ -137,10 +129,9 @@ describe("Korean selected-lawyer consultation", () => {
           role,
           approvalStatus: "ACTIVE",
           isEmailVerified: true,
-          paymentPlanId: role === "LAWYER" ? plan : null,
-          planTrialEndsAt: new Date(Date.now() + 86400000),
+          verifyBeforePlan: role === "LAWYER",
+          soloChosenAt: role === "LAWYER" ? new Date() : null,
           onboardingCompleted: true,
-          planChosenAt: new Date(),
         },
       });
       participantIds.push(user.id);
@@ -151,6 +142,7 @@ describe("Korean selected-lawyer consultation", () => {
             country: "KR",
             acceptingRequests: true,
             verificationStatus: "VERIFIED",
+            firstVerifiedAt: new Date(),
             practiceAreas: { create: { practiceAreaId: area } },
           },
         });
@@ -195,7 +187,6 @@ describe("Korean selected-lawyer consultation", () => {
     if (org) await prisma.organization.deleteMany({ where: { id: org } });
     await prisma.user.deleteMany({ where: { id: { in: participantIds } } });
     if (area) await prisma.practiceArea.deleteMany({ where: { id: area } });
-    if (plan) await prisma.paymentPlan.deleteMany({ where: { id: plan } });
   });
   it("requires a selected lawyer, fresh consent and an explicit decision", async () => {
     const consent = {
@@ -251,8 +242,42 @@ describe("Korean selected-lawyer consultation", () => {
     expect(await RequestRepo.openToAll(id, new Date())).to.equal(false);
     await refused(submit(sourceCase), 409, "REQUEST_ALREADY_OPEN");
   });
+  it("lets a verified KR lawyer open an eligible request before choosing a plan, without opening paid tools", async () => {
+    const auth = `Bearer ${jwt.sign({ userId: lawyer.userId }, ACCESS_TOKEN_SECRET)}`;
+    const inbox = await request(app).get("/api/client-requests").set("Authorization", auth).expect(200);
+    expect(inbox.body.data.map((r: { id: string }) => r.id)).to.include(id);
+    await request(app).get(`/api/v1/client-requests/${id}`).set("Authorization", auth).expect(200);
+    const budget = await request(app).get(`/api/client-requests/${id}/ai-budget`).set("Authorization", auth).expect(403);
+    expect(budget.body.code).to.equal("PLAN_NOT_CHOSEN");
+    await request(app).get("/api/client-requests").expect(401);
+  });
+
+  it("retains current verification and each other tenant's request rules", async () => {
+    const auth = `Bearer ${jwt.sign({ userId: other.userId }, ACCESS_TOKEN_SECRET)}`;
+    const inbox = () => request(app).get("/api/client-requests").set("Authorization", auth);
+    const where = { userId: other.userId };
+    const kr = await prisma.tenant.findUniqueOrThrow({ where: { code: "KR" } });
+    try {
+      await prisma.lawyerClientProfile.update({ where, data: { verificationStatus: "PENDING", firstVerifiedAt: null } });
+      expect((await inbox().expect(403)).body.code).to.equal("VERIFICATION_REQUIRED");
+      await prisma.lawyerClientProfile.update({ where, data: { firstVerifiedAt: new Date() } });
+      await inbox().expect(403);
+      for (const code of ["UK", "PH"] as const) {
+        const tenant = await prisma.tenant.upsert({ where: { code }, create: { code, name: code }, update: {} });
+        await prisma.user.update({ where: { id: other.userId }, data: { tenantId: tenant.id, verifyBeforePlan: code === "UK" } });
+        await prisma.lawyerClientProfile.update({ where, data: { country: code, verificationStatus: "VERIFIED" } });
+        const response = await inbox().expect(403);
+        expect(response.body.code).to.equal(code === "UK" ? "PLAN_NOT_CHOSEN" : "NOT_UK_TENANT");
+      }
+    } finally {
+      await prisma.user.update({ where: { id: other.userId }, data: { tenantId: kr.id, verifyBeforePlan: true } });
+      await prisma.lawyerClientProfile.update({ where, data: { country: "KR", verificationStatus: "VERIFIED", firstVerifiedAt: new Date() } });
+    }
+  });
+
   it("opens only conflict names after claim and rejects old quotation-writing routes", async () => {
-    await Lawyers.claim(lawyer, id);
+    const auth = `Bearer ${jwt.sign({ userId: lawyer.userId }, ACCESS_TOKEN_SECRET)}`;
+    await request(app).post(`/api/v1/client-requests/${id}/claim`).set("Authorization", auth).expect(200);
     expect((await Requests.get(client, id)).status).to.equal("CLAIMED");
     const parties = await Lawyers.parties(lawyer, id);
     expect(parties.parties.map((p) => p.name)).to.deep.equal([`Consented party ${suffix}`]);
