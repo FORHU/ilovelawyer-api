@@ -113,4 +113,27 @@ describeBudget("tenant subscription model settings and provider budget", functio
     expect(trial?.model).to.equal(model);
     await TierModelBudgetSvc.close(trial!.actionId);
   });
+
+  it("rejects a PH Student pin at create, edit and dispatch, while allowing an existing pin to be cleared", async () => {
+    const createPath = "/api/admin/tenants/PH/settings/tenants/PH/payment-plans";
+    await request(app).post(createPath).set(adminAuth()).send({ code: "StUdEnT", name: "Academic",
+      priceMinor: 100, includedAllowanceUsd: 1, caseLimit: 1, defaultAiModel: model }).expect(400);
+    await patch("PH", ph, model).expect(200);
+    const pending = (await open())!;
+    await prisma.paymentPlan.update({ where: { id: ph }, data: { code: "sTUdent" } });
+    try {
+      await patch("PH", ph, model).expect(400);
+      expect(await open()).to.equal(null);
+      expect(await open(pending.actionId)).to.equal(null);
+      await callback("authorize", pending.header, { model, callId: randomUUID(), inputTokens: 10, maxOutputTokens: 10 }).expect(403);
+      await patch("PH", ph, null).expect(200);
+      expect((await prisma.paymentPlan.findUniqueOrThrow({ where: { id: ph } })).defaultAiModel).to.equal(null);
+      await prisma.paymentPlan.update({ where: { id: kr }, data: { code: "sTUdent" } });
+      await patch("KR", kr, model).expect(200);
+    } finally {
+      await TierModelBudgetSvc.close(pending.actionId);
+      await prisma.paymentPlan.update({ where: { id: ph }, data: { code: marker } });
+      await prisma.paymentPlan.update({ where: { id: kr }, data: { code: marker } });
+    }
+  });
 });

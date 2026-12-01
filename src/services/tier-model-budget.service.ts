@@ -1,7 +1,7 @@
 import { Prisma, type TierModelAction } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { signTierClaim, type TierModelClaim } from "../lib/tier-model-claim";
-import { requireTierModel, TIER_ACTION_LIMIT_MICROS, TIER_ACTION_TTL_SECONDS } from "../constants/tier-model.constants";
+import { requireTierModel, supportsLawyerTierModel, TIER_ACTION_LIMIT_MICROS, TIER_ACTION_TTL_SECONDS } from "../constants/tier-model.constants";
 import { LIVE_SUBSCRIPTION_STATUSES } from "../constants/plan-trial.constants";
 import { isDeepSeekModel } from "../constants/ai-model-policy.constants";
 import { isTenantCode } from "../types/tenant-code";
@@ -65,6 +65,8 @@ export default class TierModelBudgetSvc {
         if (existing.userId !== input.userId || existing.feature !== input.feature ||
             (input.tenantCode && existing.tenant !== input.tenantCode) || existing.closedAt || existing.expiresAt <= now)
           throw new HttpError("Tier routing action is unavailable", 409);
+        const savedPlan = await tx.paymentPlan.findUniqueOrThrow({ where: { id: existing.planId }, select: { code: true } });
+        if (!supportsLawyerTierModel(existing.tenant, savedPlan.code)) return null;
         return context(existing);
       }
       const user = await tx.user.findUnique({ where: { id: input.userId }, select: {
@@ -78,6 +80,7 @@ export default class TierModelBudgetSvc {
           (input.tenantCode && tenant !== input.tenantCode))
         throw new HttpError("Tier and workspace markets disagree", 403);
       if (user.approvalStatus !== "ACTIVE") throw new HttpError("Lawyer account is unavailable", 403);
+      if (!supportsLawyerTierModel(tenant, plan.code)) return null;
       const subscription = await tx.paymentPlanSubscription.findFirst({ where: {
         userId: input.userId, paymentPlanId: plan.id, status: { in: LIVE_SUBSCRIPTION_STATUSES },
       }, select: { id: true } });
@@ -113,6 +116,10 @@ export default class TierModelBudgetSvc {
       const action = await lockAction(tx, claim);
       if (action.closedAt || action.expiresAt <= new Date()) throw new HttpError("AI action expired", 409);
       if (auth.model !== action.model) throw new HttpError("Model differs from the action's selected model", 403);
+      if (claim.tenant === "PH") {
+        const plan = await tx.paymentPlan.findUniqueOrThrow({ where: { id: action.planId }, select: { code: true } });
+        if (!supportsLawyerTierModel(claim.tenant, plan.code)) throw new HttpError("PH Student uses tenant routing", 403);
+      }
       const price = requireTierModel(claim.tenant, auth.model);
       const prior = await tx.tierModelCall.findUnique({ where: { id: auth.callId } });
       if (prior) throw new HttpError("Provider attempt already authorized", 409);

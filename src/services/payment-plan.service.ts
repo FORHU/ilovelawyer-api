@@ -1,5 +1,5 @@
 import { getAdminTenant, tenantOwnership } from "../context/admin-tenant";
-import { requireTierModel, tierModelOptions } from "../constants/tier-model.constants";
+import { requireTierModel, supportsLawyerTierModel, tierModelOptions } from "../constants/tier-model.constants";
 import { PaymentPlan, PaymentPlanType, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import TenantRepo from "../repositories/tenant.repository";
@@ -39,10 +39,13 @@ export interface PaymentPlanInput {
 /** `code` is set once at create: it's the stable slug signup and upgrades refer to. */
 export type PaymentPlanPatch = Partial<Omit<PaymentPlanInput, "code">>;
 
-function validateTierModel(code: TenantCode, model: string | null | undefined) {
+function validateTierModel(code: TenantCode, planCode: string, model: string | null | undefined) {
   if (model === undefined) return;
   if (getAdminTenant()?.code !== code) throw new HttpError("Choose the tenant before editing its model", 403);
-  if (model !== null) requireTierModel(code, model);
+  if (model !== null) {
+    if (!supportsLawyerTierModel(code, planCode)) throw new HttpError("PH Student uses tenant routing", 400, "TIER_MODEL_UNAVAILABLE");
+    requireTierModel(code, model);
+  }
 }
 
 function validateNumbers(input: { priceMinor?: number; includedAllowanceUsd?: number; caseLimit?: number; clientRequestLimit?: number }, currency: PlanCurrency) {
@@ -144,7 +147,7 @@ export default class PaymentPlanSvc {
   }
 
   static async create(code: TenantCode, input: PaymentPlanInput, adminId: string): Promise<PaymentPlan> {
-    validateTierModel(code, input.defaultAiModel);
+    validateTierModel(code, input.code, input.defaultAiModel);
     const tenant = await TenantRepo.findByCode(code);
     if (!tenant) throw new HttpError(`Unknown tenant ${code}`, 404);
     if (!input.code.trim() || !input.name.trim()) throw new HttpError("Code and name are required", 400);
@@ -200,7 +203,7 @@ export default class PaymentPlanSvc {
     const before = await prisma.paymentPlan.findUnique({ where: { id: planId }, include: { tenant: { select: { code: true } } } });
     // The client app's B2C rows share this table; they're edited through ClientPricingSvc.
     if (!before || before.planType !== "B2B_SUBSCRIPTION") throw new HttpError("Unknown subscription tier", 404);
-    validateTierModel(asTenantCode(before.tenant.code), patch.defaultAiModel);
+    validateTierModel(asTenantCode(before.tenant.code), before.code, patch.defaultAiModel);
     const currency = await PaymentPlanSvc.siteCurrency(before.tenantId, asTenantCode(before.tenant.code));
     validateNumbers(patch, currency);
 

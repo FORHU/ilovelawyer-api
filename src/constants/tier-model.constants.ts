@@ -9,6 +9,10 @@ const LEGAL_MODELS = ["gpt-5.6-terra", "deepseek-chat", "deepseek-reasoner"];
 export const TIER_ACTION_LIMIT_MICROS = 250_000;
 export const TIER_ACTION_TTL_SECONDS = 900;
 
+export function supportsLawyerTierModel(tenant: string, planCode: string) {
+  return !(tenant === "PH" && planCode.trim().toLowerCase() === "student");
+}
+
 export function tierModelOptions(tenant: TenantCode) {
   return LEGAL_MODELS
     .filter(model => LLM_PRICES[model] && !(blocksDeepSeek("legal", tenant) && isDeepSeekModel(model)))
