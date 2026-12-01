@@ -9,6 +9,7 @@ import prisma from "../src/lib/prisma";
 import loginToken from "../src/utils/loginToken";
 import ClientStorySvc, { storyTitle } from "../src/services/client-story.service";
 import ClientCaseSvc, { type ClientWorkspace } from "../src/services/client-case.service";
+import CaseAccess from "../src/utils/case-access";
 import ClientIntakeSvc, { fingerprintOf } from "../src/services/client-intake.service";
 import { buildIntakePrompt, hasStoryPlaceholderDetails, parseIntakeReply, type IntakeMessageInput } from "../src/utils/client-intake-extract";
 import IntakeChatSvc, { earlierConversationBlock } from "../src/services/intake-chat.service";
@@ -54,7 +55,7 @@ let pendingTurn: boolean;
 let failMessage: boolean;
 
 function stubStoryDeps() {
-  stash(ClientCaseSvc, ["create", "remove", "load"]);
+  stash(ClientCaseSvc, ["create", "rollbackCreatedCase", "load"]);
   stash(IntakeChatRepo, ["createMessage", "hasPendingTurn"]);
   stash(IntakeChatSvc, ["forgetSession"]);
   stash(ClientIntakeSvc, ["scheduleAuto", "get"]);
@@ -73,7 +74,7 @@ function stubStoryDeps() {
     created.push(input);
     return { id: CASE_ID, title: input.title };
   };
-  (ClientCaseSvc as any).remove = async (_ws: ClientWorkspace, _userId: string, caseId: string) => void removed.push(caseId);
+  (ClientCaseSvc as any).rollbackCreatedCase = async (_ws: ClientWorkspace, _userId: string, caseId: string) => void removed.push(caseId);
   (ClientCaseSvc as any).load = async (ws: ClientWorkspace, caseId: string) => {
     if (caseId !== CASE_ID || ws.id !== workspace.id) throw Object.assign(new Error("Case not found"), { statusCode: 404 });
     return { id: CASE_ID };
@@ -282,6 +283,8 @@ describe("Client story", () => {
     const longStory = `${"Then my manager said something else that matters. ".repeat(100)}The end.`;
 
     it("the intake reading gets the whole first message, and later ones cut", async () => {
+      stash(CaseAccess, ["resolveTenantCode"]);
+      CaseAccess.resolveTenantCode = async () => "UK";
       stash(ClientIntakeRepo, ["findCaseForIntake"]);
       stash(IntakeChatRepo, ["listByCase"]);
       stash(CaseAreaSvc, ["refsOf"]);
@@ -465,6 +468,8 @@ describe("Client story", () => {
 
     beforeEach(() => {
       stash(ClientIntakeRepo, ["findCaseForIntake", "saveResult"]);
+      stash(CaseAccess, ["resolveTenantCode"]);
+      CaseAccess.resolveTenantCode = async () => "KR";
       stash(IntakeChatRepo, ["listByCase"]);
       stash(CaseAreaSvc, ["refsOf", "listActive"]);
       stash(ClientCaseSvc, ["workspaceFor", "update"]);

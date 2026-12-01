@@ -302,7 +302,7 @@ export default class CaseRepo {
 
   static async findById(id: string, scope: WorkspaceScope) {
     const record = await prisma.case.findFirst({
-      where: { id, ...scopeWhere(scope) },
+      where: { id, ...scopeWhere(scope), clientPurgeAt: null },
       include: { parties: true, user: creatorSelect(scope) },
     });
     return record ? withCreator(record, !scope.organizationId) : null;

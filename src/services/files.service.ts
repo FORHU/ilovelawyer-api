@@ -76,6 +76,17 @@ export default class FilesSvc {
     // Avatars and other links minted without an audit target aren't client data and aren't logged.
     const { audit } = payload;
     if (payload.uid && audit) await LawyerAddendumSvc.assertAccepted(payload.uid);
+    const caseId = audit?.caseId ?? /^voice-messages\/([^/]+)\//.exec(payload.s3Key)?.[1];
+    if (caseId && !(await prisma.case.findFirst({ where: { id: caseId, clientPurgeAt: null }, select: { id: true } }))) throw new HttpError("Not found", 404);
+    if (!caseId && await prisma.file.count({ where: { s3Key: payload.s3Key, OR: [
+      { caseDocuments: { some: { case: { clientPurgeAt: { not: null } } } } },
+      { transcriptions: { some: { case: { clientPurgeAt: { not: null } } } } },
+      { caseBriefExports: { some: { case: { clientPurgeAt: { not: null } } } } },
+      { generatedDocuments: { some: { message: { consultation: { case: { clientPurgeAt: { not: null } } } } } } },
+      { audioOverviews: { some: { case: { clientPurgeAt: { not: null } } } } },
+      { caseReconstructionAudio: { some: { case: { clientPurgeAt: { not: null } } } } },
+      { caseReconstructionTableRead: { some: { case: { clientPurgeAt: { not: null } } } } },
+    ] } })) throw new HttpError("Not found", 404);
     if (audit && firstResolveOf(token, ((payload as { exp?: number }).exp ?? 0) * 1000)) {
       await SecurityAuditSvc.record({
         action: "file.accessed",

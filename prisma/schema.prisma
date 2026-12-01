@@ -1054,6 +1054,9 @@ model Case {
   notes                 String?                  @db.Text
   lastRefreshedAt       DateTime?
   status                CaseStatus               @default(ACTIVE)
+  clientPurgeAt         DateTime?
+  clientPurgeStarted    Boolean                  @default(false)
+  deletionNotify        Json?
   confidential          Boolean                  @default(false)
   readySetFingerprint   String?
   findingsFormatVersion Int?
@@ -1112,6 +1115,8 @@ model Case {
   clientIntake                CaseClientIntake?
   clientQuestions             CaseQuestions?
   intakeMessages              IntakeMessage[]
+
+  @@index([clientPurgeAt])
   lawyerInvites               CaseLawyerInvite[]
 
   @@index([userId])

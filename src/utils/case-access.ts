@@ -54,7 +54,7 @@ export default class CaseAccess {
   /** Every case `userId` can open — as a filter, for listings (the case list, documents,
    * transcriptions) so a confidential case is left out for anyone it's walled off from (D4). */
   static visibleWhere(userId: string): Prisma.CaseWhereInput {
-    return { OR: [...ownedByUser(userId), { accesses: { some: { userId } } }, ...viaMembership(userId)] };
+    return { clientPurgeAt: null, OR: [...ownedByUser(userId), { accesses: { some: { userId } } }, ...viaMembership(userId)] };
   }
 
   static async loadAccessibleCase(caseId: string, userId: string) {
@@ -117,7 +117,7 @@ export default class CaseAccess {
   }
 
   private static editWhere(caseId: string, userId: string): Prisma.CaseWhereInput {
-    return { id: caseId, OR: CaseAccess.editableBy(userId) };
+    return { id: caseId, clientPurgeAt: null, OR: CaseAccess.editableBy(userId) };
   }
 
   /** Of `caseIds`, the ones `userId` can change — for the case list's per-row actions. */

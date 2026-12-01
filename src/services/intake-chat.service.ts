@@ -285,7 +285,7 @@ export default class IntakeChatSvc {
     // A turn already stopped or failed (and refunded) — e.g. SQS redelivering after a crash — is
     // never answered again.
     const initialState = await IntakeChatRepo.findReplyState(parentMessageId).catch(() => null);
-    if (initialState?.replyStatus === "CANCELLED" || initialState?.replyStatus === "FAILED") return;
+    if (!initialState || initialState.replyStatus === "CANCELLED" || initialState.replyStatus === "FAILED") return;
 
     const emitEvent = (event: string, payload: Record<string, unknown>) => {
       try {

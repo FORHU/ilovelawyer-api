@@ -56,7 +56,7 @@ export default class ClientStorySvc {
       messageId = (await IntakeChatRepo.createMessage(created.id, "user", text, userId)).id;
     } catch (err) {
       // A case with no story is no use to the client, who will tell it again: don't leave it behind.
-      await ClientCaseSvc.remove(workspace, userId, created.id).catch((removeErr) =>
+      await ClientCaseSvc.rollbackCreatedCase(workspace, userId, created.id).catch((removeErr) =>
         logger.error("Client story: couldn't remove a case whose story wasn't saved", { err: removeErr, caseId: created.id }),
       );
       throw err;
