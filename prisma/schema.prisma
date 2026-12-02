@@ -2652,6 +2652,8 @@ model PersonaRoutingOverride {
   manualPinnedModel String?
   /// Per-tool model pins within this persona (CW-7's MODEL_SENSITIVE_TOOLS), keyed by tool name.
   toolOverrides     Json?
+  /// "none" | "low" | "medium" | "high". Null keeps chat-wonder-v2-api's env-var-driven default.
+  reasoningEffort   String?
   updatedById       String?
   updatedAt         DateTime    @updatedAt
 
@@ -4751,6 +4753,7 @@ model TenantPersonaRoutingOverride {
   routingMode       RoutingMode @default(AUTO)
   manualPinnedModel String?
   toolOverrides     Json?
+  reasoningEffort   String?
   updatedById       String?
   updatedAt         DateTime    @updatedAt
 

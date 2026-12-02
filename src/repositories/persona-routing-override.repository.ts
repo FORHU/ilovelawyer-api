@@ -5,7 +5,7 @@ import { Prisma, RoutingMode } from "@prisma/client";
 export default class PersonaRoutingOverrideRepo {
   static listTenantSnapshot() {
     return prisma.tenantPersonaRoutingOverride.findMany({
-      select: { tenantCode: true, persona: true, routingMode: true, manualPinnedModel: true, toolOverrides: true },
+      select: { tenantCode: true, persona: true, routingMode: true, manualPinnedModel: true, toolOverrides: true, reasoningEffort: true },
     });
   }
 
@@ -25,7 +25,7 @@ export default class PersonaRoutingOverrideRepo {
    * no separate "create" step for an admin to remember. */
   static async upsert(
     persona: string,
-    data: { routingMode: RoutingMode; manualPinnedModel: string | null; toolOverrides: Prisma.InputJsonValue | null },
+    data: { routingMode: RoutingMode; manualPinnedModel: string | null; toolOverrides: Prisma.InputJsonValue | null; reasoningEffort: string | null },
     updatedById: string | null,
   ) {
     const toolOverrides = data.toolOverrides === null ? Prisma.JsonNull : data.toolOverrides;
@@ -37,8 +37,8 @@ export default class PersonaRoutingOverrideRepo {
     });
     return prisma.personaRoutingOverride.upsert({
       where: { persona },
-      create: { persona, routingMode: data.routingMode, manualPinnedModel: data.manualPinnedModel, toolOverrides, updatedById },
-      update: { routingMode: data.routingMode, manualPinnedModel: data.manualPinnedModel, toolOverrides, updatedById },
+      create: { persona, routingMode: data.routingMode, manualPinnedModel: data.manualPinnedModel, toolOverrides, reasoningEffort: data.reasoningEffort, updatedById },
+      update: { routingMode: data.routingMode, manualPinnedModel: data.manualPinnedModel, toolOverrides, reasoningEffort: data.reasoningEffort, updatedById },
     });
   }
 }

@@ -15,7 +15,7 @@ describe("Admin tenant support and model routing", () => {
   const tickets = { KR: randomUUID(), PH: randomUUID(), UK: randomUUID() };
   const path = (site: string) => `/api/admin/tenants/${site}`;
   const siteOrigin = (site: string) => `https://${site.toLowerCase()}-client.ilovelawyer.com`;
-  const testedPersonas = ["auto", "legal_kr", "legal", "legal_uk"];
+  const testedPersonas = ["intake_kr", "intake", "legal_kr", "legal", "legal_uk"];
   let previousOverrides: Awaited<ReturnType<typeof prisma.tenantPersonaRoutingOverride.findMany>>;
 
   before(async () => {
@@ -65,26 +65,36 @@ describe("Admin tenant support and model routing", () => {
     }
   });
 
-  it("allows a different pin for the same persona in each market and enforces the KR client guard", async () => {
+  it("allows a different pin for each market's intake persona and keeps auto out of the picker", async () => {
+    const intakePersonaBySite = { KR: "intake_kr", PH: "intake", UK: "intake" };
     for (const site of sites) {
-      await request(app).patch(`${path(site)}/persona-routing/auto`).set(auth)
+      await request(app).patch(`${path(site)}/persona-routing/${intakePersonaBySite[site]}`).set(auth)
         .send({ routingMode: "MANUAL", manualPinnedModel: `test-${site}` }).expect(200);
     }
     for (const site of sites) {
       const { body } = await request(app).get(`${path(site)}/persona-routing`).set(auth).expect(200);
-      expect(body.overrides.find((r: { persona: string }) => r.persona === "auto").manualPinnedModel).to.equal(`test-${site}`);
-      expect(body.availablePersonas).to.include(site === "KR" ? "intake_kr" : "intake");
+      expect(body.overrides.find((r: { persona: string }) => r.persona === intakePersonaBySite[site]).manualPinnedModel).to.equal(`test-${site}`);
+      expect(body.availablePersonas).to.include(intakePersonaBySite[site]);
+      // "auto" is the generic untagged-chat fallback, not a real tenant-specific persona --
+      // it must not be offered as an override target, and a write to it is rejected.
+      expect(body.availablePersonas).not.to.include("auto");
     }
+    await request(app).patch(`${path("PH")}/persona-routing/auto`).set(auth)
+      .send({ routingMode: "MANUAL", manualPinnedModel: "test-auto" }).expect(400);
     await request(app).patch(`${path("PH")}/persona-routing/legal_kr`).set(auth).send({ routingMode: "AUTO" }).expect(400);
     await request(app).patch(`${path("KR")}/persona-routing/intake_kr`).set(auth)
       .send({ routingMode: "MANUAL", manualPinnedModel: "deepseek-reasoner" }).expect(400);
   });
 
-  it("rejects DeepSeek pins and tools for every Korean persona, including legacy legal_kr writes", async () => {
-    for (const persona of ["auto", "intake_kr", "legal_kr"]) {
+  it("rejects DeepSeek pins and tools for every Korean persona, and for UK too", async () => {
+    for (const persona of ["intake_kr", "legal_kr"]) {
       const route = `${path("KR")}/persona-routing/${persona}`;
       await request(app).patch(route).set(auth).send({ routingMode: "MANUAL", manualPinnedModel: "deepseek-chat" }).expect(400);
       await request(app).patch(route).set(auth).send({ routingMode: "AUTO", toolOverrides: { digest: "DeepSeek/DeepSeek-Reasoner" } }).expect(400);
+    }
+    for (const persona of ["intake", "legal_uk"]) {
+      const route = `${path("UK")}/persona-routing/${persona}`;
+      await request(app).patch(route).set(auth).send({ routingMode: "MANUAL", manualPinnedModel: "deepseek-chat" }).expect(400);
     }
     await request(app).patch("/api/admin/persona-routing/legal_kr").set(auth)
       .send({ routingMode: "MANUAL", manualPinnedModel: "deepseek-chat" }).expect(400);
@@ -96,7 +106,7 @@ describe("Admin tenant support and model routing", () => {
     for (const site of sites) {
       const persona = personaBySite[site];
       const data = { routingMode: "MANUAL" as const, manualPinnedModel: "deepseek-chat", toolOverrides: tools };
-      if (site === "KR") {
+      if (site === "KR" || site === "UK") {
         await prisma.tenantPersonaRoutingOverride.upsert({
           where: { tenantCode_persona: { tenantCode: site, persona } },
           create: { tenantCode: site, persona, ...data }, update: data,
@@ -111,10 +121,11 @@ describe("Admin tenant support and model routing", () => {
       const { body } = await request(app).get(`${path(site)}/persona-routing`).set(auth).expect(200);
       const adminRow = body.overrides.find((r: { persona: string }) => r.persona === personaBySite[site]);
       const polledRow = snapshot.tenantOverrides.find((r: { tenantCode: string; persona: string }) => r.tenantCode === site && r.persona === personaBySite[site]);
+      const blocked = site === "KR" || site === "UK";
       for (const row of [adminRow, polledRow]) {
-        expect(row.routingMode).to.equal(site === "KR" ? "AUTO" : "MANUAL");
-        expect(row.manualPinnedModel).to.equal(site === "KR" ? null : "deepseek-chat");
-        expect(row.toolOverrides).to.deep.equal(site === "KR" ? { kept: "gpt-5.6-luna" } : tools);
+        expect(row.routingMode).to.equal(blocked ? "AUTO" : "MANUAL");
+        expect(row.manualPinnedModel).to.equal(blocked ? null : "deepseek-chat");
+        expect(row.toolOverrides).to.deep.equal(blocked ? { kept: "gpt-5.6-luna" } : tools);
       }
     }
   });

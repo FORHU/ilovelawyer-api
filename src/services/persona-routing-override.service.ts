@@ -11,6 +11,7 @@ export interface PersonaRoutingOverrideDto {
   routingMode: RoutingMode;
   manualPinnedModel: string | null;
   toolOverrides: Record<string, string> | null;
+  reasoningEffort: string | null;
   updatedAt: string;
   updatedById: string | null;
 }
@@ -20,14 +21,16 @@ interface OverrideRow {
   routingMode: RoutingMode;
   manualPinnedModel: string | null;
   toolOverrides: unknown;
+  reasoningEffort: string | null;
   tenantCode?: string;
 }
 
-/** Apply current policy to persisted overrides written by an earlier Admin version. */
+/** Apply current policy to persisted overrides written by an earlier Admin version.
+ * reasoningEffort has no DeepSeek-policy interaction, so it passes through unchanged. */
 function effectiveOverride(row: OverrideRow) {
   const tools = row.toolOverrides as Record<string, string> | null;
   if (!blocksDeepSeek(row.persona, row.tenantCode)) {
-    return { routingMode: row.routingMode, manualPinnedModel: row.manualPinnedModel, toolOverrides: tools };
+    return { routingMode: row.routingMode, manualPinnedModel: row.manualPinnedModel, toolOverrides: tools, reasoningEffort: row.reasoningEffort };
   }
   const blockedPin = isDeepSeekModel(row.manualPinnedModel);
   const allowedTools = Object.entries(tools ?? {}).filter(([, model]) => !isDeepSeekModel(model));
@@ -35,6 +38,7 @@ function effectiveOverride(row: OverrideRow) {
     routingMode: blockedPin ? RoutingMode.AUTO : row.routingMode,
     manualPinnedModel: blockedPin ? null : row.manualPinnedModel,
     toolOverrides: allowedTools.length ? Object.fromEntries(allowedTools) : null,
+    reasoningEffort: row.reasoningEffort,
   };
 }
 
@@ -72,7 +76,7 @@ export default class PersonaRoutingOverrideSvc {
 
   static async update(
     persona: string,
-    input: { routingMode: RoutingMode; manualPinnedModel?: string | null; toolOverrides?: Record<string, string> | null },
+    input: { routingMode: RoutingMode; manualPinnedModel?: string | null; toolOverrides?: Record<string, string> | null; reasoningEffort?: string | null },
     updatedById: string,
   ): Promise<PersonaRoutingOverrideDto> {
     if (input.routingMode === "MANUAL" && !input.manualPinnedModel) {
@@ -94,6 +98,7 @@ export default class PersonaRoutingOverrideSvc {
         routingMode: input.routingMode,
         manualPinnedModel: input.routingMode === "MANUAL" ? (input.manualPinnedModel ?? null) : null,
         toolOverrides: input.toolOverrides ?? null,
+        reasoningEffort: input.reasoningEffort ?? null,
       },
       updatedById,
     );

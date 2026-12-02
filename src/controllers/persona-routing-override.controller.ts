@@ -1,14 +1,16 @@
 import { Request, Response } from "express";
-import { KoreanClientDeepSeekBlockedError } from "../constants/ai-model-policy.constants";
+import { DeepSeekBlockedError } from "../constants/ai-model-policy.constants";
 import PersonaRoutingOverrideSvc, { ManualPinRequiredError } from "../services/persona-routing-override.service";
 import { updatePersonaRoutingOverrideSchema } from "../validation/persona-routing-override.validation";
 import HttpError from "../utils/http-error";
 import { supportTenant } from "../lib/support-tenant";
 
+// "auto" (the generic fallback persona for untagged chat) is not a real, tenant-specific persona
+// an admin should be managing here -- it was only ever offered by a since-reverted misreading.
 const sitePersonas = {
-  KR: ["auto", "intake_kr", "legal_kr"],
-  PH: ["auto", "intake", "legal"],
-  UK: ["auto", "intake", "legal_uk"],
+  KR: ["intake_kr", "legal_kr"],
+  PH: ["intake", "legal"],
+  UK: ["intake", "legal_uk"],
 };
 
 export default class PersonaRoutingOverrideCtrl {
@@ -32,7 +34,7 @@ export default class PersonaRoutingOverrideCtrl {
       const updated = await PersonaRoutingOverrideSvc.update(persona, value, req.user.userId);
       return res.status(200).json({ override: updated });
     } catch (err) {
-      if (err instanceof ManualPinRequiredError || err instanceof KoreanClientDeepSeekBlockedError) throw new HttpError(err.message, 400);
+      if (err instanceof ManualPinRequiredError || err instanceof DeepSeekBlockedError) throw new HttpError(err.message, 400);
       throw err;
     }
   }
