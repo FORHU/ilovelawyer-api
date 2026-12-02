@@ -105,6 +105,7 @@ describe("LawyerVerificationSvc", () => {
   let liveToken: string | null;
   let approvalStatus: string;
   let signedOut: string[];
+  let previewOnlyCleared: string[];
 
   beforeEach(() => {
     current = {
@@ -123,7 +124,7 @@ describe("LawyerVerificationSvc", () => {
 
     restore = [
       stash(LawyerProfileRepo, ["find", "setVerification", "listForAdmin", "markFirstVerified"]),
-      stash(AuthRepo, ["findById", "setLoginLinkToken", "findLiveLoginLinkToken", "deleteSessionsByUserId"]),
+      stash(AuthRepo, ["findById", "setLoginLinkToken", "findLiveLoginLinkToken", "deleteSessionsByUserId", "clearPreviewOnly"]),
       stash(PlanGateSvc, ["stateOf"]),
       stash(SecurityAuditSvc, ["record"]),
       stash(mailerModule as any, ["sendEmail"]),
@@ -149,6 +150,8 @@ describe("LawyerVerificationSvc", () => {
     (AuthRepo as any).findLiveLoginLinkToken = async () => liveToken;
     signedOut = [];
     (AuthRepo as any).deleteSessionsByUserId = async (userId: string) => void signedOut.push(userId);
+    previewOnlyCleared = [];
+    (AuthRepo as any).clearPreviewOnly = async (userId: string) => void previewOnlyCleared.push(userId);
     (SecurityAuditSvc as any).record = async (data: any) => void audits.push(data);
     (mailerModule as any).sendEmail = async (opts: { to: string; subject: string }) => void emails.push(opts);
     (templateModule as any).renderTemplate = async (name: string, vars: Record<string, unknown>) => {
@@ -300,6 +303,11 @@ describe("LawyerVerificationSvc", () => {
     it("records the first verification, which lets a lawyer held by verify before plan in", async () => {
       await LawyerVerificationSvc.verify("lawyer-1", { confirmedJurisdictions: ["England and Wales"] }, "admin-1");
       expect(firstVerified).to.deep.equal(["lawyer-1"]);
+    });
+
+    it("clears the invited-lawyer-preview hold on verification (T11), even for a lawyer who never had one", async () => {
+      await LawyerVerificationSvc.verify("lawyer-1", { confirmedJurisdictions: ["England and Wales"] }, "admin-1");
+      expect(previewOnlyCleared).to.deep.equal(["lawyer-1"]);
     });
 
     it("needs at least one confirmed jurisdiction for a UK application", async () => {

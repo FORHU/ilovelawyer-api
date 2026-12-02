@@ -173,6 +173,19 @@ export default class AuthRepo {
     );
   }
 
+  /** Whether this account is a preview guest, or a signed-up-but-unverified lawyer who came
+   * through an invited-lawyer-preview, until verification clears it (User.previewOnly). */
+  static async isPreviewOnly(userId: string): Promise<boolean> {
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: { previewOnly: true } });
+    return user?.previewOnly ?? false;
+  }
+
+  /** Verification's own release of the previewOnly hold (invited-lawyer-preview, T11) — a no-op
+   * write for every other account, since it's already false. */
+  static async clearPreviewOnly(userId: string): Promise<void> {
+    await prisma.user.update({ where: { id: userId }, data: { previewOnly: false } });
+  }
+
   /** The account's free AI credit in USD (see User.freeCreditUsd), or null when it has none. */
   static async findFreeCredit(userId: string) {
     const user = await prisma.user.findUnique({ where: { id: userId }, select: { freeCreditUsd: true } });

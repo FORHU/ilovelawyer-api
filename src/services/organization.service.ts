@@ -771,7 +771,10 @@ export default class OrganizationSvc {
       canEdit,
       canManage,
       ...limits,
-      canContribute: await CaseAccess.canContribute(caseId, actorId),
+      // previewOnly (invited-lawyer-preview, T8) overrides CaseAccess.canContribute even for its
+      // own owned/granted case — the one thing the app's ~20 useCanContributeToCase call sites
+      // need to go read-only for a guest or a not-yet-verified invited lawyer.
+      canContribute: (await CaseAccess.canContribute(caseId, actorId)) && !(await AuthRepo.isPreviewOnly(actorId)),
       people,
     };
   }
@@ -807,7 +810,9 @@ export default class OrganizationSvc {
       canManage: isOwner,
       canManageFully: isOwner,
       canMarkConfidential: false,
-      canContribute: isOwner,
+      // previewOnly (invited-lawyer-preview, T8): the guest (and the real lawyer, until
+      // verification) owns this seeded case but must still read as view-only.
+      canContribute: isOwner && !(await AuthRepo.isPreviewOnly(actorId)),
       people,
     };
   }

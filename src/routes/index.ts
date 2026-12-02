@@ -4,6 +4,7 @@ import authRoute from "./auth.route";
 import trialRoute from "./trial.route";
 import { blockTrialWrites } from "../middleware/trial.middleware";
 import { freeCreditLimit } from "../middleware/free-credit.middleware";
+import { previewOnlyDenyWrites } from "../middleware/preview-only.middleware";
 import { planGate } from "../middleware/plan-gate.middleware";
 import chatRoute from "./chat.route";
 import legalRagRoute from "./legal-rag.route";
@@ -54,6 +55,12 @@ router.get("/legal-notices/kr/lawyer-addendum", (_req, res) => res.json(LawyerAd
 
 // An account that has spent its free AI credit starts no new work anywhere (freeCreditLimit).
 router.use(freeCreditLimit);
+
+// An invited-lawyer-preview guest (or a signed-up-but-unverified lawyer who came through one)
+// reads around the app but can't write through anything, or run the AI_READS GETs
+// (previewOnlyDenyWrites) — the server-side half of the preview; the app's own
+// useCanContributeToCase is cosmetic.
+router.use(previewOnlyDenyWrites);
 
 // A UK lawyer held by verify before plan reaches only what the verification and plan steps need
 // (planGate).

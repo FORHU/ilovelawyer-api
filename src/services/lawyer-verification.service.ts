@@ -179,6 +179,10 @@ export default class LawyerVerificationSvc {
     // Lets a lawyer held by verify before plan in, for good: a later edit back to PENDING doesn't
     // take it away.
     await LawyerProfileRepo.markFirstVerified(userId, verifiedAt);
+    // Releases the invited-lawyer-preview hold, if this lawyer redeemed one on the way in
+    // (invited-lawyer-preview, T11) — previewOnlyDenyWrites and planGate's read allowance both key
+    // off this flag, and a verified lawyer is done with the read-only preview.
+    await AuthRepo.clearPreviewOnly(userId);
 
     const trimmedNote = note?.trim();
     await SecurityAuditSvc.record({

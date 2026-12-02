@@ -51,9 +51,11 @@ export default class CaseLawyerInviteRepo {
   }
 
   /** Marks the invite EXPIRED only while it's still PENDING. A no-op otherwise, so a racing accept
-   * (or revoke) isn't overwritten by a stale expiry. */
-  static async markExpired(id: string): Promise<void> {
-    await prisma.caseLawyerInvite.updateMany({ where: { id, status: "PENDING" }, data: { status: "EXPIRED" } });
+   * (or revoke) isn't overwritten by a stale expiry. Returns the count of rows actually updated (0
+   * or 1), so a caller can tell a genuine expiry apart from a race that lost — only the former owns
+   * disposing of any preview on the invite. */
+  static async markExpired(id: string): Promise<{ count: number }> {
+    return prisma.caseLawyerInvite.updateMany({ where: { id, status: "PENDING" }, data: { status: "EXPIRED" } });
   }
 
   /** Records the guest preview `startPreview` just built for this invite — only while it's still
