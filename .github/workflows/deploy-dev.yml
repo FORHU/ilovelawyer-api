@@ -19,11 +19,10 @@ name: Deploy Dev
 #      RABBITMQ_URL come from the host — do NOT set them here.
 
 on:
-  # Dev tracks main. Without this the dev container only changes when somebody
-  # remembers to dispatch, and it silently falls behind: on 2026-10-16 ilovelawyer
-  # dev was 24h and several merges stale while production deployed on every merge,
-  # which read as "changes not propagating" rather than as a missing trigger.
-  push:
+  # Deploy the exact commit approved by a merged PR. This does not rely on the
+  # follow-up PushEvent, which can occasionally be delayed or absent.
+  pull_request:
+    types: [closed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -53,6 +52,7 @@ env:
 
 jobs:
   deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
     name: Build and deploy (ilovelawyer dev)
     # Native arm64: the host is Graviton. An image built on ubuntu-latest is
     # amd64, pulls cleanly, then dies with "exec format error". Do not
@@ -68,7 +68,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.ref || github.ref_name }}
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.event.inputs.ref || github.ref_name }}
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
