@@ -18,8 +18,15 @@ export default class PersonaRoutingOverrideCtrl {
   static async listForAdmin(_req: Request, res: Response) {
     const overrides = await PersonaRoutingOverrideSvc.listForAdmin();
     const site = supportTenant.getStore();
-    if (site) return res.status(200).json({ overrides, availablePersonas: sitePersonas[site] });
-    return res.status(200).json({ overrides });
+    if (site) {
+      const availablePersonas = sitePersonas[site];
+      return res.status(200).json({
+        overrides: overrides.filter(override => availablePersonas.includes(override.persona)),
+        availablePersonas,
+      });
+    }
+    // Do not revive the legacy untagged-chat fallback in an unscoped admin response either.
+    return res.status(200).json({ overrides: overrides.filter(override => override.persona !== "auto") });
   }
 
   /** PATCH /api/admin/persona-routing/:persona (requireAdmin). */

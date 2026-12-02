@@ -15,7 +15,7 @@ describe("Admin tenant support and model routing", () => {
   const tickets = { KR: randomUUID(), PH: randomUUID(), UK: randomUUID() };
   const path = (site: string) => `/api/admin/tenants/${site}`;
   const siteOrigin = (site: string) => `https://${site.toLowerCase()}-client.ilovelawyer.com`;
-  const testedPersonas = ["intake_kr", "intake", "legal_kr", "legal", "legal_uk"];
+  const testedPersonas = ["auto", "intake_kr", "intake", "legal_kr", "legal", "legal_uk"];
   let previousOverrides: Awaited<ReturnType<typeof prisma.tenantPersonaRoutingOverride.findMany>>;
 
   before(async () => {
@@ -67,6 +67,13 @@ describe("Admin tenant support and model routing", () => {
 
   it("allows a different pin for each market's intake persona and keeps auto out of the picker", async () => {
     const intakePersonaBySite = { KR: "intake_kr", PH: "intake", UK: "intake" };
+    // An old admin-created row must not turn the untagged fallback back into a visible,
+    // editable persona after the picker stopped offering it.
+    await prisma.tenantPersonaRoutingOverride.upsert({
+      where: { tenantCode_persona: { tenantCode: "PH", persona: "auto" } },
+      create: { tenantCode: "PH", persona: "auto", routingMode: "MANUAL", manualPinnedModel: "gpt-6-luna" },
+      update: { routingMode: "MANUAL", manualPinnedModel: "gpt-6-luna" },
+    });
     for (const site of sites) {
       await request(app).patch(`${path(site)}/persona-routing/${intakePersonaBySite[site]}`).set(auth)
         .send({ routingMode: "MANUAL", manualPinnedModel: `test-${site}` }).expect(200);
@@ -78,6 +85,7 @@ describe("Admin tenant support and model routing", () => {
       // "auto" is the generic untagged-chat fallback, not a real tenant-specific persona --
       // it must not be offered as an override target, and a write to it is rejected.
       expect(body.availablePersonas).not.to.include("auto");
+      expect(body.overrides.map((r: { persona: string }) => r.persona)).not.to.include("auto");
     }
     await request(app).patch(`${path("PH")}/persona-routing/auto`).set(auth)
       .send({ routingMode: "MANUAL", manualPinnedModel: "test-auto" }).expect(400);
