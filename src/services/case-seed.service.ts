@@ -5,6 +5,7 @@ import prisma from "../lib/prisma";
 import DocumentRepo from "../repositories/document.repository";
 import FilesRepo from "../repositories/files.repository";
 import CaseCopySvc from "./case-copy.service";
+import DocumentExtractionQueue from "../queues/document-extraction.queue";
 import HttpError from "../utils/http-error";
 import { caseScope } from "../utils/workspace";
 import { s3UrlForKey } from "../utils/s3";
@@ -79,6 +80,8 @@ export default class CaseSeedSvc {
       });
     }
 
+    const createdDocumentIds: string[] = [];
+
     await prisma.$transaction(async (tx) => {
       await tx.case.create({
         data: {
@@ -106,7 +109,7 @@ export default class CaseSeedSvc {
             metaData: doc.metaData,
           },
         });
-        await tx.document.create({
+        const created = await tx.document.create({
           data: {
             userId: lawyerId,
             organizationId,
@@ -118,8 +121,13 @@ export default class CaseSeedSvc {
             mimeType: doc.mimeType,
           },
         });
+        createdDocumentIds.push(created.id);
       }
     });
+
+    // Seeded documents keep ragStatus PENDING until this fires — without it the copy is never
+    // indexed and every analysis generator early-returns on an empty ready list (ilovelawyer-api#invited-lawyer-preview).
+    DocumentExtractionQueue.enqueueMany(createdDocumentIds);
 
     return { caseId };
   }
