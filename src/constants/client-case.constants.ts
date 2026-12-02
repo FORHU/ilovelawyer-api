@@ -20,3 +20,5 @@ export const VOICE_MESSAGE_MAX_BYTES = 25 * 1024 * 1024;
 export const CLIENT_DOCUMENT_LINK_SECONDS = 300;
 /** "What happened" and "what I want", kept together in Case.notes. */
 export const CLIENT_CASE_NOTES_MAX_LENGTH = 2000;
+/** Room for a KR intake story and the client's existing manual notes. */
+export const KR_CLIENT_CASE_NOTES_MAX_LENGTH = 12000;

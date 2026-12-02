@@ -34,8 +34,8 @@ import {
   updateClientCaseSchema,
 } from "../validation/client-case.validation";
 
-function validate<T>(schema: ObjectSchema<T>, body: unknown): T {
-  const { error, value } = schema.validate(body, { stripUnknown: true });
+function validate<T>(schema: ObjectSchema<T>, body: unknown, tenantCode?: string): T {
+  const { error, value } = schema.validate(body, { stripUnknown: true, context: { tenantCode } });
   if (error) throw new HttpError(error.message, 400);
   return value;
 }
@@ -69,8 +69,9 @@ export default class ClientCaseCtrl {
 
   static async create(req: Request, res: Response) {
     // The schema needs one of areas or area, so withAreas always leaves areas set.
-    const input = withAreas(validate<NewClientCase & { area?: string }>(createClientCaseSchema, req.body));
-    res.status(201).json(await ClientCaseSvc.create(clientWorkspaceOf(req), req.user.userId, input));
+    const workspace = clientWorkspaceOf(req);
+    const input = withAreas(validate<NewClientCase & { area?: string }>(createClientCaseSchema, req.body, workspace.tenantCode));
+    res.status(201).json(await ClientCaseSvc.create(workspace, req.user.userId, input));
   }
 
   /** The story-first way in: makes the case from the client's story and starts reading it. 202, as
@@ -142,8 +143,9 @@ export default class ClientCaseCtrl {
   }
 
   static async update(req: Request, res: Response) {
-    const input = withAreas(validate<ClientCaseChanges & { area?: string }>(updateClientCaseSchema, req.body));
-    res.status(200).json(await ClientCaseSvc.update(clientWorkspaceOf(req), req.user.userId, req.params.caseId, input));
+    const workspace = clientWorkspaceOf(req);
+    const input = withAreas(validate<ClientCaseChanges & { area?: string }>(updateClientCaseSchema, req.body, workspace.tenantCode));
+    res.status(200).json(await ClientCaseSvc.update(workspace, req.user.userId, req.params.caseId, input));
   }
 
   static async archive(req: Request, res: Response) {

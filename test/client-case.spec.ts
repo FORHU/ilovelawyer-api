@@ -636,6 +636,17 @@ describe("Client app cases", () => {
       expect(createClientCaseSchema.validate({ ...valid, notes: "x".repeat(2001) }).error).to.not.equal(undefined);
     });
 
+    it("preserves longer manual notes only for the KR workspace on create and edit", () => {
+      for (const [schema, body] of [[createClientCaseSchema, valid], [updateClientCaseSchema, {}]] as const) {
+        const notes = "a".repeat(12000);
+        expect(schema.validate({ ...body, notes }, { context: { tenantCode: "KR" } }).error).to.equal(undefined);
+        expect(schema.validate({ ...body, notes: notes + "x" }, { context: { tenantCode: "KR" } }).error).to.not.equal(undefined);
+        for (const tenantCode of ["UK", "PH", undefined]) {
+          expect(schema.validate({ ...body, notes, tenantCode: "KR" }, { stripUnknown: true, context: { tenantCode } }).error).to.not.equal(undefined);
+        }
+      }
+    });
+
     it("takes an edit with at least one field, from the same sets as a new case", () => {
       expect(updateClientCaseSchema.validate({}).error).to.not.equal(undefined);
       expect(updateClientCaseSchema.validate({ title: "New" }).error).to.equal(undefined);
