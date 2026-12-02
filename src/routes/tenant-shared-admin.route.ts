@@ -7,6 +7,8 @@ import SupportTicket from "../controllers/support-ticket-admin.controller";
 import Routing from "../controllers/persona-routing-override.controller";
 import RatingModeration from "../controllers/rating-moderation.controller";
 import { modelPolicy, publishNotice, savePolicy, withdrawNotice } from "../services/ai-model-policy.service";
+import KrAiTransferNoticeSvc from "../services/kr-ai-transfer-notice.service";
+import HttpError from "../utils/http-error";
 
 const router = express.Router({ mergeParams: true });
 router.use((req, res, next) => {
@@ -15,6 +17,22 @@ router.use((req, res, next) => {
   return supportTenant.run(code, next);
 });
 router.get("/support/content/draft", asyncHandler(SupportContent.getDraft));
+router.use("/ai-transfer-notice", (req, _res, next) => {
+  if (supportTenant.getStore() !== "KR") return next(new HttpError("Notice unavailable for this tenant.", 404));
+  return next();
+});
+router.get("/ai-transfer-notice", asyncHandler(async (_req, res) => {
+  res.json(await KrAiTransferNoticeSvc.get());
+}));
+router.put("/ai-transfer-notice/draft", asyncHandler(async (req, res) => {
+  res.json(await KrAiTransferNoticeSvc.saveDraft(req.body?.en, req.body?.ko, req.body?.revision, req.user.userId));
+}));
+router.post("/ai-transfer-notice/publish", asyncHandler(async (req, res) => {
+  res.json(await KrAiTransferNoticeSvc.publish(req.body?.revision, req.user.userId));
+}));
+router.post("/ai-transfer-notice/legacy-import", asyncHandler(async (req, res) => {
+  res.json(await KrAiTransferNoticeSvc.publish(req.body?.revision, req.user.userId, true));
+}));
 router.put("/support/content/draft", asyncHandler(SupportContent.updateDraft));
 router.post("/support/content/draft/validate", asyncHandler(SupportContent.validateDraft));
 router.post("/support/content/publish", asyncHandler(SupportContent.publish));
