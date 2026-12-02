@@ -194,6 +194,10 @@ jobs:
           FORHU_PAYMENT_URL: ${{ vars.FORHU_PAYMENT_URL }}
           FORHU_PAYMENT_API_KEY: ${{ secrets.FORHU_PAYMENT_API_KEY }}
           FORHU_PAYMENT_CALLBACK_SECRET: ${{ secrets.FORHU_PAYMENT_CALLBACK_SECRET }}
+          # Which sites route NEW Stripe objects to their own Stripe account. DEV_-prefixed
+          # because production and UK read this same environment and must not inherit dev's
+          # rollout.
+          OWN_STRIPE_ACCOUNT_SITES: ${{ vars.DEV_OWN_STRIPE_ACCOUNT_SITES }}
         run: |
           set -euo pipefail
           umask 077
@@ -292,11 +296,14 @@ jobs:
 
           # All three or none. With a URL but no key every /v1 call 401s; with a key
           # but no callback secret every inbound delivery fails its signature check.
-          # All three unset is the correct state until the swap is done — the app
-          # keeps calling Stripe directly through STRIPE_SECRET_KEY above.
+          # Leaving them unset is no longer safe: config.ts no longer reads STRIPE_SECRET_KEY,
+          # so every payment path answers 500 FORHU_PAYMENT_NOT_CONFIGURED without them.
           add FORHU_PAYMENT_URL             "${FORHU_PAYMENT_URL:-}"
           add FORHU_PAYMENT_API_KEY         "${FORHU_PAYMENT_API_KEY:-}"
           add FORHU_PAYMENT_CALLBACK_SECRET "${FORHU_PAYMENT_CALLBACK_SECRET:-}"
+          # Empty routes every site to the shared "uk" account. Widen one site at a time
+          # ("kr", then "kr,ph"); an object already made stays on the account that issued it.
+          add OWN_STRIPE_ACCOUNT_SITES      "${OWN_STRIPE_ACCOUNT_SITES:-}"
 
           # No AWS_ACCESS_KEY / AWS_SECRET_ACCESS_KEY: the host's instance role
           # grants S3 and SQS. An empty pair here makes the SDK skip its
