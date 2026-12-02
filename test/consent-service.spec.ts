@@ -11,6 +11,8 @@ import DocumentExtractionQueue from "../src/queues/document-extraction.queue";
 import HttpError from "../src/utils/http-error";
 import { CONSENT_VERSIONS, SITE_CONSENT_VERSIONS } from "../src/constants/consent.constants";
 import { CLIENT_TERMS_VERSION, TERMS_VERSION } from "../src/constants/auth.constants";
+import prisma from "../src/lib/prisma";
+import KrAiTransferNoticeSvc from "../src/services/kr-ai-transfer-notice.service";
 
 type Row = {
   purpose: ConsentPurpose;
@@ -196,7 +198,17 @@ describe("ConsentSvc", () => {
 
     it("requires both current grants for a Korean client and stops on withdrawal or an unpublished version", async () => {
       const previous = process.env.KR_PUBLISHED_AI_TRANSFER_VERSION;
+      const originalTransaction = prisma.$transaction;
+      const originalSetConsent = KrAiTransferNoticeSvc.setConsent;
+      const originalCurrent = KrAiTransferNoticeSvc.current;
       try {
+        KrAiTransferNoticeSvc.current = async () => null;
+        prisma.$transaction = (async (fn: (tx: unknown) => unknown) => fn({})) as typeof prisma.$transaction;
+        KrAiTransferNoticeSvc.setConsent = (async (_tx, userId, granted, source) => {
+          const version = SITE_CONSENT_VERSIONS.KR.OVERSEAS_TRANSFER_AI;
+          await ConsentRepo.set(userId, "OVERSEAS_TRANSFER_AI", granted, version, source);
+          return { version } as never;
+        }) as typeof KrAiTransferNoticeSvc.setConsent;
         terms = { role: "USER", tenant: { code: "KR" }, termsVersion: null, termsAcceptedAt: null };
         const policies = SITE_CONSENT_VERSIONS.KR;
         process.env.KR_PUBLISHED_AI_TRANSFER_VERSION = policies.OVERSEAS_TRANSFER_AI;
@@ -211,6 +223,9 @@ describe("ConsentSvc", () => {
         delete process.env.KR_PUBLISHED_AI_TRANSFER_VERSION;
         expect(await ConsentSvc.mayRunAi("kr")).to.equal(false);
       } finally {
+        prisma.$transaction = originalTransaction;
+        KrAiTransferNoticeSvc.setConsent = originalSetConsent;
+        KrAiTransferNoticeSvc.current = originalCurrent;
         if (previous === undefined) delete process.env.KR_PUBLISHED_AI_TRANSFER_VERSION;
         else process.env.KR_PUBLISHED_AI_TRANSFER_VERSION = previous;
       }

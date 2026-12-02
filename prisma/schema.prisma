@@ -4724,6 +4724,26 @@ model TenantSupportContentVersion {
   @@unique([tenantCode, version])
 }
 
+model KrAiTransferNotice {
+  tenantCode     String   @id
+  draftEn        String   @default("")
+  draftKo        String   @default("")
+  revision       Int      @default(0)
+  currentVersion String?
+  updatedAt      DateTime @updatedAt
+}
+
+model KrAiTransferNoticeVersion {
+  version       String   @id
+  tenantCode    String
+  en            String
+  ko            String
+  publishedById String?
+  publishedAt   DateTime @default(now())
+
+  @@index([tenantCode, publishedAt])
+}
+
 model TenantPersonaRoutingOverride {
   id                String      @id @default(uuid())
   tenantCode        String

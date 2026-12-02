@@ -92,6 +92,8 @@ export const SECURITY_AUDIT_ACTIONS = [
   "admin.support_content.draft_updated",
   "admin.support_content.published",
   "admin.support_content.rolled_back",
+  "admin.kr_ai_transfer_notice.published",
+  "admin.kr_ai_transfer_notice.draft_updated",
   // Support Tickets: a client or visitor asking for a person, an admin answering, and the sweep closing
   // one nobody answered. No message text is ever written here.
   "support_ticket.opened",
@@ -273,6 +275,8 @@ export const SECURITY_AUDIT_ACTION_LABELS: Record<SecurityAuditAction, string> =
   "admin.case_area.deleted": "Client case type deleted",
   "admin.support_content.draft_updated": "Support Chat draft saved",
   "admin.support_content.published": "Support Chat content published",
+  "admin.kr_ai_transfer_notice.published": "Korean AI transfer notice published",
+  "admin.kr_ai_transfer_notice.draft_updated": "Korean AI transfer notice draft saved",
   "admin.support_content.rolled_back": "Support Chat content rolled back",
   "support_ticket.opened": "Support ticket opened",
   "admin.support_ticket.replied": "Support ticket answered",

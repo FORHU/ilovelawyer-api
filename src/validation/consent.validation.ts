@@ -9,4 +9,5 @@ export const setConsentSchema = Joi.object({
   granted: Joi.boolean().required(),
   // Where the answer was given; the first-login prompt sends "first_login".
   source: Joi.string().valid(...CONSENT_SOURCES).default("settings"),
+  noticeVersion: Joi.string().max(100).optional(),
 });
