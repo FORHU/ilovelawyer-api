@@ -300,7 +300,7 @@ export default class ChatSvc {
       throw new HttpError("Deletion is already scheduled for this consultation", 409);
     }
     if (consultation.status !== "ARCHIVED") {
-      throw new HttpError("Archive this consultation before deleting it permanently", 409);
+      throw new HttpError("Archive this consultation before deleting it", 409);
     }
     const updated = await ChatRepo.requestConsultationDeletion(consultationId, new Date());
     const deletionScheduledFor = consultationDeletionDueAt(updated.deletionRequestedAt!);

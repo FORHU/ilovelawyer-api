@@ -837,7 +837,7 @@ const swaggerSpec: OAS3Definition = {
       },
       delete: {
         tags: ["Users"],
-        summary: "Permanently delete the current user's account and all associated data",
+        summary: "Delete the current user's account",
         security: [{ bearerAuth: [] }],
         responses: {
           204: { description: "Account deleted" },
