@@ -89,6 +89,10 @@ describe("Admin tenant support and model routing", () => {
     }
     await request(app).patch(`${path("PH")}/persona-routing/auto`).set(auth)
       .send({ routingMode: "MANUAL", manualPinnedModel: "test-auto" }).expect(400);
+    const { body: snapshot } = await request(app).get("/api/persona-routing?tenantScoped=1")
+      .set("x-api-key", CHAT_WONDER_API_KEY).expect(200);
+    expect(snapshot.tenantOverrides.map((r: { tenantCode: string; persona: string }) => `${r.tenantCode}:${r.persona}`))
+      .not.to.include("PH:auto");
     await request(app).patch(`${path("PH")}/persona-routing/legal_kr`).set(auth).send({ routingMode: "AUTO" }).expect(400);
     await request(app).patch(`${path("KR")}/persona-routing/intake_kr`).set(auth)
       .send({ routingMode: "MANUAL", manualPinnedModel: "deepseek-reasoner" }).expect(400);

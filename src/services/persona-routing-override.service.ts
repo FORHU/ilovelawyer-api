@@ -25,6 +25,12 @@ interface OverrideRow {
   tenantCode?: string;
 }
 
+function isManageablePersona(row: OverrideRow): boolean {
+  // "auto" is chat-wonder's internal fallback for an untagged turn. It is not a
+  // configurable persona, so legacy rows must never reach Admin or chat-wonder's cache.
+  return row.persona !== "auto";
+}
+
 /** Apply current policy to persisted overrides written by an earlier Admin version.
  * reasoningEffort has no DeepSeek-policy interaction, so it passes through unchanged. */
 function effectiveOverride(row: OverrideRow) {
@@ -59,19 +65,19 @@ export default class PersonaRoutingOverrideSvc {
    * is implicitly AUTO and isn't listed here — chat-wonder-v2-api's own env-var fallback covers it. */
   static async listForAdmin(): Promise<PersonaRoutingOverrideDto[]> {
     const rows = await PersonaRoutingOverrideRepo.listAll();
-    return rows.map(toDto);
+    return rows.filter(isManageablePersona).map(toDto);
   }
 
   /** What chat-wonder-v2-api polls on its cache-refresh timer (api-key guarded, not session
    * guarded — there is no human in this request). Same rows, same shape, just the public read. */
   static async listForChatWonder(): Promise<PersonaRoutingOverrideDto[]> {
     const rows = await PersonaRoutingOverrideRepo.listAll();
-    return rows.map(toDto);
+    return rows.filter(isManageablePersona).map(toDto);
   }
 
   static async listTenantsForChatWonder() {
     const rows = await PersonaRoutingOverrideRepo.listTenantSnapshot();
-    return rows.map(row => ({ ...row, ...effectiveOverride(row) }));
+    return rows.filter(isManageablePersona).map(row => ({ ...row, ...effectiveOverride(row) }));
   }
 
   static async update(
