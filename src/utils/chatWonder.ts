@@ -135,16 +135,18 @@ export async function callChatWonderRest(
    * streamChatWonderMessage's opts.trace, and closes it with the reply's "why this answer". */
   opts?: {
     audience?: "clients" | "lawyers";
+    responseFormat?: "json_object";
     trace?: TraceRun;
     /** Who the usage row for this call is for (LlmUsage, epic #399). Defaults to `trace`'s source,
      * case and user, then "unknown". */
     usage?: ChatWonderUsageOptions;
   },
-): Promise<{ response?: string; intermediate_response?: string; source_metadata?: unknown; reasoning?: ReasoningExplanation }> {
+): Promise<{ status?: string; error?: unknown; response?: string; intermediate_response?: string; source_metadata?: unknown; reasoning?: ReasoningExplanation }> {
   prompt = maskResidentNumbers(prompt, tenantCode);
   const resolved = normalizeGrounding(grounding);
   const payload: {
     client_app: boolean;
+    response_format?: "json_object";
     case_id?: string;
     session_id: string;
     user_input: string;
@@ -160,6 +162,7 @@ export async function callChatWonderRest(
     session_id: sessionId,
     user_input: prompt,
   };
+  if (opts?.responseFormat) payload.response_format = opts.responseFormat;
   if (tenantCode) payload.jurisdiction = tenantCode;
   const caseId = opts?.usage?.caseId ?? opts?.trace?.caseId;
   if (caseId) payload.case_id = caseId;

@@ -225,7 +225,7 @@ describe("Client questions", () => {
 
     it("is null when nothing came of it", () => {
       expect(parseQuestionsReply("not json", { details: ["goal"], tenantCode: "UK" })).to.equal(null);
-      expect(parse({ questions: [{ detail: "goal", question: "" }] }, ["goal"])).to.equal(null);
+      expect(parse({ questions: [{ detail: "unrequested", question: "" }] }, ["goal"])).to.equal(null);
     });
   });
 
@@ -405,6 +405,34 @@ describe("Client questions", () => {
       const state = await ClientQuestionsSvc.start(UK, "user-1", CASE_ID);
       expect(released).to.equal(1);
       expect(state.total).to.equal(4);
+    });
+
+    it("requests a structured KR plan and repairs a recognized detail in the story language", async () => {
+      (IntakeChatRepo as any).listByCase = async () => [{ role: "user", content: "가상의 임대차 사건입니다." }];
+      let options: any;
+      (chatWonder as any).callChatWonderRest = async (_prompt: string, _session: string, _grounding: unknown, tenant: string, opts: unknown) => {
+        expect(tenant).to.equal("KR");
+        options = opts;
+        return { response: JSON.stringify({ questions: [{ detail: "goal", question: "" }], dropped: [] }) };
+      };
+      const state = await ClientQuestionsSvc.start(KR, "user-1", CASE_ID);
+      expect(options).to.include({ audience: "clients", responseFormat: "json_object" });
+      expect(state.current).to.deep.include({ detail: "goal", question: "어떻게 되기를 원하세요?" });
+      expect(state.current!.chips).to.have.length.greaterThan(0);
+      expect((await ClientQuestionsSvc.start(KR, "user-1", CASE_ID))).to.deep.equal(state);
+      expect(saved).to.have.length(1);
+    });
+
+    it("rejects pending approval, empty and error replies without recording a plan", async () => {
+      for (const reply of [
+        { status: "pending_approval", intermediate_response: JSON.stringify(aiReply) },
+        { error: "unavailable", response: JSON.stringify(aiReply) },
+        { response: "" },
+      ]) {
+        (chatWonder as any).callChatWonderRest = async () => reply;
+        expect(await errorOf(ClientQuestionsSvc.start(KR, "user-1", CASE_ID))).to.deep.equal({ status: 502, code: "QUESTIONS_FAILED" });
+        expect(stored).to.equal(null);
+      }
     });
 
     it("saves nothing when the list can't be written (502), so the next start tries again", async () => {

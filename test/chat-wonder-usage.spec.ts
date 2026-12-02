@@ -144,6 +144,19 @@ describe("Chat Wonder LlmUsage rows", () => {
   });
 
   describe("callChatWonderRest", () => {
+    it("opts only the question planner into tool-free JSON on the regular KR client route", async () => {
+      const requests: { url: string; body: Record<string, unknown> }[] = [];
+      (axios as any).post = async (url: string, body: Record<string, unknown>) => {
+        requests.push({ url, body });
+        return { data: { response: "{}" } };
+      };
+      await callChatWonderRest("Plan questions", "session", undefined, "KR", { audience: "clients", responseFormat: "json_object" });
+      await callChatWonderRest("Normal chat", "session", undefined, "KR", { audience: "clients" });
+      expect(requests[0].url).to.match(/\/chat$/);
+      expect(requests[0].body).to.include({ client_app: true, jurisdiction: "KR", response_format: "json_object" });
+      expect(requests[1].body).not.to.have.property("response_format");
+    });
+
     it("records one row with no passes, from the question and the reply", async () => {
       (axios as any).post = async () => ({ data: { response: "A reply of some length." } });
       const data = await callChatWonderRest("A question?", "sess-1", undefined, "PH", { usage: { feature: "citationProposition" } });

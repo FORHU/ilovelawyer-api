@@ -386,7 +386,7 @@ function cleanPrompt(raw: unknown): QuestionPrompt | null {
  * Parses the AI's reply into questions for `details` (the ones it was asked for), in the fixed
  * order, every one in `language` and with chips: a question or why in another language is replaced
  * by the app's own (defaultPrompt), and chips missing, unusable or in another language become the
- * app's. One with no usable question text is left out. Follow-ups are kept only when keyed by one of
+ * app's. A recognized detail with unusable text takes its localized default. Follow-ups are kept only when keyed by one of
  * the question's own chips or "*", and in `language`. KR's place question never has follow-ups (its
  * wording and fallback chips are the service's). Null when the reply has no JSON, or neither a
  * question nor a dropped detail: nothing came of it.
@@ -412,7 +412,11 @@ export function parseQuestionsReply(
     const detail = str((raw as Record<string, unknown>).detail) as QuestionDetail;
     if (!allowed.has(detail) || byDetail.has(detail)) continue;
     const written = cleanPrompt(raw);
-    if (!written) continue;
+    if (!written) {
+      const fallback = detail === "place" ? townQuestion(language) : defaultPrompt(detail, language, tenantCode);
+      byDetail.set(detail, { id: detail, detail, ...fallback, followUps: {}, status: "OPEN", answer: null });
+      continue;
+    }
     // Place has no app fallback here: outside the UK the service words it and fills its chips.
     const isPlace = detail === "place";
     const prompt = isPlace

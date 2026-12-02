@@ -341,16 +341,22 @@ export default class ClientQuestionsSvc {
         today: ukDay(new Date()),
         language,
       });
-      let parsed: Omit<QuestionPlan, "version"> | null = null;
+      let reply: Awaited<ReturnType<typeof callChatWonderRest>>;
       try {
-        const reply = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode, {
-          audience: "clients", usage: { feature: "clientQuestions", userId, caseId: caseRow.id },
+        reply = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode, {
+          audience: "clients", responseFormat: "json_object", usage: { feature: "clientQuestions", userId, caseId: caseRow.id },
         });
-        parsed = parseQuestionsReply(String(reply.response ?? reply.intermediate_response ?? ""), { details: forAi, tenantCode: workspace.tenantCode, language });
       } catch (err) {
-        logger.warn("Client questions: writing the list failed", { err, caseId: caseRow.id });
+        logger.warn("Client questions: upstream request failed", { err, caseId: caseRow.id });
+        throw new HttpError("We couldn't prepare your questions just now.", 502, "QUESTIONS_FAILED");
       }
-      if (!parsed) throw new HttpError("We couldn't prepare your questions just now.", 502, "QUESTIONS_FAILED");
+      // A tool approval or a partial reply is never a completed question plan.
+      const text = reply && !reply.error && !reply.status && typeof reply.response === "string" ? reply.response.trim() : "";
+      const parsed = parseQuestionsReply(text, { details: forAi, tenantCode: workspace.tenantCode, language });
+      if (!parsed) {
+        logger.warn("Client questions: no usable plan", { caseId: caseRow.id, reason: text ? "invalid_plan" : "missing_final_response" });
+        throw new HttpError("We couldn't prepare your questions just now.", 502, "QUESTIONS_FAILED");
+      }
       written = parsed;
     }
 
