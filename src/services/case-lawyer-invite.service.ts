@@ -90,14 +90,14 @@ async function sendInviteEmail(invite: { token: string; email: string; clientId:
   const site = client?.tenant?.code ?? "UK";
   const origin = emailLinkOriginForAccount({ role: "LAWYER", tenant: { code: site } }, null);
 
-  // The sign-up tab with the address filled in and locked (`invite`), plus the token this invite
-  // is redeemed with (Task 8's auth flow reads `caseInviteToken` and calls
-  // CaseLawyerInviteSvc.redeem). Same param shape as OrganizationSvc.inviteByEmail's signup link.
-  const params = new URLSearchParams({ tab: "signup", email: invite.email, invite: "1", caseInviteToken: invite.token });
+  // The read-only preview (startPreview, T4/T12 on ilovelawyer-app) rather than straight to
+  // signup — an invited lawyer sees Studio/Library/Terminal on the real case before being asked
+  // to create an account at all. The invite row's own `email` auto-starts the preview on that
+  // page; nothing else needs to ride in the URL.
   const html = await renderTemplate("case-lawyer-invite-signup", {
     clientName,
     caseName,
-    signupLink: `${origin}/login?${params}`,
+    signupLink: `${origin}/invite/${invite.token}`,
   });
   await sendEmail({ to: invite.email, subject: `${clientName} has invited you to represent them on ilovelawyer`, html });
 }
