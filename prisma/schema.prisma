@@ -119,6 +119,12 @@ model User {
   trialExpiresAt    DateTime?
   trialMessagesUsed Int       @default(0)
 
+  // Read-only gate for an invited lawyer's preview (docs: invited-lawyer-preview plan): set on the
+  // throwaway guest a CaseLawyerInvite preview creates, and carried onto the real lawyer account at
+  // signup until LawyerVerificationSvc.verify clears it. Enforced server-side by the previewOnly
+  // deny-writes middleware — the UI's useCanContributeToCase hook is cosmetic, not authoritative.
+  previewOnly Boolean @default(false)
+
   // The free AI credit a new account gets at sign-up, in USD of OpenAI usage through Chat Wonder
   // (FREE_CREDIT_USD at the time). Null for accounts created before it existed: they are never
   // limited. Once spent, the account can start no new work and keeps read access, until it is on
@@ -1030,6 +1036,11 @@ model Case {
   copiedFromCaseId      String?
   copiedFromOrgName     String?
   copiedAt              DateTime?
+  /// Lifetime count of invited-lawyer-preview analysis runs against this case (invited-lawyer-preview
+  /// plan, T3). Counted per Case rather than per CaseLawyerInvite, because createInvite mints a new
+  /// invite row on every call — a per-invite cap costs nothing to bypass. Checked against a small
+  /// ceiling (2-3) before starting another preview analysis run.
+  previewAnalysisCount  Int                      @default(0)
   /// Client app only: chat credits left. Each message to the AI takes one; a case payment and
   /// top-ups add them (ClientBillingSvc). 0 on lawyer cases, which never read it.
   clientCredits         Int                      @default(0)
@@ -1705,6 +1716,7 @@ model ClientRequestClaim {
   @@index([requestId])
   @@index([lawyerId, outcome])
   @@index([outcome, expiresAt])
+  @@index([lawyerCaseId])
 }
 
 // Why a lawyer passed on a request they never claimed: the reason and note they gave in the Pass
@@ -4855,6 +4867,16 @@ model CaseLawyerInvite {
   revokedAt    DateTime?
   createdAt    DateTime               @default(now())
   updatedAt    DateTime               @updatedAt
+
+  // The guest preview built for this invite (invited-lawyer-preview plan), all three set together
+  // on first open and cleared together on disposal. previewCaseId is the seeded Case — makes
+  // preview-building idempotent and gives revoke/expiry something to CaseSeedSvc.discard. On
+  // supersede (revokePendingForCase, inside createInvite's transaction) these three are carried
+  // to the new invite row instead of being cleared: the client redirected consent, they didn't
+  // withdraw it, so the copy is handed over rather than discarded and re-seeded.
+  previewCaseId String?
+  previewUserId String?
+  previewEmail  String?
 
   case       Case  @relation(fields: [caseId], references: [id], onDelete: Cascade)
   client     User  @relation("CaseLawyerInviteClient", fields: [clientId], references: [id], onDelete: Cascade)
