@@ -41,6 +41,7 @@ const PUBLIC_USER_SELECT = {
   freeCreditUsd: true,
   trialExpiresAt: true,
   trialMessagesUsed: true,
+  previewOnly: true,
   password: true,
   avatar: { select: { s3Key: true } },
   googleRefreshToken: true,
