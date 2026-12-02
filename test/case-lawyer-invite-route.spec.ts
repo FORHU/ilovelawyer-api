@@ -140,13 +140,15 @@ describe("case-lawyer-invite routes", function () {
   });
 
   describe("POST /api/case-lawyer-invites/:token/preview", () => {
-    it("requires no auth, builds the preview, and returns a token for it", async () => {
+    it("requires no auth, builds the preview, returns an accessToken, and sets the refreshToken as an httpOnly cookie rather than in the body", async () => {
       const { body: created } = await createEmail(clientId, { caseId, email: "preview-route@example.com" }).expect(201);
-      const { body } = await preview(created.token, { email: "preview-route@example.com" }).expect(200);
-      expect(body.accessToken).to.be.a("string");
-      expect(body.refreshToken).to.be.a("string");
-      expect(body.caseId).to.be.a("string");
-      expect(body.caseId).to.not.equal(caseId);
+      const res = await preview(created.token, { email: "preview-route@example.com" }).expect(200);
+      expect(res.body.accessToken).to.be.a("string");
+      expect(res.body.refreshToken).to.equal(undefined);
+      expect(res.body.caseId).to.be.a("string");
+      expect(res.body.caseId).to.not.equal(caseId);
+      const cookies = res.headers["set-cookie"] as unknown as string[];
+      expect(cookies.some((c) => c.startsWith("refreshToken=") && c.includes("HttpOnly"))).to.equal(true);
     });
 
     it("404s for an unknown token", async () => {

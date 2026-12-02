@@ -4,6 +4,7 @@ import CaseLawyerInviteSvc from "../services/case-lawyer-invite.service";
 import type { PreviewResult } from "../services/case-lawyer-invite.service";
 import HttpError from "../utils/http-error";
 import { caseLawyerInviteCaseSchema, createEmailInviteSchema, startPreviewSchema } from "../validation/case-lawyer-invite.validation";
+import { setRefreshTokenCookie } from "../utils/refreshTokenCookie";
 
 function validate<T>(schema: ObjectSchema<T>, input: unknown): T {
   const { error, value } = schema.validate(input, { stripUnknown: true, convert: true });
@@ -55,13 +56,17 @@ export default class CaseLawyerInviteCtrl {
 
   /** POST /api/case-lawyer-invites/:token/preview: public, no auth — builds or reuses the guest
    * preview and signs the browser in as it. startPreview never throws for its own enumerated
-   * outcomes; this is where those become the HTTP response its caller actually sees. */
+   * outcomes; this is where those become the HTTP response its caller actually sees. The
+   * refreshToken goes out the same way every other sign-in response sends it — the httpOnly
+   * cookie, never the JSON body — so the browser's silent-refresh flow works on a preview guest
+   * exactly like it does on a real account. */
   static async preview(req: Request, res: Response) {
     const { email } = validate(startPreviewSchema, req.body);
     const result = await CaseLawyerInviteSvc.startPreview(req.params.token, email);
     if ("error" in result) {
       throw new HttpError("This invite can't be used right now.", PREVIEW_ERROR_STATUS[result.error], result.error);
     }
-    res.status(200).json(result);
+    setRefreshTokenCookie(res, result.refreshToken, true);
+    res.status(200).json({ accessToken: result.accessToken, caseId: result.caseId });
   }
 }
