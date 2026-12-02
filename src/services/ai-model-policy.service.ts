@@ -13,7 +13,7 @@ export type { Audience };
 interface Policy { clients: string[]; lawyers: string[] }
 
 export function validatePolicy(tenant: TenantCode, value: unknown): Policy {
-  const models = Joi.array().items(Joi.string().valid(...(tenant === "KR" ? OPENAI_MODELS : MODELS)))
+  const models = Joi.array().items(Joi.string().valid(...((tenant === "KR" || tenant === "UK") ? OPENAI_MODELS : MODELS)))
     .unique().has(Joi.valid("gpt-5.6-luna")).required();
   const result = Joi.object({ clients: models, lawyers: models }).required().validate(value, { convert: false });
   if (result.error) throw new HttpError(`Invalid model policy: ${result.error.message}`, 400);
