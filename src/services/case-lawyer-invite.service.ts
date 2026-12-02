@@ -1,9 +1,13 @@
 import crypto from "crypto";
+import jwt from "jsonwebtoken";
 import { Prisma, type CaseLawyerInviteStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import HttpError from "../utils/http-error";
 import CaseLawyerInviteRepo from "../repositories/case-lawyer-invite.repository";
 import ClientRequestRepo from "../repositories/client-request.repository";
+import AuthRepo from "../repositories/auth.repository";
+import TenantRepo from "../repositories/tenant.repository";
+import PaymentPlanSvc from "./payment-plan.service";
 import CaseSeedSvc from "./case-seed.service";
 import NotificationSvc from "./notification.service";
 import { normalizeEmail } from "../utils/auth.utils";
@@ -12,6 +16,9 @@ import logger from "../utils/logger";
 import { sendEmail } from "../utils/mailer";
 import { renderTemplate } from "../utils/template";
 import { emailLinkOriginForAccount } from "../utils/tenant-host";
+import loginToken from "../utils/loginToken";
+import { ACCESS_TOKEN_SECRET } from "../config";
+import type { TenantCode } from "../types/tenant-code";
 
 /** `redeem`'s consent-capture fields on the ClientRequest it creates: this is a client inviting
  * their own named lawyer, not the marketplace consent flow, so it gets its own fixed version
@@ -26,6 +33,14 @@ const OWN_LAWYER_INVITE_CONSENT_VERSION = "own-lawyer-invite-1";
 export type RedeemResult =
   | { requestId: string; caseId: string }
   | { error: "INVITE_NOT_FOUND" | "INVITE_ALREADY_USED" | "INVITE_EXPIRED" | "INVITE_EMAIL_MISMATCH" | "CASE_ALREADY_HAS_LAWYER" | "CASE_NOT_FOUND" | "NOT_A_LAWYER" };
+
+/** `startPreview`'s outcome: a token to sign the browser in as the guest, plus the case it can
+ * now read. `EMAIL_REQUIRED` is a link invite's first open with no email given — distinct from
+ * `INVITE_EMAIL_MISMATCH` (an email invite opened by the wrong address), since the caller shows
+ * a form for the first and a plain refusal for the second. */
+export type PreviewResult =
+  | { accessToken: string; refreshToken: string; caseId: string }
+  | { error: "INVITE_NOT_FOUND" | "INVITE_ALREADY_USED" | "INVITE_EXPIRED" | "INVITE_REVOKED" | "INVITE_EMAIL_MISMATCH" | "EMAIL_REQUIRED" | "CASE_NOT_FOUND" };
 
 /** The invite as the client app reads it (InviteStatusDto in the contract): just enough to show
  * where it stands, never the token (that's only ever handed back once, at creation). */
@@ -154,6 +169,99 @@ export default class CaseLawyerInviteSvc {
     const clientFirstName = (client.name ?? "").trim().split(/\s+/)[0] || client.username;
 
     return { status: SIGNUP_STATUS[status], clientFirstName, caseName: kase.caseName, email: invite.email };
+  }
+
+  /**
+   * Builds (or reuses) the invited lawyer's read-only preview: a guest account and a seeded copy
+   * of the client's case, so a browser can show Studio/Library/Terminal before the lawyer has
+   * signed up at all (invited-lawyer-preview plan, T4). Never redeems the invite — status stays
+   * PENDING — and never throws for any of the listed outcomes, same convention as `redeem`: a
+   * bad, stale or not-yet-emailed token is "nothing to show", not a 500.
+   *
+   * Idempotent under a double-click or two concurrent first-opens: both build a guest+case, but
+   * only one write to `previewCaseId` wins (CaseLawyerInviteRepo.setPreviewIfUnset's guarded
+   * update); the loser discards its own guest and case and reissues a token for the winner's
+   * instead, so the invite only ever points at one seeded case no matter how many opens race.
+   */
+  static async startPreview(token: string, email?: string): Promise<PreviewResult> {
+    const invite = await CaseLawyerInviteRepo.findByToken(token);
+    if (!invite) return { error: "INVITE_NOT_FOUND" };
+
+    if (invite.status === "ACCEPTED") return { error: "INVITE_ALREADY_USED" };
+    if (invite.status === "REVOKED") return { error: "INVITE_REVOKED" };
+    if (invite.status === "EXPIRED") return { error: "INVITE_EXPIRED" };
+    if (invite.expiresAt < new Date()) {
+      await CaseLawyerInviteRepo.markExpired(invite.id);
+      return { error: "INVITE_EXPIRED" };
+    }
+
+    // Email-locked invite: the opener must match it. Link invite: the opener must give one on
+    // first open — captured as previewEmail below — but a later open (a reload, a second device)
+    // reuses it rather than asking again.
+    let previewEmail = invite.previewEmail;
+    if (invite.email) {
+      if (!email || normalizeEmail(invite.email) !== normalizeEmail(email)) return { error: "INVITE_EMAIL_MISMATCH" };
+      previewEmail = invite.email;
+    } else if (!previewEmail) {
+      if (!email) return { error: "EMAIL_REQUIRED" };
+      previewEmail = email;
+    }
+
+    if (invite.previewCaseId && invite.previewUserId) {
+      return CaseLawyerInviteSvc.reissuePreviewToken(invite.previewUserId, invite.previewCaseId, invite.expiresAt);
+    }
+
+    // Same "archived/gone source case" refusal as redeem — a preview has nothing to seed from.
+    const sourceCase = await prisma.case.findUnique({ where: { id: invite.caseId }, select: { id: true, status: true } });
+    if (!sourceCase || sourceCase.status !== "ACTIVE") return { error: "CASE_NOT_FOUND" };
+
+    // The guest's site is the client's own tenant — same resolution sendInviteEmail uses for the
+    // signup link's origin. There's no lawyer-tenant concept yet for someone who hasn't signed up.
+    const client = await prisma.user.findUnique({ where: { id: invite.clientId }, select: { tenant: { select: { code: true } } } });
+    const site = (client?.tenant?.code as TenantCode | undefined) ?? "UK";
+    const tenantId = await TenantRepo.findIdByCode(site);
+    if (!tenantId) throw new HttpError(`No Tenant seeded for code "${site}"`, 500);
+    const paymentPlanId = await PaymentPlanSvc.defaultIdForTenant(tenantId);
+
+    const guestId = crypto.randomUUID();
+    await AuthRepo.createPreviewGuest({
+      id: guestId,
+      username: `preview.${guestId.slice(0, 8)}`,
+      email: `preview-${guestId}@preview.invalid`,
+      tenantId,
+      paymentPlanId,
+      trialExpiresAt: invite.expiresAt,
+    });
+
+    const seeded = await CaseSeedSvc.seed({ sourceCaseId: invite.caseId, lawyerId: guestId, organizationId: null });
+
+    const stored = await CaseLawyerInviteRepo.setPreviewIfUnset(invite.id, { previewCaseId: seeded.caseId, previewUserId: guestId, previewEmail });
+    if (stored.count === 0) {
+      // Lost the race: another call's write landed first. This guest and case are now unused —
+      // discard them and reissue a token for the winner's instead, rather than leaving an orphan
+      // guest account and case copy with nothing accounting for them.
+      await CaseSeedSvc.discard(seeded.caseId);
+      await prisma.user.delete({ where: { id: guestId } }).catch((err) => {
+        logger.error("CaseLawyerInviteSvc.startPreview: failed to clean up a losing race's guest user", { err, guestId });
+      });
+      const winner = await CaseLawyerInviteRepo.findByToken(token);
+      if (!winner?.previewCaseId || !winner.previewUserId) return { error: "INVITE_NOT_FOUND" };
+      return CaseLawyerInviteSvc.reissuePreviewToken(winner.previewUserId, winner.previewCaseId, winner.expiresAt);
+    }
+
+    return CaseLawyerInviteSvc.reissuePreviewToken(guestId, seeded.caseId, invite.expiresAt);
+  }
+
+  /** Signs the browser in as the preview guest, bounded by the invite's own `expiresAt` rather
+   * than the usual session lifetime — the preview stops working the moment the invite would have,
+   * same as a trial guest's session stops at `trialExpiresAt` (TrialSvc.start). */
+  private static async reissuePreviewToken(userId: string, caseId: string, expiresAt: Date): Promise<PreviewResult> {
+    const remainingMs = expiresAt.getTime() - Date.now();
+    if (remainingMs <= 0) return { error: "INVITE_EXPIRED" };
+    const { refreshToken } = loginToken(userId, false);
+    const accessToken = jwt.sign({ userId }, ACCESS_TOKEN_SECRET, { expiresIn: Math.max(Math.floor(remainingMs / 1000), 1) });
+    await AuthRepo.createSession(userId, refreshToken, expiresAt);
+    return { accessToken, refreshToken, caseId };
   }
 
   /**

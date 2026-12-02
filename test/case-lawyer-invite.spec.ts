@@ -9,6 +9,7 @@ import prisma from "../src/lib/prisma";
 import CaseLawyerInviteRepo from "../src/repositories/case-lawyer-invite.repository";
 import CaseLawyerInviteSvc from "../src/services/case-lawyer-invite.service";
 import CaseSeedSvc from "../src/services/case-seed.service";
+import CaseCopySvc from "../src/services/case-copy.service";
 import HttpError from "../src/utils/http-error";
 import * as mailerModule from "../src/utils/mailer";
 
@@ -733,6 +734,114 @@ describe("CaseLawyerInvite", function () {
       expect(result).to.deep.equal({ error: "CASE_NOT_FOUND" });
       const row = await CaseLawyerInviteRepo.findByToken(invite.token);
       expect(row?.status).to.equal("PENDING");
+    });
+  });
+
+  describe("CaseLawyerInviteSvc.startPreview", function () {
+    const makeToken = () => `tok-${crypto.randomUUID()}`;
+    const past = new Date(Date.now() - 60_000);
+    const originalCopyObject = CaseCopySvc.copyObject;
+
+    before(() => {
+      CaseCopySvc.copyObject = async () => {};
+    });
+
+    after(() => {
+      CaseCopySvc.copyObject = originalCopyObject;
+    });
+
+    afterEach(async () => {
+      const invites = await prisma.caseLawyerInvite.findMany({ where: { caseId }, select: { previewCaseId: true, previewUserId: true } });
+      const previewCaseIds = invites.map((i) => i.previewCaseId).filter((id): id is string => !!id);
+      const previewUserIds = invites.map((i) => i.previewUserId).filter((id): id is string => !!id);
+      await prisma.session.deleteMany({ where: { userId: { in: previewUserIds } } });
+      await prisma.document.deleteMany({ where: { caseId: { in: previewCaseIds } } });
+      await prisma.case.deleteMany({ where: { id: { in: previewCaseIds } } });
+      await prisma.user.deleteMany({ where: { id: { in: previewUserIds } } });
+      await prisma.caseLawyerInvite.deleteMany({ where: { caseId } });
+    });
+
+    it("builds a guest and a seeded case on first open, and returns a token for it", async () => {
+      const invite = await CaseLawyerInviteRepo.create({ caseId, clientId, email: "lawyer@example.com", token: makeToken(), expiresAt: future });
+
+      const result = await CaseLawyerInviteSvc.startPreview(invite.token, "lawyer@example.com");
+
+      expect("error" in result).to.equal(false);
+      const ok = result as { accessToken: string; refreshToken: string; caseId: string };
+      expect(ok.caseId).to.not.equal(caseId);
+      expect(ok.accessToken).to.be.a("string");
+
+      const seededCase = await prisma.case.findUniqueOrThrow({ where: { id: ok.caseId } });
+      expect(seededCase.copiedFromCaseId).to.equal(caseId);
+
+      const guest = await prisma.user.findUniqueOrThrow({ where: { id: seededCase.userId! } });
+      expect(guest.role).to.equal("LAWYER");
+      expect(guest.previewOnly).to.equal(true);
+
+      const row = await CaseLawyerInviteRepo.findByToken(invite.token);
+      expect(row?.status).to.equal("PENDING");
+      expect(row?.previewCaseId).to.equal(ok.caseId);
+      expect(row?.previewUserId).to.equal(guest.id);
+      expect(row?.previewEmail).to.equal("lawyer@example.com");
+    });
+
+    it("reuses the same preview case and guest on a second open instead of seeding twice", async () => {
+      const invite = await CaseLawyerInviteRepo.create({ caseId, clientId, token: makeToken(), expiresAt: future });
+
+      const first = (await CaseLawyerInviteSvc.startPreview(invite.token, "lawyer@example.com")) as { caseId: string };
+      const second = (await CaseLawyerInviteSvc.startPreview(invite.token)) as { caseId: string; accessToken: string };
+
+      expect(second.caseId).to.equal(first.caseId);
+      expect(await prisma.case.count({ where: { copiedFromCaseId: caseId } })).to.equal(1);
+    });
+
+    it("requires an email on a link invite's first open, but not on a reused preview's later open", async () => {
+      const invite = await CaseLawyerInviteRepo.create({ caseId, clientId, token: makeToken(), expiresAt: future });
+
+      const noEmail = await CaseLawyerInviteSvc.startPreview(invite.token);
+      expect(noEmail).to.deep.equal({ error: "EMAIL_REQUIRED" });
+      expect(await prisma.case.count({ where: { copiedFromCaseId: caseId } })).to.equal(0);
+
+      const withEmail = (await CaseLawyerInviteSvc.startPreview(invite.token, "lawyer@example.com")) as { caseId: string };
+      const reload = await CaseLawyerInviteSvc.startPreview(invite.token);
+      expect((reload as { caseId: string }).caseId).to.equal(withEmail.caseId);
+    });
+
+    it("refuses a mismatched email on an email-locked invite without seeding anything", async () => {
+      const invite = await CaseLawyerInviteRepo.create({ caseId, clientId, email: "locked@example.com", token: makeToken(), expiresAt: future });
+
+      const result = await CaseLawyerInviteSvc.startPreview(invite.token, "someone-else@example.com");
+
+      expect(result).to.deep.equal({ error: "INVITE_EMAIL_MISMATCH" });
+      expect(await prisma.case.count({ where: { copiedFromCaseId: caseId } })).to.equal(0);
+    });
+
+    it("returns INVITE_EXPIRED for a PENDING invite past expiresAt and flips its status, without seeding", async () => {
+      const invite = await CaseLawyerInviteRepo.create({ caseId, clientId, token: makeToken(), expiresAt: past });
+
+      const result = await CaseLawyerInviteSvc.startPreview(invite.token, "lawyer@example.com");
+
+      expect(result).to.deep.equal({ error: "INVITE_EXPIRED" });
+      expect(await prisma.case.count({ where: { copiedFromCaseId: caseId } })).to.equal(0);
+      const row = await CaseLawyerInviteRepo.findByToken(invite.token);
+      expect(row?.status).to.equal("EXPIRED");
+    });
+
+    it("returns INVITE_ALREADY_USED for an ACCEPTED invite", async () => {
+      const invite = await CaseLawyerInviteRepo.create({ caseId, clientId, token: makeToken(), status: "ACCEPTED", expiresAt: future });
+      const result = await CaseLawyerInviteSvc.startPreview(invite.token, "lawyer@example.com");
+      expect(result).to.deep.equal({ error: "INVITE_ALREADY_USED" });
+    });
+
+    it("returns INVITE_REVOKED for a REVOKED invite", async () => {
+      const invite = await CaseLawyerInviteRepo.create({ caseId, clientId, token: makeToken(), status: "REVOKED", expiresAt: future });
+      const result = await CaseLawyerInviteSvc.startPreview(invite.token, "lawyer@example.com");
+      expect(result).to.deep.equal({ error: "INVITE_REVOKED" });
+    });
+
+    it("returns INVITE_NOT_FOUND for an unknown token", async () => {
+      const result = await CaseLawyerInviteSvc.startPreview("no-such-token", "lawyer@example.com");
+      expect(result).to.deep.equal({ error: "INVITE_NOT_FOUND" });
     });
   });
 

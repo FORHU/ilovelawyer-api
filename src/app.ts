@@ -61,6 +61,18 @@ app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 // other authenticated-route middleware the router applies.
 app.get("/api/case-lawyer-invites/:token", asyncHandler(CaseLawyerInviteCtrl.lookup));
 
+// The invited-lawyer-preview's own build/reuse step: also public, also outside the /api router
+// for the same reason as the lookup above. Keyed per token rather than per IP — the cost here is
+// a guest account, an S3 document copy and (once T3 lands) an AI analysis run, not just a read,
+// so the global 1000-per-15-minutes IP limit above is nowhere near tight enough on its own.
+const previewLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  keyGenerator: (req) => `case-lawyer-invite-preview:${req.params.token}`,
+  message: { message: "Too many attempts. Try again in a few minutes." },
+});
+app.post("/api/case-lawyer-invites/:token/preview", previewLimiter, asyncHandler(CaseLawyerInviteCtrl.preview));
+
 // Use router for routing
 app.use("/api", router);
 app.use("/api/v1", router);

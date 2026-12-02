@@ -149,6 +149,30 @@ export default class AuthRepo {
     );
   }
 
+  /** An invited-lawyer-preview guest (CaseLawyerInviteSvc.startPreview): same shape as a trial
+   * guest — no password, a placeholder address, already verified/approved/onboarded — plus
+   * `previewOnly: true`, the read-only gate the deny-writes middleware checks. `trialExpiresAt`
+   * is reused rather than a dedicated field: it buys blockTrialWrites as a second enforcement
+   * layer and TrialGuestPurgeQueue's cleanup of an abandoned preview for free (set to the
+   * invite's own expiry here, not a fixed trial duration). */
+  static async createPreviewGuest(data: { id: string; username: string; email: string; tenantId: string; paymentPlanId: string | null; trialExpiresAt: Date }) {
+    return bustUsersList(
+      await prisma.user.create({
+        data: {
+          ...data,
+          name: "Guest",
+          role: "LAWYER",
+          previewOnly: true,
+          isEmailVerified: true,
+          approvalStatus: "ACTIVE",
+          onboardingCompleted: true,
+          setupCompletedAt: new Date(),
+          soloChosenAt: new Date(),
+        },
+      }),
+    );
+  }
+
   /** The account's free AI credit in USD (see User.freeCreditUsd), or null when it has none. */
   static async findFreeCredit(userId: string) {
     const user = await prisma.user.findUnique({ where: { id: userId }, select: { freeCreditUsd: true } });
