@@ -2,7 +2,6 @@ import { extname } from "node:path";
 import { Prisma } from "@prisma/client";
 import prisma from "../../lib/prisma";
 import DocumentExtractionQueue from "../../queues/document-extraction.queue";
-import { documentFileUrl } from "../../services/document.service";
 import CaseCopySvc from "../../services/case-copy.service";
 import HttpError from "../../utils/http-error";
 import CaseAccess from "../../utils/case-access";
@@ -133,30 +132,47 @@ export async function approvedHandoff(caseId: string, userId: string, retrySourc
 
 /** The pre-existing engagement package may show the live interview while engaged. Its
  * document links must use the same approved membership and lawyer-owned bytes as the snapshot. */
-export async function handoffPackageDocuments(caseId: string, userId: string) {
-  const snapshot = await approvedHandoff(caseId, userId);
-  if (!snapshot) return null;
-  const sources = snapshot.sources.filter((source) => source.kind === "DOCUMENT" && source.documentId);
-  const docs = await prisma.document.findMany({
-    where: { caseId, status: "ACTIVE", id: { in: sources.map((source) => source.documentId!) } },
-    include: { file: true },
-  });
-  const byId = new Map(docs.map((doc) => [doc.id, doc]));
+export async function handoffPackageDocuments(caseId: string | null, userId: string, sourceCaseId: string) {
   const mapping = new Map<string, string>();
-  const documents = sources.flatMap((source) => {
-    const doc = byId.get(source.documentId!);
-    if (!doc?.file?.s3Key || doc.file.deletedAt || doc.file.fileStatus === "FOR_DELETION") return [];
-    if (doc.copiedFromId) mapping.set(doc.copiedFromId, doc.id);
+  if (!caseId) return { documents: [], mapping };
+  const owned = await CaseAccess.loadAccessibleCase(caseId, userId);
+  if (owned.copiedFromCaseId !== sourceCaseId) return { documents: [], mapping };
+  const snapshot = await approvedHandoff(caseId, userId);
+  const byDestination = new Map(
+    snapshot?.sources
+      .filter((source) => source.kind === "DOCUMENT" && source.documentId)
+      .map((source) => [source.documentId, source]),
+  );
+  // Old approvals copied the original file identity onto an independent lawyer document.
+  // Its copiedFromId is all that survives about membership. Never rebuild it from today's client case.
+  const docs = await prisma.document.findMany({
+    where: {
+      caseId,
+      ...scopeWhere(caseScope(owned)),
+      status: "ACTIVE",
+      copiedFromId: { not: null },
+      ...(snapshot
+        ? { id: { in: [...byDestination.keys()].filter((id): id is string => !!id) } }
+        : { ragStatus: { not: "FAILED" as const } }),
+      file: { s3Key: { not: null }, deletedAt: null, fileStatus: { not: "FOR_DELETION" } },
+    },
+    include: { file: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  const documents = docs.flatMap((doc) => {
+    if (!doc.file?.s3Key || !doc.copiedFromId) return [];
+    const frozen = byDestination.get(doc.id);
+    mapping.set(doc.copiedFromId, doc.id);
     return [
       {
         id: doc.id,
-        name: source.label,
+        name: frozen?.label ?? doc.name,
         status: doc.ragStatus,
         category: doc.category,
-        url: documentFileUrl(doc.file.s3Key, doc.file.filename, { id: doc.id, caseId }),
-        note: source.note,
-        noteBy: source.noteBy,
-        noteDisposition: source.noteDisposition,
+        url: `/api/auth/approved-original/${encodeURIComponent(caseId)}/${encodeURIComponent(doc.id)}`,
+        note: frozen?.note ?? null,
+        noteBy: frozen?.noteBy ?? null,
+        noteDisposition: frozen?.noteDisposition ?? null,
       },
     ];
   });

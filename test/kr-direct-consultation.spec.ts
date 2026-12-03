@@ -475,6 +475,41 @@ describe("Korean selected-lawyer consultation", () => {
       await prisma.case.count({ where: { copiedFromCaseId: sourceCase } }),
     ).to.equal(1);
   });
+  it("serves only existing lawyer copies on a pre-snapshot Korean engagement", async () => {
+    const claim = await prisma.clientRequestClaim.findFirstOrThrow({ where: { requestId: id, lawyerId: lawyer.userId } });
+    const matter = await prisma.case.create({ data: { userId: lawyer.userId, copiedFromCaseId: sourceCase, caseName: "Historical approved matter" } });
+    const makeFile = async (suffixKey: string) => {
+      const f = await prisma.file.create({ data: { s3Key: `historical/${suffix}/${suffixKey}`, filename: suffixKey } });
+      fixtureFileIds.push(f.id);
+      return f;
+    };
+    const submitted = await makeFile("approved.pdf");
+    const later = await makeFile("replacement.pdf");
+    const live = await prisma.document.create({ data: { userId: client, caseId: sourceCase, organizationId: org, name: "Replaced original", fileId: later.id,
+      clientNote: sealDocumentNote("After approval"), clientNoteBy: "CLIENT" } });
+    const copy = await prisma.document.create({ data: { userId: lawyer.userId, caseId: matter.id, name: "Original submitted", copiedFromId: live.id, fileId: submitted.id } });
+    const newUpload = await prisma.document.create({ data: { userId: client, caseId: sourceCase, organizationId: org, name: "Later upload", fileId: later.id } });
+    await prisma.document.create({ data: { userId: lawyer.userId, caseId: matter.id, name: "Lawyer added", fileId: later.id } });
+    await prisma.clientRequestClaim.update({ where: { id: claim.id }, data: { lawyerCaseId: matter.id } });
+    const originalStream = storage.getOriginalStream;
+    try {
+      const pkg = await Lawyers.intakePackage(lawyer, id);
+      expect(pkg.documents.map(d => [d.id,d.name,d.note,d.noteBy])).to.deep.equal([[copy.id,copy.name,null,null]]);
+      expect(await approvedHandoff(matter.id, lawyer.userId)).to.equal(null);
+      const token = jwt.sign({ userId: lawyer.userId, fixture: "historical" }, REFRESH_TOKEN_SECRET, { expiresIn: "10m" });
+      await prisma.session.create({ data: { userId: lawyer.userId, refreshToken: token, expiresAt: new Date(Date.now()+600000) } });
+      const cookie = `refreshToken=${token}`;
+      let storedKey = "";
+      Object.assign(storage, { getOriginalStream: async (key: string) => { storedKey = key; return { body: Readable.from([Buffer.from("approved")]), length: 8 }; } });
+      await request(app).get(pkg.documents[0].url!).set("Cookie",cookie).expect(200);
+      expect(storedKey).to.equal(submitted.s3Key);
+      for (const item of [live,newUpload]) await request(app).get(`/api/auth/approved-original/${matter.id}/${item.id}`).set("Cookie",cookie).expect(404);
+      await refused(Lawyers.intakePackage(other,id),404);
+    } finally {
+      Object.assign(storage, { getOriginalStream: originalStream });
+      await prisma.clientRequestClaim.update({ where: { id: claim.id }, data: { lawyerCaseId: claim.lawyerCaseId } });
+    }
+  });
   it("saves one named, private client bell and retries a failed email once across concurrent workers", async () => {
     const { notifications } = await fromClient();
     expect(notifications).to.have.length(1);

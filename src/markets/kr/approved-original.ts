@@ -11,6 +11,7 @@ import HttpError from "../../utils/http-error";
 import { REFRESH_TOKEN_COOKIE } from "../../utils/refreshTokenCookie";
 import { getOriginalStream } from "../../utils/s3";
 import { resolveTenantCodeFromRequest } from "../../utils/tenant-host";
+import { KR_CONSULTATION_VERSION } from "./consultation";
 import { caseScope, scopeWhere } from "../../utils/workspace";
 
 /** Same-origin preview, download and media seeking use the existing /api/auth session cookie.
@@ -34,13 +35,22 @@ export async function streamApprovedOriginal(req: Request, res: Response) {
     }),
   ]);
   const file = doc?.file;
-  if (
-    !mapping ||
-    !doc ||
-    !file?.s3Key?.startsWith(`documents/cases/${caseId}/approved/`) ||
-    file.deletedAt ||
-    file.fileStatus === "FOR_DELETION"
-  )
+  const mapped = !!mapping && file?.s3Key?.startsWith(`documents/cases/${caseId}/approved/`);
+  const historical =
+    !mapped &&
+    owned.copiedFromCaseId &&
+    doc?.copiedFromId &&
+    doc.ragStatus !== "FAILED" &&
+    !(await prisma.approvedHandoff.findUnique({ where: { caseId }, select: { caseId: true } })) &&
+    (await prisma.clientRequestClaim.findFirst({
+      where: {
+        lawyerCaseId: caseId,
+        lawyerId: owned.userId!,
+        request: { caseId: owned.copiedFromCaseId, consentVersion: KR_CONSULTATION_VERSION },
+      },
+      select: { id: true },
+    }));
+  if ((!mapped && !historical) || !doc || !file?.s3Key || file.deletedAt || file.fileStatus === "FOR_DELETION")
     throw new HttpError("Document not found", 404);
   const range = req.headers.range;
   if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) throw new HttpError("Invalid byte range", 416);
@@ -63,17 +73,14 @@ export async function streamApprovedOriginal(req: Request, res: Response) {
     mime,
   );
   const disposition = contentDisposition(file.filename ?? doc.name);
-  res
-    .status(stream.range ? 206 : 200)
-    .set({
-      "Cache-Control": "private, no-store",
-      "Accept-Ranges": "bytes",
-      "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": "sandbox; default-src 'none'",
-      "Content-Type": mime,
-      "Content-Disposition":
-        safeInline && req.query.download !== "1" ? disposition.replace(/^attachment/, "inline") : disposition,
-    });
+  res.status(stream.range ? 206 : 200).set({
+    "Cache-Control": "private, no-store",
+    "Accept-Ranges": "bytes",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'",
+    "Content-Type": mime,
+    "Content-Disposition": safeInline && req.query.download !== "1" ? disposition.replace(/^attachment/, "inline") : disposition,
+  });
   if (stream.length !== undefined) res.setHeader("Content-Length", String(stream.length));
   if (stream.range) res.setHeader("Content-Range", stream.range);
   if (req.method === "HEAD") {

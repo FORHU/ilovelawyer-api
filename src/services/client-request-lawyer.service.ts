@@ -39,7 +39,7 @@ import { CLIENT_REQUESTS_OPEN_TENANTS, requestCurrencyOf } from "../constants/cl
 import ChatRepo from "../repositories/chat.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
-import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
+import { openDocumentNote } from "../repositories/document-note.repository";
 import { evidenceStateOf } from "../utils/client-evidence-plan";
 import ClientIntakeRepo from "../repositories/client-intake.repository";
 import { documentFileUrl } from "./document.service";
@@ -497,7 +497,7 @@ export default class ClientRequestLawyerSvc {
    */
   static async intakePackage(lawyer: LawyerContext, id: string): Promise<IntakePackageForLawyer> {
     const request = await ClientRequestLawyerSvc.engagedRequest(lawyer, id, "This request isn't engaged.");
-    const found = await ClientRequestRepo.findForIntakePackage(id);
+    const found = await ClientRequestRepo.findForIntakePackage(id, lawyer.tenantCode !== "KR");
     if (!found) throw NOT_FOUND();
 
     const transcript: IntakePackageMessage[] = (await ClientRequestLawyerSvc.transcriptOf(found.caseId, found.case.consultations[0]?.id ?? null)).map((m) => ({
@@ -507,22 +507,13 @@ export default class ClientRequestLawyerSvc {
       createdAt: m.createdAt.toISOString(),
     }));
 
-    const lawyerCaseId = lawyer.tenantCode === "KR" && request.claims.find(c => c.lawyerId === lawyer.userId && c.outcome === "ENGAGED")?.lawyerCaseId;
-    const approved = lawyerCaseId ? await handoffPackageDocuments(lawyerCaseId, lawyer.userId) : null;
-    const documents: IntakePackageDocument[] = approved?.documents ?? found.case.documents.map((d) => {
-      const korean = lawyer.tenantCode === "KR";
-      const confirmed = korean ? confirmedDocumentNote(d) : null;
-      const note = korean ? confirmed?.note ?? null : openDocumentNote(d.clientNote);
-      return {
-        id: d.id,
-        name: d.name,
-        status: d.ragStatus,
-        category: d.category,
+    const lawyerCaseId = request.claims.find(c => c.lawyerId === lawyer.userId && c.outcome === "ENGAGED")?.lawyerCaseId ?? null;
+    const approved = lawyer.tenantCode === "KR" ? await handoffPackageDocuments(lawyerCaseId, lawyer.userId, found.caseId) : null;
+    const documents: IntakePackageDocument[] = approved?.documents ?? found.case.documents.map(d => {
+      const note = openDocumentNote(d.clientNote);
+      return { id: d.id, name: d.name, status: d.ragStatus, category: d.category,
         url: d.file?.s3Key ? documentFileUrl(d.file.s3Key, d.file.filename, { id: d.id, caseId: found.caseId }) : null,
-        note,
-        noteBy: korean ? confirmed?.noteBy ?? null : note ? d.clientNoteBy ?? null : null,
-        ...(korean && { noteDisposition: confirmed?.noteDisposition ?? null }),
-      };
+        note, noteBy: note ? d.clientNoteBy ?? null : null };
     });
 
     // A suggestion counts as added only while its document is still on the case.
