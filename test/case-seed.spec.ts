@@ -5,6 +5,7 @@ import prisma from "../src/lib/prisma";
 import { ownScope } from "../src/utils/workspace";
 import CaseRepo from "../src/repositories/case.repository";
 import CaseCopySvc from "../src/services/case-copy.service";
+import { approvedHandoff } from "../src/markets/kr/approved-handoff";
 import CaseSeedSvc from "../src/services/case-seed.service";
 import DocumentExtractionQueue from "../src/queues/document-extraction.queue";
 
@@ -63,6 +64,8 @@ describe("CaseSeedSvc", () => {
       expect(created.notes).to.equal("Deposit not returned.");
       expect(created.copiedFromCaseId).to.equal(source.id);
       expect(created.copiedAt).to.be.instanceOf(Date);
+      // Generic seeds have no verified Korean approval instant or frozen client evidence set.
+      expect(await approvedHandoff(caseId, lawyerId)).to.equal(null);
     });
 
     it("copies each document to a fresh File/Document row via CaseSeedSvc's S3 copy point", async () => {

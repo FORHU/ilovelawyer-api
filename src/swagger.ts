@@ -2608,6 +2608,28 @@ const swaggerSpec: OAS3Definition = {
         responses: { 201: { description: "Created" } },
       },
     },
+    "/my-cases/{caseId}/approved-handoff": {
+      get: {
+        tags: ["Legal Terminal"], summary: "Read the dated Korean client handoff in the lawyer's case", security: [{ bearerAuth: [] }],
+        parameters: [{ name: "caseId", in: "path", required: true, schema: { type: "string" } }],
+        responses: { 200: { description: "Null for an older case without a snapshot. Otherwise capturedAt, events with ordered sourceIds, and sources with confirmed notes, attribution, availability status and lawyer-owned documentId when available." }, 404: { description: "Case is inaccessible" } },
+      },
+    },
+    "/my-cases/{caseId}/approved-handoff/retry": {
+      post: {
+        tags: ["Legal Terminal"], summary: "Retry one approved original against the frozen handoff", security: [{ bearerAuth: [] }],
+        parameters: [{ name: "caseId", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["sourceId"], properties: { sourceId: { type: "string", format: "uuid" } } } } } },
+        responses: { 200: { description: "Updated handoff with existing events and source IDs" }, 404: { description: "Case or source unavailable" }, 409: { description: "Source cannot be transferred" } },
+      },
+    },
+    "/auth/approved-original/{caseId}/{documentId}": {
+      get: {
+        tags: ["Legal Terminal"], summary: "Stream an approved lawyer-owned original using the signed-in browser session",
+        parameters: [{ name: "caseId", in: "path", required: true, schema: { type: "string" } }, { name: "documentId", in: "path", required: true, schema: { type: "string" } }, { name: "Range", in: "header", schema: { type: "string" } }, { name: "download", in: "query", schema: { type: "string", enum: ["1"] } }],
+        responses: { 200: { description: "File bytes" }, 206: { description: "Single byte range" }, 401: { description: "Sign-in required" }, 404: { description: "File or case unavailable" }, 416: { description: "Invalid range" } },
+      },
+    },
     "/my-cases/{caseId}/snapshot": {
       get: {
         tags: ["Legal Terminal"],

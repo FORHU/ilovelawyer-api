@@ -541,7 +541,8 @@ export default class AuthSvc {
     };
   }
 
-  static async refresh(refreshToken: string, requestTenantCode: TenantCode | null = null) {
+  /** Validates the current browser session without rotating it during a media request. */
+  static async currentBrowserSession(refreshToken: string, requestTenantCode: TenantCode | null = null) {
     let payload: { userId: string; remember?: boolean };
     try {
       payload = jwt.verify(refreshToken, REFRESH_TOKEN_SECRET) as { userId: string; remember?: boolean };
@@ -550,7 +551,7 @@ export default class AuthSvc {
     }
 
     const session = await AuthRepo.findByRefreshToken(refreshToken);
-    if (!session) {
+    if (!session || session.userId !== payload.userId || session.expiresAt <= new Date()) {
       throw new HttpError("Invalid or expired refresh token", 401);
     }
 
@@ -580,6 +581,11 @@ export default class AuthSvc {
       throw new HttpError("Invalid or expired refresh token", 401);
     }
 
+    return payload;
+  }
+
+  static async refresh(refreshToken: string, requestTenantCode: TenantCode | null = null) {
+    const payload = await AuthSvc.currentBrowserSession(refreshToken, requestTenantCode);
     await AuthRepo.deleteByRefreshToken(refreshToken);
 
     // A trial guest's session ends with the trial, and so does what a refresh can renew it to.

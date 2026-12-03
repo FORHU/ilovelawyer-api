@@ -3,7 +3,7 @@
 /** Capture the keys whose last owner will disappear when cases are deleted. Some chat artifacts
  * survive case deletion because consultations detach, so their references remain authoritative. */
 export const unreferencedFile: Prisma.FileWhereInput = {
-  users: { none: {} }, caseDocuments: { none: {} }, transcriptions: { none: {} },
+  approvedTransfers: { none: {} }, users: { none: {} }, caseDocuments: { none: {} }, transcriptions: { none: {} },
   caseReconstructionAudio: { none: {} }, caseReconstructionTableRead: { none: {} },
   audioOverviews: { none: {} }, caseBriefExports: { none: {} }, generatedDocuments: { none: {} },
 };

@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect } from "chai";
 import { before, after, describe, it } from "mocha";
 import * as mailer from "../src/utils/mailer";
-import { ACCESS_TOKEN_SECRET, USER_APP_URL } from "../src/config";
+import { REFRESH_TOKEN_SECRET, ACCESS_TOKEN_SECRET, USER_APP_URL } from "../src/config";
 import KrApprovalEmail from "../src/markets/kr/approval-alert";
 import Bell from "../src/services/notification.service";
 import { listNotificationsSchema } from "../src/validation/notification.validation";
@@ -19,6 +19,13 @@ import Briefs from "../src/services/client-request-brief.service";
 import Notifications from "../src/services/client-request-notify.service";
 import ClaimRepo from "../src/repositories/client-request-claim.repository";
 import RequestRepo from "../src/repositories/client-request.repository";
+import Extraction from "../src/queues/document-extraction.queue";
+import { Readable } from "node:stream";
+import * as storage from "../src/utils/s3";
+import CaseCopy from "../src/services/case-copy.service";
+import { approvedHandoff } from "../src/markets/kr/approved-handoff";
+import { sealDocumentNote } from "../src/repositories/document-note.repository";
+import { sealIntakeField } from "../src/utils/intake-field-crypto";
 import Documents from "../src/services/document.service";
 import { firmScope, ownScope } from "../src/utils/workspace";
 import HttpError from "../src/utils/http-error";
@@ -50,6 +57,9 @@ describe("Korean selected-lawyer consultation", () => {
   let id: string;
   let sourceCase: string;
   let fileId: string;
+  const fixtureFileIds: string[] = [];
+  const copyObject = CaseCopy.copyObject;
+  const enqueue = Extraction.enqueueMany;
   const workspace = () => ({
     id: org,
     role: "OWNER" as const,
@@ -175,6 +185,8 @@ describe("Korean selected-lawyer consultation", () => {
     sourceCase = await createCase();
   });
   after(async () => {
+    CaseCopy.copyObject = copyObject;
+    Extraction.enqueueMany = enqueue;
     Object.assign(mailer, { sendEmail });
     USER_APP_URL.splice(0, USER_APP_URL.length, ...originalOrigins);
     Notifications.announceInBackground = announce;
@@ -183,7 +195,7 @@ describe("Korean selected-lawyer consultation", () => {
       where: { actorId: { in: participantIds } },
     });
     await prisma.case.deleteMany({ where: { userId: { in: participantIds } } });
-    if (fileId) await prisma.file.deleteMany({ where: { id: fileId } });
+    await prisma.file.deleteMany({ where: { id: { in: [fileId, ...fixtureFileIds].filter(Boolean) } } });
     if (org) await prisma.organization.deleteMany({ where: { id: org } });
     await prisma.user.deleteMany({ where: { id: { in: participantIds } } });
     if (area) await prisma.practiceArea.deleteMany({ where: { id: area } });
@@ -337,17 +349,21 @@ describe("Korean selected-lawyer consultation", () => {
         organizationId: org,
       },
     });
-    await refused(
-      Lawyers.approve(lawyer, id, true),
-      409,
-      "CASE_DOCUMENT_UNAVAILABLE",
-    );
-    expect(
-      await prisma.case.count({ where: { copiedFromCaseId: sourceCase } }),
-    ).to.equal(0);
-    expect((await Requests.get(client, id)).status).to.equal("CLAIMED");
-    expect((await fromClient()).notifications).to.have.length(0);
-    await Documents.delete(unavailable.id, firmScope(org), client);
+    const retryFile = await prisma.file.create({data: {filename: "retry.pdf", s3Key: `kr-test/${suffix}-retry.pdf`}});
+    fixtureFileIds.push(retryFile.id);
+    const retryDoc = await prisma.document.create({ data: { caseId: sourceCase, userId: client, organizationId: org,
+      name: "retry.pdf", fileId: retryFile.id, clientNote: sealDocumentNote("Accepted note"), noteDisposition: "ACCEPTED", clientNoteBy: "CLIENT" } });
+    const failed = await prisma.document.create({ data: { caseId: sourceCase, userId: client, organizationId: org, name: "unreadable.pdf", ragStatus: "FAILED" } });
+    const heldId = randomUUID();
+    await prisma.clientEvidenceReference.create({ data: { id: heldId, caseId: sourceCase, label: sealIntakeField("Witness receipt", "ClientEvidenceReference.label", true) } });
+    for (const title of ["Payment", "Receipt received"]) {
+      await prisma.clientTimelineEvent.create({ data: { id: randomUUID(), caseId: sourceCase, origin: "CLIENT",
+        context: sealIntakeField(JSON.stringify({ title, explanation: "Client description", date: "2026-03", datePrecision: "MONTH", approximate: true, disputed: false, people: [] }), "ClientTimelineEvent.context", true),
+        links: { create: [{ kind: "DOCUMENT", itemId: original.id, position: 0 }, { kind: "REFERENCE", itemId: heldId, position: 1 }, { kind: "DOCUMENT", itemId: retryDoc.id, position: 2 }] } } });
+    }
+    Extraction.enqueueMany = () => {};
+    let copyAttempts = 0;
+    CaseCopy.copyObject = async key => { if (key === retryFile.s3Key) { copyAttempts++; throw new Error("Temporary failure"); } };
     const results = await Promise.allSettled([
       Lawyers.approve(lawyer, id, true),
       Lawyers.approve(lawyer, id, true),
@@ -385,8 +401,58 @@ describe("Korean selected-lawyer consultation", () => {
     expect(copied).to.include({
       userId: lawyer.userId,
       organizationId: null,
-      fileId,
     });
+    expect(copied.fileId).to.be.a("string").and.not.equal(fileId);
+    fixtureFileIds.push(copied.fileId!);
+    const snapshot = (await approvedHandoff(owned!, lawyer.userId))!;
+    expect(snapshot.events).to.have.length(2);
+    expect(snapshot.events[0]).to.include({ date: "2026-03", datePrecision: "MONTH", approximate: true });
+    expect(snapshot.events[0].sourceIds).to.deep.equal(snapshot.events[1].sourceIds);
+    expect(snapshot.sources.find(s => s.id === snapshot.events[0].sourceIds[0])?.documentId).to.equal(copied.id);
+    expect(snapshot.sources.find(s => s.label === "Witness receipt")?.status).to.equal("HELD_ELSEWHERE");
+    expect(snapshot.sources.find(s => s.label === unavailable.name)?.status).to.equal("MISSING");
+    expect(snapshot.sources.find(s => s.label === failed.name)?.status).to.equal("INELIGIBLE");
+    const retryItem = snapshot.sources.find(s => s.label === "retry.pdf")!;
+    expect(retryItem).to.include({ status: "COPY_FAILED", note: "Accepted note", noteBy: "AI", documentId: null });
+    await refused(approvedHandoff(owned!, other.userId), 404);
+    await refused(approvedHandoff(owned!, other.userId, retryItem.id), 404);
+    await refused(approvedHandoff(owned!, lawyer.userId, randomUUID()), 404);
+    expect(copyAttempts).to.be.at.least(1);
+    await prisma.document.update({ where: { id: retryDoc.id }, data: { clientNote: sealDocumentNote("Later correction") } });
+    CaseCopy.copyObject = async () => {};
+    await Promise.all([approvedHandoff(owned!, lawyer.userId, retryItem.id), approvedHandoff(owned!, lawyer.userId, retryItem.id)]);
+    const afterRetry = (await approvedHandoff(owned!, lawyer.userId))!;
+    expect(afterRetry.capturedAt).to.equal(snapshot.capturedAt);
+    const repaired = afterRetry.sources.find(s => s.id === retryItem.id)!;
+    expect(repaired).to.include({ note: "Accepted note", status: "AVAILABLE" });
+    const repairedDocs = await prisma.document.findMany({ where: { caseId: owned!, copiedFromId: retryDoc.id } });
+    expect(repairedDocs.map(d => d.id)).to.deep.equal([repaired.documentId]);
+    fixtureFileIds.push(repairedDocs[0].fileId!);
+    const pkg = await Lawyers.intakePackage(lawyer, id);
+    expect(pkg.documents.map(d => d.id)).to.have.members([copied.id, repaired.documentId]);
+    expect(pkg.documents.find(d => d.id === repaired.documentId)?.note).to.equal("Accepted note");
+    const link = pkg.documents.find(d => d.id === copied.id)!.url!;
+    expect(link).to.equal(`/api/auth/approved-original/${owned}/${copied.id}`);
+    const getStream = storage.getOriginalStream;
+    const cookies: string[] = [];
+    for (const viewer of [lawyer, other]) {
+      const token = jwt.sign({ userId: viewer.userId }, REFRESH_TOKEN_SECRET, { expiresIn: "10m" });
+      await prisma.session.create({ data: { userId: viewer.userId, refreshToken: token, expiresAt: new Date(Date.now() + 600000) } });
+      await prisma.user.update({ where: { id: viewer.userId }, data: { planChosenAt: new Date() } });
+      cookies.push(`refreshToken=${token}`);
+    }
+    try {
+      Object.assign(storage, { getOriginalStream: async (_: string, range?: string) => ({ body: Readable.from([Buffer.from(range ? "CD" : "ABCD")]), length: range ? 2 : 4, range: range ? "bytes 2-3/4" : undefined }) });
+      await request(app).get(link).expect(401);
+      await request(app).get(link).set("Cookie", cookies[1]).expect(404);
+      const bytes = await request(app).get(link).set("Cookie", cookies[0]).set("Range", "bytes=2-3").expect(206);
+      expect(bytes.headers["content-range"]).to.equal("bytes 2-3/4");
+      expect(Buffer.from(bytes.body).toString()).to.equal("CD");
+      await request(app).get(`${link}?download=1`).set("Cookie", cookies[0]).expect("Content-Disposition", /^attachment/).expect(200);
+      await prisma.session.deleteMany({ where: { userId: lawyer.userId } });
+      await request(app).get(link).set("Cookie", cookies[0]).expect(401);
+    } finally { Object.assign(storage, { getOriginalStream: getStream }); }
+
     await refused(
       Documents.getById(copied.id, ownScope(other.userId), other.userId),
       404,
@@ -395,7 +461,7 @@ describe("Korean selected-lawyer consultation", () => {
     await Documents.delete(original.id, firmScope(org), client);
     expect(
       await prisma.file.findUniqueOrThrow({ where: { id: fileId } }),
-    ).to.have.property("fileStatus", "ACTIVE");
+    ).to.have.property("fileStatus", "FOR_DELETION");
     const readable = await Documents.getById(
       copied.id,
       ownScope(lawyer.userId),

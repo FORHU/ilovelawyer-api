@@ -1,8 +1,10 @@
 import { Prisma } from "@prisma/client";
 import prisma from "../../lib/prisma";
 import ClientRequestRepo from "../../repositories/client-request.repository";
+import logger from "../../utils/logger";
 import HttpError from "../../utils/http-error";
-import { caseScope, scopeWhere } from "../../utils/workspace";
+import { captureApprovedHandoff } from "./approved-handoff-capture";
+import { deliverApprovedHandoff } from "./approved-handoff";
 import { saveApprovalAlert } from "./approval-alert";
 import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION } from "./consultation";
 
@@ -15,19 +17,39 @@ type Approval = {
   claimId: string;
 };
 
-/** Independent case and document rows reference the same stored files. FilesRepo keeps a file
- * while any document references it. Approval never creates or removes objects in storage. */
+/** Commit the authorization and frozen source set together. A concurrent change can make
+ * PostgreSQL reject a repeatable-read transaction; replay the complete decision then. */
 export default async function approveKrConsultation(a: Approval) {
+  const approved = await recordWithRetry(a);
+  // Storage delivery follows the committed approval. A transient infrastructure error must
+  // leave its frozen pending item recoverable and must not suppress the approval alert.
+  await deliverApprovedHandoff(approved.caseId).catch(() => {
+    logger.warn("Approved case has pending file deliveries", { caseId: approved.caseId });
+  });
+  return approved.notification;
+}
+
+async function recordWithRetry(a: Approval) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await recordApproval(a);
+    } catch (error) {
+      if (attempt >= 3 || !(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2034") throw error;
+    }
+  }
+}
+
+function recordApproval(a: Approval) {
   return prisma.$transaction(async (tx) => {
-    await tx.$queryRaw(
-      Prisma.sql`SELECT id FROM "Case" WHERE id = ${a.caseId} FOR UPDATE`,
+    const [boundary] = await tx.$queryRaw<{at: Date}[]>(
+      Prisma.sql`SELECT statement_timestamp() AS at FROM "Case" WHERE id = ${a.caseId} FOR UPDATE`,
     );
     const ownClaim = await tx.clientRequestClaim.findFirst({
       where: { id: a.claimId, requestId: a.requestId, lawyerId: a.lawyerId },
       select: { outcome: true, lawyerCaseId: true, lawyer: { select: { name: true, username: true } } },
     });
     if (ownClaim?.outcome === "ENGAGED" && ownClaim.lawyerCaseId)
-      return null;
+      return { caseId: ownClaim.lawyerCaseId, notification: null };
     if (!ownClaim) throw new HttpError("상담 요청 상태를 다시 확인하세요.", 409, "INVALID_REQUEST_STATUS");
     const grants = await tx.krRequestConsent.count({ where: { requestId: a.requestId, lawyerId: a.lawyerId,
       purpose: { in: ["APPROVAL_CASE", "APPROVAL_SENSITIVE"] }, version: KR_SHARING_VERSION } });
@@ -43,7 +65,7 @@ export default async function approveKrConsultation(a: Approval) {
         409,
         "CASE_ALREADY_ENGAGED",
       );
-    const now = new Date();
+    const now = boundary.at;
     const engaged = await tx.clientRequest.updateMany({
       where: {
         id: a.requestId,
@@ -76,53 +98,7 @@ export default async function approveKrConsultation(a: Approval) {
         notes: source.notes,
       },
     });
-    // FOR SHARE keeps a simultaneous removal from retiring the file before the new ownership row commits.
-    await tx.$queryRaw(
-      Prisma.sql`SELECT id FROM "Document" WHERE "caseId" = ${a.caseId} AND status = 'ACTIVE' FOR SHARE`,
-    );
-    const docs = await tx.document.findMany({
-      where: {
-        caseId: a.caseId,
-        ...scopeWhere(caseScope(source)),
-        status: "ACTIVE",
-      },
-      select: {
-        id: true,
-        fileId: true,
-        name: true,
-        documentType: true,
-        fileSize: true,
-        mimeType: true,
-        category: true,
-        file: { select: { s3Key: true, fileStatus: true } },
-      },
-    });
-    if (
-      docs.some(
-        (doc) => !doc.file?.s3Key || doc.file.fileStatus === "FOR_DELETION",
-      )
-    ) {
-      throw new HttpError(
-        "첨부 서류를 공유할 수 없습니다. 자료를 확인한 뒤 다시 시도하세요.",
-        409,
-        "CASE_DOCUMENT_UNAVAILABLE",
-      );
-    }
-    if (docs.length)
-      await tx.document.createMany({
-        data: docs.map((doc) => ({
-          userId: a.lawyerId,
-          organizationId: a.organizationId,
-          caseId: owned.id,
-          copiedFromId: doc.id,
-          fileId: doc.fileId,
-          name: doc.name,
-          documentType: doc.documentType,
-          fileSize: doc.fileSize,
-          mimeType: doc.mimeType,
-          category: doc.category,
-        })),
-      });
+    await captureApprovedHandoff(tx, source, owned.id, now);
     const claim = await tx.clientRequestClaim.updateMany({
       where: {
         id: a.claimId,
@@ -152,6 +128,7 @@ export default async function approveKrConsultation(a: Approval) {
         },
       },
     });
-    return saveApprovalAlert(tx, a.clientId, a.caseId, ownClaim.lawyer.name?.trim() || ownClaim.lawyer.username);
-  });
+    const notification = await saveApprovalAlert(tx, a.clientId, a.caseId, ownClaim.lawyer.name?.trim() || ownClaim.lawyer.username);
+    return { caseId: owned.id, notification };
+  }, { isolationLevel: "RepeatableRead", timeout: 30_000 });
 }

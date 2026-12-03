@@ -52,6 +52,11 @@ describe("getProxyFileUrl / FilesSvc.resolve", () => {
     expect(presignCalls).to.have.length(0);
   }
 
+  it("does not resolve a bearer file link for a session-bound approved original", async () => {
+    const url = getProxyFileUrl("documents/cases/owned/approved/original.pdf");
+    await expectRejected(tokenFromProxyUrl(url));
+  });
+
   it("round-trips: resolve() mints a fresh 5-minute presigned GET for the key/filename/disposition getProxyFileUrl signed", async () => {
     const url = getProxyFileUrl("generated-documents/abc.pdf", { filename: "Affidavit.pdf", disposition: "attachment" });
     expect(url).to.match(/^\/files\/.+/);

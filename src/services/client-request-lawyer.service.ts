@@ -1,6 +1,7 @@
 import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION, approvalPermissions } from "../markets/kr/consultation";
 import logger from "../utils/logger";
 import KrApprovalEmail from "../markets/kr/approval-alert";
+import { handoffPackageDocuments } from "../markets/kr/approved-handoff";
 import approveKrConsultation from "../markets/kr/approve-consultation";
 import type { ClientRequestStatus, LawyerExit, PassReason, Quotation, QuoteType, ReleaseReason } from "@prisma/client";
 import ClientRequestRepo from "../repositories/client-request.repository";
@@ -506,7 +507,9 @@ export default class ClientRequestLawyerSvc {
       createdAt: m.createdAt.toISOString(),
     }));
 
-    const documents: IntakePackageDocument[] = found.case.documents.map((d) => {
+    const lawyerCaseId = lawyer.tenantCode === "KR" && request.claims.find(c => c.lawyerId === lawyer.userId && c.outcome === "ENGAGED")?.lawyerCaseId;
+    const approved = lawyerCaseId ? await handoffPackageDocuments(lawyerCaseId, lawyer.userId) : null;
+    const documents: IntakePackageDocument[] = approved?.documents ?? found.case.documents.map((d) => {
       const korean = lawyer.tenantCode === "KR";
       const confirmed = korean ? confirmedDocumentNote(d) : null;
       const note = korean ? confirmed?.note ?? null : openDocumentNote(d.clientNote);
@@ -525,13 +528,21 @@ export default class ClientRequestLawyerSvc {
     // A suggestion counts as added only while its document is still on the case.
     const documentIds = new Set(documents.map((d) => d.id));
     const evidence: IntakePackageEvidence[] = evidenceStateOf(await MissingEvidenceRepo.listClientIntake(found.caseId)).suggestions.map((s) => {
-      const filled = s.documentId && documentIds.has(s.documentId) ? s.documentId : null;
+      const id = s.documentId && (approved ? approved.mapping.get(s.documentId) : s.documentId);
+      const filled = id && documentIds.has(id) ? id : null;
       return { id: s.id, title: s.title, why: s.why, state: s.state === "ADDED" && !filled ? "OPEN" : s.state, documentId: filled };
     });
 
     const stored = await ClientIntakeRepo.find(found.caseId);
     const intake = (stored?.data as unknown as CaseIntake | null) ?? EMPTY_INTAKE;
 
+    if (approved) {
+      for (const group of [intake.people, intake.timeline, intake.facts, intake.goals, intake.concerns, intake.questionsForLawyer, intake.deadlines, intake.conflicts, intake.storySoFar]) {
+        for (const row of group ?? []) for (const source of row.sources ?? []) {
+          if (source.kind === "DOCUMENT" && source.documentId) source.documentId = approved.mapping.get(source.documentId) ?? null;
+        }
+      }
+    }
     const caseDetails: IntakePackageCaseDetails = {
       title: found.case.caseName,
       caseAreas: (await CaseAreaSvc.refsOf(found.case.caseAreas)).map((a) => a.name),

@@ -260,6 +260,7 @@ model DocumentUploadGrant {
 }
 
 model File {
+  approvedTransfers ApprovedHandoffTransfer[]
   id                          String                     @id @default(uuid())
   filename                    String?
   fileUrl                     String?
@@ -1042,6 +1043,7 @@ enum ClientSide {
 }
 
 model Case {
+  approvedHandoff ApprovedHandoff?
   clientEvidenceReferences ClientEvidenceReference[]
   id                    String                   @id @default(uuid())
   traceEvents           ConsultationTraceEvent[]
@@ -4989,4 +4991,26 @@ model CaseLawyerInvite {
 
   @@index([caseId, status])
   @@index([token])
+}
+
+/// Frozen during approval. Only the physical delivery of an approved file can be retried.
+model ApprovedHandoff {
+  caseId     String @id
+  capturedAt DateTime
+  context    String @db.Text
+  case       Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  transfers  ApprovedHandoffTransfer[]
+}
+
+model ApprovedHandoffTransfer {
+  id            String @id
+  caseId        String
+  sourceFileId  String?
+  destinationId String @unique
+  status        String
+  metadata      String @db.Text
+  handoff       ApprovedHandoff @relation(fields: [caseId], references: [caseId], onDelete: Cascade)
+  sourceFile    File? @relation(fields: [sourceFileId], references: [id], onDelete: Restrict)
+  @@index([caseId, status])
+  @@index([sourceFileId])
 }
