@@ -66,6 +66,11 @@ export default class ClientGmailCtrl {
   }
 
   /** Adds an email (as a PDF) and/or chosen attachments to one of the client's cases. */
+  static async stageEvidence(req: Request, res: Response) {
+    const input = validate(importGmailToCaseSchema, req.body ?? {});
+    res.status(201).json(await GmailCaseImportSvc.stage(clientWorkspaceOf(req), req.user.userId, req.params.caseId, input));
+  }
+
   static async importToCase(req: Request, res: Response) {
     const input = validate(importGmailToCaseSchema, req.body ?? {});
     res.status(201).json(await GmailCaseImportSvc.importToCase(clientWorkspaceOf(req), req.user.userId, req.params.caseId, input));

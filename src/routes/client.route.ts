@@ -140,6 +140,11 @@ router.post("/cases/:caseId/story/facts", requireClientAi, requireConsent("AI_PR
 // writes the list with the AI, so it needs AI-processing consent.
 // The evidence step after the questions: proof suggested from the story and answers. Starting asks
 // the AI once (consent needed); reading and "I don't have this" never do.
+router.get("/cases/:caseId/evidence/drafts", asyncHandler(ClientCaseCtrl.listEvidenceDrafts));
+router.post("/cases/:caseId/evidence/drafts", asyncHandler(ClientCaseCtrl.startEvidenceDraft));
+router.post("/cases/:caseId/evidence/drafts/:draftId/uploaded", asyncHandler(ClientCaseCtrl.uploadedEvidenceDraft));
+router.post("/cases/:caseId/evidence/drafts/:draftId/confirm", asyncHandler(ClientCaseCtrl.confirmEvidenceDraft));
+router.delete("/cases/:caseId/evidence/drafts/:draftId", asyncHandler(ClientCaseCtrl.removeEvidenceDraft));
 router.get("/cases/:caseId/evidence-suggestions", asyncHandler(ClientCaseCtrl.evidence));
 router.post("/cases/:caseId/evidence-suggestions", requireClientAi, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.startEvidence));
 router.patch("/cases/:caseId/evidence-suggestions/:suggestionId", asyncHandler(ClientCaseCtrl.dismissEvidence));
@@ -204,6 +209,7 @@ router.get("/gmail/messages/:messageId", emailImportConsent, gmailLimiter, async
 router.get("/gmail/messages/:messageId/attachments/:partId/download", emailImportConsent, gmailLimiter, asyncHandler(ClientGmailCtrl.downloadAttachment));
 // Adding an email to a case (#986/#987): the email as a PDF and/or chosen attachments, each a
 // case document. Like an upload, it needs no AI-processing consent.
+router.post("/cases/:caseId/evidence/drafts/gmail", emailImportConsent, gmailLimiter, asyncHandler(ClientGmailCtrl.stageEvidence));
 router.post("/cases/:caseId/gmail-imports", emailImportConsent, gmailLimiter, asyncHandler(ClientGmailCtrl.importToCase));
 // "Suggest by AI" (#984): Intake searches the inbox for the case and ranks what it finds. Sends
 // email headers and previews to the AI, so it needs AI-processing consent, and each run is an AI

@@ -1,3 +1,4 @@
+import ClientEvidenceDraftSvc from "./client-evidence-draft.service";
 import path from "path";
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
 import GmailMailboxSvc from "./gmail-mailbox.service";
@@ -54,7 +55,7 @@ export default class GmailCaseImportSvc {
   /** Puts a file in S3 (a seam for the specs, which never reach S3). */
   static upload: (key: string, body: Buffer, contentType: string) => Promise<unknown> = uploadToS3;
 
-  static async importToCase(workspace: ClientWorkspace, userId: string, caseId: string, input: GmailCaseImportInput) {
+  private static async prepare(workspace: ClientWorkspace, userId: string, caseId: string, input: GmailCaseImportInput) {
     const partIds = [...new Set(input.attachmentPartIds)];
     if (!input.includeEmail && partIds.length === 0) {
       throw new HttpError("Choose the email or at least one attachment to add.", 400);
@@ -97,6 +98,31 @@ export default class GmailCaseImportSvc {
       toSave.unshift({ name: emailPdfName(message.subject, message.date), buffer: pdf, contentType: "application/pdf" });
     }
 
+    return { message, partIds, toSave };
+  }
+
+  static async stage(workspace: ClientWorkspace, userId: string, caseId: string, input: GmailCaseImportInput) {
+    const { toSave } = await this.prepare(workspace, userId, caseId, input);
+    const created: string[] = [];
+    try {
+      for (const file of toSave) {
+        const grant = await ClientEvidenceDraftSvc.start(workspace, userId, caseId,
+          { filename: file.name, contentType: file.contentType, fileSize: file.buffer.length }, "GMAIL", input.missingEvidenceId);
+        created.push(grant.id);
+        await GmailCaseImportSvc.upload(grant.key, file.buffer, file.contentType);
+        await ClientEvidenceDraftSvc.uploaded(workspace, userId, caseId, grant.id);
+      }
+    } catch (err) {
+      await Promise.allSettled(created.map(id => ClientEvidenceDraftSvc.remove(workspace, userId, caseId, id)));
+      throw err;
+    }
+    await SecurityAuditSvc.record({ action: "gmail.staged_for_case", actorId: userId, targetType: "case", targetId: caseId,
+      payload: { messageId: input.messageId, attachmentPartIds: input.attachmentPartIds, includeEmail: input.includeEmail, count: created.length } });
+    return { count: created.length };
+  }
+
+  static async importToCase(workspace: ClientWorkspace, userId: string, caseId: string, input: GmailCaseImportInput) {
+    const { message, partIds, toSave } = await this.prepare(workspace, userId, caseId, input);
     const documents = [];
     for (const [i, file] of toSave.entries()) {
       const { key } = await ClientCaseSvc.presignDocument(workspace, userId, caseId, {

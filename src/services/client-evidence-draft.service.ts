@@ -1,0 +1,71 @@
+﻿import { randomUUID } from "crypto";
+import prisma from "../lib/prisma";
+import HttpError from "../utils/http-error";
+import { getObjectHead } from "../utils/s3";
+import { assertBatchWithinLimit } from "../utils/upload-batch-limit";
+import { firmScope } from "../utils/workspace";
+import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
+import SecurityAuditSvc from "./security-audit.service";
+import DocumentSvc, { type EvidenceDraftFields } from "./document.service";
+
+type Source = EvidenceDraftFields["evidenceSource"];
+type FileMetadata = { filename: string; contentType: string; fileSize: number };
+const unavailable = () => new HttpError("Pending evidence not found", 404);
+
+export default class ClientEvidenceDraftSvc {
+  static async start(workspace: ClientWorkspace, userId: string, caseId: string, file: FileMetadata, source: Source, suggestionId?: string) {
+    await ClientCaseSvc.load(workspace, caseId);
+    if (suggestionId && !await prisma.caseMissingEvidence.findFirst({ where: { id: suggestionId, caseId }, select: { id: true } })) throw unavailable();
+    assertBatchWithinLimit([file.fileSize]);
+    const id = randomUUID();
+    const upload = await DocumentSvc.presign(firmScope(workspace.id), userId, file.filename, file.contentType, caseId, undefined, file.fileSize,
+      { evidenceDraftId: id, evidenceSource: source, evidenceSuggestionId: suggestionId });
+    return { ...upload, id };
+  }
+
+  static async uploaded(workspace: ClientWorkspace, userId: string, caseId: string, id: string) {
+    await ClientCaseSvc.load(workspace, caseId);
+    const where = { userId, caseId, evidenceDraftId: id, cancelledAt: null, expiresAt: { gt: new Date() } };
+    const grant = await prisma.documentUploadGrant.findFirst({ where });
+    if (!grant) throw unavailable();
+    await getObjectHead(grant.key, 1);
+    // The PUT link expires after an hour. Give a reviewed upload a day for the Done action.
+    if (!(await prisma.documentUploadGrant.updateMany({ where, data: { uploadedAt: new Date(), expiresAt: new Date(Date.now() + 86_400_000) } })).count) throw unavailable();
+    return { id, name: grant.filename, source: grant.evidenceSource, suggestionId: grant.evidenceSuggestionId };
+  }
+
+  static async list(workspace: ClientWorkspace, userId: string, caseId: string) {
+    await ClientCaseSvc.load(workspace, caseId);
+    const rows = await prisma.documentUploadGrant.findMany({ where: { userId, caseId, evidenceDraftId: { not: null },
+      uploadedAt: { not: null }, cancelledAt: null, expiresAt: { gt: new Date() } }, orderBy: [{ uploadedAt: "asc" }, { key: "asc" }] });
+    return rows.map(g => ({ id: g.evidenceDraftId!, name: g.filename, source: g.evidenceSource, suggestionId: g.evidenceSuggestionId }));
+  }
+
+  static async remove(workspace: ClientWorkspace, userId: string, caseId: string, id: string) {
+    await ClientCaseSvc.load(workspace, caseId);
+    // Retain the key for cleanup after the original PUT link can no longer recreate it.
+    await prisma.documentUploadGrant.updateMany({ where: { userId, caseId, evidenceDraftId: id, cancelledAt: null }, data: { cancelledAt: new Date() } });
+  }
+
+  static async confirm(workspace: ClientWorkspace, userId: string, caseId: string, id: string) {
+    await ClientCaseSvc.load(workspace, caseId);
+    const owner = { userId, caseId, evidenceDraftId: id };
+    const receipt = () => prisma.document.findFirst({ where: owner, select: { id: true } });
+    const previouslyAdded = await receipt();
+    if (previouslyAdded) return previouslyAdded;
+    const grant = await prisma.documentUploadGrant.findFirst({ where: { ...owner, cancelledAt: null, uploadedAt: { not: null }, expiresAt: { gt: new Date() } } });
+    if (!grant) throw unavailable();
+    try {
+      const doc = await ClientCaseSvc.addDocument(workspace, userId, caseId,
+        { key: grant.key, name: grant.filename, contentType: grant.contentType, fileSize: grant.fileSize },
+        { evidenceDraftId: id, evidenceSource: grant.evidenceSource === "GMAIL" ? "GMAIL" : "FILE", evidenceSuggestionId: grant.evidenceSuggestionId ?? undefined });
+      if (grant.evidenceSource === "GMAIL") await SecurityAuditSvc.record({ action: "gmail.imported_to_case", actorId: userId,
+        targetType: "case", targetId: caseId, payload: { documentIds: [doc.id], draftId: id } });
+      return { id: doc.id };
+    } catch (err) {
+      const concurrent = await receipt();
+      if (concurrent) return concurrent;
+      throw err;
+    }
+  }
+}

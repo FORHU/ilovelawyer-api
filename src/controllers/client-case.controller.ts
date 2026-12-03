@@ -1,3 +1,4 @@
+import ClientEvidenceDraftSvc from "../services/client-evidence-draft.service";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import { Request, Response } from "express";
 import type { ObjectSchema } from "joi";
@@ -192,6 +193,30 @@ export default class ClientCaseCtrl {
 
   static async deleteMessage(req: Request, res: Response) {
     await ClientCaseSvc.deleteMessage(clientWorkspaceOf(req), req.params.caseId, req.params.messageId);
+    res.status(204).end();
+  }
+
+  static async listEvidenceDrafts(req: Request, res: Response) {
+    res.json(await ClientEvidenceDraftSvc.list(clientWorkspaceOf(req), req.user.userId, req.params.caseId));
+  }
+
+  static async startEvidenceDraft(req: Request, res: Response) {
+    const { filename, fileSize, contentType } = validate(presignClientDocumentSchema, req.body);
+    const suggestionId = req.body.suggestionId;
+    if (suggestionId != null && (typeof suggestionId !== "string" || !suggestionId || suggestionId.length > 128)) throw new HttpError("Invalid evidence suggestion", 400);
+    res.status(201).json(await ClientEvidenceDraftSvc.start(clientWorkspaceOf(req), req.user.userId, req.params.caseId, { filename, fileSize, contentType }, "FILE", suggestionId));
+  }
+
+  static async uploadedEvidenceDraft(req: Request, res: Response) {
+    res.json(await ClientEvidenceDraftSvc.uploaded(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId));
+  }
+
+  static async confirmEvidenceDraft(req: Request, res: Response) {
+    res.json(await ClientEvidenceDraftSvc.confirm(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId));
+  }
+
+  static async removeEvidenceDraft(req: Request, res: Response) {
+    await ClientEvidenceDraftSvc.remove(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId);
     res.status(204).end();
   }
 

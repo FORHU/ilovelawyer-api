@@ -241,6 +241,11 @@ model Session {
 }
 
 model DocumentUploadGrant {
+  evidenceDraftId String? @unique
+  evidenceSource String?
+  evidenceSuggestionId String?
+  uploadedAt DateTime?
+  cancelledAt DateTime?
   key            String @id
   userId         String
   caseId         String?
@@ -2105,6 +2110,9 @@ model Party {
 // ── Case Documents ───────────────────────────────────────────────────────────
 
 model Document {
+  evidenceDraftId String? @unique
+  evidenceSuggestionId String?
+  evidenceSource String?
   id                   String    @id @default(uuid())
   copiedFromId         String?
   userId               String
