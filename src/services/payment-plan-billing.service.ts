@@ -70,7 +70,7 @@ function subscriptionIdOfInvoice(invoice: Stripe.Invoice): string | null {
 async function lawyerOf(userId: string) {
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { role: true, tenantId: true, email: true, tenant: { select: { code: true } }, paymentPlan: { select: { code: true } } },
+    select: { role: true, tenantId: true, email: true, tenant: { select: { code: true, planTrialDays: true } }, paymentPlan: { select: { code: true } } },
   });
   if (user?.role !== "LAWYER") throw new HttpError("Only a lawyer account has a plan", 403, "NOT_A_LAWYER");
   if (!user.tenantId) throw new HttpError("Your account has no region set, so there are no plans to show", 409, "USER_NO_TENANT");
@@ -128,6 +128,7 @@ export default class PaymentPlanBillingSvc {
       // When the paid period ends: the next charge, and when a scheduled downgrade happens.
       renewsAt: live?.currentPeriodEnd ?? null,
       scheduledPlanCode: scheduled?.code ?? null,
+      planTrialDays: user.tenant!.planTrialDays,
       trialEndsAt,
       trialEnded: !live && !!trialEndsAt && trialEndsAt <= new Date(),
     };

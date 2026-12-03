@@ -79,7 +79,7 @@ export default class PlanGateSvc {
   }
 
   /** The plan step's "go on without paying": a verified solo lawyer's free trial starts now
-   * (PLAN_TRIAL_DAYS, under AuthRepo.startPlanTrial's guards); a verified founder's firm stays on
+   * (for the site duration, under AuthRepo.startPlanTrial's guards); a verified founder's firm stays on
    * the unpaid plan. Nothing to do once a plan is chosen; refused before verification, and before
    * they've chosen solo or a firm — the trial is the solo lawyer's, so it can't be decided yet.
    * Both writes are conditional: two requests at once start it once. */

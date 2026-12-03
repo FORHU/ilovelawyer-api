@@ -235,6 +235,7 @@ export default class AdminCtrl {
     const { error, value } = updateTenantSettingsSchema.validate(req.body ?? {});
     if (error) throw new HttpError(error.message, 400);
 
+    if (value.planTrialDays !== undefined) await TenantSettingSvc.setPlanTrialDays(code, value.planTrialDays, req.user.userId);
     let tenant;
     if (value.autoApproveSignups !== undefined) tenant = await TenantSettingSvc.setAutoApprove(code, value.autoApproveSignups, req.user.userId);
     if (value.accountTopUpFeeType !== undefined) {

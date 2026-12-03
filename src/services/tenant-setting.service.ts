@@ -47,6 +47,7 @@ export default class TenantSettingSvc {
         return {
           code,
           name: tenant.name,
+          planTrialDays: tenant.planTrialDays,
           autoApproveSignups: row?.value === true,
           updatedAt: row?.updatedAt ?? null,
           updatedBy: row?.updatedBy ?? null,
@@ -55,6 +56,16 @@ export default class TenantSettingSvc {
         };
       }),
     );
+  }
+
+  static async setPlanTrialDays(code: TenantCode, days: number, adminId: string) {
+    const tenant = await TenantRepo.findByCode(code);
+    if (!tenant) throw new HttpError(`Unknown tenant ${code}`, 404);
+    await TenantRepo.setPlanTrialDays(code, days);
+    await SecurityAuditSvc.record({
+      action: "admin.settings.plan_trial_days_changed", actorId: adminId, organizationId: null,
+      targetType: "tenant", targetId: code, payload: { from: tenant.planTrialDays, to: days },
+    });
   }
 
   static async setAutoApprove(code: TenantCode, enabled: boolean, adminId: string) {

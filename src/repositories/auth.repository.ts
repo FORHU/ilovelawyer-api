@@ -7,7 +7,7 @@ import { GOOGLE_USERNAME_MAX_ATTEMPTS, USERS_LIST_VERSION_KEY } from "../constan
 import { isGoogleSsoAccount, isUniqueViolation, normalizeEmail } from "../utils/auth.utils";
 import { getStableProxyFileUrl } from "../utils/s3";
 import { FREE_CREDIT_USD, TRIAL_MESSAGE_LIMIT } from "../config";
-import { DAY_MS, LIVE_SUBSCRIPTION_STATUSES, PLAN_TRIAL_DAYS } from "../constants/plan-trial.constants";
+import { DAY_MS, LIVE_SUBSCRIPTION_STATUSES, maxPlanTrialDays } from "../constants/plan-trial.constants";
 
 // Shared by findById/updateProfile/setDeletionRequested below — the frontend replaces its
 // entire cached /me response with whatever any of these return, so all three must expose the
@@ -242,7 +242,7 @@ export default class AuthRepo {
     await AuthRepo.startPlanTrial(userId);
   }
 
-  /** Starts a solo lawyer's free trial of their tier (PLAN_TRIAL_DAYS), once: when the account is
+  /** Starts a solo lawyer's free trial of their tier for the site-configured duration, once: when the account is
    * both approved and solo, whichever happens last — so a UK lawyer waiting on approval doesn't
    * spend trial days in the queue. Never for a trial guest, a firm lawyer, a lawyer already paying,
    * or one whose trial already started (a re-approval doesn't restart it). A lawyer held by verify
@@ -250,12 +250,16 @@ export default class AuthRepo {
    * passes `chosenAfterVerification`), under the same guards, which also records the choice.
    * Conditional, so two requests at once start it once. Returns whether it started. */
   static async startPlanTrial(userId: string, now: Date = new Date(), { chosenAfterVerification = false } = {}): Promise<boolean> {
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: { tenant: { select: { id: true, planTrialDays: true } } } });
+    if (!user?.tenant) return false;
+    const { id: tenantId, planTrialDays } = user.tenant;
+    if (planTrialDays > maxPlanTrialDays(now)) throw new Error("The configured trial end exceeds the supported calendar range");
     const { count } = await prisma.user.updateMany({
       where: {
         id: userId,
         role: "LAWYER",
         verifyBeforePlan: chosenAfterVerification,
-        tenantId: { not: null },
+        tenantId,
         approvalStatus: "ACTIVE",
         soloChosenAt: { not: null },
         trialExpiresAt: null,
@@ -263,7 +267,7 @@ export default class AuthRepo {
         paymentPlanSubscriptions: { none: { status: { in: LIVE_SUBSCRIPTION_STATUSES } } },
       },
       data: {
-        planTrialEndsAt: new Date(now.getTime() + PLAN_TRIAL_DAYS * DAY_MS),
+        planTrialEndsAt: new Date(now.getTime() + planTrialDays * DAY_MS),
         ...(chosenAfterVerification ? { planChosenAt: now } : {}),
       },
     });
