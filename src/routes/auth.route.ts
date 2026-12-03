@@ -1,10 +1,12 @@
 import express from "express";
 import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
+import { streamApprovedOriginal } from "../markets/kr/approved-original";
 import AuthCtrl from "../controllers/auth.controller";
 
 const router = express.Router();
 
+router.get("/approved-original/:caseId/:documentId", asyncHandler(streamApprovedOriginal));
 router.post("/signup", asyncHandler(AuthCtrl.signup));
 router.post("/send-otp", asyncHandler(AuthCtrl.sendOtp));
 router.post("/cancel-signup", asyncHandler(AuthCtrl.cancelSignup));

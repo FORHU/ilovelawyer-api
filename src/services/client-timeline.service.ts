@@ -19,7 +19,7 @@ function fieldsOf(row: Saved): EventFields {
   const context: Omit<EventFields, "links"> = JSON.parse(opened);
   return { ...context, links: row.links.map((link) => ({ kind: link.kind as Link["kind"], itemId: link.itemId })) };
 }
-function present(row: Saved): EventView {
+export function presentClientEvent(row: Saved): EventView {
   return {
     ...fieldsOf(row),
     id: row.id,
@@ -88,7 +88,7 @@ async function write(
     await tx.clientTimelineEventLink.createMany({
       data: links.map((link, position) => ({ ...link, caseId, eventId: id, position })),
     });
-  return present(await tx.clientTimelineEvent.findUniqueOrThrow({ where: key, include }));
+  return presentClientEvent(await tx.clientTimelineEvent.findUniqueOrThrow({ where: key, include }));
 }
 
 export default class ClientTimeline {
@@ -116,7 +116,7 @@ export default class ClientTimeline {
           select: { id: true },
         });
         const ids = new Set(docs.map((doc) => doc.id));
-        return [...saved.map(present), ...untouched.map((row) => legacyView(row, ids))].sort(
+        return [...saved.map(presentClientEvent), ...untouched.map((row) => legacyView(row, ids))].sort(
           (a, b) =>
             Number(a.date === null) - Number(b.date === null) ||
             (a.date ?? "").localeCompare(b.date ?? "") ||
@@ -144,7 +144,7 @@ export default class ClientTimeline {
           current.intakeItemId === intakeItemId &&
           isDeepStrictEqual(fieldsOf(current), fields)
         )
-          return present(current);
+          return presentClientEvent(current);
         throw conflict();
       }
       if (await tx.caseTimelineEvent.findFirst({ where: { caseId, id }, select: { id: true } })) throw conflict();
@@ -174,7 +174,7 @@ export default class ClientTimeline {
           isDeepStrictEqual(fieldsOf(current), fields) &&
           (revision === current.revision || revision + 1 === current.revision)
         )
-          return present(current);
+          return presentClientEvent(current);
         if (revision !== current.revision) throw conflict();
       } else {
         if (!(await tx.caseTimelineEvent.findFirst({ where: { caseId, id }, select: { id: true } }))) throw unavailable();

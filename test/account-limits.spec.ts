@@ -279,6 +279,7 @@ describe("which requests a spent account holds back", () => {
       ["DELETE", "/documents/abc"],
       ["DELETE", ""],
       ["PATCH", ""],
+      ["POST", "/approved-handoff/retry"],
       ["POST", "/opened"],
       ["POST", "/archive"],
       ["POST", "/unarchive"],

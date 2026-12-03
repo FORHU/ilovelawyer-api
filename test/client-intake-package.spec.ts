@@ -164,8 +164,7 @@ describe("ClientRequestLawyerSvc.intakePackage", () => {
       () => { throw Error("Expected the closed Philippines request gate"); }, err => expect(err.statusCode).to.equal(403));
     (LawyerProfileRepo as any).find = async () => ({ ...PROFILE, country: "KR" });
     const reviewed = await ClientRequestLawyerSvc.intakePackage({ ...me, tenantCode: "KR" }, REQUEST_ID);
-    expect(reviewed.documents[1]).to.include({ note: null, noteBy: null, noteDisposition: null });
-    expect(reviewed.documents[0]).to.include({ note: "My last payslip, for February.", noteBy: "CLIENT", noteDisposition: "MANUAL" });
+    expect(reviewed.documents).to.deep.equal([]); // No owned lawyer case exists on this older KR engagement.
   });
 
   it("lists the proof the client was asked for: added (with its document), still to add, and what they don't have", async () => {

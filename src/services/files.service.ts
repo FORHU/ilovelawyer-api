@@ -69,7 +69,7 @@ export default class FilesSvc {
     } catch {
       throw new HttpError("Not found", 404);
     }
-    if (!payload?.s3Key) {
+    if (!payload?.s3Key || /^documents\/cases\/[^/]+\/approved\//.test(payload.s3Key)) {
       throw new HttpError("Not found", 404);
     }
 

@@ -1,6 +1,7 @@
 import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION, approvalPermissions } from "../markets/kr/consultation";
 import logger from "../utils/logger";
 import KrApprovalEmail from "../markets/kr/approval-alert";
+import { handoffPackageDocuments } from "../markets/kr/approved-handoff";
 import approveKrConsultation from "../markets/kr/approve-consultation";
 import type { ClientRequestStatus, LawyerExit, PassReason, Quotation, QuoteType, ReleaseReason } from "@prisma/client";
 import ClientRequestRepo from "../repositories/client-request.repository";
@@ -38,7 +39,7 @@ import { CLIENT_REQUESTS_OPEN_TENANTS, requestCurrencyOf } from "../constants/cl
 import ChatRepo from "../repositories/chat.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
-import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
+import { openDocumentNote } from "../repositories/document-note.repository";
 import { evidenceStateOf } from "../utils/client-evidence-plan";
 import ClientIntakeRepo from "../repositories/client-intake.repository";
 import { documentFileUrl } from "./document.service";
@@ -496,7 +497,7 @@ export default class ClientRequestLawyerSvc {
    */
   static async intakePackage(lawyer: LawyerContext, id: string): Promise<IntakePackageForLawyer> {
     const request = await ClientRequestLawyerSvc.engagedRequest(lawyer, id, "This request isn't engaged.");
-    const found = await ClientRequestRepo.findForIntakePackage(id);
+    const found = await ClientRequestRepo.findForIntakePackage(id, lawyer.tenantCode !== "KR");
     if (!found) throw NOT_FOUND();
 
     const transcript: IntakePackageMessage[] = (await ClientRequestLawyerSvc.transcriptOf(found.caseId, found.case.consultations[0]?.id ?? null)).map((m) => ({
@@ -506,32 +507,33 @@ export default class ClientRequestLawyerSvc {
       createdAt: m.createdAt.toISOString(),
     }));
 
-    const documents: IntakePackageDocument[] = found.case.documents.map((d) => {
-      const korean = lawyer.tenantCode === "KR";
-      const confirmed = korean ? confirmedDocumentNote(d) : null;
-      const note = korean ? confirmed?.note ?? null : openDocumentNote(d.clientNote);
-      return {
-        id: d.id,
-        name: d.name,
-        status: d.ragStatus,
-        category: d.category,
+    const lawyerCaseId = request.claims.find(c => c.lawyerId === lawyer.userId && c.outcome === "ENGAGED")?.lawyerCaseId ?? null;
+    const approved = lawyer.tenantCode === "KR" ? await handoffPackageDocuments(lawyerCaseId, lawyer.userId, found.caseId) : null;
+    const documents: IntakePackageDocument[] = approved?.documents ?? found.case.documents.map(d => {
+      const note = openDocumentNote(d.clientNote);
+      return { id: d.id, name: d.name, status: d.ragStatus, category: d.category,
         url: d.file?.s3Key ? documentFileUrl(d.file.s3Key, d.file.filename, { id: d.id, caseId: found.caseId }) : null,
-        note,
-        noteBy: korean ? confirmed?.noteBy ?? null : note ? d.clientNoteBy ?? null : null,
-        ...(korean && { noteDisposition: confirmed?.noteDisposition ?? null }),
-      };
+        note, noteBy: note ? d.clientNoteBy ?? null : null };
     });
 
     // A suggestion counts as added only while its document is still on the case.
     const documentIds = new Set(documents.map((d) => d.id));
     const evidence: IntakePackageEvidence[] = evidenceStateOf(await MissingEvidenceRepo.listClientIntake(found.caseId)).suggestions.map((s) => {
-      const filled = s.documentId && documentIds.has(s.documentId) ? s.documentId : null;
+      const id = s.documentId && (approved ? approved.mapping.get(s.documentId) : s.documentId);
+      const filled = id && documentIds.has(id) ? id : null;
       return { id: s.id, title: s.title, why: s.why, state: s.state === "ADDED" && !filled ? "OPEN" : s.state, documentId: filled };
     });
 
     const stored = await ClientIntakeRepo.find(found.caseId);
     const intake = (stored?.data as unknown as CaseIntake | null) ?? EMPTY_INTAKE;
 
+    if (approved) {
+      for (const group of [intake.people, intake.timeline, intake.facts, intake.goals, intake.concerns, intake.questionsForLawyer, intake.deadlines, intake.conflicts, intake.storySoFar]) {
+        for (const row of group ?? []) for (const source of row.sources ?? []) {
+          if (source.kind === "DOCUMENT" && source.documentId) source.documentId = approved.mapping.get(source.documentId) ?? null;
+        }
+      }
+    }
     const caseDetails: IntakePackageCaseDetails = {
       title: found.case.caseName,
       caseAreas: (await CaseAreaSvc.refsOf(found.case.caseAreas)).map((a) => a.name),

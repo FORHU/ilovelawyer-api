@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { approvedHandoff } from "../markets/kr/approved-handoff";
 import CaseSnapshotSvc from "../services/case-snapshot.service";
 import CaseTimelineSvc from "../services/case-timeline.service";
 import CaseRiskSvc from "../services/case-risk.service";
@@ -156,6 +157,12 @@ export default class CaseTerminalCtrl {
   static async listChangeSummaryDays(req: Request, res: Response) {
     const result = await CaseChangeSvc.days(req.params.caseId, req.user.userId, req.query.tz);
     return res.status(200).json(result);
+  }
+
+  static async approvedHandoff(req: Request, res: Response) {
+    const retry = req.method === "POST";
+    if (retry && typeof req.body?.sourceId !== "string") throw new HttpError("A snapshot source ID is required", 400);
+    return res.status(200).json(await approvedHandoff(req.params.caseId, req.user.userId, retry ? req.body.sourceId : undefined));
   }
 
   static async listTimeline(req: Request, res: Response) {

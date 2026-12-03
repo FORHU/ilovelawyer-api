@@ -54,6 +54,9 @@ export async function mapDocumentToDto<
  * S3 key is a timestamp, and without a filename the save dialog falls back to the JWT itself).
  * Inline, not attachment: Studio's Documents tile previews this same URL in an <iframe>. */
 export function documentFileUrl(s3Key: string, filename: string | null, ref: { id: string; caseId?: string | null }, expiresIn = 300): string {
+  if (ref.caseId && s3Key.startsWith(`documents/cases/${ref.caseId}/approved/`)) {
+    return `/api/auth/approved-original/${encodeURIComponent(ref.caseId)}/${encodeURIComponent(ref.id)}`;
+  }
   return getProxyFileUrl(s3Key, {
     filename: filename ?? undefined,
     disposition: "inline",

@@ -54,6 +54,8 @@ router.get("/:caseId/change-summaries/days", asyncHandler(CaseTerminalCtrl.listC
 router.get("/:caseId/change-summaries/:summaryId/edits-before", asyncHandler(CaseTerminalCtrl.listEditsBeforeRun));
 router.get("/:caseId/manual-edits", asyncHandler(CaseTerminalCtrl.listManualEdits));
 
+router.get("/:caseId/approved-handoff", asyncHandler(CaseTerminalCtrl.approvedHandoff));
+router.post("/:caseId/approved-handoff/retry", asyncHandler(CaseTerminalCtrl.approvedHandoff));
 router.get("/:caseId/timeline", asyncHandler(CaseTerminalCtrl.listTimeline));
 router.post("/:caseId/timeline", asyncHandler(CaseTerminalCtrl.createTimeline));
 router.post("/:caseId/timeline/generate", requireConsent("AI_PROCESSING"), asyncHandler(CaseTerminalCtrl.generateTimeline));

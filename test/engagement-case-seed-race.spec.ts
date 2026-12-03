@@ -158,6 +158,7 @@ describe("a client invite and a marketplace engagement racing for the same case 
     expect(marketplaceSeededCaseId).to.be.a("string");
     const marketCase = await prisma.case.findUniqueOrThrow({ where: { id: marketplaceSeededCaseId! } });
     expect(marketCase).to.deep.include({ userId: marketLawyerId, copiedFromCaseId: caseId });
+    expect(await prisma.approvedHandoff.count({ where: { case: { copiedFromCaseId: caseId } } })).to.equal(0);
 
     // The invite lost the race: its own lock+recheck, run after the marketplace engagement already
     // committed, found that different, already-ENGAGED request and aborted — no second ClientRequest

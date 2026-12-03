@@ -533,7 +533,7 @@ export default class ClientRequestRepo {
    * leaves out because it's party/client-identifying — the case's own fields, the client's note,
    * and the case's documents. Its own query, like findForBrief/findParties, rather than widening
    * FOR_LAWYER (read by every lawyer before they've engaged, and by the inbox list). */
-  static async findForIntakePackage(id: string) {
+  static async findForIntakePackage(id: string, includeClientDocuments = true) {
     return prisma.clientRequest.findUnique({
       where: { id },
       select: {
@@ -549,7 +549,7 @@ export default class ClientRequestRepo {
             parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } },
             // #193: a document that couldn't be read never reaches the lawyer.
             documents: {
-              where: { status: "ACTIVE", ragStatus: { not: "FAILED" } },
+              where: { status: "ACTIVE", ragStatus: { not: "FAILED" }, ...(!includeClientDocuments && { id: { in: [] } }) },
               select: { id: true, name: true, ragStatus: true, category: true, clientNote: true, clientNoteBy: true, noteDisposition: true, file: { select: { s3Key: true, fileUrl: true, filename: true } } },
               orderBy: { createdAt: "asc" },
             },
