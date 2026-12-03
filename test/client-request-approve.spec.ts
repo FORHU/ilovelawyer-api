@@ -6,6 +6,7 @@ import { CLIENT_REQUEST_DIRECT_CONSENT_VERSION } from "../src/constants/client-r
  * lawyer sees it in their inbox. Through the real routes against the real database. Makes its own UK
  * organization, lawyers, client, case and requests, and removes them. Security audit rows and emails
  * are captured in memory. */
+import { Prisma } from "@prisma/client";
 import crypto from "crypto";
 import { expect } from "chai";
 import { describe, it, before, after, beforeEach, afterEach } from "mocha";
@@ -306,17 +307,38 @@ describe("the lawyer approves the case", function () {
     const now = () => new Date();
 
     it("is in that lawyer's inbox only", async () => {
-      const areas = { country: "UK", caseAreas: ["EMPLOYMENT"], jurisdictions: ["England and Wales"] };
-      expect((await ClientRequestRepo.listRoutedFor(lawyerId, areas, now())).map((r) => r.id)).to.deep.equal([requestId]);
-      expect((await ClientRequestRepo.listRoutedFor(otherLawyerId, areas, now())).map((r) => r.id)).to.deep.equal([]);
+      expect((await ClientRequestRepo.listRoutedFor(lawyerId, "UK", now())).map((r) => r.id)).to.deep.equal([requestId]);
+      expect((await ClientRequestRepo.listRoutedFor(otherLawyerId, "UK", now())).map((r) => r.id)).to.deep.equal([]);
+      expect(await ClientRequestRepo.listRoutedFor(lawyerId, "KR", now())).to.have.length(0);
+    });
+
+    // #1054: a client from before sites has no tenant; it is a UK client, as everywhere else.
+    it("is in the inbox when its client is a UK client from before sites, with no site of their own", async () => {
+      await prisma.user.update({ where: { id: clientId }, data: { tenantId: null } });
+      try {
+        expect((await ClientRequestRepo.listRoutedFor(lawyerId, "UK", now())).map((r) => r.id)).to.deep.equal([requestId]);
+        expect(await ClientRequestRepo.listRoutedFor(lawyerId, "KR", now())).to.have.length(0);
+        await request(app).get("/api/client-requests?view=inbox&page=1&limit=10").set(asLawyer(lawyerId, orgId)).expect(200)
+          .then((res) => expect(res.body.data.map((r: { id: string }) => r.id)).to.deep.equal([requestId]));
+      } finally {
+        const tenant = await prisma.tenant.findUniqueOrThrow({ where: { code: "UK" } });
+        await prisma.user.update({ where: { id: clientId }, data: { tenantId: tenant.id } });
+      }
+    });
+
+    it("is not in the inbox until it has a brief for the lawyer to read", async () => {
+      await prisma.clientRequest.update({ where: { id: requestId }, data: { brief: Prisma.DbNull, briefGeneratedAt: null } });
+      expect(await ClientRequestRepo.listRoutedFor(lawyerId, "UK", now())).to.have.length(0);
+      const stale = new Date(Date.now() + 60_000);
+      expect((await ClientRequestRepo.findBriefless(stale, now())).map((r) => r.id)).to.include(requestId);
+      expect((await ClientRequestRepo.findBriefless(new Date(Date.now() - 60_000), now())).map((r) => r.id)).to.not.include(requestId);
     });
 
     it("does not show a request sent to everyone (from before) in anyone's inbox", async () => {
       await prisma.clientRequest.delete({ where: { id: requestId } });
       requestId = await directRequest(null, { routingExpiresAt: new Date(Date.now() + 47 * HOUR_MS) });
-      const areas = { country: "UK", caseAreas: ["EMPLOYMENT"], jurisdictions: ["England and Wales"] };
-      expect(await ClientRequestRepo.listRoutedFor(lawyerId, areas, now())).to.have.length(0);
-      expect(await ClientRequestRepo.listRoutedFor(otherLawyerId, areas, now())).to.have.length(0);
+      expect(await ClientRequestRepo.listRoutedFor(lawyerId, "UK", now())).to.have.length(0);
+      expect(await ClientRequestRepo.listRoutedFor(otherLawyerId, "UK", now())).to.have.length(0);
     });
 
     it("expires when its 24h end with nobody on it, instead of going to every lawyer", async () => {

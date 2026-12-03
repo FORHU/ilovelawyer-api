@@ -5,7 +5,7 @@
 import { expect } from "chai";
 import { describe, it, beforeEach, afterEach } from "mocha";
 import { redactBrief, labelForDesignation, type RedactionContext } from "../src/utils/brief-redaction";
-import ClientRequestBriefSvc, { briefFingerprint, parseBriefReply, ukDay, urgencyFor } from "../src/services/client-request-brief.service";
+import ClientRequestBriefSvc, { BRIEF_FALLBACK_AFTER_MS, FALLBACK_BRIEF_FINGERPRINT, FALLBACK_BRIEF_SUMMARY, briefFingerprint, parseBriefReply, ukDay, urgencyFor } from "../src/services/client-request-brief.service";
 import CaseAreaRepo from "../src/repositories/case-area.repository";
 import ClientRequestRepo from "../src/repositories/client-request.repository";
 import IntakeChatRepo from "../src/repositories/intake-chat.repository";
@@ -142,6 +142,7 @@ describe("Anonymised case brief", () => {
     const originals = {
       findForBrief: ClientRequestRepo.findForBrief,
       saveBrief: ClientRequestRepo.saveBrief,
+      findBriefless: ClientRequestRepo.findBriefless,
       listMessages: IntakeChatRepo.listByCase,
       rest: chatWonder.callChatWonderRest,
       session: chatWonder.getChatWonderSessionId,
@@ -211,6 +212,7 @@ describe("Anonymised case brief", () => {
     afterEach(() => {
       (ClientRequestRepo as any).findForBrief = originals.findForBrief;
       (ClientRequestRepo as any).saveBrief = originals.saveBrief;
+      (ClientRequestRepo as any).findBriefless = originals.findBriefless;
       (IntakeChatRepo as any).listByCase = originals.listMessages;
       (chatWonder as any).callChatWonderRest = originals.rest;
       (chatWonder as any).getChatWonderSessionId = originals.session;
@@ -308,6 +310,75 @@ describe("Anonymised case brief", () => {
       messages.push({ id: "m3", role: "user", content: "Another detail." });
       await ClientRequestBriefSvc.current("req-1");
       expect(aiCalls).to.equal(1);
+    });
+    // #1054: a request is invisible to its lawyer until it has a brief, and only the lawyer's own
+    // read of it used to try again, so one failed AI run hid it for its whole 24h.
+    describe("a request the AI couldn't summarise", () => {
+      const NOW = new Date("2026-12-03T10:00:00Z");
+      let briefless: { id: string; routedAt: Date | null; createdAt: Date }[];
+      let askedWith: { staleBefore: Date; now: Date }[];
+
+      beforeEach(() => {
+        source.status = "ROUTED";
+        askedWith = [];
+        briefless = [{ id: "req-1", routedAt: new Date(NOW.getTime() - 10 * 60_000), createdAt: new Date(NOW.getTime() - 10 * 60_000) }];
+        (ClientRequestRepo as any).findBriefless = async (staleBefore: Date, now: Date) => (askedWith.push({ staleBefore, now }), briefless);
+      });
+
+      it("has the sweep ask the AI again, for requests untouched for 5 minutes", async () => {
+        expect(await ClientRequestBriefSvc.retryDue(NOW)).to.equal(1);
+        expect(askedWith).to.deep.equal([{ staleBefore: new Date(NOW.getTime() - 5 * 60_000), now: NOW }]);
+        expect(aiCalls).to.equal(1);
+        expect(saved[0].briefFingerprint).to.match(/^[0-9a-f]{64}$/);
+        expect(announced).to.deep.equal(["req-1"]);
+      });
+
+      it("stores the failure and waits while the request is still young", async () => {
+        aiReply = new Error("AI down");
+        expect(await ClientRequestBriefSvc.retryDue(NOW)).to.equal(0);
+        expect(saved).to.have.length(1);
+        expect(saved[0]).to.have.property("briefError", "AI down");
+        expect(announced).to.deep.equal([]);
+      });
+
+      it("sends it with a plain, redacted brief once it has waited long enough, and announces it", async () => {
+        aiReply = new Error("AI down");
+        briefless[0]!.routedAt = new Date(NOW.getTime() - BRIEF_FALLBACK_AFTER_MS);
+        expect(await ClientRequestBriefSvc.retryDue(NOW)).to.equal(1);
+        const fallback = saved.find((s) => s.brief)!;
+        expect(fallback.briefFingerprint).to.equal(FALLBACK_BRIEF_FINGERPRINT);
+        expect(fallback.briefGeneratedAt).to.be.instanceOf(Date);
+        expect(fallback.brief).to.deep.include({ summary: FALLBACK_BRIEF_SUMMARY, caseAreas: ["Employment"], ukJurisdiction: "England and Wales", urgency: "ROUTINE", knownDeadline: null });
+        expect(fallback.brief.clientNote).to.equal("Please call me on [phone removed], ask for the client.");
+        expect(announced).to.deep.equal(["req-1"]);
+      });
+
+      it("has the AI try again when a lawyer opens one sent with the plain brief", async () => {
+        aiReply = new Error("AI down");
+        briefless[0]!.routedAt = new Date(NOW.getTime() - BRIEF_FALLBACK_AFTER_MS);
+        await ClientRequestBriefSvc.retryDue(NOW);
+        aiReply = '{"summary": "Dismissed by text.", "urgency": "ROUTINE", "knownDeadline": null}';
+        const brief = await ClientRequestBriefSvc.current("req-1");
+        expect(aiCalls).to.equal(2);
+        expect(brief!.summary).to.equal("Dismissed by text.");
+      });
+
+      it("keeps the plain brief when the AI still can't write one", async () => {
+        aiReply = new Error("AI down");
+        briefless[0]!.routedAt = new Date(NOW.getTime() - BRIEF_FALLBACK_AFTER_MS);
+        await ClientRequestBriefSvc.retryDue(NOW);
+        expect((await ClientRequestBriefSvc.current("req-1"))!.summary).to.equal(FALLBACK_BRIEF_SUMMARY);
+      });
+
+      it("goes on to the next request when one fails outright", async () => {
+        briefless = [{ ...briefless[0]!, id: "req-broken" }, briefless[0]!];
+        const findForBrief = (ClientRequestRepo as any).findForBrief;
+        (ClientRequestRepo as any).findForBrief = async (id: string) => {
+          if (id === "req-broken") throw new Error("database gone");
+          return findForBrief(id);
+        };
+        expect(await ClientRequestBriefSvc.retryDue(NOW)).to.equal(1);
+      });
     });
   });
 });

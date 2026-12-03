@@ -7,7 +7,7 @@ import ClientRequestRepo from "../repositories/client-request.repository";
 import ClientRequestClaimRepo from "../repositories/client-request-claim.repository";
 import LawyerProfileRepo, { type LawyerProfileRow } from "../repositories/lawyer-profile.repository";
 import OrganizationRepo from "../repositories/organization.repository";
-import ClientRequestMatchingSvc, { caseAreasOf, onlyLawyerOf } from "./client-request-matching.service";
+import ClientRequestMatchingSvc, { onlyLawyerOf } from "./client-request-matching.service";
 import ClientRequestNotifySvc from "./client-request-notify.service";
 import CaseAreaSvc from "./case-area.service";
 import ClientRequestBriefSvc from "./client-request-brief.service";
@@ -284,22 +284,17 @@ export default class ClientRequestLawyerSvc {
       return { total, data: data.map((r) => toDto(r, lawyer.userId, fee)) };
     }
 
-    // The database narrows to the lawyer's practice areas and jurisdictions; matches() is still the
-    // rule. Paged here, after it: the routed, unclaimed pool is small, and the lawyer-level checks
-    // (accepting, paused, enabled) would otherwise make the database's total wrong.
+    // The database finds the routed requests the client sent this lawyer by name; offeredTo() is
+    // still the rule. Paged here, after it: the routed, unclaimed pool is small.
     const now = new Date();
-    const candidates = await ClientRequestRepo.listRoutedFor(
-      lawyer.userId,
-      { country: profile.country ?? "UK", caseAreas: caseAreasOf(profile.practiceAreas), jurisdictions: profile.qualifiedJurisdictions },
-      now,
-    );
+    const candidates = await ClientRequestRepo.listRoutedFor(lawyer.userId, profile.country ?? "UK", now);
     // Several lawyers: one already on it is in their "mine" view, and a full one leaves the inbox
     // until a place frees up.
     const inbox = candidates.filter(
       (r) =>
         !r.claims.some((c) => c.lawyerId === lawyer.userId && c.outcome === null) &&
         openClaims(r).length < maxLawyersOf(r) &&
-        ClientRequestMatchingSvc.matches(profile, criteriaOf(r), now),
+        ClientRequestLawyerSvc.offeredTo(r, lawyer.userId, profile, now),
     );
     const start = (query.page - 1) * query.limit;
     return { total: inbox.length, data: inbox.slice(start, start + query.limit).map((r) => toDto(r, lawyer.userId, fee)) };
@@ -333,6 +328,16 @@ export default class ClientRequestLawyerSvc {
     // went to many lawyers: nobody new joins those; a lawyer already on one gets it back as it is.
     if (!request.claims.some((c) => c.lawyerId === lawyer.userId) && !ClientRequestLawyerSvc.isDirectTo(request, lawyer.userId)) {
       throw new HttpError("The client didn't choose you for this request, so you can't accept it.", 403, "NOT_CHOSEN_LAWYER");
+    }
+    // Shown to them even at their limit (offeredTo), so the limit is said here rather than as "not found".
+    const atCapacity = profile.capacityLimit !== null && profile.openCount >= profile.capacityLimit;
+    if (atCapacity && !request.claims.some((c) => c.lawyerId === lawyer.userId && c.outcome === null)) {
+      throw new HttpError(
+        `You're on ${profile.openCount} client requests, your limit at once. Raise it in your profile, or finish one first.`,
+        409,
+        "CAPACITY_REACHED",
+        { capacityLimit: profile.capacityLimit },
+      );
     }
     // Their plan: a trial that's over, or this month's client requests already taken.
     await AccountLimitsSvc.assertCanTakeClientRequest(lawyer.userId);
@@ -970,7 +975,19 @@ export default class ClientRequestLawyerSvc {
    * they've held. */
   private static isFor(r: LawyerRequest, lawyerId: string, profile: LawyerProfileRow & { openCount: number }) {
     if (r.claims.some((c) => c.lawyerId === lawyerId)) return true;
-    return !r.excludedLawyerIds.includes(lawyerId) && ClientRequestMatchingSvc.matches(profile, criteriaOf(r));
+    return ClientRequestLawyerSvc.offeredTo(r, lawyerId, profile);
+  }
+
+  /** Whether the request is offered to this lawyer, on their own site, unless they passed on it.
+   * One the client sent them by name was checked against them when it was sent (assertLawyerTakes),
+   * so it stays theirs to see and answer even if they pause, fill their capacity or change their
+   * practice areas afterwards (#1054): pausing stops new requests, not ones already sent. Capacity is
+   * still enforced when they accept it (claim). Any other request goes by matches(). */
+  private static offeredTo(r: LawyerRequest, lawyerId: string, profile: LawyerProfileRow & { openCount: number }, now: Date = new Date()) {
+    if (r.excludedLawyerIds.includes(lawyerId)) return false;
+    if (siteOf(r) !== (profile.country ?? "UK")) return false;
+    if (ClientRequestLawyerSvc.isDirectTo(r, lawyerId)) return true;
+    return ClientRequestMatchingSvc.matches(profile, criteriaOf(r), now);
   }
 
   /** Client requests are for lawyers on a site that has them (CLIENT_REQUESTS_OPEN_TENANTS: UK, KR),

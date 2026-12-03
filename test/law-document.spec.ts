@@ -10,6 +10,7 @@ import type { Law } from "@prisma/client";
 import LawDocumentSvc, { MAX_COPY_BYTES, copyPart } from "../src/services/law-document.service";
 import LawDocumentCopyRepo, { type LawDocumentCopyMeta } from "../src/repositories/law-document-copy.repository";
 import { caseLawDataPdfUrl, legislationUrlParts } from "../src/legal/law-source/uk/uk-law-mappers";
+import { originalPdfUrls } from "../src/utils/uk-legislation-direct";
 
 type Patch = [object, string, unknown];
 const restores: Patch[] = [];
@@ -173,7 +174,7 @@ describe("LawDocumentSvc.get", () => {
     expect(doc?.body.toString()).to.equal("<html>live</html>");
   });
 
-  it("never asks legislation.gov.uk for a PDF, and never takes one as the Act", async () => {
+  it("never asks for data.pdf, and never takes a PDF answered in place of the HTML or the metadata", async () => {
     const calls: string[] = [];
     patch([
       [
@@ -186,7 +187,11 @@ describe("LawDocumentSvc.get", () => {
       ],
     ]);
     expect(await LawDocumentSvc.get(ACT, null)).to.equal(null);
-    expect(calls).to.deep.equal(["https://www.legislation.gov.uk/ukpga/2010/15/data.html"]);
+    expect(calls).to.deep.equal([
+      "https://www.legislation.gov.uk/ukpga/2010/15/data.html",
+      "https://www.legislation.gov.uk/ukpga/2010/15/resources/data.xml",
+      "https://www.legislation.gov.uk/ukpga/2010/15/data.xml",
+    ]);
     expect(saves).to.deep.equal([]);
   });
 
@@ -289,6 +294,212 @@ describe("LawDocumentSvc — retained EU law", () => {
     const calls = upstreamUp();
     await LawDocumentSvc.get(UK_GDPR, "6");
     expect(calls).to.deep.equal(["https://www.legislation.gov.uk/eur/2016/679/article/6/data.html"]);
+  });
+});
+
+describe("LawDocumentSvc — legislation's original PDF, when legislation.gov.uk refuses the HTML", () => {
+  // Council Implementing Decision (EU) 2020/1436 (#1055): the UK API on EC2 gets a WAF challenge for data.html.
+  const DECISION = { id: "law-6", jurisUrl: "https://www.legislation.gov.uk/eudn/2020/1436", pdfUrl: null } as Law;
+  const DOC = "https://www.legislation.gov.uk/eudn/2020/1436";
+  const HTML = `${DOC}/data.html`;
+  const RESOURCES = `${DOC}/resources/data.xml`;
+  const FULL_XML = `${DOC}/data.xml`;
+  const REVISED = `${DOC}/pdfs/eudn_20201436_2020-10-12_en.pdf`;
+  const ADOPTED = `${DOC}/pdfs/eudn_20201436_adopted_en.pdf`;
+
+  const metadata = (alternatives: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<Legislation xmlns="http://www.legislation.gov.uk/namespaces/legislation" xmlns:ukm="http://www.legislation.gov.uk/namespaces/metadata">
+  <ukm:Metadata>
+    <ukm:Notes><ukm:Note><ukm:Alternatives>
+      <ukm:Alternative URI="http://www.legislation.gov.uk/eudn/2020/1436/pdfs/eudnen_20201436_en.pdf" Title="Explanatory Note"/>
+    </ukm:Alternatives></ukm:Note></ukm:Notes>
+    ${alternatives}
+  </ukm:Metadata>
+</Legislation>`;
+  const BOTH = `<ukm:Alternatives>
+      <ukm:Alternative URI="http://www.legislation.gov.uk/eudn/2020/1436/pdfs/eudn_20201436_adopted_en.pdf" Date="2020-10-07" Size="515630"/>
+      <ukm:Alternative URI="http://www.legislation.gov.uk/eudn/2020/1436/pdfs/eudn_20201436_2020-10-12_en.pdf" Date="2020-10-12" Size="107149" Revised="2020-10-12"/>
+    </ukm:Alternatives>`;
+
+  const xml = (body = metadata(BOTH)) => new Response(body, { status: 200, headers: { "content-type": "application/xml;charset=utf-8" } });
+  const pdf = (body = "%PDF-1.7") => new Response(body, { status: 200, headers: { "content-type": "application/pdf" } });
+  const waf = () => new Response("", { status: 202, headers: { "x-amzn-waf-action": "challenge", "content-type": "text/html" } });
+  const serverError = () => new Response("Internal Server Error", { status: 500, headers: { "content-type": "text/html" } });
+
+  let saves: string[];
+  let latest: LawDocumentCopyMeta | null;
+
+  /** fetch answering per URL; an unlisted URL fails the test. */
+  function upstream(routes: Record<string, () => Response>) {
+    const calls: string[] = [];
+    patch([
+      [
+        globalThis,
+        "fetch",
+        async (url: string) => {
+          calls.push(url);
+          const route = routes[url];
+          if (!route) throw new Error(`unexpected upstream call: ${url}`);
+          return route();
+        },
+      ],
+    ]);
+    return calls;
+  }
+
+  beforeEach(() => {
+    saves = [];
+    latest = null;
+    patch([
+      [LawDocumentCopyRepo, "findLatest", async () => latest],
+      [LawDocumentCopyRepo, "findContent", async () => gzipSync(Buffer.from("<html>saved</html>"))],
+      [LawDocumentSvc, "save", async (lawId: string, part: string) => saves.push(`${lawId}:${part}`)],
+    ]);
+  });
+
+  afterEach(restoreAll);
+
+  it("serves the revised original PDF when data.html is refused and nothing is saved", async () => {
+    const calls = upstream({ [HTML]: waf, [RESOURCES]: () => xml(), [REVISED]: () => pdf("%PDF-revised") });
+    const doc = await LawDocumentSvc.get(DECISION, null);
+    expect(doc?.format).to.equal("pdf");
+    expect(doc?.body.toString()).to.equal("%PDF-revised");
+    expect(doc?.sourceUrl).to.equal(REVISED);
+    expect(doc?.copy).to.equal(undefined);
+    expect(calls).to.deep.equal([HTML, RESOURCES, REVISED]);
+    expect(saves).to.deep.equal([]);
+  });
+
+  it("falls back to the as-adopted PDF when the revised one is refused", async () => {
+    const calls = upstream({ [HTML]: waf, [RESOURCES]: () => xml(), [REVISED]: waf, [ADOPTED]: () => pdf("%PDF-adopted") });
+    const doc = await LawDocumentSvc.get(DECISION, null);
+    expect(doc?.body.toString()).to.equal("%PDF-adopted");
+    expect(calls).to.deep.equal([HTML, RESOURCES, REVISED, ADOPTED]);
+  });
+
+  it("serves a stale saved copy of the HTML before reaching for the PDF", async () => {
+    latest = copy({ lawId: DECISION.id, checkedAt: new Date(Date.now() - 91 * DAY) });
+    const calls = upstream({ [HTML]: waf });
+    const doc = await LawDocumentSvc.get(DECISION, null);
+    expect(doc?.format).to.equal("html");
+    expect(doc?.copy?.stale).to.equal(true);
+    expect(calls).to.deep.equal([HTML]);
+  });
+
+  it("reads the whole data.xml when resources/data.xml fails", async () => {
+    const calls = upstream({ [HTML]: waf, [RESOURCES]: serverError, [FULL_XML]: () => xml(), [REVISED]: () => pdf() });
+    expect((await LawDocumentSvc.get(DECISION, null))?.format).to.equal("pdf");
+    expect(calls).to.deep.equal([HTML, RESOURCES, FULL_XML, REVISED]);
+  });
+
+  it("never serves an explanatory note, and stops when the metadata lists no PDF of the document", async () => {
+    const calls = upstream({ [HTML]: waf, [RESOURCES]: () => xml(metadata("")) });
+    expect(await LawDocumentSvc.get(DECISION, null)).to.equal(null);
+    expect(calls).to.deep.equal([HTML, RESOURCES]);
+  });
+
+  it("returns null when legislation.gov.uk refuses the metadata too", async () => {
+    const calls = upstream({ [HTML]: waf, [RESOURCES]: waf, [FULL_XML]: waf });
+    expect(await LawDocumentSvc.get(DECISION, null)).to.equal(null);
+    expect(calls).to.deep.equal([HTML, RESOURCES, FULL_XML]);
+  });
+
+  it("never serves an HTML page answered at the PDF's URL", async () => {
+    upstream({
+      [HTML]: waf,
+      [RESOURCES]: () => xml(),
+      [REVISED]: () => new Response("<html>challenge</html>", { status: 200, headers: { "content-type": "text/html" } }),
+      [ADOPTED]: waf,
+    });
+    expect(await LawDocumentSvc.get(DECISION, null)).to.equal(null);
+  });
+
+  it("serves the whole PDF when one article was asked for", async () => {
+    const calls = upstream({ [`${DOC}/article/3/data.html`]: waf, [RESOURCES]: () => xml(), [REVISED]: () => pdf() });
+    expect((await LawDocumentSvc.get(DECISION, "3"))?.format).to.equal("pdf");
+    expect(calls).to.deep.equal([`${DOC}/article/3/data.html`, RESOURCES, REVISED]);
+  });
+
+  it("follows legislation.gov.uk's redirect to the document's own path for its PDFs", async () => {
+    // aep/1697/9 is published at aep/Will3/9/9, and its PDFs under that path.
+    const OLD = { id: "law-7", jurisUrl: "https://www.legislation.gov.uk/aep/1697/9", pdfUrl: null } as Law;
+    const PRINT = "https://www.legislation.gov.uk/aep/Will3/9/9/pdfs/aep_16970009_en.pdf";
+    const calls = upstream({
+      "https://www.legislation.gov.uk/aep/1697/9/data.html": waf,
+      "https://www.legislation.gov.uk/aep/1697/9/resources/data.xml": () => {
+        const res = xml(
+          metadata(`<ukm:Alternatives><ukm:Alternative URI="http://www.legislation.gov.uk/aep/Will3/9/9/pdfs/aep_16970009_en.pdf" Title="Print Version"/></ukm:Alternatives>`),
+        );
+        Object.defineProperty(res, "url", { value: "https://www.legislation.gov.uk/aep/Will3/9/9/resources/data.xml" });
+        return res;
+      },
+      [PRINT]: () => pdf(),
+    });
+    expect((await LawDocumentSvc.get(OLD, null))?.sourceUrl).to.equal(PRINT);
+    expect(calls.at(-1)).to.equal(PRINT);
+  });
+});
+
+describe("originalPdfUrls", () => {
+  const DOC = "https://www.legislation.gov.uk/eudn/2020/1436";
+  const meta = (alternatives: string) =>
+    `<Legislation xmlns:ukm="http://www.legislation.gov.uk/namespaces/metadata"><ukm:Metadata><ukm:Alternatives>${alternatives}</ukm:Alternatives></ukm:Metadata></Legislation>`;
+  const alt = (uri: string, attrs = "") => `<ukm:Alternative URI="${uri}" ${attrs}/>`;
+
+  it("lists revised versions first, then the newest, on https", () => {
+    const xml = meta(
+      alt("http://www.legislation.gov.uk/eudn/2020/1436/pdfs/a_adopted_en.pdf", 'Date="2020-10-07"') +
+        alt("http://www.legislation.gov.uk/eudn/2020/1436/pdfs/b_revised_en.pdf", 'Date="2020-10-12" Revised="2020-10-12"') +
+        alt("http://www.legislation.gov.uk/eudn/2020/1436/pdfs/c_later_en.pdf", 'Date="2021-01-01"'),
+    );
+    expect(originalPdfUrls(xml, DOC)).to.deep.equal([
+      `${DOC}/pdfs/b_revised_en.pdf`,
+      `${DOC}/pdfs/c_later_en.pdf`,
+      `${DOC}/pdfs/a_adopted_en.pdf`,
+    ]);
+  });
+
+  it("keeps an Act's print version and drops companion documents", () => {
+    const ACT = "https://www.legislation.gov.uk/ukpga/2010/15";
+    const xml = meta(
+      alt("http://www.legislation.gov.uk/ukpga/2010/15/pdfs/ukpgaen_20100015_en.pdf", 'Title="Explanatory Note"') +
+        alt("http://www.legislation.gov.uk/ukpga/2010/15/pdfs/ukpgaia_20100015_en.pdf", 'Title="Impact Assessment"') +
+        alt("http://www.legislation.gov.uk/ukpga/2010/15/pdfs/ukpga_20100015_en.pdf", 'Title="Print Version"'),
+    );
+    expect(originalPdfUrls(xml, ACT)).to.deep.equal([`${ACT}/pdfs/ukpga_20100015_en.pdf`]);
+  });
+
+  it("ignores PDFs listed anywhere but the document's own top-level list", () => {
+    const xml = `<Legislation xmlns:ukm="x"><ukm:Metadata><ukm:Notes><ukm:Note><ukm:Alternatives>${alt(
+      "http://www.legislation.gov.uk/eudn/2020/1436/pdfs/note.pdf",
+    )}</ukm:Alternatives></ukm:Note></ukm:Notes></ukm:Metadata></Legislation>`;
+    expect(originalPdfUrls(xml, DOC)).to.deep.equal([]);
+  });
+
+  it("refuses anything that isn't a PDF directly under this document's /pdfs/", () => {
+    const xml = meta(
+      [
+        "http://evil.example/eudn/2020/1436/pdfs/x.pdf",
+        "http://www.legislation.gov.uk.evil.example/eudn/2020/1436/pdfs/x.pdf",
+        "http://www.legislation.gov.uk/eudn/2020/1437/pdfs/x.pdf",
+        "http://www.legislation.gov.uk/eudn/2020/14360/pdfs/x.pdf",
+        "http://www.legislation.gov.uk/eudn/2020/1436/pdfs/../../1437/pdfs/x.pdf",
+        "http://www.legislation.gov.uk/eudn/2020/1436/pdfs/sub/x.pdf",
+        "http://www.legislation.gov.uk/eudn/2020/1436/pdfs/x.pdf?next=http://evil.example",
+        "http://user:pw@www.legislation.gov.uk/eudn/2020/1436/pdfs/x.pdf",
+        "http://www.legislation.gov.uk/eudn/2020/1436/pdfs/x.html",
+        "http://www.legislation.gov.uk/eudn/2020/1436/data.pdf",
+        "not a url",
+      ]
+        .map((u) => alt(u))
+        .join(""),
+    );
+    expect(originalPdfUrls(xml, DOC)).to.deep.equal([]);
+  });
+
+  it("returns nothing for XML that isn't legislation metadata", () => {
+    expect(originalPdfUrls("<html><body>challenge</body></html>", DOC)).to.deep.equal([]);
+    expect(originalPdfUrls("", DOC)).to.deep.equal([]);
   });
 });
 

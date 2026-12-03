@@ -7,6 +7,7 @@ import LawyerProfileRepo from "../repositories/lawyer-profile.repository";
 import OrganizationRepo from "../repositories/organization.repository";
 import NotificationSvc from "../services/notification.service";
 import ClientRequestNotifySvc from "../services/client-request-notify.service";
+import ClientRequestBriefSvc from "../services/client-request-brief.service";
 import SecurityAuditSvc from "../services/security-audit.service";
 import QuotationPaymentSvc from "../services/quotation-payment.service";
 import WalletSvc from "../services/wallet.service";
@@ -29,6 +30,8 @@ type SweepResult = {
   quotesExpired: number;
   expired: number;
   reminded: number;
+  /** Requests that got the brief their lawyer needs to see them (#1054). */
+  briefs: number;
   announced: number;
   completed: number;
   released: number;
@@ -42,7 +45,7 @@ type SweepResult = {
  * the claim ends, and an accepted but unpaid one sends the request back to other lawyers), then a
  * routed request nobody claimed expiring (the 24h of the lawyer the client named, or the 48h of one
  * from before requests went to one lawyer only), the 2h-before reminder to a lawyer holding one,
- * announcing routed requests nobody has been told about yet, including the ones a lapse just put back
+ * writing the brief of a request whose background run failed (a lawyer can't see one without it, #1054), announcing routed requests nobody has been told about yet, including the ones a lapse just put back
  * (#510, ClientRequestNotifySvc), engagements whose "the work is finished" the client didn't answer
  * in time closing by themselves (EngagementCompletionSvc), lawyers' earnings whose hold is over
  * becoming available to withdraw, and last, Stripe withdrawals whose payout got no answer being run again (WalletSvc).
@@ -66,7 +69,7 @@ export default class ClientRequestSweepQueue {
 
   /** One sweep. Called by the cron schedule; exposed for tests. */
   static async tick(now: Date = new Date()): Promise<SweepResult> {
-    const result: SweepResult = { lapsed: 0, unpaid: 0, quotesExpired: 0, expired: 0, reminded: 0, announced: 0, completed: 0, released: 0, payoutsResumed: 0 };
+    const result: SweepResult = { lapsed: 0, unpaid: 0, quotesExpired: 0, expired: 0, reminded: 0, briefs: 0, announced: 0, completed: 0, released: 0, payoutsResumed: 0 };
     if (this.ticking) return result;
     this.ticking = true;
     try {
@@ -75,6 +78,8 @@ export default class ClientRequestSweepQueue {
       result.quotesExpired = await this.step("quote-expiry", () => QuotationPaymentSvc.expireDue(now));
       result.expired = await this.step("expire", () => ClientRequestNotifySvc.expireDue(now));
       result.reminded = await this.step("remind", () => ClientRequestNotifySvc.remindDue(now));
+      // Before announcing, so a request that just got its brief is announced in this same run.
+      result.briefs = await this.step("brief-retry", () => ClientRequestBriefSvc.retryDue(now));
       result.announced = await this.step("announce", () => ClientRequestNotifySvc.announceDue(now));
       result.completed = await this.step("complete", () => EngagementCompletionSvc.closeDue(now));
       result.released = await this.step("release", () => WalletSvc.releaseDue(now));
