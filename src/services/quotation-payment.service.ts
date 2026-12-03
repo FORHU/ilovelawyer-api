@@ -365,7 +365,7 @@ export default class QuotationPaymentSvc {
     await notify(q.lawyerId, {
       title: "Your quote expired",
       message: q.status === "ACCEPTED" ? "The client accepted your quote but didn't pay before it expired, so the request went back to other lawyers." : "The client didn't accept your quote before it expired.",
-      link: "/client-requests?view=history",
+      link: "/homepage/client-requests?view=history",
     });
   }
 

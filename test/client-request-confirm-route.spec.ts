@@ -505,6 +505,16 @@ describe("client confirms and pays, and the engagement", () => {
       expect(access).to.equal(null);
     });
 
+    it("sends the lawyer to the request and a firm admin to the firm's card when a retry is declined (#1046)", async () => {
+      await card("STRIPE");
+      answers = [declined("pi_2")];
+      await retry().expect(402);
+      const failed = async (userId: string) =>
+        (await notificationsFor(userId)).filter((n) => n.title === "The introduction fee couldn't be charged").map((n) => n.link);
+      expect(await failed(lawyerId)).to.deep.equal([`/homepage/client-requests/${requestId}`]);
+      expect(await failed(adminId)).to.deep.equal(["/homepage/organization"]);
+    });
+
     it("refuses a retry from anyone but the lawyer holding it, or when nothing failed", async () => {
       await card("STRIPE");
       await retry(otherLawyerId, otherOrgId).expect(404);

@@ -251,7 +251,7 @@ export default class CaseLawyerInviteSvc {
       type: "CASE_UPDATE",
       title: "You're attached to your client's case",
       message: "You've joined your client's case through their invite. You have your own copy of it, as it was when you joined.",
-      link: `/cases/${result.caseId}`,
+      link: `/homepage/case-portfolio/${result.caseId}`,
     }).catch((err) => logger.error("CaseLawyerInviteSvc.redeem: failed to notify lawyer", { err, lawyerId: user.id }));
 
     return result;

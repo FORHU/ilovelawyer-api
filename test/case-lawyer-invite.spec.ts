@@ -505,6 +505,10 @@ describe("CaseLawyerInvite", function () {
       const row = await CaseLawyerInviteRepo.findByToken(invite.token);
       expect(row?.status).to.equal("ACCEPTED");
       expect(row?.acceptedById).to.equal(lawyerId);
+
+      // #1046: the lawyer's bell opens their copy in the lawyer app, not the client app's /cases path.
+      const bell = await prisma.notification.findFirstOrThrow({ where: { userId: lawyerId, type: "CASE_UPDATE" }, orderBy: { createdAt: "desc" } });
+      expect(bell.link).to.equal(`/homepage/case-portfolio/${ok.caseId}`);
     });
 
     it("redeem returns INVITE_ALREADY_USED for an ACCEPTED invite and does not create a second Case", async () => {

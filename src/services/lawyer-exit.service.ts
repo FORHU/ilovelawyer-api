@@ -272,7 +272,7 @@ export default class LawyerExitSvc {
         : exit.refundedMinor > 0
           ? `The client was refunded ${moneyText(exit.refundedMinor, exit.currency)}. Anything left of your fee is released after the usual hold.`
           : "Nothing was refunded to the client. Your fee is released after the usual hold.",
-      link: `/client-requests/${exit.requestId}`,
+      link: `/homepage/client-requests/${exit.requestId}`,
     });
   }
 

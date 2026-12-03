@@ -228,7 +228,7 @@ export default class OrganizationChargeSvc {
         await OrganizationChargeSvc.notify(charge.lawyerId, {
           title: "You're engaged on a client request",
           message: "The client confirmed you and the introduction fee went through.",
-          link: `/client-requests/${request.id}`,
+          link: `/homepage/client-requests/${request.id}`,
         });
       }
       return;
@@ -241,11 +241,15 @@ export default class OrganizationChargeSvc {
     const told = new Set([...(charge.lawyerId ? [charge.lawyerId] : []), ...admins]);
     for (const userId of told) {
       emitToUser(userId, "client-request:updated", updated);
+      // Only the engaged lawyer can open the request and retry (#1046); an admin fixes the firm's card.
+      const engaged = userId === charge.lawyerId;
       await OrganizationChargeSvc.notify(userId, {
         organizationId: charge.organizationId ?? undefined,
         title: "The introduction fee couldn't be charged",
-        message: `${charge.failureReason ?? "The card was declined."} The client is waiting: update the card, then retry from the request.`,
-        link: `/client-requests/${request.id}`,
+        message: engaged
+          ? `${charge.failureReason ?? "The card was declined."} The client is waiting: update the card, then retry from the request.`
+          : `${charge.failureReason ?? "The card was declined."} The client is waiting: update the firm's card, then the lawyer can retry from the request.`,
+        link: engaged ? `/homepage/client-requests/${request.id}` : "/homepage/organization",
       });
     }
   }
@@ -321,7 +325,7 @@ export default class OrganizationChargeSvc {
       organizationId: charge.organizationId ?? undefined,
       title: "Your AI top-up couldn't be charged",
       message: `${charge.failureReason ?? "The card was declined."} No AI credit was added.`,
-      link: `/client-requests/${charge.requestId}`,
+      link: `/homepage/client-requests/${charge.requestId}`,
     });
   }
 
