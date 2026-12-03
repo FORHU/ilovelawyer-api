@@ -52,7 +52,7 @@ export default class EngagementStartSvc {
               : opts.paidDirectly
                 ? "의뢰인이 견적을 수락했습니다. 보수는 의뢰인과 직접 협의해 받으며, ilovelawyer는 결제를 대신 받거나 수수료를 받지 않습니다."
                 : "의뢰인이 견적을 수락했습니다.",
-          link: `/client-requests/${request.id}`,
+          link: `/homepage/client-requests/${request.id}`,
         }
       : {
           title: "You're engaged on a client request",
@@ -62,7 +62,7 @@ export default class EngagementStartSvc {
               : opts.paidDirectly
                 ? "The client accepted your quote. Arrange your fee with them directly: ilovelawyer doesn't take a payment or a fee."
                 : "The client accepted your quote.",
-          link: `/client-requests/${request.id}`,
+          link: `/homepage/client-requests/${request.id}`,
         });
     if (walletId) await WalletSvc.changedById(walletId);
   }

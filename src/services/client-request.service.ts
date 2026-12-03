@@ -488,7 +488,7 @@ export default class ClientRequestSvc {
       type: "CLIENT_REQUEST",
       title: "A client chose not to go ahead",
       message: "The client declined your quote. Nothing was charged.",
-      link: "/client-requests?view=history",
+      link: "/homepage/client-requests?view=history",
     }).catch((err) => logger.error("Client request: failed to create notification", { err, requestId: id }));
     return ClientRequestSvc.view(clientId, id);
   }
@@ -531,7 +531,7 @@ export default class ClientRequestSvc {
       type: "CLIENT_REQUEST",
       title: "The client ended the engagement",
       message: input.reason?.trim() || "The client ended the engagement. Your workspace copy, if you made one, is still yours.",
-      link: "/client-requests?view=history",
+      link: "/homepage/client-requests?view=history",
     }).catch((err) => logger.error("Client request: failed to create notification", { err, requestId: id }));
     for (const walletId of await WalletRepo.walletsForRequest(id)) await WalletSvc.changedById(walletId);
 
