@@ -25,6 +25,7 @@ import {
   correctClientStorySchema,
   dismissEvidenceSuggestionSchema,
   documentNoteSchema,
+  bulkDocumentCategorySchema,
   skipClientQuestionSchema,
   createClientCaseSchema,
   exportClientCaseSummarySchema,
@@ -124,6 +125,11 @@ export default class ClientCaseCtrl {
   static async updateEvidenceReference(req: Request, res: Response) {
     const changes = validate<ReferenceChanges>(patchEvidenceReferenceSchema, req.body);
     res.json(await ClientEvidenceReferenceSvc.update(clientWorkspaceOf(req), req.params.caseId, req.params.referenceId, changes));
+  }
+
+  static async categorizeDocuments(req: Request, res: Response) {
+    const { documentIds, category } = validate<{ documentIds: string[]; category: string }>(bulkDocumentCategorySchema, req.body);
+    res.json(await ClientEvidenceSvc.categorizeDocuments(clientWorkspaceOf(req), req.params.caseId, documentIds, category));
   }
 
   /** The client's own note on one of their documents. */

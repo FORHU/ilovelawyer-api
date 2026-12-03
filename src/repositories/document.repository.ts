@@ -228,7 +228,7 @@ export default class DocumentRepo {
   static async findOneForCase(id: string, caseId: string, scope: WorkspaceScope) {
     return prisma.document.findFirst({
       where: { id, caseId, status: "ACTIVE", ...inWorkspace(scope) },
-      select: { id: true, name: true, ragStatus: true, fileSize: true, createdAt: true, file: { select: { s3Key: true } } },
+      select: { id: true, name: true, ragStatus: true, fileSize: true, createdAt: true, file: { select: { s3Key: true, deletedAt: true, fileStatus: true } } },
     });
   }
 
@@ -282,7 +282,10 @@ export default class DocumentRepo {
   /** AI-assigned category (Chat Wonder), distinct from the user-supplied `documentType` —
    * best-effort, so a null/undefined category here just leaves the column unset. */
   static async updateCategory(id: string, category: string) {
-    return prisma.document.update({ where: { id }, data: { category } });
+    // A client can assign a category while the classifier is still running.
+    const saved = await prisma.document.updateMany({ where: { id, OR: [{ category: null }, { category: "" }] }, data: { category } });
+    if (saved.count) return category;
+    return (await prisma.document.findUnique({ where: { id }, select: { category: true } }))?.category ?? null;
   }
 
   static async delete(id: string, scope: WorkspaceScope, userId?: string) {

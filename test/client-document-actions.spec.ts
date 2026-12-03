@@ -31,6 +31,7 @@ const uploadedAt = new Date("2026-10-23T09:30:00Z");
 describe("Client document actions", () => {
   let role: string;
   let ragStatus: string;
+  let file: { s3Key: string; fileStatus: string; deletedAt: Date | null } | null;
   let deleted: unknown[] | null;
   let docLookups: unknown[][];
   let emitted: unknown[][];
@@ -52,6 +53,7 @@ describe("Client document actions", () => {
     stash(socket, ["emitToUser"]);
     role = "USER";
     ragStatus = "FAILED";
+    file = { s3Key: "documents/abc.pdf", fileStatus: "ACTIVE", deletedAt: null };
     deleted = null;
     docLookups = [];
     emitted = [];
@@ -65,7 +67,7 @@ describe("Client document actions", () => {
     (DocumentRepo as any).findOneForCase = async (...args: unknown[]) => {
       docLookups.push(args);
       return args[0] === "d1"
-        ? { id: "d1", name: "Payslip.pdf", ragStatus, fileSize: 2048, createdAt: uploadedAt, file: { s3Key: "documents/abc.pdf" } }
+        ? { id: "d1", name: "Payslip.pdf", ragStatus, fileSize: 2048, createdAt: uploadedAt, file }
         : null;
     };
     (DocumentRepo as any).updateRagStatus = async (...args: unknown[]) => {
@@ -155,10 +157,21 @@ describe("Client document actions", () => {
       expect(expiresAt).to.be.at.most(Date.now() + CLIENT_DOCUMENT_LINK_SECONDS * 1000);
     });
 
-    it("refuses a document that couldn't be read with 409 DOCUMENT_UNREADABLE (#193)", async () => {
+    it("opens a retained original even when AI reading failed", async () => {
       const res = await call("get", "d1/url");
-      expect(res.status).to.equal(409);
-      expect(res.body.code).to.equal("DOCUMENT_UNREADABLE");
+      expect(res.status).to.equal(200);
+      expect(res.body.url).to.match(/^\/files\//);
+      expect(enqueued).to.deep.equal([]);
+    });
+
+    it("refuses missing, blank-key, retiring and deleted originals", async () => {
+      const retained = { s3Key: "docs/key", deletedAt: null, fileStatus: "ACTIVE" };
+      for (const unavailable of [null, { ...retained, s3Key: " " }, { ...retained, fileStatus: "FOR_DELETION" }, { ...retained, deletedAt: new Date() }]) {
+        file = unavailable;
+        const res = await call("get", "d1/url");
+        expect(res.status).to.equal(404);
+        expect(res.body.code).to.equal("DOCUMENT_ORIGINAL_UNAVAILABLE");
+      }
     });
   });
 
@@ -179,6 +192,10 @@ describe("Client document actions", () => {
         failureReason: null,
         note: null,
         noteBy: null,
+        category: null,
+        documentType: null,
+        evidenceSuggestionId: null,
+        evidenceSource: null,
       });
     });
 
@@ -209,8 +226,8 @@ describe("Client document actions", () => {
       });
       const dto = await ClientCaseSvc.get(workspace, "case-1");
       expect(dto.documents).to.deep.equal([
-        { id: "d1", name: "Payslip.pdf", status: "READY", syncStatus: "done", size: 2048, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null },
-        { id: "d2", name: "Letter.pdf", status: "PENDING", syncStatus: "processing", size: null, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null },
+        { id: "d1", name: "Payslip.pdf", status: "READY", syncStatus: "done", size: 2048, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null, category: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null },
+        { id: "d2", name: "Letter.pdf", status: "PENDING", syncStatus: "processing", size: null, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null, category: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null },
       ]);
     });
   });

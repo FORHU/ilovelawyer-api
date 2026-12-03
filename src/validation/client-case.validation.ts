@@ -157,6 +157,11 @@ export const skipClientQuestionSchema = Joi.object({
 export const DOCUMENT_NOTE_MAX_LENGTH = 500;
 
 // The client's own note on a document; empty clears it.
+export const bulkDocumentCategorySchema = Joi.object({
+  documentIds: Joi.array().items(Joi.string().uuid().required()).min(1).unique().required(),
+  category: Joi.string().trim().max(200).required(),
+});
+
 export const documentNoteSchema = Joi.object({
   note: Joi.string().trim().allow("").max(DOCUMENT_NOTE_MAX_LENGTH).required(),
 });
