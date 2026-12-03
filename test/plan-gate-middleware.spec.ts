@@ -4,6 +4,7 @@ import { expect } from "chai";
 import { describe, it, beforeEach, afterEach } from "mocha";
 import jwt from "jsonwebtoken";
 import PlanGateSvc from "../src/services/plan-gate.service";
+import AuthRepo from "../src/repositories/auth.repository";
 import { planGate } from "../src/middleware/plan-gate.middleware";
 import HttpError from "../src/utils/http-error";
 import { ACCESS_TOKEN_SECRET } from "../src/config";
@@ -62,5 +63,38 @@ describe("planGate middleware", () => {
     expect(await run("GET", "/my-cases", null)).to.equal(null);
     expect(await run("GET", "/my-cases", "Bearer not-a-token")).to.equal(null);
     expect(checked).to.deep.equal([]);
+  });
+
+  describe("the previewOnly read allowance (invited-lawyer-preview, T7)", () => {
+    const originalIsPreviewOnly = AuthRepo.isPreviewOnly;
+    afterEach(() => {
+      AuthRepo.isPreviewOnly = originalIsPreviewOnly;
+    });
+
+    it("lets a previewOnly account's GET to my-cases/terminal/law through without consulting PlanGateSvc", async () => {
+      AuthRepo.isPreviewOnly = async () => true;
+      for (const path of ["/my-cases/c1/snapshot", "/terminal/layouts", "/law/l1"]) {
+        expect(await run("GET", path)).to.equal(null);
+      }
+      expect(checked).to.deep.equal([]);
+    });
+
+    it("still gates a previewOnly account's POST to the same paths", async () => {
+      AuthRepo.isPreviewOnly = async () => true;
+      expect(await run("POST", "/my-cases/c1/documents")).to.include({ code: "VERIFICATION_REQUIRED" });
+      expect(checked).to.deep.equal(["held-1"]);
+    });
+
+    it("still gates a previewOnly account's GET to a path outside my-cases/terminal/law", async () => {
+      AuthRepo.isPreviewOnly = async () => true;
+      expect(await run("GET", "/client-requests")).to.include({ code: "VERIFICATION_REQUIRED" });
+      expect(checked).to.deep.equal(["held-1"]);
+    });
+
+    it("still gates a non-preview held account's GET to my-cases/terminal/law", async () => {
+      AuthRepo.isPreviewOnly = async () => false;
+      expect(await run("GET", "/my-cases/c1/snapshot")).to.include({ code: "VERIFICATION_REQUIRED" });
+      expect(checked).to.deep.equal(["held-1"]);
+    });
   });
 });

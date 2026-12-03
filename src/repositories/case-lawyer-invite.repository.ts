@@ -51,8 +51,26 @@ export default class CaseLawyerInviteRepo {
   }
 
   /** Marks the invite EXPIRED only while it's still PENDING. A no-op otherwise, so a racing accept
-   * (or revoke) isn't overwritten by a stale expiry. */
-  static async markExpired(id: string): Promise<void> {
-    await prisma.caseLawyerInvite.updateMany({ where: { id, status: "PENDING" }, data: { status: "EXPIRED" } });
+   * (or revoke) isn't overwritten by a stale expiry. Returns the count of rows actually updated (0
+   * or 1), so a caller can tell a genuine expiry apart from a race that lost — only the former owns
+   * disposing of any preview on the invite. */
+  static async markExpired(id: string): Promise<{ count: number }> {
+    return prisma.caseLawyerInvite.updateMany({ where: { id, status: "PENDING" }, data: { status: "EXPIRED" } });
+  }
+
+  /** Records the guest preview `startPreview` just built for this invite — only while it's still
+   * PENDING with no preview yet, so two concurrent first-opens can't each seed their own case and
+   * only one write wins; the loser's caller re-reads and finds the winner's columns already set. */
+  static async setPreviewIfUnset(
+    id: string,
+    data: { previewCaseId: string; previewUserId: string; previewEmail: string | null },
+  ): Promise<{ count: number }> {
+    return prisma.caseLawyerInvite.updateMany({ where: { id, status: "PENDING", previewCaseId: null }, data });
+  }
+
+  /** Clears the preview columns — revoke/expiry's disposal (CaseSeedSvc.discard already removed
+   * the case and documents; this just stops the invite row still pointing at them). */
+  static async clearPreview(id: string): Promise<void> {
+    await prisma.caseLawyerInvite.update({ where: { id }, data: { previewCaseId: null, previewUserId: null } });
   }
 }

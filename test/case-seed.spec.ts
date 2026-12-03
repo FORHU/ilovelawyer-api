@@ -6,6 +6,7 @@ import { ownScope } from "../src/utils/workspace";
 import CaseRepo from "../src/repositories/case.repository";
 import CaseCopySvc from "../src/services/case-copy.service";
 import CaseSeedSvc from "../src/services/case-seed.service";
+import DocumentExtractionQueue from "../src/queues/document-extraction.queue";
 
 describe("CaseSeedSvc", () => {
   const createdUserIds: string[] = [];
@@ -144,6 +145,35 @@ describe("CaseSeedSvc", () => {
       expect(copiedDocs[0].name).to.equal("good.pdf");
       const created = await prisma.case.findUniqueOrThrow({ where: { id: caseId } });
       expect(created.copiedFromCaseId).to.equal(source.id);
+    });
+
+    it("enqueues extraction for every seeded document so the copy is indexable", async () => {
+      const clientId = await makeUser("Gina Client");
+      const lawyerId = await makeUser("Gus Lawyer");
+      const source = await CaseRepo.create(ownScope(clientId), clientId, { caseName: "Needs extraction" });
+      const fileA = await prisma.file.create({ data: { filename: "a.pdf", s3Key: `documents/cases/${source.id}/1-aa.pdf` } });
+      const fileB = await prisma.file.create({ data: { filename: "b.pdf", s3Key: `documents/cases/${source.id}/2-bb.pdf` } });
+      await prisma.document.create({ data: { userId: clientId, caseId: source.id, name: "a.pdf", fileId: fileA.id } });
+      await prisma.document.create({ data: { userId: clientId, caseId: source.id, name: "b.pdf", fileId: fileB.id } });
+
+      const enqueued: string[][] = [];
+      const originalEnqueueMany = DocumentExtractionQueue.enqueueMany;
+      DocumentExtractionQueue.enqueueMany = (documentIds: string[]) => {
+        enqueued.push(documentIds);
+      };
+
+      let caseId: string;
+      try {
+        ({ caseId } = await CaseSeedSvc.seed({ sourceCaseId: source.id, lawyerId, organizationId: null }));
+      } finally {
+        DocumentExtractionQueue.enqueueMany = originalEnqueueMany;
+      }
+
+      const copiedDocs = await prisma.document.findMany({ where: { caseId } });
+      expect(copiedDocs).to.have.lengthOf(2);
+      expect(copiedDocs.every((d) => d.ragStatus === "PENDING")).to.equal(true);
+      expect(enqueued).to.have.lengthOf(1);
+      expect(enqueued[0].sort()).to.deep.equal(copiedDocs.map((d) => d.id).sort());
     });
   });
 });

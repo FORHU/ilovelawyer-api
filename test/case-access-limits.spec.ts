@@ -22,6 +22,7 @@ import OrganizationRepo from "../src/repositories/organization.repository";
 import OrganizationMemberRepo from "../src/repositories/organization-member.repository";
 import NotificationSvc from "../src/services/notification.service";
 import SecurityAuditSvc from "../src/services/security-audit.service";
+import AuthRepo from "../src/repositories/auth.repository";
 
 async function rejection(promise: Promise<unknown>): Promise<any> {
   try {
@@ -246,6 +247,17 @@ describe("OrganizationSvc — limits on a MANAGER or ADMIN grant holder", () => 
     expect(await OrganizationSvc.listAccess("case-1", "lead-1")).to.include({ canManage: true, canManageFully: false, canMarkConfidential: true });
     expect(await OrganizationSvc.listAccess("case-1", FIRM_ADMIN)).to.include({ canManage: true, canManageFully: true, canMarkConfidential: true });
     expect(await OrganizationSvc.listAccess("case-1", "member-1")).to.include({ canManage: false, canManageFully: false, canMarkConfidential: false });
+  });
+
+  it("listAccess reports canContribute: false for a previewOnly actor even though CaseAccess.canContribute says true (invited-lawyer-preview, T8)", async () => {
+    const originalIsPreviewOnly = AuthRepo.isPreviewOnly;
+    try {
+      (AuthRepo as any).isPreviewOnly = async (userId: string) => userId === MANAGER;
+      expect(await OrganizationSvc.listAccess("case-1", MANAGER)).to.include({ canContribute: false });
+      expect(await OrganizationSvc.listAccess("case-1", "lead-1")).to.include({ canContribute: true });
+    } finally {
+      AuthRepo.isPreviewOnly = originalIsPreviewOnly;
+    }
   });
 });
 

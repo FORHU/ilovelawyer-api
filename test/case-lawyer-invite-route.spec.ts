@@ -22,6 +22,7 @@ describe("case-lawyer-invite routes", function () {
   const createEmail = (id = clientId, body: object = { caseId, email: "lawyer@example.com" }) => request(app).post("/api/client/lawyer-invites/email").set(auth(id)).send(body);
   const revoke = (id = clientId, body: object = { caseId }) => request(app).post("/api/client/lawyer-invites/revoke").set(auth(id)).send(body);
   const lookup = (token: string) => request(app).get(`/api/case-lawyer-invites/${token}`);
+  const preview = (token: string, body: object = {}) => request(app).post(`/api/case-lawyer-invites/${token}/preview`).send(body);
 
   before(async () => {
     await prisma.user.createMany({
@@ -40,6 +41,12 @@ describe("case-lawyer-invite routes", function () {
   });
 
   afterEach(async () => {
+    const invites = await prisma.caseLawyerInvite.findMany({ where: { caseId }, select: { previewCaseId: true, previewUserId: true } });
+    const previewCaseIds = invites.map((i) => i.previewCaseId).filter((id): id is string => !!id);
+    const previewUserIds = invites.map((i) => i.previewUserId).filter((id): id is string => !!id);
+    await prisma.session.deleteMany({ where: { userId: { in: previewUserIds } } });
+    await prisma.case.deleteMany({ where: { id: { in: previewCaseIds } } });
+    await prisma.user.deleteMany({ where: { id: { in: previewUserIds } } });
     await prisma.caseLawyerInvite.deleteMany({ where: { caseId } });
   });
 
@@ -129,6 +136,33 @@ describe("case-lawyer-invite routes", function () {
     it("is reachable with no Authorization header at all", async () => {
       const { body: created } = await createLink().expect(201);
       await request(app).get(`/api/case-lawyer-invites/${created.token}`).expect(200);
+    });
+  });
+
+  describe("POST /api/case-lawyer-invites/:token/preview", () => {
+    it("requires no auth, builds the preview, returns an accessToken, and sets the refreshToken as an httpOnly cookie rather than in the body", async () => {
+      const { body: created } = await createEmail(clientId, { caseId, email: "preview-route@example.com" }).expect(201);
+      const res = await preview(created.token, { email: "preview-route@example.com" }).expect(200);
+      expect(res.body.accessToken).to.be.a("string");
+      expect(res.body.refreshToken).to.equal(undefined);
+      expect(res.body.caseId).to.be.a("string");
+      expect(res.body.caseId).to.not.equal(caseId);
+      const cookies = res.headers["set-cookie"] as unknown as string[];
+      expect(cookies.some((c) => c.startsWith("refreshToken=") && c.includes("HttpOnly"))).to.equal(true);
+    });
+
+    it("404s for an unknown token", async () => {
+      await preview("not-a-real-token", { email: "x@example.com" }).expect(404);
+    });
+
+    it("400s a link invite's first open with no email", async () => {
+      const { body: created } = await createLink().expect(201);
+      await preview(created.token).expect(400);
+    });
+
+    it("403s a mismatched email on an email-locked invite", async () => {
+      const { body: created } = await createEmail(clientId, { caseId, email: "locked-route@example.com" }).expect(201);
+      await preview(created.token, { email: "someone-else@example.com" }).expect(403);
     });
   });
 });

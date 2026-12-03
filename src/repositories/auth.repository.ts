@@ -41,6 +41,7 @@ const PUBLIC_USER_SELECT = {
   freeCreditUsd: true,
   trialExpiresAt: true,
   trialMessagesUsed: true,
+  previewOnly: true,
   password: true,
   avatar: { select: { s3Key: true } },
   googleRefreshToken: true,
@@ -150,6 +151,43 @@ export default class AuthRepo {
         data: { ...data, name: "Guest", role: "LAWYER", isEmailVerified: true, approvalStatus: "ACTIVE", onboardingCompleted: true, setupCompletedAt: new Date(), soloChosenAt: new Date() },
       }),
     );
+  }
+
+  /** An invited-lawyer-preview guest (CaseLawyerInviteSvc.startPreview): same shape as a trial
+   * guest — no password, a placeholder address, already verified/approved/onboarded — plus
+   * `previewOnly: true`, the read-only gate the deny-writes middleware checks. `trialExpiresAt`
+   * is reused rather than a dedicated field: it buys blockTrialWrites as a second enforcement
+   * layer and TrialGuestPurgeQueue's cleanup of an abandoned preview for free (set to the
+   * invite's own expiry here, not a fixed trial duration). */
+  static async createPreviewGuest(data: { id: string; username: string; email: string; tenantId: string; paymentPlanId: string | null; trialExpiresAt: Date }) {
+    return bustUsersList(
+      await prisma.user.create({
+        data: {
+          ...data,
+          name: "Guest",
+          role: "LAWYER",
+          previewOnly: true,
+          isEmailVerified: true,
+          approvalStatus: "ACTIVE",
+          onboardingCompleted: true,
+          setupCompletedAt: new Date(),
+          soloChosenAt: new Date(),
+        },
+      }),
+    );
+  }
+
+  /** Whether this account is a preview guest, or a signed-up-but-unverified lawyer who came
+   * through an invited-lawyer-preview, until verification clears it (User.previewOnly). */
+  static async isPreviewOnly(userId: string): Promise<boolean> {
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: { previewOnly: true } });
+    return user?.previewOnly ?? false;
+  }
+
+  /** Verification's own release of the previewOnly hold (invited-lawyer-preview, T11) — a no-op
+   * write for every other account, since it's already false. */
+  static async clearPreviewOnly(userId: string): Promise<void> {
+    await prisma.user.update({ where: { id: userId }, data: { previewOnly: false } });
   }
 
   /** The account's free AI credit in USD (see User.freeCreditUsd), or null when it has none. */
