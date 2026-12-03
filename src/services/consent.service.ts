@@ -5,6 +5,8 @@ import SecurityAuditSvc from "./security-audit.service";
 import GmailConnectionSvc from "./gmail-connection.service";
 import DocumentExtractionQueue from "../queues/document-extraction.queue";
 import logger from "../utils/logger";
+import prisma from "../lib/prisma";
+import KrAiTransferNoticeSvc, { LEGACY_KR_TRANSFER_VERSION } from "./kr-ai-transfer-notice.service";
 import {
   ACTIVE_CONSENT_PURPOSES,
   SITE_CONSENT_VERSIONS,
@@ -82,10 +84,13 @@ export default class ConsentSvc {
     const account = await ConsentRepo.findTerms(userId);
     if (!account) return "SENSITIVE_INFO";
     if (account.role === "USER" && account.tenant?.code === "KR") {
-      if (process.env.KR_PUBLISHED_AI_TRANSFER_VERSION !== SITE_CONSENT_VERSIONS.KR.OVERSEAS_TRANSFER_AI) return "OVERSEAS_TRANSFER_AI";
+      const current = await KrAiTransferNoticeSvc.current();
+      const version = current?.version ?? (process.env.KR_PUBLISHED_AI_TRANSFER_VERSION === LEGACY_KR_TRANSFER_VERSION ? LEGACY_KR_TRANSFER_VERSION : null);
+      if (!version) return "OVERSEAS_TRANSFER_AI";
       const rows = await ConsentRepo.findByUser(userId);
       for (const purpose of ["SENSITIVE_INFO", "OVERSEAS_TRANSFER_AI"] as const) {
-        if (!rows.some((r) => r.purpose === purpose && !r.withdrawnAt && r.version === SITE_CONSENT_VERSIONS.KR[purpose])) return purpose;
+        const expected = purpose === "OVERSEAS_TRANSFER_AI" ? version : SITE_CONSENT_VERSIONS.KR[purpose];
+        if (!rows.some((r) => r.purpose === purpose && !r.withdrawnAt && r.version === expected)) return purpose;
       }
       return null;
     }
@@ -101,8 +106,9 @@ export default class ConsentSvc {
     const byPurpose = new Map(rows.map((row) => [row.purpose, row]));
 
     const site = isTenantCode(terms?.tenant?.code) ? terms.tenant.code : "UK";
+    const notice = site === "KR" && terms?.role === "USER" ? await KrAiTransferNoticeSvc.current() : null;
     return ACTIVE_CONSENT_PURPOSES.filter((p) => p !== "OVERSEAS_TRANSFER_AI" || (site === "KR" && terms?.role === "USER")).map((purpose) => {
-      const current = SITE_CONSENT_VERSIONS[site][purpose];
+      const current = purpose === "OVERSEAS_TRANSFER_AI" ? (notice?.version ?? (process.env.KR_PUBLISHED_AI_TRANSFER_VERSION === LEGACY_KR_TRANSFER_VERSION ? LEGACY_KR_TRANSFER_VERSION : null)) : SITE_CONSENT_VERSIONS[site][purpose];
 
       if (purpose === "TERMS_OF_SERVICE") {
         if (!terms?.termsAcceptedAt) return { purpose, ...NOT_SET };
@@ -132,21 +138,23 @@ export default class ConsentSvc {
 
   /** Grants or withdraws one purpose and returns the new state of the whole list. Terms of
    * Service can't be changed here. */
-  static async set(userId: string, purpose: ConsentPurpose, granted: boolean, source: ConsentSource = "settings") {
+  static async set(userId: string, purpose: ConsentPurpose, granted: boolean, source: ConsentSource = "settings", noticeVersion?: string) {
     if (!SELF_SERVICE_CONSENT_PURPOSES.includes(purpose)) {
       throw new HttpError(`${purpose} can't be changed here`, 400);
     }
     const account = await ConsentRepo.findTerms(userId);
     const site = isTenantCode(account?.tenant?.code) ? account.tenant.code : "UK";
     if (purpose === "OVERSEAS_TRANSFER_AI" && (site !== "KR" || account?.role !== "USER")) throw new HttpError("Consent purpose unavailable", 400);
-    const version = SITE_CONSENT_VERSIONS[site][purpose]!;
-    if (purpose === "OVERSEAS_TRANSFER_AI" && granted && process.env.KR_PUBLISHED_AI_TRANSFER_VERSION !== version) {
-      throw new HttpError("The Korean AI transfer notice is awaiting publication.", 409, "NOTICE_UNPUBLISHED");
-    }
+    let version = SITE_CONSENT_VERSIONS[site][purpose]!;
     // Withdrawing email import stops it for good, not just for the next request: the Gmail grant
     // is revoked at Google and the stored tokens cleared (#989).
     if (purpose === "EMAIL_IMPORT" && !granted) await GmailConnectionSvc.disconnectIfConnected(userId);
-    await ConsentRepo.set(userId, purpose, granted, version, source);
+    if (purpose === "OVERSEAS_TRANSFER_AI") {
+      const saved = await prisma.$transaction((tx) => KrAiTransferNoticeSvc.setConsent(tx, userId, granted, source, noticeVersion));
+      version = saved.version;
+    } else {
+      await ConsentRepo.set(userId, purpose, granted, version, source);
+    }
     // The consent table keeps only the latest answer per purpose; this is the history of changes.
     await SecurityAuditSvc.record({
       action: "consent.changed",

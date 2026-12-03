@@ -2,6 +2,7 @@ import Joi from "joi";
 import { ALLOWED_DOCUMENT_EXTENSIONS, ALLOWED_DOCUMENT_FILENAME_PATTERN, DOCUMENT_UPLOAD_BATCH_MAX_BYTES } from "../constants";
 import {
   CLIENT_CASE_NOTES_MAX_LENGTH,
+  KR_CLIENT_CASE_NOTES_MAX_LENGTH,
   CLIENT_CASE_TITLE_MAX_LENGTH,
   CLIENT_CASE_WHERE_MAX_LENGTH,
   CLIENT_MESSAGE_DOCUMENTS_MAX,
@@ -31,7 +32,11 @@ const otherParties = Joi.array()
   )
   .max(20);
 
-const notes = Joi.string().trim().allow("").max(CLIENT_CASE_NOTES_MAX_LENGTH);
+const notes = Joi.string().trim().allow("").when("$tenantCode", {
+  is: Joi.valid("KR").required(),
+  then: Joi.string().max(KR_CLIENT_CASE_NOTES_MAX_LENGTH),
+  otherwise: Joi.string().max(CLIENT_CASE_NOTES_MAX_LENGTH),
+});
 
 // CaseArea codes, one or more; CaseAreaSvc.forCase checks them against the site's list. `area` (one
 // code) is what the app sent before a case could have several; still taken, as a list of one.

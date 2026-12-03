@@ -19,11 +19,10 @@ name: Deploy Dev
 #      RABBITMQ_URL come from the host — do NOT set them here.
 
 on:
-  # Dev tracks main. Without this the dev container only changes when somebody
-  # remembers to dispatch, and it silently falls behind: on 2026-10-16 ilovelawyer
-  # dev was 24h and several merges stale while production deployed on every merge,
-  # which read as "changes not propagating" rather than as a missing trigger.
-  push:
+  # Deploy the exact commit approved by a merged PR. This does not rely on the
+  # follow-up PushEvent, which can occasionally be delayed or absent.
+  pull_request:
+    types: [closed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -53,6 +52,7 @@ env:
 
 jobs:
   deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
     name: Build and deploy (ilovelawyer dev)
     # Native arm64: the host is Graviton. An image built on ubuntu-latest is
     # amd64, pulls cleanly, then dies with "exec format error". Do not
@@ -68,7 +68,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.ref || github.ref_name }}
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.event.inputs.ref || github.ref_name }}
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
@@ -150,6 +150,7 @@ jobs:
           PRIVACY_NOTICE_VERSION_PH_CLIENT: ${{ vars.DEV_PRIVACY_NOTICE_VERSION_PH_CLIENT }}
           PRIVACY_NOTICE_VERSION_PH_LAWYER: ${{ vars.DEV_PRIVACY_NOTICE_VERSION_PH_LAWYER }}
           PRIVACY_NOTICE_VERSION_KR_CLIENT: ${{ vars.DEV_PRIVACY_NOTICE_VERSION_KR_CLIENT }}
+          KR_PUBLISHED_AI_TRANSFER_VERSION: ${{ vars.DEV_KR_PUBLISHED_AI_TRANSFER_VERSION }}
           PRIVACY_NOTICE_VERSION_KR_LAWYER: ${{ vars.DEV_PRIVACY_NOTICE_VERSION_KR_LAWYER }}
           CHAT_WONDER_WS_URL: ${{ vars.DEV_CHAT_WONDER_WS_URL }}
           CHAT_WONDER_API_KEY: ${{ secrets.CHAT_WONDER_API_KEY }}
@@ -157,16 +158,12 @@ jobs:
           CLOUDFRONT_URL: ${{ vars.DEV_CLOUDFRONT_URL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
-          # Payments: each provider unset means its dummy (charges and pays out nothing). Test-mode keys only.
+          # Payments: each provider unset means its dummy (charges and pays out nothing). "stripe" goes
+          # through forhu-payment (FORHU_PAYMENT_* below); this API holds no Stripe key.
           CLIENT_PAYMENT_PROVIDER: ${{ vars.DEV_CLIENT_PAYMENT_PROVIDER }}
           LAWYER_PAYMENT_PROVIDER: ${{ vars.DEV_LAWYER_PAYMENT_PROVIDER }}
           QUOTATION_PAYMENT_PROVIDER: ${{ vars.DEV_QUOTATION_PAYMENT_PROVIDER }}
           PAYOUT_PROVIDER: ${{ vars.DEV_PAYOUT_PROVIDER }}
-          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
-          STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
-          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
-          # Signs /api/webhooks/stripe-connect (lawyers' payouts): a second endpoint in Stripe, its own secret.
-          STRIPE_CONNECT_WEBHOOK_SECRET: ${{ secrets.STRIPE_CONNECT_WEBHOOK_SECRET }}
           # Who's emailed when client requests expire unclaimed (comma-separated). Unset: logged only.
           OPS_ALERT_EMAILS: ${{ vars.DEV_OPS_ALERT_EMAILS }}
           JURIS_PH_API_URL: ${{ secrets.JURIS_PH_API_URL }}
@@ -187,6 +184,16 @@ jobs:
           TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
           KOREAN_LAW_MCP_URL: ${{ vars.KOREAN_LAW_MCP_URL }}
           KOREAN_LAW_MCP_API_KEY: ${{ secrets.KOREAN_LAW_MCP_API_KEY }}
+          # forhu-payment: this API's only way to Stripe. The URL is a container name on the
+          # forhu-dev network, NOT payment.forhu.ai — that hostname only accepts Stripe's
+          # inbound webhooks and 404s /v1 on purpose. The key is the test project's (fp_test_).
+          FORHU_PAYMENT_URL: ${{ vars.FORHU_PAYMENT_URL }}
+          FORHU_PAYMENT_API_KEY: ${{ secrets.FORHU_PAYMENT_API_KEY }}
+          FORHU_PAYMENT_CALLBACK_SECRET: ${{ secrets.FORHU_PAYMENT_CALLBACK_SECRET }}
+          # Which sites route NEW Stripe objects to their own Stripe account. DEV_-prefixed
+          # because production and UK read this same environment and must not inherit dev's
+          # rollout.
+          OWN_STRIPE_ACCOUNT_SITES: ${{ vars.DEV_OWN_STRIPE_ACCOUNT_SITES }}
         run: |
           set -euo pipefail
           umask 077
@@ -250,6 +257,7 @@ jobs:
           add PRIVACY_NOTICE_VERSION_PH_CLIENT "${PRIVACY_NOTICE_VERSION_PH_CLIENT:-}"
           add PRIVACY_NOTICE_VERSION_PH_LAWYER "${PRIVACY_NOTICE_VERSION_PH_LAWYER:-}"
           add PRIVACY_NOTICE_VERSION_KR_CLIENT "${PRIVACY_NOTICE_VERSION_KR_CLIENT:-}"
+          add KR_PUBLISHED_AI_TRANSFER_VERSION "${KR_PUBLISHED_AI_TRANSFER_VERSION:-}"
           add PRIVACY_NOTICE_VERSION_KR_LAWYER "${PRIVACY_NOTICE_VERSION_KR_LAWYER:-}"
           add CHAT_WONDER_WS_URL        "${CHAT_WONDER_WS_URL:-}"
           add CHAT_WONDER_API_KEY       "${CHAT_WONDER_API_KEY:-}"
@@ -261,11 +269,7 @@ jobs:
           add LAWYER_PAYMENT_PROVIDER   "${LAWYER_PAYMENT_PROVIDER:-}"
           add QUOTATION_PAYMENT_PROVIDER "${QUOTATION_PAYMENT_PROVIDER:-}"
           add PAYOUT_PROVIDER           "${PAYOUT_PROVIDER:-}"
-          add STRIPE_SECRET_KEY         "${STRIPE_SECRET_KEY:-}"
-          add STRIPE_PUBLISHABLE_KEY    "${STRIPE_PUBLISHABLE_KEY:-}"
-          add STRIPE_WEBHOOK_SECRET     "${STRIPE_WEBHOOK_SECRET:-}"
-          add STRIPE_CONNECT_WEBHOOK_SECRET "${STRIPE_CONNECT_WEBHOOK_SECRET:-}"
-          add OPS_ALERT_EMAILS          "${OPS_ALERT_EMAILS:-}"
+          add OPS_ALERT_EMAILS         "${OPS_ALERT_EMAILS:-}"
           add JURIS_PH_API_URL          "${JURIS_PH_API_URL:-}"
           add TRIAL_MESSAGE_LIMIT       "${TRIAL_MESSAGE_LIMIT:-}"
           add TRIAL_DURATION_HOURS      "${TRIAL_DURATION_HOURS:-}"
@@ -281,6 +285,25 @@ jobs:
           add TURNSTILE_SECRET_KEY      "${TURNSTILE_SECRET_KEY:-}"
           add KOREAN_LAW_MCP_URL        "${KOREAN_LAW_MCP_URL:-}"
           add KOREAN_LAW_MCP_API_KEY    "${KOREAN_LAW_MCP_API_KEY:-}"
+
+          # All three or none. With a URL but no key every /v1 call 401s; with a key
+          # but no callback secret every inbound delivery fails its signature check.
+          # Leaving them unset is no longer safe: config.ts no longer reads STRIPE_SECRET_KEY,
+          # so every payment path answers 500 FORHU_PAYMENT_NOT_CONFIGURED without them.
+          # Any provider set to "stripe" needs all three: refuse to deploy without them
+          # rather than start an API whose every payment fails.
+          if printf '%s\n' "${CLIENT_PAYMENT_PROVIDER:-}" "${LAWYER_PAYMENT_PROVIDER:-}" \
+               "${QUOTATION_PAYMENT_PROVIDER:-}" "${PAYOUT_PROVIDER:-}" | grep -qix stripe \
+             && { [ -z "${FORHU_PAYMENT_URL:-}" ] || [ -z "${FORHU_PAYMENT_API_KEY:-}" ] || [ -z "${FORHU_PAYMENT_CALLBACK_SECRET:-}" ]; }; then
+            echo "::error::A payment provider is \"stripe\" but FORHU_PAYMENT_URL, FORHU_PAYMENT_API_KEY or FORHU_PAYMENT_CALLBACK_SECRET is unset."
+            exit 1
+          fi
+          add FORHU_PAYMENT_URL             "${FORHU_PAYMENT_URL:-}"
+          add FORHU_PAYMENT_API_KEY         "${FORHU_PAYMENT_API_KEY:-}"
+          add FORHU_PAYMENT_CALLBACK_SECRET "${FORHU_PAYMENT_CALLBACK_SECRET:-}"
+          # Empty routes every site to the shared "uk" account. Widen one site at a time
+          # ("kr", then "kr,ph"); an object already made stays on the account that issued it.
+          add OWN_STRIPE_ACCOUNT_SITES      "${OWN_STRIPE_ACCOUNT_SITES:-}"
 
           # No AWS_ACCESS_KEY / AWS_SECRET_ACCESS_KEY: the host's instance role
           # grants S3 and SQS. An empty pair here makes the SDK skip its

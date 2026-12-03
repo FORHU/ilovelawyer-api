@@ -13,7 +13,7 @@ import PaymentPlanBillingSvc from "../src/services/payment-plan-billing.service"
 import PlanTrialSvc from "../src/services/plan-trial.service";
 import NotificationSvc from "../src/services/notification.service";
 import * as mailer from "../src/utils/mailer";
-import { DAY_MS, PLAN_TRIAL_DAYS } from "../src/constants/plan-trial.constants";
+import { DAY_MS } from "../src/constants/plan-trial.constants";
 
 async function errorOf(promise: Promise<unknown>): Promise<{ status?: number; code?: string } | undefined> {
   try {
@@ -94,11 +94,11 @@ describe("Solo lawyer plan trial", () => {
 
       await prisma.user.update({ where: { id }, data: { approvalStatus: "ACTIVE" } });
       await AuthRepo.startPlanTrial(id, NOW);
-      expect(await trialOf(id)).to.deep.equal(daysFrom(NOW, PLAN_TRIAL_DAYS));
+      expect(await trialOf(id)).to.deep.equal(daysFrom(NOW, 14));
 
       // Approved again later (unblocked, say): the trial doesn't restart.
       await AuthRepo.startPlanTrial(id, daysFrom(NOW, 30));
-      expect(await trialOf(id)).to.deep.equal(daysFrom(NOW, PLAN_TRIAL_DAYS));
+      expect(await trialOf(id)).to.deep.equal(daysFrom(NOW, 14));
     });
 
     it("starts on approval, and on choosing solo when the account was approved first", async () => {
@@ -111,6 +111,28 @@ describe("Solo lawyer plan trial", () => {
       expect(await trialOf(soloLater)).to.equal(null);
       await AuthRepo.setSoloChosen(soloLater);
       expect(await trialOf(soloLater)).to.be.instanceOf(Date);
+    });
+
+    it("reads the site's current duration for new starts and preserves a recorded expiry after edits", async () => {
+      const site = await prisma.tenant.findUniqueOrThrow({ where: { id: tenantId } });
+      const other = await prisma.tenant.findFirstOrThrow({ where: { id: { not: tenantId } } });
+      try {
+        await prisma.tenant.update({ where: { id: tenantId }, data: { planTrialDays: 7 } });
+        const first = await lawyer();
+        expect((await PaymentPlanBillingSvc.options(first)).planTrialDays).to.equal(7);
+        await AuthRepo.startPlanTrial(first, NOW);
+        await prisma.tenant.update({ where: { id: tenantId }, data: { planTrialDays: 1 } });
+        const next = await lawyer();
+        await AuthRepo.startPlanTrial(next, NOW);
+        expect(await AuthRepo.startPlanTrial(first, NOW)).to.equal(false);
+        expect(await trialOf(first)).to.deep.equal(daysFrom(NOW, 7));
+        expect(await trialOf(next)).to.deep.equal(daysFrom(NOW, 1));
+        const otherLawyer = await lawyer({ tenantId: other.id, paymentPlanId: null });
+        await AuthRepo.startPlanTrial(otherLawyer, NOW);
+        expect(await trialOf(otherLawyer)).to.deep.equal(daysFrom(NOW, other.planTrialDays));
+      } finally {
+        await prisma.tenant.update({ where: { id: tenantId }, data: { planTrialDays: site.planTrialDays } });
+      }
     });
 
     it("never starts for a firm lawyer, a guest, a lawyer already paying, or a client", async () => {

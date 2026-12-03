@@ -7,6 +7,7 @@ import router from "./routes";
 import CaseLawyerInviteCtrl from "./controllers/case-lawyer-invite.controller";
 import ForhuPaymentWebhookCtrl from "./controllers/forhu-payment-webhook.controller";
 import asyncHandler from "./utils/async-handler";
+import KrAiTransferNoticeSvc from "./services/kr-ai-transfer-notice.service";
 import errorHandler from "./middleware/error-handler.middleware";
 import { isDev, CLIENT_URL } from "./config";
 import setup from "./setup";
@@ -60,6 +61,11 @@ app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 // mounted here rather than through the /api router, so it never picks up validSession or any
 // other authenticated-route middleware the router applies.
 app.get("/api/case-lawyer-invites/:token", asyncHandler(CaseLawyerInviteCtrl.lookup));
+app.get("/api/client/kr-ai-transfer-notice", asyncHandler(async (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  const notice = await KrAiTransferNoticeSvc.current();
+  res.json(notice ? { en: notice.en, ko: notice.ko, version: notice.version } : null);
+}));
 
 // The invited-lawyer-preview's own build/reuse step: also public, also outside the /api router
 // for the same reason as the lookup above. Keyed per token rather than per IP — the cost here is

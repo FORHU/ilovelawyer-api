@@ -241,17 +241,20 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           TYPESAFE_DEFAULT_MODEL: ${{ vars.TYPESAFE_DEFAULT_MODEL }}
-          # Payments: each provider unset means its dummy (charges and pays out nothing). UK_-prefixed because
-          # deploy-production.yml (staging) reads the same environment with its own test-mode keys.
+          # Payments: each provider unset means its dummy (charges and pays out nothing). "stripe" goes
+          # through forhu-payment; this API holds no Stripe key. UK_-prefixed because deploy-production.yml
+          # (staging) reads the same environment with its own test-mode values.
           CLIENT_PAYMENT_PROVIDER: ${{ vars.UK_CLIENT_PAYMENT_PROVIDER }}
           LAWYER_PAYMENT_PROVIDER: ${{ vars.UK_LAWYER_PAYMENT_PROVIDER }}
           QUOTATION_PAYMENT_PROVIDER: ${{ vars.UK_QUOTATION_PAYMENT_PROVIDER }}
           PAYOUT_PROVIDER: ${{ vars.UK_PAYOUT_PROVIDER }}
-          STRIPE_SECRET_KEY: ${{ secrets.UK_STRIPE_SECRET_KEY }}
-          STRIPE_PUBLISHABLE_KEY: ${{ secrets.UK_STRIPE_PUBLISHABLE_KEY }}
-          STRIPE_WEBHOOK_SECRET: ${{ secrets.UK_STRIPE_WEBHOOK_SECRET }}
-          # Signs /api/webhooks/stripe-connect (lawyers' payouts): a second endpoint in Stripe, its own secret.
-          STRIPE_CONNECT_WEBHOOK_SECRET: ${{ secrets.UK_STRIPE_CONNECT_WEBHOOK_SECRET }}
+          # forhu-payment's internal /v1 address (not payment.forhu.ai, which only takes Stripe's webhooks),
+          # and the live project key (fp_live_) with its callback secret.
+          FORHU_PAYMENT_URL: ${{ vars.UK_FORHU_PAYMENT_URL }}
+          FORHU_PAYMENT_API_KEY: ${{ secrets.UK_FORHU_PAYMENT_API_KEY }}
+          FORHU_PAYMENT_CALLBACK_SECRET: ${{ secrets.UK_FORHU_PAYMENT_CALLBACK_SECRET }}
+          # Sites whose new payments go to their own Stripe account ("kr,ph"). Unset: all on "uk".
+          OWN_STRIPE_ACCOUNT_SITES: ${{ vars.UK_OWN_STRIPE_ACCOUNT_SITES }}
           # Who's emailed when client requests expire unclaimed (comma-separated). Unset: logged only.
           OPS_ALERT_EMAILS: ${{ vars.UK_OPS_ALERT_EMAILS }}
           USE_JEV_PROPOSITION: ${{ vars.USE_JEV_PROPOSITION }}
@@ -359,10 +362,18 @@ jobs:
           add LAWYER_PAYMENT_PROVIDER                  "${LAWYER_PAYMENT_PROVIDER:-}"
           add QUOTATION_PAYMENT_PROVIDER               "${QUOTATION_PAYMENT_PROVIDER:-}"
           add PAYOUT_PROVIDER                          "${PAYOUT_PROVIDER:-}"
-          add STRIPE_SECRET_KEY                        "${STRIPE_SECRET_KEY:-}"
-          add STRIPE_PUBLISHABLE_KEY                   "${STRIPE_PUBLISHABLE_KEY:-}"
-          add STRIPE_WEBHOOK_SECRET                    "${STRIPE_WEBHOOK_SECRET:-}"
-          add STRIPE_CONNECT_WEBHOOK_SECRET            "${STRIPE_CONNECT_WEBHOOK_SECRET:-}"
+          # A provider set to "stripe" needs all three forhu-payment values: refuse to
+          # deploy without them rather than start an API whose every payment fails.
+          if printf '%s\n' "${CLIENT_PAYMENT_PROVIDER:-}" "${LAWYER_PAYMENT_PROVIDER:-}" \
+               "${QUOTATION_PAYMENT_PROVIDER:-}" "${PAYOUT_PROVIDER:-}" | grep -qix stripe \
+             && { [ -z "${FORHU_PAYMENT_URL:-}" ] || [ -z "${FORHU_PAYMENT_API_KEY:-}" ] || [ -z "${FORHU_PAYMENT_CALLBACK_SECRET:-}" ]; }; then
+            echo "::error::A payment provider is \"stripe\" but UK_FORHU_PAYMENT_URL, UK_FORHU_PAYMENT_API_KEY or UK_FORHU_PAYMENT_CALLBACK_SECRET is unset."
+            exit 1
+          fi
+          add FORHU_PAYMENT_URL                        "${FORHU_PAYMENT_URL:-}"
+          add FORHU_PAYMENT_API_KEY                    "${FORHU_PAYMENT_API_KEY:-}"
+          add FORHU_PAYMENT_CALLBACK_SECRET            "${FORHU_PAYMENT_CALLBACK_SECRET:-}"
+          add OWN_STRIPE_ACCOUNT_SITES                 "${OWN_STRIPE_ACCOUNT_SITES:-}"
           add OPS_ALERT_EMAILS                         "${OPS_ALERT_EMAILS:-}"
           add TURNSTILE_SECRET_KEY                     "${TURNSTILE_SECRET_KEY:-}"
           add TYPESAFE_DEFAULT_MODEL                   "${TYPESAFE_DEFAULT_MODEL:-}"

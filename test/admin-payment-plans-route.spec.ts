@@ -30,6 +30,24 @@ describe("Admin payment-plan routes", () => {
     await prisma.user.deleteMany({ where: { id: { in: [adminId, lawyerId] } } });
   });
 
+  it("accepts a positive whole trial duration and restores it through the same settings endpoint", async () => {
+    const tenant = await prisma.tenant.findUniqueOrThrow({ where: { code: "PH" } });
+    const path = "/api/admin/settings/tenants/PH";
+    const patchDays = (days: unknown) => request(app).patch(path).set("Authorization", `Bearer ${token}`).send({ planTrialDays: days });
+    try {
+      for (const invalid of [0, -1, 1.5, "7", null, 99999999]) {
+        expect((await patchDays(invalid)).status).to.equal(400);
+      }
+      const changed = await patchDays(21);
+      expect(changed.status).to.equal(200);
+      expect(changed.body.planTrialDays).to.equal(21);
+      const get = await request(app).get("/api/admin/settings").set("Authorization", `Bearer ${token}`);
+      expect(get.body.tenants.find((site: { code: string }) => site.code === "PH").planTrialDays).to.equal(21);
+    } finally {
+      await prisma.tenant.update({ where: { id: tenant.id }, data: { planTrialDays: tenant.planTrialDays } });
+    }
+  });
+
   it("creates, lists, updates, and soft-disables a tier through the admin API", async () => {
     const created = await request(app)
       .post("/api/admin/settings/tenants/PH/payment-plans")

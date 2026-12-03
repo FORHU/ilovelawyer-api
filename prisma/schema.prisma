@@ -50,7 +50,7 @@ model User {
   // One-time fence for the "you're over your tier's case limit" notice (grandfathering).
   caseLimitNotifiedAt  DateTime?
 
-  // A solo lawyer's free trial of their tier (PlanTrialSvc): set once, PLAN_TRIAL_DAYS after the
+  // A solo lawyer's free trial of their tier (PlanTrialSvc): set once using the site duration after the
   // account is approved and solo, never cleared. Past it with no live subscription, the account is
   // read-only (AccountLimitsSvc). Null: no trial (firm lawyers, guests, not approved yet).
   planTrialEndsAt          DateTime?
@@ -2664,6 +2664,8 @@ model PersonaRoutingOverride {
   manualPinnedModel String?
   /// Per-tool model pins within this persona (CW-7's MODEL_SENSITIVE_TOOLS), keyed by tool name.
   toolOverrides     Json?
+  /// "none" | "low" | "medium" | "high". Null keeps chat-wonder-v2-api's env-var-driven default.
+  reasoningEffort   String?
   updatedById       String?
   updatedAt         DateTime    @updatedAt
 
@@ -4022,6 +4024,8 @@ enum OrganizationStatus {
 }
 
 model Tenant {
+  /// Length in days for newly started signed-in solo lawyer trials.
+  planTrialDays             Int                        @default(14)
   id                        String                     @id @default(uuid())
   code                      String                     @unique
   name                      String
@@ -4736,6 +4740,26 @@ model TenantSupportContentVersion {
   @@unique([tenantCode, version])
 }
 
+model KrAiTransferNotice {
+  tenantCode     String   @id
+  draftEn        String   @default("")
+  draftKo        String   @default("")
+  revision       Int      @default(0)
+  currentVersion String?
+  updatedAt      DateTime @updatedAt
+}
+
+model KrAiTransferNoticeVersion {
+  version       String   @id
+  tenantCode    String
+  en            String
+  ko            String
+  publishedById String?
+  publishedAt   DateTime @default(now())
+
+  @@index([tenantCode, publishedAt])
+}
+
 model TenantPersonaRoutingOverride {
   id                String      @id @default(uuid())
   tenantCode        String
@@ -4743,6 +4767,7 @@ model TenantPersonaRoutingOverride {
   routingMode       RoutingMode @default(AUTO)
   manualPinnedModel String?
   toolOverrides     Json?
+  reasoningEffort   String?
   updatedById       String?
   updatedAt         DateTime    @updatedAt
 

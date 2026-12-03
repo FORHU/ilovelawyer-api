@@ -1,10 +1,5 @@
 import type { PaymentPlanSubscriptionStatus } from "@prisma/client";
 
-/** How long a solo lawyer's free trial of their tier lasts, from the moment the account is both
- * approved and solo (PlanTrialSvc). The plan_trial migration gives existing solo lawyers the same
- * 14 days from release — keep the two in step. */
-export const PLAN_TRIAL_DAYS = 14;
-
 /** How long before the trial ends the "ends soon" email goes out (PlanTrialSweepQueue). */
 export const PLAN_TRIAL_REMINDER_DAYS = 3;
 
@@ -17,3 +12,8 @@ export const LIVE_SUBSCRIPTION_STATUSES: PaymentPlanSubscriptionStatus[] = ["ACT
 export const PLANS_PAGE_PATH = "/homepage/plans";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Keep trial expiries within the four-digit ISO calendar used by our API clients. */
+export function maxPlanTrialDays(now = new Date()): number {
+  return Math.floor((Date.UTC(9999, 11, 31, 23, 59, 59, 999) - now.getTime()) / DAY_MS);
+}

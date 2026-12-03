@@ -884,7 +884,7 @@ const swaggerSpec: OAS3Definition = {
         tags: ["Users"],
         summary: "Verify before plan: go on without paying",
         description:
-          "The plan step's alternative to subscribing. A verified solo lawyer's 14-day free trial starts now; a verified founder's firm stays on the unpaid plan, with no trial. Does nothing once a plan is chosen. Returns the gate, OPEN after it.",
+          "The plan step's alternative to subscribing. A verified solo lawyer's site-configured free trial starts now; a verified founder's firm stays on the unpaid plan, with no trial. Does nothing once a plan is chosen. Returns the gate, OPEN after it.",
         security: [{ bearerAuth: [] }],
         responses: {
           200: {

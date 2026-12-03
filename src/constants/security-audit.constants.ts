@@ -67,6 +67,7 @@ export const SECURITY_AUDIT_ACTIONS = [
   "admin.settings.ai_model_policy_changed",
   "admin.rating.hidden",
   "admin.settings.signup_auto_approve_changed",
+  "admin.settings.plan_trial_days_changed",
   "admin.settings.account_topup_fee_changed",
   "admin.settings.account_topup_rate_changed",
   "admin.settings.payment_plan_created",
@@ -92,6 +93,8 @@ export const SECURITY_AUDIT_ACTIONS = [
   "admin.support_content.draft_updated",
   "admin.support_content.published",
   "admin.support_content.rolled_back",
+  "admin.kr_ai_transfer_notice.published",
+  "admin.kr_ai_transfer_notice.draft_updated",
   // Support Tickets: a client or visitor asking for a person, an admin answering, and the sweep closing
   // one nobody answered. No message text is ever written here.
   "support_ticket.opened",
@@ -252,6 +255,7 @@ export const SECURITY_AUDIT_ACTION_LABELS: Record<SecurityAuditAction, string> =
   "admin.user.email_verified": "Email verified by ilovelawyer",
   "admin.user.tenant_changed": "Region changed by ilovelawyer",
   "admin.user.deleted": "Account deleted by ilovelawyer",
+  "admin.settings.plan_trial_days_changed": "Lawyer free trial duration changed",
   "admin.settings.signup_auto_approve_changed": "Signup auto-approval changed",
   "admin.settings.account_topup_fee_changed": "Account AI top-up fee changed",
   "admin.settings.account_topup_rate_changed": "Account AI top-up rate changed",
@@ -273,6 +277,8 @@ export const SECURITY_AUDIT_ACTION_LABELS: Record<SecurityAuditAction, string> =
   "admin.case_area.deleted": "Client case type deleted",
   "admin.support_content.draft_updated": "Support Chat draft saved",
   "admin.support_content.published": "Support Chat content published",
+  "admin.kr_ai_transfer_notice.published": "Korean AI transfer notice published",
+  "admin.kr_ai_transfer_notice.draft_updated": "Korean AI transfer notice draft saved",
   "admin.support_content.rolled_back": "Support Chat content rolled back",
   "support_ticket.opened": "Support ticket opened",
   "admin.support_ticket.replied": "Support ticket answered",

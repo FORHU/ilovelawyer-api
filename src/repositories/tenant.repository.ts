@@ -12,15 +12,19 @@ export default class TenantRepo {
   }
 
   static async findByCode(code: TenantCode) {
-    return prisma.tenant.findUnique({ where: { code }, select: { id: true, code: true, name: true } });
+    return prisma.tenant.findUnique({ where: { code }, select: { id: true, code: true, name: true, planTrialDays: true } });
   }
 
   static async findById(id: string) {
     return prisma.tenant.findUnique({ where: { id }, select: { id: true, code: true, name: true } });
   }
 
+  static async setPlanTrialDays(code: TenantCode, planTrialDays: number) {
+    return prisma.tenant.update({ where: { code }, data: { planTrialDays } });
+  }
+
   static async listAll() {
     const tenant = getAdminTenant();
-    return prisma.tenant.findMany({ where: tenant && { id: tenant.id }, select: { id: true, code: true, name: true }, orderBy: { code: "asc" } });
+    return prisma.tenant.findMany({ where: tenant && { id: tenant.id }, select: { id: true, code: true, name: true, planTrialDays: true }, orderBy: { code: "asc" } });
   }
 }

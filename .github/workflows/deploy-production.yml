@@ -210,13 +210,17 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           TYPESAFE_DEFAULT_MODEL: ${{ vars.TYPESAFE_DEFAULT_MODEL }}
-          # Client app payments: unset means the dummy provider (charges nothing). This is staging:
-          # test-mode keys only. deploy-uk.yml reads the same environment, so its keys are UK_-prefixed.
+          # Client app payments: unset means the dummy provider (charges nothing). "stripe" goes through
+          # forhu-payment; this API holds no Stripe key. This is staging: the forhu-payment key is the
+          # test project's (fp_test_). deploy-uk.yml reads the same environment, so its names are UK_-prefixed.
           CLIENT_PAYMENT_PROVIDER: ${{ vars.CLIENT_PAYMENT_PROVIDER }}
           LAWYER_PAYMENT_PROVIDER: ${{ vars.LAWYER_PAYMENT_PROVIDER }}
-          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
-          STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
-          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          # forhu-payment's internal /v1 address (not payment.forhu.ai, which only takes Stripe's webhooks).
+          FORHU_PAYMENT_URL: ${{ vars.FORHU_PAYMENT_URL }}
+          FORHU_PAYMENT_API_KEY: ${{ secrets.FORHU_PAYMENT_API_KEY }}
+          FORHU_PAYMENT_CALLBACK_SECRET: ${{ secrets.FORHU_PAYMENT_CALLBACK_SECRET }}
+          # Sites whose new payments go to their own Stripe account ("kr,ph"). Unset: all on "uk".
+          OWN_STRIPE_ACCOUNT_SITES: ${{ vars.OWN_STRIPE_ACCOUNT_SITES }}
           # Who's emailed when client requests expire unclaimed (comma-separated). Unset: logged only.
           OPS_ALERT_EMAILS: ${{ vars.OPS_ALERT_EMAILS }}
           USE_JEV_PROPOSITION: ${{ vars.USE_JEV_PROPOSITION }}
@@ -295,10 +299,21 @@ jobs:
             GROUNDING_MAX_ASSERTIONS \
             JURIS_PH_API_URL UK_CASELAW_BASE_URL UK_LEGISLATION_BASE_URL \
             TRIAL_MESSAGE_LIMIT TRIAL_DURATION_HOURS TRIAL_SAMPLE_CASE_ID FREE_CREDIT_USD \
-            MAX_CASES_PER_ACCOUNT CASE_SPEND_LIMIT_USD             CLIENT_PAYMENT_PROVIDER LAWYER_PAYMENT_PROVIDER STRIPE_SECRET_KEY STRIPE_PUBLISHABLE_KEY STRIPE_WEBHOOK_SECRET OPS_ALERT_EMAILS
+            MAX_CASES_PER_ACCOUNT CASE_SPEND_LIMIT_USD \
+            CLIENT_PAYMENT_PROVIDER LAWYER_PAYMENT_PROVIDER \
+            FORHU_PAYMENT_URL FORHU_PAYMENT_API_KEY FORHU_PAYMENT_CALLBACK_SECRET OWN_STRIPE_ACCOUNT_SITES \
+            OPS_ALERT_EMAILS
           do
             add "$name" "$(printenv "$name" || true)"
           done
+
+          # A provider set to "stripe" needs all three forhu-payment values: refuse to
+          # deploy without them rather than start an API whose every payment fails.
+          if printf '%s\n' "${CLIENT_PAYMENT_PROVIDER:-}" "${LAWYER_PAYMENT_PROVIDER:-}" | grep -qix stripe \
+             && { [ -z "${FORHU_PAYMENT_URL:-}" ] || [ -z "${FORHU_PAYMENT_API_KEY:-}" ] || [ -z "${FORHU_PAYMENT_CALLBACK_SECRET:-}" ]; }; then
+            echo "::error::A payment provider is \"stripe\" but FORHU_PAYMENT_URL, FORHU_PAYMENT_API_KEY or FORHU_PAYMENT_CALLBACK_SECRET is unset."
+            exit 1
+          fi
 
           # Under its real name, from the alias above. The application reads
           # AWS_SECRET_ACCESS_KEY; only this workflow step had to avoid it.
