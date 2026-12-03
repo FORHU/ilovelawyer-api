@@ -111,9 +111,10 @@ export default class LawCtrl {
    * direct top-level navigation (our "open in a new tab" link) renders fine, but the same URL as
    * an <iframe src> comes back blank because of X-Frame-Options / CSP frame-ancestors. Re-serving
    * the bytes from our own origin sidesteps that for every source, not just UK's.
-   * UK legislation is always legislation.gov.uk's HTML rendition (never its PDF), served from our own
-   * saved copy while it is fresh (see LawDocumentSvc), so this route answers with text/html as well as
-   * a PDF. A UK judgment is its stored pdfUrl (TNA's assets host) or, when that is missing or fails,
+   * UK legislation is legislation.gov.uk's HTML rendition, served from our own saved copy while it is
+   * fresh (see LawDocumentSvc), so this route answers with text/html as well as a PDF — or, when
+   * legislation.gov.uk refuses the HTML and we hold no copy, the document's original PDF from its
+   * metadata (never `data.pdf`). A UK judgment is its stored pdfUrl (TNA's assets host) or, when that is missing or fails,
    * TNA's `${jurisUrl}/data.pdf` — usable here although TNA sends X-Frame-Options: DENY, because the
    * browser frames our response, not TNA's. Returns 502 with code LAW_DOCUMENT_UNAVAILABLE when the
    * upstream is unreachable and no copy can stand in — the client falls back to a "View source" link.

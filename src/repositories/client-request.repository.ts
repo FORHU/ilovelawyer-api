@@ -317,6 +317,25 @@ export default class ClientRequestRepo {
     return request ? shownStatus(request.status, request.claims) : null;
   }
 
+  /** Open requests still with no brief for their lawyer (#1054): the background run failed or never
+   * finished, and nothing a lawyer can do starts it again, since they can't see the request. Only
+   * ones untouched since `staleBefore` (a failed try updates the row), oldest first, a few at a time.
+   * KR requests get their brief when they're made. */
+  static async findBriefless(staleBefore: Date, now: Date, take = 20) {
+    return prisma.clientRequest.findMany({
+      where: {
+        status: "ROUTED",
+        routingExpiresAt: { gt: now },
+        briefGeneratedAt: null,
+        updatedAt: { lt: staleBefore },
+        consentVersion: { not: KR_CONSULTATION_VERSION },
+      },
+      select: { id: true, routedAt: true, createdAt: true },
+      orderBy: [{ routedAt: "asc" }, { id: "asc" }],
+      take,
+    });
+  }
+
   static async saveBrief(id: string, data: { brief: Prisma.InputJsonValue; briefFingerprint: string; briefGeneratedAt: Date } | { briefError: string }) {
     await prisma.clientRequest.update({ where: { id }, data: "briefError" in data ? data : { ...data, briefError: null } });
   }
@@ -371,21 +390,19 @@ export default class ClientRequestRepo {
    * for this lawyer, from a client on the lawyer's own site (`country`), and in the case areas their
    * practice areas map to (caseAreasOf) and, on the UK, their jurisdictions. Newest routing first.
    * ClientRequestMatchingSvc.matches has the final say. */
-  static async listRoutedFor(lawyerId: string, areas: { country: string; caseAreas: string[]; jurisdictions: string[] }, now: Date) {
+  static async listRoutedFor(lawyerId: string, country: string, now: Date) {
     return prisma.clientRequest.findMany({
       where: {
         status: "ROUTED",
         routingExpiresAt: { gt: now },
         briefGeneratedAt: { not: null },
         NOT: { excludedLawyerIds: { has: lawyerId } },
-        // Requests go to one lawyer, the one the client named: only theirs.
+        // Requests go to one lawyer, the one the client named: only theirs. Not narrowed by the
+        // lawyer's practice areas: they were checked when the client sent it (#1054).
         requestedOnly: true,
         requestedLawyerId: lawyerId,
-        client: { tenant: { code: areas.country } },
-        case:
-          areas.country === "UK"
-            ? { caseAreas: { hasSome: areas.caseAreas }, ukJurisdiction: { in: areas.jurisdictions } }
-            : { caseAreas: { hasSome: areas.caseAreas } },
+        // The request's site: its client's. A client from before sites has none and is a UK client.
+        client: country === "UK" ? { OR: [{ tenant: { code: "UK" } }, { tenantId: null }] } : { tenant: { code: country } },
       },
       orderBy: [{ routedAt: "desc" }, { id: "asc" }],
       include: FOR_LAWYER,

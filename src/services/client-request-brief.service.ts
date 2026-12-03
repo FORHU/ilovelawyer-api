@@ -38,6 +38,20 @@ const MAX_MESSAGES = 30;
 const MAX_MESSAGE_CHARS = 2000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+
+/** How long a request with no brief is left before the sweep tries again (#1054): long enough for
+ * the first background run to finish, and the wait between failed tries. */
+export const BRIEF_RETRY_AFTER_MS = 5 * MINUTE_MS;
+/** How long after routing a request may go without an AI brief before it's sent with a plain one
+ * instead (writeFallback), so its lawyer still sees it inside their 24h. */
+export const BRIEF_FALLBACK_AFTER_MS = 20 * MINUTE_MS;
+/** Stored as the fallback brief's fingerprint: never a real one, so the next lawyer read tries the AI
+ * again (current). */
+export const FALLBACK_BRIEF_FINGERPRINT = "fallback";
+/** The fallback brief's summary, in place of the AI's. */
+export const FALLBACK_BRIEF_SUMMARY =
+  "An AI summary of this case isn't available yet. The type of problem, the part of the UK and the client's own note are shown with this request.";
 /** A deadline outside these is a misreading (the wrong year, #597), not a real one: dropped. */
 const DEADLINE_MAX_PAST_DAYS = 365;
 const DEADLINE_MAX_AHEAD_DAYS = 730;
@@ -211,8 +225,8 @@ export function parseBriefReply(reply: string, now: Date = new Date()): { summar
  * if the AI slips.
  */
 export default class ClientRequestBriefSvc {
-  /** Writes (or rewrites) the brief. Never throws: a failure is stored as briefError and the next
-   * read tries again. */
+  /** Writes (or rewrites) the brief. Never throws: a failure is stored as briefError, and the sweep
+   * tries again (retryDue), as does a lawyer opening a request that has one already (current). */
   static async generate(requestId: string): Promise<CaseBrief | null> {
     const source = await ClientRequestRepo.findForBrief(requestId);
     if (!source) return null;
@@ -280,6 +294,54 @@ export default class ClientRequestBriefSvc {
     const intakeFingerprint = (await ClientIntakeRepo.find(source.caseId))?.fingerprint;
     if (stored && source.briefFingerprint === briefFingerprint(source, latestMessageId, intakeFingerprint)) return stored;
     return (await ClientRequestBriefSvc.generate(requestId)) ?? stored;
+  }
+
+  /** A plain brief, written without the AI, for a request the AI couldn't summarise in time
+   * (BRIEF_FALLBACK_AFTER_MS): the case's areas, its part of the UK, the client's note and intake,
+   * redacted as the AI's brief would be. Announced like any brief. Its fingerprint never matches, so
+   * a lawyer opening the request has the AI try again first (current). */
+  static async writeFallback(requestId: string): Promise<CaseBrief | null> {
+    const source = await ClientRequestRepo.findForBrief(requestId);
+    if (!source || source.consentVersion === KR_CONSULTATION_VERSION) return null;
+    const site = siteOfBrief(source);
+    const caseAreas = (await CaseAreaSvc.refsOf(CaseAreaSvc.clientPicks(source.case), site)).map((a) => a.name);
+    const intakeData = ((await ClientIntakeRepo.find(source.caseId))?.data as unknown as CaseIntake | null) ?? null;
+    const ctx = redactionContext(source, intakeData?.people);
+    const brief: CaseBrief = {
+      summary: FALLBACK_BRIEF_SUMMARY,
+      caseAreas,
+      ukJurisdiction: site === "UK" ? source.case.ukJurisdiction : null,
+      urgency: "ROUTINE",
+      knownDeadline: null,
+      clientNote: redactBrief(source.note, ctx),
+      generatedAt: new Date().toISOString(),
+      intake: intakeData ? toAnonymisedIntake(intakeData, ctx) : null,
+    };
+    await ClientRequestRepo.saveBrief(requestId, {
+      brief: brief as unknown as Prisma.InputJsonValue,
+      briefFingerprint: FALLBACK_BRIEF_FINGERPRINT,
+      briefGeneratedAt: new Date(brief.generatedAt),
+    });
+    logger.warn("Client request brief: sent with the fallback brief", { requestId });
+    ClientRequestNotifySvc.announceInBackground(requestId);
+    return brief;
+  }
+
+  /** The sweep's step for requests with no brief (#1054): the AI tries again, and once a request has
+   * waited BRIEF_FALLBACK_AFTER_MS since routing, a failed try gives it the fallback brief, so it
+   * reaches its lawyer. A request's lawyer can't see it until it has a brief. Returns how many got one. */
+  static async retryDue(now: Date = new Date()): Promise<number> {
+    let written = 0;
+    for (const due of await ClientRequestRepo.findBriefless(new Date(now.getTime() - BRIEF_RETRY_AFTER_MS), now)) {
+      try {
+        const since = (due.routedAt ?? due.createdAt).getTime();
+        const brief = (await ClientRequestBriefSvc.generate(due.id)) ?? (now.getTime() - since >= BRIEF_FALLBACK_AFTER_MS ? await ClientRequestBriefSvc.writeFallback(due.id) : null);
+        if (brief) written++;
+      } catch (err) {
+        logger.error("Client request brief: retry failed", { requestId: due.id, err });
+      }
+    }
+    return written;
   }
 
   /** Starts writing the brief without holding up the request (POST /client/lawyer-requests). */

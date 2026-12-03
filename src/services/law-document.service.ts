@@ -7,6 +7,7 @@ import { caseLawDataPdfUrl, legislationUrlParts } from "../legal/law-source/uk/u
 import { UK_EU_LEGISLATION_TYPES } from "../legal/law-source/uk/uk-law-vocab";
 import { UK_LEGISLATION_BASE_URL } from "../config";
 import { OUTBOUND_FETCH_HEADERS } from "../utils/law-fulltext";
+import { originalPdfUrls } from "../utils/uk-legislation-direct";
 import logger from "../utils/logger";
 
 // ── Our own copies of UK legislation ─────────────────────────────────────────
@@ -17,8 +18,9 @@ import logger from "../utils/logger";
 //
 //   - a copy younger than COPY_TTL_MS is served as is, without asking legislation.gov.uk;
 //   - an older one is refetched, and stands in only if legislation.gov.uk can't be reached;
-//   - UK legislation is only ever legislation.gov.uk's HTML; judgments' PDFs are served live and
-//     never saved.
+//   - with no copy and no HTML, the document's original PDF (from its metadata, never `data.pdf`)
+//     is served live as a last resort — see fetchOriginalPdf;
+//   - only HTML is ever kept; PDFs (that fallback, and judgments) are served live and never saved.
 
 /** How long a saved copy is served before legislation.gov.uk is asked again. */
 export const COPY_TTL_MS = 90 * 24 * 60 * 60 * 1000;
@@ -106,7 +108,50 @@ export default class LawDocumentSvc {
       return live;
     }
 
-    if (saved) return LawDocumentSvc.readCopy(saved, !isFresh(saved));
+    if (saved) {
+      const old = await LawDocumentSvc.readCopy(saved, !isFresh(saved));
+      if (old) return old;
+    }
+    // Last resort: the document's original PDF. legislation.gov.uk's AWS WAF refuses `data.html` to some of our
+    // hosts (the UK API on EC2) while it still serves the PDFs listed in the document's metadata.
+    return LawDocumentSvc.fetchOriginalPdf(law);
+  }
+
+  /** UK legislation's original PDF (the print version, or for EU instruments the revised text), for when
+   * legislation.gov.uk won't give us its HTML and we hold no copy. Found in the document's metadata —
+   * `…/resources/data.xml` (a few KB), or the whole `…/data.xml` when that 500s, as it does for some documents — never
+   * at `data.pdf`, which the WAF always refuses. The whole document, even when a section was asked for: the PDF has
+   * no per-section URL. Served live and never kept (see save). */
+  static async fetchOriginalPdf(law: Law): Promise<LawDocumentBody | null> {
+    const parts = legislationUrlParts(law.jurisUrl);
+    if (!parts) return null;
+    const docUrl = `${UK_LEGISLATION_BASE_URL}/${parts.type}/${parts.year}/${parts.number}`;
+    const base = new URL(UK_LEGISLATION_BASE_URL);
+
+    for (const metadataUrl of [`${docUrl}/resources/data.xml`, `${docUrl}/data.xml`]) {
+      const metaRes = await fetchUpstream(metadataUrl, "application/xml,*/*", law.id);
+      if (!metaRes || !contentTypeOf(metaRes).includes("xml")) continue;
+
+      // legislation.gov.uk redirects some documents (aep/1697/9 → aep/Will3/9/9); their PDFs sit under the final path.
+      let finalDocUrl = docUrl;
+      if (metaRes.url) {
+        const final = new URL(metaRes.url);
+        if (final.hostname === base.hostname) finalDocUrl = `${base.origin}${final.pathname.replace(/\/(resources\/)?data\.xml$/, "")}`;
+      }
+
+      // Metadata that answered is the answer: the other URL lists the same PDFs.
+      for (const pdfUrl of originalPdfUrls(await metaRes.text(), finalDocUrl)) {
+        const pdfRes = await fetchUpstream(pdfUrl, "application/pdf,*/*", law.id);
+        if (pdfRes && contentTypeOf(pdfRes).includes("pdf")) {
+          logger.info("Law PDF proxy: served legislation's original PDF", { lawId: law.id, upstream: pdfUrl });
+          return { body: Buffer.from(await pdfRes.arrayBuffer()), format: "pdf", sourceUrl: pdfUrl };
+        }
+        if (pdfRes) {
+          logger.warn("Law PDF proxy: upstream returned non-PDF response", { lawId: law.id, upstream: pdfUrl, contentType: contentTypeOf(pdfRes) });
+        }
+      }
+      return null;
+    }
     return null;
   }
 

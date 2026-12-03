@@ -82,6 +82,8 @@ describe("ClientRequestLawyerSvc", () => {
       createdAt: new Date(Date.now() - HOUR_MS),
       updatedAt: new Date(),
       case: { caseAreas: ["EMPLOYMENT"], ukJurisdiction: "England and Wales" },
+      // A UK client: the request's site (toDto's workflow, offeredTo's site check).
+      client: { tenant: { code: "UK" } },
       ...overrides,
     };
     requests.set(id, row);
@@ -144,10 +146,11 @@ describe("ClientRequestLawyerSvc", () => {
       const r = requests.get(id);
       return r ? withClaims(r) : null;
     };
-    (ClientRequestRepo as any).listRoutedFor = async (lawyerId: string, areas: { caseAreas: string[]; jurisdictions: string[] }, now: Date) =>
+    // Like the real query: the routed requests the client sent this lawyer by name, whatever their areas.
+    (ClientRequestRepo as any).listRoutedFor = async (lawyerId: string, _country: string, now: Date) =>
       [...requests.values()]
         .filter((r) => r.status === "ROUTED" && r.brief && r.routingExpiresAt > now && !r.excludedLawyerIds.includes(lawyerId))
-        .filter((r) => r.case.caseAreas.some((a: string) => areas.caseAreas.includes(a)) && areas.jurisdictions.includes(r.case.ukJurisdiction))
+        .filter((r) => r.requestedOnly && r.requestedLawyerId === lawyerId)
         .sort((a, b) => b.routedAt - a.routedAt)
         .map(withClaims);
     (ClientRequestRepo as any).listHeldBy = async (lawyerId: string, view: "mine" | "history", page: number, limit: number) => {
@@ -291,8 +294,15 @@ describe("ClientRequestLawyerSvc", () => {
       expect(await errorOf(ClientRequestLawyerSvc.claim(me, "req-1"))).to.deep.include({ status: 409, code: "INVALID_REQUEST_STATUS" });
     });
 
-    it("answers 404 for a request the lawyer doesn't match", async () => {
+    // #1054: it was checked against them when the client sent it; a change on their side since
+    // doesn't take it away.
+    it("lets the lawyer the client named accept, even after they stopped taking that type of case", async () => {
       routed("req-1", { case: { caseAreas: ["FAMILY"], ukJurisdiction: "England and Wales" } });
+      expect((await ClientRequestLawyerSvc.claim(me, "req-1")).status).to.equal("CLAIMED");
+    });
+
+    it("answers 404 for a request sent to another lawyer that this one doesn't match", async () => {
+      routed("req-1", { requestedLawyerId: "lawyer-other", case: { caseAreas: ["FAMILY"], ukJurisdiction: "England and Wales" } });
       expect(await errorOf(ClientRequestLawyerSvc.claim(me, "req-1"))).to.deep.include({ status: 404 });
       expect(claims).to.have.length(0);
     });
@@ -306,11 +316,13 @@ describe("ClientRequestLawyerSvc", () => {
       expect(await errorOf(ClientRequestLawyerSvc.claim(me, "nope"))).to.deep.include({ status: 404 });
     });
 
-    it("answers 404 for a lawyer already at their capacity limit", async () => {
+    it("says the lawyer is at their capacity limit, rather than not found, and holds nothing", async () => {
       profiles.set("lawyer-me", { ...PROFILE, capacityLimit: 2 });
       openCounts.set("lawyer-me", 2);
       routed("req-1");
-      expect(await errorOf(ClientRequestLawyerSvc.claim(me, "req-1"))).to.deep.include({ status: 404 });
+      const err = await errorOf(ClientRequestLawyerSvc.claim(me, "req-1"));
+      expect(err).to.deep.include({ status: 409, code: "CAPACITY_REACHED" });
+      expect(err!.details).to.deep.equal({ capacityLimit: 2 });
       expect(claims).to.have.length(0);
     });
 
@@ -348,8 +360,15 @@ describe("ClientRequestLawyerSvc", () => {
     });
 
     it("answers 404 for a request not for them", async () => {
-      routed("req-1", { case: { caseAreas: ["FAMILY"], ukJurisdiction: "England and Wales" } });
+      routed("req-1", { requestedLawyerId: "lawyer-other", case: { caseAreas: ["FAMILY"], ukJurisdiction: "England and Wales" } });
       expect(await errorOf(ClientRequestLawyerSvc.pass(me, "req-1"))).to.deep.include({ status: 404 });
+    });
+
+    // #1054: still theirs to answer after a change on their side, so they can turn it down too.
+    it("lets the lawyer the client named pass, even after they stopped taking that type of case", async () => {
+      routed("req-1", { case: { caseAreas: ["FAMILY"], ukJurisdiction: "England and Wales" } });
+      await ClientRequestLawyerSvc.pass(me, "req-1");
+      expect(requests.get("req-1")!.excludedLawyerIds).to.deep.equal(["lawyer-me"]);
     });
 
     describe("the reason given", () => {
@@ -439,7 +458,7 @@ describe("ClientRequestLawyerSvc", () => {
     it("inbox: routed to them, newest first, unclaimed, with a brief, inside the 48h", async () => {
       routed("older", { routedAt: new Date(Date.now() - 3 * HOUR_MS) });
       routed("newer");
-      routed("other-area", { case: { caseAreas: ["FAMILY"], ukJurisdiction: "England and Wales" } });
+      routed("for-someone-else", { requestedLawyerId: "lawyer-other" });
       routed("no-brief-yet", { brief: null });
       routed("window-over", { routingExpiresAt: new Date(Date.now() - 1000) });
       routed("claimed", { status: "CLAIMED" });
@@ -457,9 +476,29 @@ describe("ClientRequestLawyerSvc", () => {
       expect(second.data.map((r) => r.id)).to.deep.equal(["req-2"]);
     });
 
-    it("inbox: empty while the lawyer isn't accepting requests", async () => {
+    // #1054: pausing stops new requests; one the client already sent them stays theirs to answer.
+    it("inbox: keeps a request sent to them by name after they pause", async () => {
       routed("req-1");
       profiles.get("lawyer-me")!.acceptingRequests = false;
+      expect((await view("inbox")).data.map((r) => r.id)).to.deep.equal(["req-1"]);
+      expect((await ClientRequestLawyerSvc.get(me, "req-1")).id).to.equal("req-1");
+    });
+
+    it("inbox: keeps it after they change their practice areas or jurisdictions", async () => {
+      routed("req-1");
+      Object.assign(profiles.get("lawyer-me")!, { practiceAreas: [], qualifiedJurisdictions: ["Scotland"] });
+      expect((await view("inbox")).data.map((r) => r.id)).to.deep.equal(["req-1"]);
+    });
+
+    it("inbox: keeps it while they're at their capacity limit", async () => {
+      profiles.set("lawyer-me", { ...PROFILE, capacityLimit: 1 });
+      openCounts.set("lawyer-me", 1);
+      routed("req-1");
+      expect((await view("inbox")).data.map((r) => r.id)).to.deep.equal(["req-1"]);
+    });
+
+    it("inbox: leaves out a request from another site's client", async () => {
+      routed("req-1", { client: { tenant: { code: "KR" } } });
       expect((await view("inbox")).data).to.deep.equal([]);
     });
 

@@ -217,6 +217,58 @@ export function frameableLegislationHtml(html: string, base: string = BASE): str
     : `${baseTag}${withAbsoluteAssets}`;
 }
 
+// ── original PDFs, from the document's metadata ─────────────────────────────
+
+/** Alternatives with one of these titles are companion documents, not the legislation itself. */
+const NOT_THE_DOCUMENT = /explanatory|impact|correction|memorandum|note/i;
+
+function childTags(node: XmlNode & { attribs?: Record<string, string> }, name: string) {
+  return (node.children ?? []).filter((c) => c.type === "tag" && c.name === name) as (XmlNode & { attribs?: Record<string, string> })[];
+}
+
+/**
+ * The document's own PDFs, best first, from legislation.gov.uk metadata (`…/resources/data.xml` or `…/data.xml`):
+ * `<Legislation><ukm:Metadata><ukm:Alternatives><ukm:Alternative URI=… Date=… [Revised=…] [Title=…]>`. Only that
+ * top-level list counts; explanatory notes, correction slips and impact assessments list their PDFs deeper down.
+ *
+ * Order: revised versions newest first (an EU instrument's "as at" text before its as-adopted one), then the rest
+ * newest first. `docUrl` is the document's URL after any redirect legislation.gov.uk made: a URL is kept only when
+ * it is a `.pdf` directly under `${docUrl}/pdfs/`, and it is rebuilt on docUrl's origin (the metadata says http://).
+ */
+export function originalPdfUrls(xml: string, docUrl: string): string[] {
+  let doc: URL;
+  try {
+    doc = new URL(docUrl);
+  } catch {
+    return [];
+  }
+  const docPath = doc.pathname.replace(/\/+$/, "");
+  const $ = cheerio.load(xml, { xmlMode: true });
+  const roots = $.root().children().toArray() as unknown as XmlNode[];
+  const metadata = roots.flatMap((r) => (r.name === "ukm:Metadata" ? [r] : childTags(r, "ukm:Metadata")));
+  const entries = metadata
+    .flatMap((m) => childTags(m, "ukm:Alternatives"))
+    .flatMap((a) => childTags(a, "ukm:Alternative"))
+    .map((e) => e.attribs ?? {});
+
+  const candidates: { url: string; revised: string; date: string }[] = [];
+  for (const attrs of entries) {
+    if (attrs.Title && attrs.Title !== "Print Version" && NOT_THE_DOCUMENT.test(attrs.Title)) continue;
+    let url: URL;
+    try {
+      url = new URL(attrs.URI ?? "");
+    } catch {
+      continue;
+    }
+    if (url.hostname !== doc.hostname || url.search || url.hash || url.username || url.password) continue;
+    const rest = url.pathname.startsWith(`${docPath}/pdfs/`) ? url.pathname.slice(docPath.length + "/pdfs/".length) : "";
+    if (!/^[A-Za-z0-9_.-]+\.pdf$/.test(rest)) continue;
+    candidates.push({ url: `${doc.origin}${url.pathname}`, revised: attrs.Revised ?? "", date: attrs.Date ?? "" });
+  }
+  candidates.sort((a, b) => b.revised.localeCompare(a.revised) || b.date.localeCompare(a.date));
+  return [...new Set(candidates.map((c) => c.url))];
+}
+
 export async function getLegislationSectionDirect(
   args: { type: string; year: number; number: number; section: string; maxChars?: number },
   fetchImpl: FetchLike = fetch,
