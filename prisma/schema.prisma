@@ -2146,6 +2146,11 @@ model Document {
   // AI never overwrites.
   clientNote           String?             @db.Text
   clientNoteBy         DocumentNoteAuthor?
+  // Original proposal uses the same field-encryption label as clientNote.
+  noteSuggestion       String?             @db.Text
+  noteDisposition      String?
+  noteSuggestionDecision String?
+  noteRevision         Int                 @default(0)
   // Archiving is a pure visibility flag, same as Case.status — an ARCHIVED document stays fully
   // intact (chunks, RAG grounding, metadata, relationships) and is only hidden from the active
   // document view by default. See DocumentRepo.list's status param and DocumentRepo.setStatus.

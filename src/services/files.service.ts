@@ -75,9 +75,15 @@ export default class FilesSvc {
 
     // Avatars and other links minted without an audit target aren't client data and aren't logged.
     const { audit } = payload;
+    if (audit?.kind === "evidence_draft") {
+      if (!payload.uid || !payload.orgId || !audit.id || !audit.caseId || !await prisma.documentUploadGrant.findFirst({ where: {
+        key: payload.s3Key, caseId: audit.caseId, userId: payload.uid, evidenceDraftId: audit.id,
+        uploadedAt: { not: null }, cancelledAt: null, expiresAt: { gt: new Date() },
+      }, select: { key: true } })) throw new HttpError("Not found", 404);
+    }
     if (payload.uid && audit) await LawyerAddendumSvc.assertAccepted(payload.uid);
     const caseId = audit?.caseId ?? /^voice-messages\/([^/]+)\//.exec(payload.s3Key)?.[1];
-    if (caseId && !(await prisma.case.findFirst({ where: { id: caseId, clientPurgeAt: null }, select: { id: true } }))) throw new HttpError("Not found", 404);
+    if (caseId && !(await prisma.case.findFirst({ where: { id: caseId, clientPurgeAt: null, ...(audit?.kind === "evidence_draft" && { status: "ACTIVE", organizationId: payload.orgId }) }, select: { id: true } }))) throw new HttpError("Not found", 404);
     if (!caseId && await prisma.file.count({ where: { s3Key: payload.s3Key, OR: [
       { caseDocuments: { some: { case: { clientPurgeAt: { not: null } } } } },
       { transcriptions: { some: { case: { clientPurgeAt: { not: null } } } } },

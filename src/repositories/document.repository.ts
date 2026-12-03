@@ -1,3 +1,4 @@
+import { noteFields } from "./document-note.repository";
 import prisma from "../lib/prisma";
 import CaseAccess from "../utils/case-access";
 import { Prisma, RagStatus, DocumentStatus, DocumentFailureReason } from "@prisma/client";
@@ -228,7 +229,7 @@ export default class DocumentRepo {
   static async findOneForCase(id: string, caseId: string, scope: WorkspaceScope) {
     return prisma.document.findFirst({
       where: { id, caseId, status: "ACTIVE", ...inWorkspace(scope) },
-      select: { id: true, name: true, ragStatus: true, fileSize: true, createdAt: true, file: { select: { s3Key: true, deletedAt: true, fileStatus: true } } },
+      select: { id: true, name: true, ragStatus: true, fileSize: true, createdAt: true, ...noteFields, file: { select: { s3Key: true, deletedAt: true, fileStatus: true } } },
     });
   }
 

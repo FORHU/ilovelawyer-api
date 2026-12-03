@@ -10,6 +10,7 @@ import type { CaseIntake } from "../types/client-intake";
 export interface ClientIntakeCaseSource {
   id: string;
   caseName: string;
+  organization?: { tenant: { code: string } } | null;
   caseAreas: string[];
   ukJurisdiction: string | null;
   outsideUk: boolean;
@@ -19,7 +20,7 @@ export interface ClientIntakeCaseSource {
   lawyerReadiness: unknown;
   parties: { name: string; designation: string }[];
   /** clientNote is sealed: open with openDocumentNote. */
-  documents: { id: string; name: string; ragStatus: string; clientNote: string | null }[];
+  documents: { id: string; name: string; ragStatus: string; clientNote: string | null; clientNoteBy?: "AI" | "CLIENT" | null; noteDisposition?: string | null }[];
 }
 
 export default class ClientIntakeRepo {
@@ -29,6 +30,7 @@ export default class ClientIntakeRepo {
       select: {
         id: true,
         caseName: true,
+        organization: { select: { tenant: { select: { code: true } } } },
         caseAreas: true,
         ukJurisdiction: true,
         outsideUk: true,
@@ -37,7 +39,7 @@ export default class ClientIntakeRepo {
         notes: true,
         lawyerReadiness: true,
         parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } },
-        documents: { where: { status: "ACTIVE" }, select: { id: true, name: true, ragStatus: true, clientNote: true }, orderBy: { createdAt: "asc" } },
+        documents: { where: { status: "ACTIVE" }, select: { id: true, name: true, ragStatus: true, clientNote: true, clientNoteBy: true, noteDisposition: true }, orderBy: { createdAt: "asc" } },
       },
     });
   }

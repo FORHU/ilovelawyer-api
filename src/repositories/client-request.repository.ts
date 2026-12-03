@@ -550,7 +550,7 @@ export default class ClientRequestRepo {
             // #193: a document that couldn't be read never reaches the lawyer.
             documents: {
               where: { status: "ACTIVE", ragStatus: { not: "FAILED" } },
-              select: { id: true, name: true, ragStatus: true, category: true, clientNote: true, clientNoteBy: true, file: { select: { s3Key: true, fileUrl: true, filename: true } } },
+              select: { id: true, name: true, ragStatus: true, category: true, clientNote: true, clientNoteBy: true, noteDisposition: true, file: { select: { s3Key: true, fileUrl: true, filename: true } } },
               orderBy: { createdAt: "asc" },
             },
             consultations: { where: { status: "ACTIVE" }, select: { id: true }, orderBy: { createdAt: "asc" }, take: 1 },

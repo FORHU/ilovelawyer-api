@@ -7,6 +7,8 @@ import { caseDetailsBlock } from "../utils/client-intake-extract";
 import { conversationLines, languageOf } from "../utils/client-questions-plan";
 import { buildEvidencePrompt, buildNotePrompt, evidenceStateOf as stateOf, parseEvidenceReply, readNoteReply, type EvidenceState } from "../utils/client-evidence-plan";
 import prisma from "../lib/prisma";
+import ConsentSvc from "./consent.service";
+import { reviewDocumentNote } from "./client-note-review.service";
 import DocumentNoteRepo from "../repositories/document-note.repository";
 import ClientIntakeSvc from "./client-intake.service";
 import { buildFactExcerptPack } from "../utils/case-document-excerpts";
@@ -134,6 +136,7 @@ export default class ClientEvidenceSvc {
       for (const doc of docs) {
         let reply: string;
         try {
+          if (!await ConsentSvc.mayRunAi(userId)) break;
           const pack = await buildFactExcerptPack([{ id: doc.id, name: doc.name }]);
           const prompt = buildNotePrompt({
             name: doc.name,
@@ -152,6 +155,7 @@ export default class ClientEvidenceSvc {
           logger.warn("Client evidence: drafting a note failed, will try again", { err, caseId, documentId: doc.id });
           continue;
         }
+        if (!await ConsentSvc.mayRunAi(userId)) break;
         const read = readNoteReply(reply, language);
         // An empty reply is the AI having nothing to say; anything else dropped is worth knowing about.
         if ("why" in read && read.why !== "empty") {
@@ -168,10 +172,14 @@ export default class ClientEvidenceSvc {
 
   /** The client's own note on one of their documents, replacing any draft (empty clears it). */
   static async setNote(workspace: ClientWorkspace, caseId: string, documentId: string, note: string): Promise<{ documentId: string; note: string | null; noteBy: "CLIENT" }> {
-    await ClientCaseSvc.load(workspace, caseId);
-    const text = maskResidentNumbers(note.trim(), workspace.tenantCode);
-    if (!(await DocumentNoteRepo.saveClientNote(documentId, caseId, text))) throw new HttpError("Document not found", 404);
-    return { documentId, note: text || null, noteBy: "CLIENT" };
+    if (workspace.tenantCode !== "KR") {
+      await ClientCaseSvc.load(workspace, caseId);
+      const text = maskResidentNumbers(note.trim(), workspace.tenantCode);
+      if (!(await DocumentNoteRepo.saveClientNote(documentId, caseId, text))) throw new HttpError("Document not found", 404);
+      return { documentId, note: text || null, noteBy: "CLIENT" };
+    }
+    const result = await reviewDocumentNote(workspace, caseId, documentId, { action: "MANUAL", note });
+    return { documentId, note: result.note, noteBy: "CLIENT" };
   }
 
   /** "Done": the client has added what they have. The intake reading runs once over the new proof

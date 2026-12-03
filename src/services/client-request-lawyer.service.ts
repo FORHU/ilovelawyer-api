@@ -38,7 +38,7 @@ import { CLIENT_REQUESTS_OPEN_TENANTS, requestCurrencyOf } from "../constants/cl
 import ChatRepo from "../repositories/chat.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
-import { openDocumentNote } from "../repositories/document-note.repository";
+import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
 import { evidenceStateOf } from "../utils/client-evidence-plan";
 import ClientIntakeRepo from "../repositories/client-intake.repository";
 import { documentFileUrl } from "./document.service";
@@ -507,7 +507,9 @@ export default class ClientRequestLawyerSvc {
     }));
 
     const documents: IntakePackageDocument[] = found.case.documents.map((d) => {
-      const note = openDocumentNote(d.clientNote);
+      const korean = lawyer.tenantCode === "KR";
+      const confirmed = korean ? confirmedDocumentNote(d) : null;
+      const note = korean ? confirmed?.note ?? null : openDocumentNote(d.clientNote);
       return {
         id: d.id,
         name: d.name,
@@ -515,7 +517,8 @@ export default class ClientRequestLawyerSvc {
         category: d.category,
         url: d.file?.s3Key ? documentFileUrl(d.file.s3Key, d.file.filename, { id: d.id, caseId: found.caseId }) : null,
         note,
-        noteBy: note ? (d.clientNoteBy ?? null) : null,
+        noteBy: korean ? confirmed?.noteBy ?? null : note ? d.clientNoteBy ?? null : null,
+        ...(korean && { noteDisposition: confirmed?.noteDisposition ?? null }),
       };
     });
 

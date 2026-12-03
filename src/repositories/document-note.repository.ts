@@ -1,4 +1,4 @@
-import { RagStatus } from "@prisma/client";
+import { type DocumentNoteAuthor, RagStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { openIntakeField, sealIntakeField } from "../utils/intake-field-crypto";
 
@@ -10,6 +10,35 @@ export const sealDocumentNote = (plain: string): string => sealIntakeField(plain
 /** A stored note, opened: null when there's none, or it's sealed and can't be opened (logged). */
 export const openDocumentNote = (stored: string | null | undefined): string | null => (stored ? (openIntakeField(stored, DOCUMENT_CLIENT_NOTE) ?? null) : null);
 
+export const noteFields = {
+  clientNote: true, clientNoteBy: true, noteSuggestion: true, noteDisposition: true,
+  noteSuggestionDecision: true, noteRevision: true,
+} as const;
+
+interface NoteRow {
+  id: string;
+  clientNote?: string | null;
+  clientNoteBy?: DocumentNoteAuthor | null;
+  noteDisposition?: string | null;
+  noteSuggestion?: string | null;
+  noteSuggestionDecision?: string | null;
+  noteRevision?: number;
+}
+export function noteReviewOf(d: NoteRow) {
+  const proposed = d.noteSuggestion ?? (d.clientNoteBy === "AI" ? d.clientNote : null);
+  return { status: d.noteDisposition ?? (d.clientNoteBy === "CLIENT" ? "MANUAL" : proposed ? "SUGGESTED" : "NONE"),
+    revision: d.noteRevision ?? 0, suggestion: openDocumentNote(proposed), sourceDocumentId: d.id,
+    suggestionDecision: d.noteSuggestionDecision ?? null };
+}
+/** Never give a raw proposal to an intake prompt or an authorized lawyer as client context. */
+export function confirmedDocumentNote(d?: NoteRow) {
+  if (!d || d.noteDisposition === "DECLINED" || d.clientNoteBy !== "CLIENT") return null;
+  const note = openDocumentNote(d.clientNote);
+  if (!note) return null;
+  const disposition = d.noteDisposition === "ACCEPTED" ? "ACCEPTED" : d.noteDisposition === "EDITED" ? "EDITED" : "MANUAL";
+  return { note, noteBy: disposition === "ACCEPTED" ? "AI" as const : "CLIENT" as const, noteDisposition: disposition };
+}
+
 /** At most this many notes are drafted for one case in one go (a bulk upload waits for the next). */
 const DRAFT_BATCH = 10;
 
@@ -19,7 +48,7 @@ export default class DocumentNoteRepo {
   /** A case's read documents with no note yet, newest first: the ones the AI may draft one for. */
   static async listNeedingDraft(caseId: string) {
     return prisma.document.findMany({
-      where: { caseId, status: "ACTIVE", ragStatus: RagStatus.READY, clientNoteBy: null },
+      where: { caseId, status: "ACTIVE", ragStatus: RagStatus.READY, clientNoteBy: null, clientNote: null },
       select: { id: true, name: true, category: true },
       orderBy: { createdAt: "desc" },
       take: DRAFT_BATCH,
@@ -30,14 +59,12 @@ export default class DocumentNoteRepo {
    * draft (nothing useful to say) is saved as tried, so the document isn't sent to the AI again. */
   static async saveDraft(documentId: string, note: string | null): Promise<boolean> {
     const { count } = await prisma.document.updateMany({
-      where: { id: documentId, clientNoteBy: null },
-      data: { clientNote: note ? sealDocumentNote(note) : null, clientNoteBy: "AI" },
+      where: { id: documentId, clientNoteBy: null, clientNote: null, noteDisposition: null, status: "ACTIVE" },
+      data: { clientNote: note ? sealDocumentNote(note) : null, clientNoteBy: "AI", noteRevision: { increment: 1 } },
     });
     return count === 1;
   }
-
-  /** The client's own note, replacing any draft. Empty clears it, and stays the client's: the AI
-   * doesn't draft again. False when the document isn't on this case. */
+  /** The existing UK/PH editor can replace or clear its document note. */
   static async saveClientNote(documentId: string, caseId: string, note: string): Promise<boolean> {
     const { count } = await prisma.document.updateMany({
       where: { id: documentId, caseId, status: "ACTIVE" },
@@ -45,4 +72,5 @@ export default class DocumentNoteRepo {
     });
     return count === 1;
   }
+
 }

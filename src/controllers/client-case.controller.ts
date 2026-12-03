@@ -3,6 +3,7 @@ import ClientEvidenceDraftSvc from "../services/client-evidence-draft.service";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import { Request, Response } from "express";
 import type { ObjectSchema } from "joi";
+import { reviewDocumentNote, type NoteDecision } from "../services/client-note-review.service";
 import ClientCaseSvc, { type ClientCaseChanges, type NewClientCase } from "../services/client-case.service";
 import CaseAreaSvc from "../services/case-area.service";
 import ClientOverviewSvc from "../services/client-overview.service";
@@ -24,7 +25,7 @@ import {
   answerClientQuestionSchema,
   correctClientStorySchema,
   dismissEvidenceSuggestionSchema,
-  documentNoteSchema,
+  documentNoteSchema, noteDecisionSchema,
   bulkDocumentCategorySchema,
   skipClientQuestionSchema,
   createClientCaseSchema,
@@ -130,6 +131,17 @@ export default class ClientCaseCtrl {
   static async categorizeDocuments(req: Request, res: Response) {
     const { documentIds, category } = validate<{ documentIds: string[]; category: string }>(bulkDocumentCategorySchema, req.body);
     res.json(await ClientEvidenceSvc.categorizeDocuments(clientWorkspaceOf(req), req.params.caseId, documentIds, category));
+  }
+
+  static async reviewNote(req: Request, res: Response) {
+    if (clientWorkspaceOf(req).tenantCode !== "KR") throw new HttpError("Not found", 404);
+    const decision = validate<NoteDecision>(noteDecisionSchema, req.body);
+    res.json(await reviewDocumentNote(clientWorkspaceOf(req), req.params.caseId, req.params.documentId, decision));
+  }
+
+  static async evidenceDraftUrl(req: Request, res: Response) {
+    if (clientWorkspaceOf(req).tenantCode !== "KR") throw new HttpError("Not found", 404);
+    res.json(await ClientEvidenceDraftSvc.url(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId));
   }
 
   /** The client's own note on one of their documents. */

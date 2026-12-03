@@ -17,6 +17,8 @@ import ConsentRepo from "../src/repositories/consent.repository";
 import * as chatWonder from "../src/utils/chatWonder";
 import { CLIENT_INTAKE_EVIDENCE_NOTE } from "../src/constants/missing-evidence.constants";
 import { MAX_SUGGESTIONS, NOTE_MAX_CHARS, NOTE_TARGET_CHARS, buildEvidencePrompt, buildNotePrompt, generalSuggestions, parseEvidenceReply, parseNoteReply, readNoteReply } from "../src/utils/client-evidence-plan";
+import ConsentSvc from "../src/services/consent.service";
+import * as noteDecisions from "../src/services/client-note-review.service";
 import DocumentNoteRepo from "../src/repositories/document-note.repository";
 import DocumentSvc from "../src/services/document.service";
 import ClientRequestRepo from "../src/repositories/client-request.repository";
@@ -301,6 +303,8 @@ describe("Client evidence", () => {
       let fails: boolean;
 
       beforeEach(() => {
+        stash(ConsentSvc, ["mayRunAi"]);
+        ConsentSvc.mayRunAi = async () => true;
         stash(CaseAccess, ["resolveTenantCode"]);
         CaseAccess.resolveTenantCode = async () => "UK";
         stash(MissingEvidenceRepo, ["listClientIntake"]);
@@ -341,6 +345,17 @@ describe("Client evidence", () => {
         ]);
       });
 
+      it("does not send evidence or save a suggestion after consent is withdrawn", async () => {
+        ConsentSvc.mayRunAi = async () => false;
+        expect(await ClientEvidenceSvc.draftNotes(CASE_ID, "user-1")).to.equal(0);
+        expect(prompts).to.have.length(0);
+        let checks = 0;
+        ConsentSvc.mayRunAi = async () => ++checks === 1;
+        expect(await ClientEvidenceSvc.draftNotes(CASE_ID, "user-1")).to.equal(0);
+        expect(prompts).to.have.length(1);
+        expect(saved).to.deep.equal([]);
+      });
+
       it("drafts nothing on a case that isn't in the evidence step", async () => {
         suggestions = [];
         expect(await ClientEvidenceSvc.draftNotes(CASE_ID, "user-1")).to.equal(0);
@@ -355,21 +370,18 @@ describe("Client evidence", () => {
     });
 
     it("saves the client's own note, and 404s for a document not on the case", async () => {
-      stash(ClientCaseSvc, ["load"]);
-      stash(DocumentNoteRepo, ["saveClientNote"]);
-      (ClientCaseSvc as any).load = async () => ({ id: CASE_ID });
-      const calls: unknown[] = [];
-      (DocumentNoteRepo as any).saveClientNote = async (id: string, caseId: string, note: string) => {
-        calls.push([id, caseId, note]);
-        return id === "doc-1";
+      const workspace = { ...UK, tenantCode: "KR" as const };
+      stash(noteDecisions, ["reviewDocumentNote"]);
+      (noteDecisions as any).reviewDocumentNote = async (ws: typeof workspace, caseId: string, id: string, input: { action: string; note: string }) => {
+        expect(ws).to.deep.equal(workspace);
+        expect(caseId).to.equal(CASE_ID);
+        expect(input.action).to.equal("MANUAL");
+        if (id !== "doc-1") throw Object.assign(new Error("Document not found"), { statusCode: 404 });
+        return { note: input.note.trim() || null };
       };
-      expect(await ClientEvidenceSvc.setNote(UK, CASE_ID, "doc-1", "  My contract  ")).to.deep.equal({ documentId: "doc-1", note: "My contract", noteBy: "CLIENT" });
-      expect(await ClientEvidenceSvc.setNote(UK, CASE_ID, "doc-1", "   ")).to.deep.equal({ documentId: "doc-1", note: null, noteBy: "CLIENT" });
-      expect(calls).to.deep.equal([
-        ["doc-1", CASE_ID, "My contract"],
-        ["doc-1", CASE_ID, ""],
-      ]);
-      expect((await errorOf(ClientEvidenceSvc.setNote(UK, CASE_ID, "doc-9", "x")))?.status).to.equal(404);
+      expect(await ClientEvidenceSvc.setNote(workspace, CASE_ID, "doc-1", " My contract ")).to.deep.equal({ documentId: "doc-1", note: "My contract", noteBy: "CLIENT" });
+      expect((await ClientEvidenceSvc.setNote(workspace, CASE_ID, "doc-1", "")).note).to.equal(null);
+      await ClientEvidenceSvc.setNote(workspace, CASE_ID, "other", "note").then(() => { throw Error("expected denial"); }, err => expect(err.statusCode).to.equal(404));
     });
 
     it("removing a document asks again for the proof it was added for", async () => {
