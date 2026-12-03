@@ -48,7 +48,8 @@ export default class CaseSeedSvc {
     const source = await prisma.case.findUnique({ where: { id: sourceCaseId } });
     if (!source) throw new HttpError("Case not found", 404);
 
-    const sourceDocuments = await DocumentRepo.listByCase(caseScope(source), sourceCaseId, "ACTIVE");
+    // #193: a document that couldn't be read isn't handed to the lawyer.
+    const sourceDocuments = (await DocumentRepo.listByCase(caseScope(source), sourceCaseId, "ACTIVE")).filter((d) => d.ragStatus !== "FAILED");
 
     const caseId = crypto.randomUUID();
 

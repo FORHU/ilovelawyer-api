@@ -126,6 +126,12 @@ describe("engagement thread (#517)", () => {
     await client.post({ documentId: crypto.randomUUID() }).expect(404);
   });
 
+  it("refuses a document that couldn't be read, so the lawyer never gets it (#193)", async () => {
+    await prisma.document.update({ where: { id: documentId }, data: { ragStatus: "FAILED" } });
+    await client.post({ body: "Here it is.", documentId }).expect(404);
+    expect(emitted.filter((e) => e.event === "engagement:document-added")).to.deep.equal([]);
+  });
+
   it("never lets the lawyer attach a document: the client's case is read-only to them", async () => {
     const { body } = await lawyer.post({ body: "See this", documentId }).expect(201);
     expect(body.document).to.equal(null);

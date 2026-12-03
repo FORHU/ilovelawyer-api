@@ -1,6 +1,6 @@
 import prisma from "../lib/prisma";
 import CaseAccess from "../utils/case-access";
-import { Prisma, RagStatus, DocumentStatus } from "@prisma/client";
+import { Prisma, RagStatus, DocumentStatus, DocumentFailureReason } from "@prisma/client";
 import CaseRepo from "./case.repository";
 import { scopeWhere, type WorkspaceScope } from "../utils/workspace";
 
@@ -265,8 +265,11 @@ export default class DocumentRepo {
     return result.count > 0;
   }
 
-  static async updateRagStatus(id: string, ragStatus: RagStatus) {
-    return prisma.document.update({ where: { id }, data: { ragStatus } });
+  /** FAILED records why (default PROCESSING_FAILED), READY clears it, and PENDING keeps it so a
+   * file being read again still shows it failed before (#192). */
+  static async updateRagStatus(id: string, ragStatus: RagStatus, failureReason?: DocumentFailureReason) {
+    const reason = ragStatus === "FAILED" ? (failureReason ?? "PROCESSING_FAILED") : ragStatus === "READY" ? null : undefined;
+    return prisma.document.update({ where: { id }, data: { ragStatus, failureReason: reason } });
   }
 
   static async updateExtractionMeta(

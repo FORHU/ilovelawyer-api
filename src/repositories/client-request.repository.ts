@@ -530,8 +530,9 @@ export default class ClientRequestRepo {
             jurisdiction: true,
             clientSide: true,
             parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } },
+            // #193: a document that couldn't be read never reaches the lawyer.
             documents: {
-              where: { status: "ACTIVE" },
+              where: { status: "ACTIVE", ragStatus: { not: "FAILED" } },
               select: { id: true, name: true, ragStatus: true, category: true, clientNote: true, clientNoteBy: true, file: { select: { s3Key: true, fileUrl: true, filename: true } } },
               orderBy: { createdAt: "asc" },
             },

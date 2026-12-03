@@ -20,7 +20,8 @@ import prisma from "../src/lib/prisma";
 import DocumentRepo from "../src/repositories/document.repository";
 import DocumentChunkRepo from "../src/repositories/document-chunk.repository";
 import ConsentSvc from "../src/services/consent.service";
-import DocumentExtractionSvc, { EMBED_ROUND_CHUNKS, imageWithoutTextPlaceholder } from "../src/services/document-extraction.service";
+import DocumentExtractionSvc, { EMBED_ROUND_CHUNKS, failureReasonOf, imageWithoutTextPlaceholder } from "../src/services/document-extraction.service";
+import { TRANSCRIBE_JOB_FAILED } from "../src/services/transcription.service";
 
 interface Emitted {
   userId: string;
@@ -62,6 +63,7 @@ describe("DocumentExtractionSvc socket events", () => {
 
   let emitted: Emitted[];
   let statusWrites: string[];
+  let failureReasons: (string | undefined)[];
   let doc: typeof baseDoc | null;
   let pages: { pageNumber: number; text: string }[];
   let insertedCount: number;
@@ -74,6 +76,7 @@ describe("DocumentExtractionSvc socket events", () => {
   beforeEach(() => {
     emitted = [];
     statusWrites = [];
+    failureReasons = [];
     aiAllowed = true;
     (ConsentSvc as any).mayRunAi = async () => aiAllowed;
     doc = { ...baseDoc };
@@ -84,8 +87,9 @@ describe("DocumentExtractionSvc socket events", () => {
       emitted.push({ userId, event, payload });
     };
     DocumentRepo.findByIdWithFile = (async () => doc) as any;
-    DocumentRepo.updateRagStatus = (async (id: string, ragStatus: string) => {
+    DocumentRepo.updateRagStatus = (async (id: string, ragStatus: string, failureReason?: string) => {
       statusWrites.push(ragStatus);
+      failureReasons.push(failureReason);
       return { ...baseDoc, id, ragStatus };
     }) as any;
     DocumentRepo.updateExtractionMeta = (async () => ({})) as any;
@@ -306,6 +310,67 @@ describe("DocumentExtractionSvc socket events", () => {
     await DocumentExtractionSvc.process("doc1");
 
     expect(emitted.map((e) => e.event)).to.deep.equal(["document:started", "document:failed"]);
+  });
+
+  describe("failure reason (#193)", () => {
+    it("is PROCESSING_FAILED when the document has no file", async () => {
+      doc = { ...baseDoc, file: null } as any;
+      await DocumentExtractionSvc.process("doc1");
+      expect(failureReasons).to.deep.equal(["PROCESSING_FAILED"]);
+    });
+
+    it("is PROCESSING_FAILED, not CORRUPTED, when a valid file has no text (a blank page, a scan OCR found nothing in)", async () => {
+      pages = [{ pageNumber: 1, text: "   " }];
+      await DocumentExtractionSvc.process("doc1");
+      expect(failureReasons).to.deep.equal(["PROCESSING_FAILED"]);
+    });
+
+    it("is PROCESSING_FAILED when reading the file hits an AWS or disk error, not the file's fault", async () => {
+      (textExtraction as any).extractPagesFromFile = async () => {
+        throw Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException", $metadata: { httpStatusCode: 400 } });
+      };
+      await DocumentExtractionSvc.process("doc1");
+      expect(failureReasons).to.deep.equal(["PROCESSING_FAILED"]);
+    });
+
+    describe("failureReasonOf", () => {
+      it("blames the file only for its own errors when reading it", () => {
+        expect(failureReasonOf(new Error("bad xref table"), "read")).to.equal("CORRUPTED");
+        expect(failureReasonOf(new Error("Unsupported document type for extraction (mimeType=image/gif)"), "read")).to.equal("UNSUPPORTED");
+        expect(failureReasonOf(Object.assign(new Error("Rate exceeded"), { $metadata: {} }), "read")).to.equal("PROCESSING_FAILED");
+        expect(failureReasonOf(Object.assign(new Error("no space left"), { code: "ENOSPC" }), "read")).to.equal("PROCESSING_FAILED");
+      });
+
+      it("calls only a job Transcribe rejected UNSUPPORTED", () => {
+        expect(failureReasonOf(new Error(`${TRANSCRIBE_JOB_FAILED}: The media format provided does not match`), "transcribe")).to.equal("UNSUPPORTED");
+        expect(failureReasonOf(Object.assign(new Error("Rate exceeded"), { $metadata: {} }), "transcribe")).to.equal("PROCESSING_FAILED");
+        expect(failureReasonOf(new Error("Timed out waiting for AWS Transcribe job"), "transcribe")).to.equal("PROCESSING_FAILED");
+      });
+    });
+
+    it("is CORRUPTED when reading the file throws", async () => {
+      (textExtraction as any).extractPagesFromFile = async () => {
+        throw new Error("bad xref table");
+      };
+      await DocumentExtractionSvc.process("doc1");
+      expect(statusWrites).to.deep.equal(["FAILED"]);
+      expect(failureReasons).to.deep.equal(["CORRUPTED"]);
+    });
+
+    it("is PROCESSING_FAILED when a later step throws", async () => {
+      (embedding as any).embedTexts = async () => {
+        throw new Error("boom");
+      };
+      await DocumentExtractionSvc.process("doc1");
+      expect(statusWrites).to.deep.equal(["FAILED"]);
+      expect(failureReasons).to.deep.equal(["PROCESSING_FAILED"]);
+    });
+
+    it("writes no reason on READY", async () => {
+      await DocumentExtractionSvc.process("doc1");
+      expect(statusWrites).to.deep.equal(["READY"]);
+      expect(failureReasons).to.deep.equal([undefined]);
+    });
   });
 
   it("emits document:retrying and leaves the row PENDING on a 429", async () => {

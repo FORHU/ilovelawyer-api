@@ -1,5 +1,5 @@
 import { maskResidentNumbers } from "../utils/kr-resident-number";
-import { Prisma, RagStatus } from "@prisma/client";
+import { DocumentFailureReason, Prisma, RagStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { emitToUser, type DocumentSocketEvent, type DocumentSocketPayload } from "../lib/socket";
 import DocumentRepo from "../repositories/document.repository";
@@ -7,7 +7,7 @@ import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import OrganizationRepo from "../repositories/organization.repository";
 import { downloadObjectToTempFile } from "../utils/s3";
 import { extractPagesFromFile, isImageDocument, type ExtractedPage } from "../utils/document-text-extraction";
-import { transcribeS3Media } from "./transcription.service";
+import { TRANSCRIBE_JOB_FAILED, transcribeS3Media } from "./transcription.service";
 import { MEDIA_DOCUMENT_EXTENSIONS, MEDIA_DOCUMENT_MIME_TYPES } from "../constants";
 import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
 import { embedTexts, isRateLimit } from "../utils/embedding";
@@ -31,6 +31,17 @@ function isMediaDocument(mimeType?: string | null, filename?: string): boolean {
  * re-transcribed, billably) forever. A short placeholder indexes it as a normal READY document
  * so the file is still findable by name and the case's evidence list isn't stuck on an error.
  */
+/** #193: why reading a file threw. Only the file's own fault is CORRUPTED or UNSUPPORTED; an AWS,
+ * network or disk error is ours (PROCESSING_FAILED), so the client isn't told a good file is broken. */
+export function failureReasonOf(err: unknown, stage: "read" | "transcribe"): DocumentFailureReason {
+  const e = (err ?? {}) as { message?: unknown; code?: unknown; $metadata?: unknown };
+  const message = typeof e.message === "string" ? e.message : "";
+  if (stage === "transcribe") return message.startsWith(TRANSCRIBE_JOB_FAILED) ? "UNSUPPORTED" : "PROCESSING_FAILED";
+  if (message.startsWith("Unsupported document type")) return "UNSUPPORTED";
+  if (e.$metadata || (typeof e.code === "string" && /^E[A-Z]+$/.test(e.code))) return "PROCESSING_FAILED";
+  return "CORRUPTED";
+}
+
 async function transcribeMedia(s3Key: string, documentId: string, filename: string): Promise<string> {
   const transcript = (await transcribeS3Media(s3Key, `document-${documentId}`)).trim();
   if (transcript) return transcript;
@@ -100,8 +111,13 @@ export default class DocumentExtractionSvc {
   /** Writes ragStatus, then pushes `event`. `updateRagStatus` returns the row, so the emit needs
    * no extra query and works even where the document was never loaded (the catch block). Throws
    * exactly what updateRagStatus throws (e.g. P2025 for a deleted document) — no emit then. */
-  private static async setStatus(documentId: string, ragStatus: RagStatus, event: DocumentSocketEvent): Promise<void> {
-    const doc = await DocumentRepo.updateRagStatus(documentId, ragStatus);
+  private static async setStatus(
+    documentId: string,
+    ragStatus: RagStatus,
+    event: DocumentSocketEvent,
+    failureReason?: DocumentFailureReason,
+  ): Promise<void> {
+    const doc = await DocumentRepo.updateRagStatus(documentId, ragStatus, failureReason);
     DocumentExtractionSvc.emit(doc, event, ragStatus);
   }
 
@@ -120,11 +136,14 @@ export default class DocumentExtractionSvc {
     // Set once a multi-round document starts writing chunks outside a transaction — a failure
     // after that must not leave a partial set behind (see the catch).
     let partialChunksWritten = false;
+    // Why a throw below failed the document (#193): set while reading the file itself, so the client
+    // can tell a broken or unsupported file apart from a failure on our side.
+    let failureReason: DocumentFailureReason = "PROCESSING_FAILED";
     try {
       const doc = await DocumentRepo.findByIdWithFile(documentId);
       if (!doc?.file?.s3Key) {
         logger.error("Document extraction: no file/s3Key for document", { documentId });
-        await DocumentExtractionSvc.setStatus(documentId, "FAILED", "document:failed");
+        await DocumentExtractionSvc.setStatus(documentId, "FAILED", "document:failed", "PROCESSING_FAILED");
         return;
       }
 
@@ -167,15 +186,21 @@ export default class DocumentExtractionSvc {
         options.onFileSize?.(download.bytes);
         try {
           extracted = await extractPagesFromFile(download.path, download.bytes, doc.mimeType, doc.name, doc.file.s3Key);
+        } catch (err) {
+          failureReason = failureReasonOf(err, "read");
+          throw err;
         } finally {
           await download.cleanup();
         }
       } else {
-        extracted = {
-          pages: [{ pageNumber: 1, text: await transcribeMedia(doc.file.s3Key, documentId, doc.name) }],
-          method: "text",
-          ocrAttempted: false,
-        };
+        let text: string;
+        try {
+          text = await transcribeMedia(doc.file.s3Key, documentId, doc.name);
+        } catch (err) {
+          failureReason = failureReasonOf(err, "transcribe");
+          throw err;
+        }
+        extracted = { pages: [{ pageNumber: 1, text }], method: "text", ocrAttempted: false };
       }
       let { pages } = extracted;
       let method: string = extracted.method;
@@ -249,7 +274,7 @@ export default class DocumentExtractionSvc {
       // reaches here. Only a genuinely empty non-image document does.
       if (trimmedPages.length === 0) {
         logger.warn("Document extraction: no text extracted", { documentId, name: doc.name, ocrAttempted });
-        await DocumentExtractionSvc.setStatus(documentId, "FAILED", "document:failed");
+        await DocumentExtractionSvc.setStatus(documentId, "FAILED", "document:failed", "PROCESSING_FAILED");
         return;
       }
 
@@ -285,7 +310,7 @@ export default class DocumentExtractionSvc {
       const tChunked = Date.now();
       if (chunks.length === 0) {
         logger.warn("Document extraction: no chunks", { documentId, name: doc.name });
-        await DocumentExtractionSvc.setStatus(documentId, "FAILED", "document:failed");
+        await DocumentExtractionSvc.setStatus(documentId, "FAILED", "document:failed", "PROCESSING_FAILED");
         return;
       }
 
@@ -386,7 +411,7 @@ export default class DocumentExtractionSvc {
           chunkCount,
           embeddedCount,
         });
-        await DocumentExtractionSvc.setStatus(documentId, "FAILED", "document:failed");
+        await DocumentExtractionSvc.setStatus(documentId, "FAILED", "document:failed", "PROCESSING_FAILED");
         return;
       }
 
@@ -438,6 +463,7 @@ export default class DocumentExtractionSvc {
         documentId,
         ragStatus,
         ragStatus === "PENDING" ? "document:retrying" : "document:failed",
+        failureReason,
       ).catch((updateErr) => {
         // P2025: the document was deleted (or its user/org cascaded away) while extraction
         // was still in flight — expected race with delete, not a real failure to surface.
