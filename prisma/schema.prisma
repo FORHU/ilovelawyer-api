@@ -241,6 +241,8 @@ model Session {
 }
 
 model DocumentUploadGrant {
+  // Stored with Document.clientNote encryption so confirmation can move the ciphertext atomically.
+  pendingClientNote String? @db.Text
   evidenceDraftId String? @unique
   evidenceSource String?
   evidenceSuggestionId String?

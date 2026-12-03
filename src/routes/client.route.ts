@@ -147,6 +147,7 @@ router.patch("/cases/:caseId/evidence/references/:referenceId", asyncHandler(Cli
 router.get("/cases/:caseId/evidence/drafts", asyncHandler(ClientCaseCtrl.listEvidenceDrafts));
 router.post("/cases/:caseId/evidence/drafts", asyncHandler(ClientCaseCtrl.startEvidenceDraft));
 router.post("/cases/:caseId/evidence/drafts/:draftId/uploaded", asyncHandler(ClientCaseCtrl.uploadedEvidenceDraft));
+router.patch("/cases/:caseId/evidence/drafts/:draftId/note", asyncHandler(ClientCaseCtrl.setEvidenceDraftNote));
 router.post("/cases/:caseId/evidence/drafts/:draftId/confirm", asyncHandler(ClientCaseCtrl.confirmEvidenceDraft));
 router.delete("/cases/:caseId/evidence/drafts/:draftId", asyncHandler(ClientCaseCtrl.removeEvidenceDraft));
 router.get("/cases/:caseId/evidence-suggestions", asyncHandler(ClientCaseCtrl.evidence));

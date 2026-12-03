@@ -228,6 +228,12 @@ export default class ClientCaseCtrl {
     res.json(await ClientEvidenceDraftSvc.uploaded(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId));
   }
 
+  static async setEvidenceDraftNote(req: Request, res: Response) {
+    const { note } = validate<{ note: string }>(documentNoteSchema, req.body);
+    await ClientEvidenceDraftSvc.setNote(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId, note);
+    res.sendStatus(204);
+  }
+
   static async confirmEvidenceDraft(req: Request, res: Response) {
     res.json(await ClientEvidenceDraftSvc.confirm(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId));
   }

@@ -1,5 +1,6 @@
 ﻿import { randomUUID } from "crypto";
 import prisma from "../lib/prisma";
+import { openDocumentNote, sealDocumentNote } from "../repositories/document-note.repository";
 import HttpError from "../utils/http-error";
 import { getObjectHead } from "../utils/s3";
 import { assertBatchWithinLimit } from "../utils/upload-batch-limit";
@@ -27,18 +28,33 @@ export default class ClientEvidenceDraftSvc {
     await ClientCaseSvc.load(workspace, caseId);
     const where = { userId, caseId, evidenceDraftId: id, cancelledAt: null, expiresAt: { gt: new Date() } };
     const grant = await prisma.documentUploadGrant.findFirst({ where });
-    if (!grant) throw unavailable();
+    if (!grant) {
+      // Another tab may already have confirmed the grant whose acknowledgement was interrupted.
+      const saved = await prisma.document.findFirst({ where: { userId, caseId, evidenceDraftId: id },
+        select: { name: true, evidenceSource: true, evidenceSuggestionId: true, clientNote: true } });
+      if (saved) return { id, name: saved.name, source: saved.evidenceSource, suggestionId: saved.evidenceSuggestionId, note: openDocumentNote(saved.clientNote) };
+      throw new HttpError("Pending evidence not found", 404, "EVIDENCE_DRAFT_UNAVAILABLE");
+    }
     await getObjectHead(grant.key, 1);
     // The PUT link expires after an hour. Give a reviewed upload a day for the Done action.
     if (!(await prisma.documentUploadGrant.updateMany({ where, data: { uploadedAt: new Date(), expiresAt: new Date(Date.now() + 86_400_000) } })).count) throw unavailable();
-    return { id, name: grant.filename, source: grant.evidenceSource, suggestionId: grant.evidenceSuggestionId };
+    return { id, name: grant.filename, source: grant.evidenceSource, suggestionId: grant.evidenceSuggestionId, note: openDocumentNote(grant.pendingClientNote) };
   }
 
   static async list(workspace: ClientWorkspace, userId: string, caseId: string) {
     await ClientCaseSvc.load(workspace, caseId);
     const rows = await prisma.documentUploadGrant.findMany({ where: { userId, caseId, evidenceDraftId: { not: null },
       uploadedAt: { not: null }, cancelledAt: null, expiresAt: { gt: new Date() } }, orderBy: [{ uploadedAt: "asc" }, { key: "asc" }] });
-    return rows.map(g => ({ id: g.evidenceDraftId!, name: g.filename, source: g.evidenceSource, suggestionId: g.evidenceSuggestionId }));
+    return rows.map(g => ({ id: g.evidenceDraftId!, name: g.filename, source: g.evidenceSource, suggestionId: g.evidenceSuggestionId, note: openDocumentNote(g.pendingClientNote) }));
+  }
+
+  static async setNote(workspace: ClientWorkspace, userId: string, caseId: string, id: string, note: string) {
+    await ClientCaseSvc.load(workspace, caseId);
+    const updated = await prisma.documentUploadGrant.updateMany({
+      where: { userId, caseId, evidenceDraftId: id, cancelledAt: null, uploadedAt: { not: null }, expiresAt: { gt: new Date() } },
+      data: { pendingClientNote: sealDocumentNote(note) },
+    });
+    if (!updated.count) throw unavailable();
   }
 
   static async remove(workspace: ClientWorkspace, userId: string, caseId: string, id: string) {
