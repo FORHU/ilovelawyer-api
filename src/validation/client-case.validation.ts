@@ -15,6 +15,18 @@ import {
 } from "../constants/client-case.constants";
 import { CLIENT_SIDES, PARTY_NAME_MAX_LENGTH, UK_JURISDICTIONS } from "./case.validation";
 
+const referenceFields = {
+  label: Joi.string().trim().min(1).max(240),
+  heldBy: Joi.string().trim().max(500).allow(null).empty(""),
+  note: Joi.string().trim().max(2000).allow(null).empty(""),
+};
+export const createEvidenceReferenceSchema = Joi.object({
+  ...referenceFields, label: referenceFields.label.required(), id: Joi.string().uuid().required(),
+});
+export const patchEvidenceReferenceSchema = Joi.object({
+  ...referenceFields, revision: Joi.number().integer().min(1).required(), documentId: Joi.string().uuid().allow(null),
+}).or("label", "heldBy", "note", "documentId");
+
 const filename = Joi.string()
   .required()
   .pattern(ALLOWED_DOCUMENT_FILENAME_PATTERN)

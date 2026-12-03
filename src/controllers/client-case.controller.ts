@@ -1,3 +1,4 @@
+import ClientEvidenceReferenceSvc, { type ReferenceFields, type ReferenceChanges } from "../services/client-evidence-reference.service";
 import ClientEvidenceDraftSvc from "../services/client-evidence-draft.service";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import { Request, Response } from "express";
@@ -17,6 +18,8 @@ import ClientCaseDeletionSvc from "../services/client-case-deletion.service";
 import { contentDisposition } from "../utils/content-disposition";
 import { ALLOWED_DOCUMENT_EXTENSIONS, DOCUMENT_UPLOAD_BATCH_MAX_BYTES } from "../constants";
 import {
+  createEvidenceReferenceSchema,
+  patchEvidenceReferenceSchema,
   addClientDocumentSchema,
   answerClientQuestionSchema,
   correctClientStorySchema,
@@ -107,6 +110,20 @@ export default class ClientCaseCtrl {
   /** The proof suggested for the case, without writing any (null when there's none yet). */
   static async evidence(req: Request, res: Response) {
     res.status(200).json(await ClientEvidenceSvc.read(clientWorkspaceOf(req), req.params.caseId));
+  }
+
+  static async listEvidenceReferences(req: Request, res: Response) {
+    res.json(await ClientEvidenceReferenceSvc.list(clientWorkspaceOf(req), req.params.caseId));
+  }
+
+  static async addEvidenceReference(req: Request, res: Response) {
+    const { id, ...fields } = validate<ReferenceFields & { id: string }>(createEvidenceReferenceSchema, req.body);
+    res.status(201).json(await ClientEvidenceReferenceSvc.add(clientWorkspaceOf(req), req.params.caseId, id, fields));
+  }
+
+  static async updateEvidenceReference(req: Request, res: Response) {
+    const changes = validate<ReferenceChanges>(patchEvidenceReferenceSchema, req.body);
+    res.json(await ClientEvidenceReferenceSvc.update(clientWorkspaceOf(req), req.params.caseId, req.params.referenceId, changes));
   }
 
   /** The client's own note on one of their documents. */
