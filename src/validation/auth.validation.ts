@@ -17,6 +17,9 @@ export const signupSchema = Joi.object({
   // Optional for now so an older app build can still sign up (see AuthSvc.signup); when
   // present it can only be `true`.
   acceptedTerms: Joi.boolean().valid(true).optional(),
+  // "I am 18 or older". Optional here because only a KR client must send it, and the site isn't
+  // known to the schema: AuthSvc.signup refuses a KR client without it (AGE_CONFIRMATION_REQUIRED).
+  confirmedAdult: Joi.boolean().valid(true).optional(),
 });
 
 export const loginSchema = Joi.object({
@@ -37,6 +40,8 @@ export const googleLoginSchema = Joi.object({
   idToken: Joi.string().required(),
   remember: Joi.boolean().optional(),
   acceptedTerms: Joi.boolean().optional(),
+  // See signupSchema. Only read when this call creates a KR client account.
+  confirmedAdult: Joi.boolean().optional(),
   caseInviteToken: Joi.string().uuid().optional(),
 });
 

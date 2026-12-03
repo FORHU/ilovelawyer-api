@@ -118,6 +118,8 @@ export default class AuthRepo {
     privacyNoticeVersion?: string | null;
     /** Verify before plan (PlanGateSvc): a UK lawyer's sign-up. */
     verifyBeforePlan?: boolean;
+    /** Set only when the request carried the 18+ confirmation; stamped with ageConfirmedAt. */
+    ageConfirmationVersion?: string | null;
   }) {
     return bustUsersList(
       await prisma.user.create({
@@ -133,6 +135,7 @@ export default class AuthRepo {
           verifyBeforePlan: data.verifyBeforePlan ?? false,
           freeCreditUsd: FREE_CREDIT_USD,
           ...(data.termsVersion ? { termsAcceptedAt: new Date(), termsVersion: data.termsVersion } : {}),
+          ...(data.ageConfirmationVersion ? { ageConfirmedAt: new Date(), ageConfirmationVersion: data.ageConfirmationVersion } : {}),
         },
       })
     );
@@ -393,6 +396,8 @@ export default class AuthRepo {
     privacyNoticeVersion?: string | null;
     /** Verify before plan (PlanGateSvc): a UK lawyer's sign-up. */
     verifyBeforePlan?: boolean;
+    /** Set only when the request carried the 18+ confirmation; stamped with ageConfirmedAt. */
+    ageConfirmationVersion?: string | null;
   }) {
     const email = normalizeEmail(data.email);
     const base = email.split("@")[0].replace(/[^a-zA-Z0-9_]/g, "").slice(0, 20) || "user";
@@ -417,6 +422,7 @@ export default class AuthRepo {
               freeCreditUsd: FREE_CREDIT_USD,
               ...(data.privacyNoticeVersion && { privacyNoticeVersion: data.privacyNoticeVersion, privacyNoticeShownAt: new Date() }),
           verifyBeforePlan: data.verifyBeforePlan ?? false,
+              ...(data.ageConfirmationVersion && { ageConfirmedAt: new Date(), ageConfirmationVersion: data.ageConfirmationVersion }),
             },
           })
         );

@@ -21,9 +21,10 @@ import * as templateModule from "../src/utils/template";
 import HttpError from "../src/utils/http-error";
 import { isUniqueViolation, normalizeEmail } from "../src/utils/auth.utils";
 import { REFRESH_TOKEN_SECRET } from "../src/config";
-import { GOOGLE_PHOTO_SIGNUP_WAIT_MS, TERMS_VERSION } from "../src/constants";
+import { AGE_CONFIRMATION_VERSION, GOOGLE_PHOTO_SIGNUP_WAIT_MS, TERMS_VERSION } from "../src/constants";
 import AvatarSvc from "../src/services/avatar.service";
 import prisma from "../src/lib/prisma";
+import { runWithRequestContext } from "../src/lib/request-context";
 
 // Captured before any test monkeypatches AuthRepo.createGoogleUser.
 const realCreateGoogleUser = AuthRepo.createGoogleUser.bind(AuthRepo);
@@ -271,6 +272,56 @@ describe("AuthSvc Google sign-in", () => {
       expect(deletedPending).to.be.empty;
     });
 
+    describe("18+ confirmation (KR clients only)", () => {
+      const asClient = <T>(fn: () => Promise<T>) =>
+        runWithRequestContext(
+          { requestId: "req-1", ip: null, userAgent: null, userId: () => null, organizationId: () => null, tenantCode: () => null, clientApp: "user" },
+          fn,
+        );
+
+      it("refuses a new KR client without the box (428 AGE_CONFIRMATION_REQUIRED) and creates nothing", async () => {
+        await expectHttpError(asClient(() => AuthSvc.loginWithGoogle("token", true, "KR", true, undefined, false)), 428, "AGE_CONFIRMATION_REQUIRED");
+        expect(createdGoogleUsers).to.be.empty;
+        expect(sessions).to.be.empty;
+      });
+
+      it("leaves an abandoned signup in place when it refuses, so the retry finds the same state", async () => {
+        (AuthRepo as any).findByEmail = async () => row({ isEmailVerified: false, approvalStatus: "PENDING", password: "hash" });
+        await expectHttpError(asClient(() => AuthSvc.loginWithGoogle("token", true, "KR", true, undefined, false)), 428, "AGE_CONFIRMATION_REQUIRED");
+        expect(deletedPending).to.be.empty;
+      });
+
+      it("creates the KR client on the retry with the box and records the wording version", async () => {
+        await asClient(() => AuthSvc.loginWithGoogle("token", true, "KR", true, undefined, true));
+        expect(createdGoogleUsers).to.have.length(1);
+        expect(createdGoogleUsers[0]).to.include({ role: "USER", ageConfirmationVersion: AGE_CONFIRMATION_VERSION });
+      });
+
+      it("asks Terms first when both are missing", async () => {
+        await expectHttpError(asClient(() => AuthSvc.loginWithGoogle("token", true, "KR", false, undefined, false)), 428, "TERMS_ACCEPTANCE_REQUIRED");
+      });
+
+      it("never asks a returning KR client", async () => {
+        const realFindSiteCode = (AuthRepo as any).findSiteCode;
+        (AuthRepo as any).findSiteCode = async () => "KR";
+        (AuthRepo as any).findByGoogleId = async () => row({ googleId: "sub-1", role: "USER", tenant: { code: "KR", name: "Korea" } });
+        try {
+          await asClient(() => AuthSvc.loginWithGoogle("token", true, "KR", false, undefined, false));
+          expect(createdGoogleUsers).to.be.empty;
+          expect(sessions).to.have.length(1);
+        } finally {
+          (AuthRepo as any).findSiteCode = realFindSiteCode;
+        }
+      });
+
+      it("asks no UK or PH client and no KR lawyer, and records nothing", async () => {
+        await asClient(() => AuthSvc.loginWithGoogle("token", true, "UK", true, undefined, false));
+        await asClient(() => AuthSvc.loginWithGoogle("token", true, "PH", true, undefined, true));
+        await AuthSvc.loginWithGoogle("token", true, "KR", true, undefined, false);
+        expect(createdGoogleUsers.map((d) => d.ageConfirmationVersion)).to.deep.equal([null, null, null]);
+      });
+    });
+
     it("resolves a lost googleId race to the winner's account instead of a 500", async () => {
       let lookups = 0;
       (AuthRepo as any).findByGoogleId = async () => (lookups++ === 0 ? null : row({ id: "winner", googleId: "sub-1" }));
@@ -429,6 +480,20 @@ describe("AuthRepo.createGoogleUser", () => {
     expect(attempts[0].username).to.equal("john");
     expect(attempts[2].username).to.match(/^john\d{4}$/);
     expect(created).to.include({ email: "john@firm.com", termsVersion: TERMS_VERSION });
+  });
+
+  it("stamps ageConfirmedAt from the server clock only when a confirmation version is passed", async () => {
+    const rows: any[] = [];
+    (prisma.user as any).create = async ({ data }: any) => (rows.push(data), data);
+    const before = Date.now();
+
+    await realCreateGoogleUser({ email: "a@b.com", googleId: "sub-1", role: "USER", termsVersion: TERMS_VERSION, ageConfirmationVersion: AGE_CONFIRMATION_VERSION });
+    await realCreateGoogleUser({ email: "c@d.com", googleId: "sub-2", role: "USER", termsVersion: TERMS_VERSION });
+
+    expect(rows[0].ageConfirmationVersion).to.equal(AGE_CONFIRMATION_VERSION);
+    expect(rows[0].ageConfirmedAt).to.be.instanceOf(Date);
+    expect(rows[0].ageConfirmedAt.getTime()).to.be.at.least(before);
+    expect(rows[1]).to.not.have.any.keys("ageConfirmedAt", "ageConfirmationVersion");
   });
 
   it("rethrows a googleId/email collision for the service to resolve", async () => {

@@ -35,6 +35,7 @@ import {
   CLIENT_SITE_NAMES,
   VERIFY_BEFORE_PLAN_TENANTS,
   termsVersionFor, publishedNoticeVersion,
+  AGE_CONFIRMATION_VERSION, requiresAgeConfirmation,
 } from "../constants";
 import { generateOtpCode, duplicateEmailMessage, isGoogleSsoAccount, isUniqueViolation, normalizeEmail } from "../utils/auth.utils";
 
@@ -46,10 +47,15 @@ export default class AuthSvc {
     name: string,
     requestTenantCode: TenantCode | null = null,
     acceptedTerms = false,
+    confirmedAdult = false,
   ) {
     email = normalizeEmail(email);
     const role = roleForClientApp(currentClientApp());
     const tenantCode = AuthSvc.signupTenantCode(role, requestTenantCode);
+    const ageConfirmationVersion = AuthSvc.ageConfirmationVersionFor(role, tenantCode, confirmedAdult);
+    if (ageConfirmationVersion === undefined) {
+      throw new HttpError("Please confirm you are 18 or older.", 400, "AGE_CONFIRMATION_REQUIRED");
+    }
 
     const existingUser = await AuthRepo.findByEmail(email);
     if (existingUser) {
@@ -87,6 +93,7 @@ export default class AuthSvc {
         termsVersion: acceptedTerms ? termsVersionFor(role, tenantCode) : null,
         privacyNoticeVersion: publishedNoticeVersion(role, tenantCode),
         verifyBeforePlan: AuthSvc.verifiesBeforePlan(role, tenantCode),
+        ageConfirmationVersion,
       });
     } catch (err) {
       // The findByEmail/findByUsername checks above aren't atomic with this insert — a
@@ -125,6 +132,15 @@ export default class AuthSvc {
    * A client account always gets one: DEFAULT_CLIENT_TENANT_CODE (UK) when the request names none. */
   private static signupTenantCode(role: Role, requestTenantCode: TenantCode | null): TenantCode | null {
     return role === "USER" ? (requestTenantCode ?? DEFAULT_CLIENT_TENANT_CODE) : requestTenantCode;
+  }
+
+  /** The 18+ wording version to store on a new account (with ageConfirmedAt), null when this
+   * account isn't asked, or undefined when it must confirm and didn't: the caller refuses then.
+   * Only a KR client is asked (requiresAgeConfirmation); a confirmation sent from anywhere else
+   * is ignored, so UK/PH and lawyer rows stay null. */
+  private static ageConfirmationVersionFor(role: Role, tenantCode: TenantCode | null, confirmedAdult: boolean): string | null | undefined {
+    if (!requiresAgeConfirmation(role, tenantCode)) return null;
+    return confirmedAdult ? AGE_CONFIRMATION_VERSION : undefined;
   }
 
   /** Verify before plan (PlanGateSvc) holds new lawyers on the UK and KR sites: there the Lawyer
@@ -613,18 +629,20 @@ export default class AuthSvc {
 
   /** `acceptedTerms` only matters when this call would create the account — a returning
    * Google user is never re-asked. Without it, nothing is created and the client gets 428
-   * TERMS_ACCEPTANCE_REQUIRED so it can show the Terms and retry with the same token. */
+   * TERMS_ACCEPTANCE_REQUIRED so it can show the Terms and retry with the same token.
+   * `confirmedAdult` is the same for a KR client's 18+ box: 428 AGE_CONFIRMATION_REQUIRED. */
   static async loginWithGoogle(
     idToken: string,
     remember = true,
     requestTenantCode: TenantCode | null = null,
     acceptedTerms = false,
     caseInviteToken?: string,
+    confirmedAdult = false,
   ) {
     return AuthSvc.auditSignIn(
       "google",
       undefined,
-      () => AuthSvc.googleSignIn(idToken, remember, requestTenantCode, acceptedTerms, caseInviteToken),
+      () => AuthSvc.googleSignIn(idToken, remember, requestTenantCode, acceptedTerms, caseInviteToken, confirmedAdult),
       (result) => result.user?.id,
     );
   }
@@ -634,7 +652,8 @@ export default class AuthSvc {
     remember: boolean,
     requestTenantCode: TenantCode | null,
     acceptedTerms: boolean,
-    caseInviteToken?: string,
+    caseInviteToken: string | undefined,
+    confirmedAdult: boolean,
   ) {
     const { googleId, email: googleEmail, name, picture, isEmailVerified } = await verifyGoogleToken(idToken);
 
@@ -669,13 +688,20 @@ export default class AuthSvc {
         throw new HttpError("Terms acceptance required", 428, "TERMS_ACCEPTANCE_REQUIRED");
       }
 
+      // Same Tenant rule as password signup — see the comment there.
+      const role = roleForClientApp(currentClientApp());
+      const tenantCode = AuthSvc.signupTenantCode(role, requestTenantCode);
+      const ageConfirmationVersion = AuthSvc.ageConfirmationVersionFor(role, tenantCode, confirmedAdult);
+      if (ageConfirmationVersion === undefined) {
+        // Before the abandoned-signup delete below: a refusal changes nothing, and the retry with
+        // the same token finds the same state.
+        throw new HttpError("Please confirm you are 18 or older.", 428, "AGE_CONFIRMATION_REQUIRED");
+      }
+
       if (replacesAbandonedSignup) {
         await AuthRepo.deleteUnverifiedPendingUser(email);
       }
 
-      // Same Tenant rule as password signup — see the comment there.
-      const role = roleForClientApp(currentClientApp());
-      const tenantCode = AuthSvc.signupTenantCode(role, requestTenantCode);
       const tenantId = tenantCode ? await TenantRepo.findIdByCode(tenantCode) : null;
       try {
         user = await AuthRepo.createGoogleUser({
@@ -687,6 +713,7 @@ export default class AuthSvc {
           termsVersion: termsVersionFor(role, tenantCode),
           privacyNoticeVersion: publishedNoticeVersion(role, tenantCode),
         verifyBeforePlan: AuthSvc.verifiesBeforePlan(role, tenantCode),
+          ageConfirmationVersion,
         });
         created = true;
       } catch (err) {

@@ -20,14 +20,22 @@ import {
 
 export default class AuthCtrl {
   static async signup(req: Request, res: Response) {
-    const { username, email, password, name, acceptedTerms } = req.body;
+    const { username, email, password, name, acceptedTerms, confirmedAdult } = req.body;
 
-    const { error } = signupSchema.validate({ username, email, password, name, acceptedTerms });
+    const { error } = signupSchema.validate({ username, email, password, name, acceptedTerms, confirmedAdult });
     if (error) {
       throw new HttpError(error.message, 400);
     }
 
-    const user = await AuthSvc.signup(username, email, password, name, resolveTenantCodeFromRequest(req), acceptedTerms === true);
+    const user = await AuthSvc.signup(
+      username,
+      email,
+      password,
+      name,
+      resolveTenantCodeFromRequest(req),
+      acceptedTerms === true,
+      confirmedAdult === true,
+    );
 
     return res.status(201).json({
       id: user.id,
@@ -104,9 +112,9 @@ export default class AuthCtrl {
   }
 
   static async google(req: Request, res: Response) {
-    const { idToken, remember, acceptedTerms, caseInviteToken } = req.body;
+    const { idToken, remember, acceptedTerms, confirmedAdult, caseInviteToken } = req.body;
 
-    const { error } = googleLoginSchema.validate({ idToken, remember, acceptedTerms, caseInviteToken });
+    const { error } = googleLoginSchema.validate({ idToken, remember, acceptedTerms, confirmedAdult, caseInviteToken });
     if (error) {
       throw new HttpError(error.message, 400);
     }
@@ -119,6 +127,7 @@ export default class AuthCtrl {
       resolveTenantCodeFromRequest(req),
       acceptedTerms === true,
       caseInviteToken,
+      confirmedAdult === true,
     );
     setRefreshTokenCookie(res, refreshToken, remember ?? true);
 

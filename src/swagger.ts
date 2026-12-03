@@ -465,6 +465,11 @@ const swaggerSpec: OAS3Definition = {
                   email: { type: "string", format: "email", example: "juan@example.com" },
                   password: { type: "string", minLength: 10, example: "P@ssword123" },
                   acceptedTerms: { type: "boolean", enum: [true], description: "Terms of Service accepted; recorded as termsAcceptedAt/termsVersion" },
+                  confirmedAdult: {
+                    type: "boolean",
+                    enum: [true],
+                    description: "\"I am 18 or older\" ticked. Required for a KR client sign-up; recorded as ageConfirmedAt/ageConfirmationVersion. Ignored everywhere else",
+                  },
                 },
               },
             },
@@ -472,7 +477,10 @@ const swaggerSpec: OAS3Definition = {
         },
         responses: {
           201: { description: "User created", content: { "application/json": { schema: { $ref: "#/components/schemas/User" } } } },
-          400: { description: "Validation error", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          400: {
+            description: "Validation error, or code AGE_CONFIRMATION_REQUIRED: a KR client sign-up without confirmedAdult. Nothing was created",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
           409: {
             description:
               "Email or username already in use. From the client app (X-Client-App: user), an email registered to a lawyer account answers with code EMAIL_REGISTERED_AS_LAWYER.",
@@ -585,6 +593,10 @@ const swaggerSpec: OAS3Definition = {
                     type: "boolean",
                     description: "Terms of Service accepted. Required only when this call would create the account; ignored for returning users",
                   },
+                  confirmedAdult: {
+                    type: "boolean",
+                    description: "\"I am 18 or older\" ticked. Required only when this call would create a KR client account; ignored otherwise",
+                  },
                 },
               },
             },
@@ -599,7 +611,8 @@ const swaggerSpec: OAS3Definition = {
             content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
           },
           428: {
-            description: "code TERMS_ACCEPTANCE_REQUIRED — a new Google identity without acceptedTerms. Nothing was created; retry with acceptedTerms: true",
+            description:
+              "code TERMS_ACCEPTANCE_REQUIRED — a new Google identity without acceptedTerms; code AGE_CONFIRMATION_REQUIRED — a new KR client without confirmedAdult. Nothing was created; retry with the same token and the missing flag set to true",
             content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
           },
         },
