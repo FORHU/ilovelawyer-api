@@ -10,6 +10,15 @@ type Paths = NonNullable<OAS3Definition["paths"]>;
 
 const TAG = "Client App";
 const security = [{ bearerAuth: [] }];
+const chronologyFields = {
+  title: { type: "string", maxLength: 500 }, explanation: { type: "string", nullable: true, maxLength: 5000 },
+  people: { type: "array", items: { type: "string" } }, date: { type: "string", nullable: true, description: "YYYY-MM-DD, YYYY-MM or YYYY according to precision; null for UNKNOWN. Never an upload timestamp." },
+  datePrecision: { type: "string", enum: ["DAY", "MONTH", "YEAR", "UNKNOWN"] }, approximate: { type: "boolean" }, disputed: { type: "boolean" },
+  links: { type: "array", description: "Ordered same-case item identities. A held reference keeps its ID when its original arrives.", items: { type: "object", required: ["kind", "itemId"], properties: { kind: { type: "string", enum: ["DOCUMENT", "REFERENCE"] }, itemId: { type: "string", format: "uuid" } } } },
+};
+const chronologyId = { type: "string", format: "uuid" };
+const chronologyRevision = { type: "integer", minimum: 0 };
+const chronologyEvent = { type: "object", properties: { ...chronologyFields, id: chronologyId, revision: chronologyRevision, origin: { type: "string", enum: ["CLIENT", "STORED", "INTAKE"] }, intakeItemId: { type: "string", nullable: true } } };
 const caseId = { name: "caseId", in: "path", required: true, schema: { type: "string" } };
 const json = (schema: object) => ({ "application/json": { schema } });
 const err = (description: string) => ({ description, content: json({ $ref: "#/components/schemas/Error" }) });
@@ -1249,6 +1258,18 @@ export const clientAppPaths: Paths = {
         502: err("PAYMENT_PROVIDER_ERROR: Stripe refused; the refund is recorded FAILED and nothing is held"),
       },
     },
+  },
+  "/client/cases/{caseId}/timeline-events": {
+    get: { tags: [TAG], security, parameters: [caseId], summary: "List saved client events and unedited stored timeline rows (revision zero). Undated events sort last.", responses: {
+      200: { description: "Case-owned chronology", content: json({ type: "array", items: chronologyEvent }) }, 404: err("Case not found") } },
+    post: { tags: [TAG], security, parameters: [caseId], summary: "Create an event with a caller-generated UUID. Optionally promote a uniquely identified item from the current intake timeline.",
+      requestBody: { required: true, content: json({ type: "object", required: [...Object.keys(chronologyFields), "id"], properties: { ...chronologyFields, id: chronologyId, intakeItemId: { type: "string", nullable: true } } }) },
+      responses: { 201: { description: "Saved event or matching retry", content: json(chronologyEvent) }, 400: err("Invalid event or calendar date"), 404: err("Case or item not found"), 409: err("TIMELINE_CONFLICT") } },
+  },
+  "/client/cases/{caseId}/timeline-events/{eventId}": {
+    patch: { tags: [TAG], security, parameters: [caseId, { name: "eventId", in: "path", required: true, schema: chronologyId }], summary: "Replace editable context and links at the supplied revision. Unlinking preserves the evidence item.",
+      requestBody: { required: true, content: json({ type: "object", required: [...Object.keys(chronologyFields), "revision"], properties: { ...chronologyFields, revision: chronologyRevision } }) },
+      responses: { 200: { description: "Updated event or matching retry", content: json(chronologyEvent) }, 400: err("Invalid event or revision"), 404: err("Case, event or item not found"), 409: err("TIMELINE_CONFLICT") } },
   },
   "/client/cases/{caseId}/intake": {
     get: {
