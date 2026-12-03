@@ -9,6 +9,7 @@ import quotationsRemoved from "../middleware/quotations-removed.middleware";
 import requireClientAccount from "../middleware/require-client-account.middleware";
 import requireConsent from "../middleware/require-consent.middleware";
 import { requireClientAi, requireClientRequests } from "../middleware/require-client-site-feature.middleware";
+import clientTimeline from "./client-timeline.route";
 import ClientCaseCtrl from "../controllers/client-case.controller";
 import ClientRequestCtrl from "../controllers/client-request.controller";
 import caseLawyerInviteRoute from "./case-lawyer-invite.route";
@@ -141,6 +142,7 @@ router.post("/cases/:caseId/story/facts", requireClientAi, requireConsent("AI_PR
 // The evidence step after the questions: proof suggested from the story and answers. Starting asks
 // the AI once (consent needed); reading and "I don't have this" never do.
 // A manual record of physical or externally held evidence, independent of AI processing.
+router.use("/cases/:caseId/timeline-events", clientTimeline);
 router.get("/cases/:caseId/evidence/references", asyncHandler(ClientCaseCtrl.listEvidenceReferences));
 router.post("/cases/:caseId/evidence/references", asyncHandler(ClientCaseCtrl.addEvidenceReference));
 router.patch("/cases/:caseId/evidence/references/:referenceId", asyncHandler(ClientCaseCtrl.updateEvidenceReference));

@@ -1097,6 +1097,7 @@ model Case {
   consultations               Consultation[]
   transcriptions              Transcription[]
   events                      Event[]
+  clientTimelineEvents        ClientTimelineEvent[]
   timelineEvents              CaseTimelineEvent[]
   risks                       CaseRisk[]
   evidenceMatrix              EvidenceMatrixItem[]
@@ -2873,6 +2874,34 @@ model ScreenPreset {
 
   @@index([userId])
   @@index([screenCount])
+}
+
+// Client-owned corrections survive replacement of either AI-derived timeline. A STORED
+// override keeps the CaseTimelineEvent id even if that legacy row is later removed.
+model ClientTimelineEvent {
+  caseId       String
+  id           String
+  origin       String
+  intakeItemId String?
+  context      String @db.Text
+  revision     Int @default(1)
+  case         Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  links        ClientTimelineEventLink[]
+  @@id([caseId, id])
+  @@unique([caseId, intakeItemId])
+}
+
+// Preserve a missing item's identity after file removal. Both target kinds are validated
+// against the same case before insertion; removing an edge never changes the original.
+model ClientTimelineEventLink {
+  caseId   String
+  eventId  String
+  kind     String
+  itemId   String
+  position Int
+  event    ClientTimelineEvent @relation(fields: [caseId,eventId], references: [caseId,id], onDelete: Cascade)
+  @@id([caseId,eventId,kind,itemId])
+  @@index([caseId,kind,itemId])
 }
 
 model CaseTimelineEvent {
