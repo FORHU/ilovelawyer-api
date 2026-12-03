@@ -781,6 +781,13 @@ describe("CaseLawyerInvite", function () {
       expect(row?.previewCaseId).to.equal(ok.caseId);
       expect(row?.previewUserId).to.equal(guest.id);
       expect(row?.previewEmail).to.equal("lawyer@example.com");
+
+      // One PDF case brief, ready to download, is pre-generated for the guest (nothing a
+      // previewOnly guest can trigger themselves — that route is AI_READS, which
+      // previewOnlyDenyWrites refuses for this account same as a write).
+      const brief = await prisma.caseBriefExport.findFirst({ where: { caseId: ok.caseId } });
+      expect(brief?.format).to.equal("pdf");
+      expect(brief?.userId).to.equal(guest.id);
     });
 
     it("reuses the same preview case and guest on a second open instead of seeding twice", async () => {

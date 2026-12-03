@@ -9,6 +9,7 @@ import AuthRepo from "../repositories/auth.repository";
 import TenantRepo from "../repositories/tenant.repository";
 import PaymentPlanSvc from "./payment-plan.service";
 import CaseSeedSvc from "./case-seed.service";
+import CaseBriefExportSvc from "./case-brief-export.service";
 import NotificationSvc from "./notification.service";
 import { normalizeEmail } from "../utils/auth.utils";
 import { CASE_LAWYER_INVITE_EXPIRY_MS } from "../constants/case-lawyer-invite.constants";
@@ -269,6 +270,17 @@ export default class CaseLawyerInviteSvc {
       const winner = await CaseLawyerInviteRepo.findByToken(token);
       if (!winner?.previewCaseId || !winner.previewUserId) return { error: "INVITE_NOT_FOUND" };
       return CaseLawyerInviteSvc.reissuePreviewToken(winner.previewUserId, winner.previewCaseId, winner.expiresAt);
+    }
+
+    // One PDF brief, generated now rather than left for the guest to ask for: Generate case
+    // brief is itself an AI_READS route (free-credit.middleware), which previewOnlyDenyWrites
+    // refuses for this account same as a write — the guest could never generate their own. Best
+    // effort: a guest with no pre-made brief still gets the read-only case/Terminal/library,
+    // Studio's own Generate tab's error just isn't one they can act on.
+    try {
+      await CaseBriefExportSvc.export(seeded.caseId, guestId, "pdf");
+    } catch (err) {
+      logger.error("CaseLawyerInviteSvc.startPreview: failed to pre-generate the preview guest's case brief", { err, caseId: seeded.caseId });
     }
 
     return CaseLawyerInviteSvc.reissuePreviewToken(guestId, seeded.caseId, invite.expiresAt);
@@ -557,6 +569,10 @@ export default class CaseLawyerInviteSvc {
     await prisma.$transaction([
       prisma.case.update({ where: { id: oldInvite.previewCaseId }, data: { userId: newGuestId } }),
       prisma.document.updateMany({ where: { caseId: oldInvite.previewCaseId }, data: { userId: newGuestId } }),
+      // The pre-generated case brief (startPreview) names the old guest as its actor
+      // (CaseBriefExport.userId, no cascade) — carry it to the new guest too, or the old guest's
+      // delete below fails on that foreign key and leaves an orphaned guest no one accounts for.
+      prisma.caseBriefExport.updateMany({ where: { caseId: oldInvite.previewCaseId, userId: oldInvite.previewUserId }, data: { userId: newGuestId } }),
     ]);
     await AuthRepo.deleteSessionsByUserId(oldInvite.previewUserId);
     await prisma.user.delete({ where: { id: oldInvite.previewUserId } }).catch((err) => {
