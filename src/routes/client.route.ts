@@ -149,6 +149,7 @@ router.patch("/cases/:caseId/evidence/references/:referenceId", asyncHandler(Cli
 router.get("/cases/:caseId/evidence/drafts", asyncHandler(ClientCaseCtrl.listEvidenceDrafts));
 router.post("/cases/:caseId/evidence/drafts", asyncHandler(ClientCaseCtrl.startEvidenceDraft));
 router.post("/cases/:caseId/evidence/drafts/:draftId/uploaded", asyncHandler(ClientCaseCtrl.uploadedEvidenceDraft));
+router.get("/cases/:caseId/evidence/drafts/:draftId/url", asyncHandler(ClientCaseCtrl.evidenceDraftUrl));
 router.patch("/cases/:caseId/evidence/drafts/:draftId/note", asyncHandler(ClientCaseCtrl.setEvidenceDraftNote));
 router.post("/cases/:caseId/evidence/drafts/:draftId/confirm", asyncHandler(ClientCaseCtrl.confirmEvidenceDraft));
 router.delete("/cases/:caseId/evidence/drafts/:draftId", asyncHandler(ClientCaseCtrl.removeEvidenceDraft));
@@ -159,6 +160,7 @@ router.patch("/cases/:caseId/evidence-suggestions/:suggestionId", asyncHandler(C
 router.post("/cases/:caseId/evidence/done", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.evidenceDone));
 // The client's own note on a document: no AI involved.
 router.patch("/cases/:caseId/documents/category", asyncHandler(ClientCaseCtrl.categorizeDocuments));
+router.post("/cases/:caseId/documents/:documentId/note-review", asyncHandler(ClientCaseCtrl.reviewNote));
 router.patch("/cases/:caseId/documents/:documentId/note", asyncHandler(ClientCaseCtrl.setDocumentNote));
 // A plain read, for the case page's "questions left" banner: never writes a list or asks the AI.
 router.get("/cases/:caseId/questions", asyncHandler(ClientCaseCtrl.questions));

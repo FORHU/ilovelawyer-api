@@ -160,6 +160,12 @@ describe("ClientRequestLawyerSvc.intakePackage", () => {
       ["d3", null, null],
       ["d4", null, null],
     ]);
+    await ClientRequestLawyerSvc.intakePackage({ ...me, tenantCode: "PH" }, REQUEST_ID).then(
+      () => { throw Error("Expected the closed Philippines request gate"); }, err => expect(err.statusCode).to.equal(403));
+    (LawyerProfileRepo as any).find = async () => ({ ...PROFILE, country: "KR" });
+    const reviewed = await ClientRequestLawyerSvc.intakePackage({ ...me, tenantCode: "KR" }, REQUEST_ID);
+    expect(reviewed.documents[1]).to.include({ note: null, noteBy: null, noteDisposition: null });
+    expect(reviewed.documents[0]).to.include({ note: "My last payslip, for February.", noteBy: "CLIENT", noteDisposition: "MANUAL" });
   });
 
   it("lists the proof the client was asked for: added (with its document), still to add, and what they don't have", async () => {

@@ -162,6 +162,12 @@ export const bulkDocumentCategorySchema = Joi.object({
   category: Joi.string().trim().max(200).required(),
 });
 
+export const noteDecisionSchema = Joi.object({
+  action: Joi.string().valid("ACCEPT", "EDIT", "DECLINE", "MANUAL").required(),
+  revision: Joi.number().integer().min(0).strict().required(),
+  note: Joi.when("action", { is: Joi.valid("EDIT", "MANUAL"), then: Joi.string().trim().min(1).max(DOCUMENT_NOTE_MAX_LENGTH).required(), otherwise: Joi.forbidden() }),
+});
+
 export const documentNoteSchema = Joi.object({
   note: Joi.string().trim().allow("").max(DOCUMENT_NOTE_MAX_LENGTH).required(),
 });

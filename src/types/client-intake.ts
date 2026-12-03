@@ -201,6 +201,7 @@ export interface IntakePackageDocument {
    * the AI's draft the client left as it was (noteBy AI). Both null when it has none. */
   note: string | null;
   noteBy: "AI" | "CLIENT" | null;
+  noteDisposition?: string | null;
 }
 
 /** A proof the evidence step suggested to the client, and what became of it: added (the document

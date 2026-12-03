@@ -139,7 +139,7 @@ const FILE_TOKEN_EXPIRY_SECONDS = 3600;
 /** What a file link points at, for the security audit log's file.accessed row — a kind and ids,
  * never the filename or key (rows outlive the case). A link without one (avatars) isn't logged. */
 export interface FileLinkAudit {
-  kind: "document" | "case_brief" | "generated_document" | "audio_overview";
+  kind: "document" | "case_brief" | "generated_document" | "audio_overview" | "evidence_draft";
   id?: string;
   caseId?: string | null;
 }

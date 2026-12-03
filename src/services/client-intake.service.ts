@@ -16,7 +16,7 @@ import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-
 import { excerptsWithHandles } from "../utils/case-document-handles";
 import { buildIntakePrompt, parseIntakeReply, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
-import { openDocumentNote } from "../repositories/document-note.repository";
+import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
 import type { CaseIntake, IntakeCompleteness, IntakeFormFields, IntakePerson } from "../types/client-intake";
 import logger from "../utils/logger";
 import CaseAreaSvc, { type CaseAreaRef } from "./case-area.service";
@@ -158,7 +158,10 @@ export default class ClientIntakeSvc {
         },
         parties: source.parties,
         messages,
-        documents: ready.map((d) => ({ ...d, note: openDocumentNote(source!.documents.find((x) => x.id === d.id)?.clientNote) })),
+        documents: ready.map((d) => {
+          const row = source!.documents.find((x) => x.id === d.id);
+          return { ...d, note: tenantCode === "KR" ? confirmedDocumentNote(row)?.note ?? null : openDocumentNote(row?.clientNote) };
+        }),
         documentExcerpts,
         today: ukDay(new Date()),
         suggestFrom: suggestion?.areas,
@@ -410,6 +413,7 @@ function ukDay(at: Date): string {
  * test/client-intake.spec.ts, which needs to compute the real value to test the skip-when-
  * unchanged path precisely rather than approximately. */
 export async function fingerprintOf(source: ClientIntakeCaseSource, latestMessageId: string | null): Promise<string> {
+  const notes = source.documents.map(d => source.organization?.tenant.code === "KR" && d.clientNoteBy !== "CLIENT" ? "" : d.clientNote ?? "");
   const basis = JSON.stringify([
     source.caseName,
     source.caseAreas,
@@ -424,7 +428,7 @@ export async function fingerprintOf(source: ClientIntakeCaseSource, latestMessag
     latestMessageId,
     // The client's notes on their documents, only when there are any, so every fingerprint from
     // before notes existed still matches. A sealed value changes only when its note is saved again.
-    ...(source.documents.some((d) => d.clientNote) ? [source.documents.map((d) => d.clientNote ?? "")] : []),
+    ...(notes.some(Boolean) ? [notes] : []),
   ]);
   return crypto.createHash("sha256").update(basis).digest("hex");
 }

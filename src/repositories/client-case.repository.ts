@@ -1,4 +1,5 @@
 import { CaseStatus, Prisma } from "@prisma/client";
+import { noteFields } from "./document-note.repository";
 import prisma from "../lib/prisma";
 
 /** What the client app shows of a case: its details, the people in it, its documents, and the
@@ -7,7 +8,7 @@ const CLIENT_CASE_INCLUDE = {
   parties: { orderBy: { id: "asc" } },
   documents: {
     where: { status: "ACTIVE" },
-    select: { id: true, name: true, category: true, documentType: true, failureReason: true, evidenceSuggestionId: true, evidenceSource: true, ragStatus: true, fileSize: true, createdAt: true, clientNote: true, clientNoteBy: true },
+    select: { id: true, name: true, category: true, documentType: true, failureReason: true, evidenceSuggestionId: true, evidenceSource: true, ragStatus: true, fileSize: true, createdAt: true, ...noteFields },
     orderBy: { createdAt: "asc" },
   },
   consultations: {

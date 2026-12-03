@@ -1,5 +1,5 @@
 import { ClientRequestStatus, ClientSide, DocumentFailureReason, DocumentNoteAuthor, OrganizationRole, Prisma, RagStatus } from "@prisma/client";
-import { openDocumentNote } from "../repositories/document-note.repository";
+import { noteReviewOf, openDocumentNote } from "../repositories/document-note.repository";
 import ClientCaseRepo, { type ClientCaseRow } from "../repositories/client-case.repository";
 import type { CaseData } from "../repositories/case.repository";
 import ClientPaymentRepo from "../repositories/client-payment.repository";
@@ -122,7 +122,7 @@ function toDocumentDto(d: {
   createdAt: Date;
   clientNote?: string | null;
   clientNoteBy?: DocumentNoteAuthor | null;
-}) {
+}, tenantCode: TenantCode) {
   return {
     // The evidence step's note on it: drafted by the AI ("AI") until the client writes their own
     // ("CLIENT"). Null note with noteBy "AI" means the AI had nothing useful to say.
@@ -132,6 +132,7 @@ function toDocumentDto(d: {
     evidenceSource: d.evidenceSource ?? null,
     note: openDocumentNote(d.clientNote),
     noteBy: d.clientNoteBy ?? null,
+    ...(tenantCode === "KR" && { noteReview: noteReviewOf(d) }),
     id: d.id,
     name: d.name,
     status: d.ragStatus,
@@ -147,7 +148,7 @@ function toDocumentDto(d: {
 }
 
 /** `label` names the case's areas (CaseAreaSvc.labeller). */
-function toDto(row: ClientCaseRow, label: (codes: string[]) => CaseAreaRef[]) {
+function toDto(row: ClientCaseRow, label: (codes: string[]) => CaseAreaRef[], tenantCode: TenantCode) {
   return {
     id: row.id,
     title: row.caseName,
@@ -163,7 +164,7 @@ function toDto(row: ClientCaseRow, label: (codes: string[]) => CaseAreaRef[]) {
     notes: row.notes ?? "",
     side: row.clientSide,
     others: row.parties.map((p) => ({ id: p.id, name: p.name, role: p.designation })),
-    documents: row.documents.map(toDocumentDto),
+    documents: row.documents.map(d => toDocumentDto(d, tenantCode)),
     credits: row.clientCredits,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -269,12 +270,12 @@ export default class ClientCaseSvc {
 
   static async list(workspace: ClientWorkspace, archived = false) {
     const [rows, label] = await Promise.all([ClientCaseRepo.list(workspace.id, archived ? "ARCHIVED" : "ACTIVE"), CaseAreaSvc.labeller(workspace.tenantCode)]);
-    return rows.map((row) => toDto(row, label));
+    return rows.map((row) => toDto(row, label, workspace.tenantCode));
   }
 
   static async get(workspace: ClientWorkspace, caseId: string) {
     const [row, label] = await Promise.all([ClientCaseSvc.load(workspace, caseId), CaseAreaSvc.labeller(workspace.tenantCode)]);
-    return toDto(row, label);
+    return toDto(row, label, workspace.tenantCode);
   }
 
   /**
@@ -648,7 +649,7 @@ export default class ClientCaseSvc {
       };
       emitToUser(engaged.lawyerId, CLIENT_HANDOFF_SOCKET_EVENTS.ENGAGEMENT_DOCUMENT_ADDED, event);
     }
-    return toDocumentDto(doc);
+    return toDocumentDto(doc, workspace.tenantCode);
   }
 
   /** Takes a document off the case for good, its file and timeline links with it. The overview
@@ -682,7 +683,7 @@ export default class ClientCaseSvc {
     if (doc.ragStatus !== "FAILED") throw new HttpError("Only a document that couldn't be read can be tried again", 409, "NOT_FAILED");
     await DocumentRepo.updateRagStatus(doc.id, "PENDING");
     DocumentExtractionQueue.enqueue(doc.id);
-    return toDocumentDto({ ...doc, ragStatus: "PENDING" });
+    return toDocumentDto({ ...doc, ragStatus: "PENDING" }, workspace.tenantCode);
   }
 
   /** The case first (404 for another client's), then the document on it (404, never saying whose). */

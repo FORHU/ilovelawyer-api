@@ -2,7 +2,7 @@
 import prisma from "../lib/prisma";
 import { openDocumentNote, sealDocumentNote } from "../repositories/document-note.repository";
 import HttpError from "../utils/http-error";
-import { getObjectHead } from "../utils/s3";
+import { getObjectHead, getProxyFileUrl } from "../utils/s3";
 import { assertBatchWithinLimit } from "../utils/upload-batch-limit";
 import { firmScope } from "../utils/workspace";
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
@@ -46,6 +46,15 @@ export default class ClientEvidenceDraftSvc {
     const rows = await prisma.documentUploadGrant.findMany({ where: { userId, caseId, evidenceDraftId: { not: null },
       uploadedAt: { not: null }, cancelledAt: null, expiresAt: { gt: new Date() } }, orderBy: [{ uploadedAt: "asc" }, { key: "asc" }] });
     return rows.map(g => ({ id: g.evidenceDraftId!, name: g.filename, source: g.evidenceSource, suggestionId: g.evidenceSuggestionId, note: openDocumentNote(g.pendingClientNote) }));
+  }
+
+  static async url(workspace: ClientWorkspace, userId: string, caseId: string, id: string) {
+    await ClientCaseSvc.load(workspace, caseId);
+    const grant = await prisma.documentUploadGrant.findFirst({ where: { userId, caseId, evidenceDraftId: id,
+      uploadedAt: { not: null }, cancelledAt: null, expiresAt: { gt: new Date() } }, select: { key: true, filename: true } });
+    if (!grant) throw unavailable();
+    return { url: getProxyFileUrl(grant.key, { filename: grant.filename, disposition: "attachment", expiresIn: 300,
+      orgId: workspace.id, audit: { kind: "evidence_draft", caseId, id } }) };
   }
 
   static async setNote(workspace: ClientWorkspace, userId: string, caseId: string, id: string, note: string) {

@@ -1400,6 +1400,26 @@ export const clientAppPaths: Paths = {
       responses: { 200: { description: "The suggestions, or null" }, 403: err("CLIENT_AI_NOT_OPEN or CONSENT_REQUIRED"), 404: err("Case not found") },
     },
   },
+  "/client/cases/{caseId}/documents/{documentId}/note-review": {
+    post: {
+      tags: [TAG], security, summary: "Review a source document's suggested note or write a personal note",
+      parameters: [caseId, { name: "documentId", in: "path", required: true, schema: { type: "string" } }],
+      requestBody: { required: true, content: json({ type: "object", required: ["action", "revision"], properties: {
+        action: { type: "string", enum: ["ACCEPT", "EDIT", "DECLINE", "MANUAL"] }, revision: { type: "integer", minimum: 0 },
+        note: { type: "string", maxLength: 500, description: "Required only with EDIT or MANUAL" },
+      } }) },
+      responses: { 200: { description: "The current note, author and owner-only noteReview, including the source document ID, revision, review status, original suggestion and its disposition" },
+        400: err("Validation error"), 404: err("Document not found"), 409: err("NOTE_REVIEW_CONFLICT") },
+    },
+  },
+  "/client/cases/{caseId}/evidence/drafts/{id}/url": {
+    get: {
+      tags: [TAG], security, summary: "Open a staged evidence original for review",
+      parameters: [caseId, { name: "id", in: "path", required: true, schema: { type: "string" } }],
+      responses: { 200: { description: "Short-lived private download link", content: json({ type: "object", properties: { url: { type: "string" } } }) },
+        404: err("Case or active evidence draft not found") },
+    },
+  },
   "/client/cases/{caseId}/documents/{documentId}/note": {
     patch: {
       tags: [TAG],
