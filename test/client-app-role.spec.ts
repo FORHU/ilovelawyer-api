@@ -22,7 +22,7 @@ import { ClientApp, resolveClientApp } from "../src/utils/client-app";
 import * as mailerModule from "../src/utils/mailer";
 import * as templateModule from "../src/utils/template";
 import { REFRESH_TOKEN_SECRET, USER_APP_URL, CLIENT_URL } from "../src/config";
-import { CLIENT_TERMS_VERSION, TERMS_VERSION } from "../src/constants/auth.constants";
+import { AGE_CONFIRMATION_VERSION, CLIENT_TERMS_VERSION, TERMS_VERSION } from "../src/constants/auth.constants";
 import { emailLinkOriginForAccount, resolveTenantCodeFromHost } from "../src/utils/tenant-host";
 
 const PASSWORD = "Correct-horse-1";
@@ -236,6 +236,30 @@ describe("Client app decides the account role", () => {
       await inApp("user", signup);
       await inApp("lawyer", signup);
       expect(created.map((d: any) => d.termsVersion)).to.deep.equal([CLIENT_TERMS_VERSION, TERMS_VERSION]);
+    });
+
+    describe("18+ confirmation (KR clients only)", () => {
+      const signupWith = (requestTenantCode: "PH" | "UK" | "KR" | null, confirmedAdult: boolean) =>
+        AuthSvc.signup("a", "a@b.com", "Password123!", "A", requestTenantCode, true, confirmedAdult);
+
+      it("refuses a KR client without the box with 400 AGE_CONFIRMATION_REQUIRED and creates nothing", async () => {
+        expect(await errorOf(inApp("user", () => signupWith("KR", false)))).to.deep.equal({ status: 400, code: "AGE_CONFIRMATION_REQUIRED" });
+        expect(created).to.be.empty;
+      });
+
+      it("records the confirmation's wording version for a KR client who ticked the box", async () => {
+        await inApp("user", () => signupWith("KR", true));
+        expect(created.map((d: any) => d.ageConfirmationVersion)).to.deep.equal([AGE_CONFIRMATION_VERSION]);
+      });
+
+      it("asks no UK or PH client and no KR lawyer, and records nothing even if one is sent", async () => {
+        await inApp("user", () => signupWith("UK", false));
+        await inApp("user", () => signupWith("PH", false));
+        await inApp("user", () => signupWith(null, true));
+        await inApp("lawyer", () => signupWith("KR", false));
+        await inApp("lawyer", () => signupWith("KR", true));
+        expect(created.map((d: any) => d.ageConfirmationVersion)).to.deep.equal([null, null, null, null, null]);
+      });
     });
 
     it("refuses a lawyer's email in the client app with EMAIL_REGISTERED_AS_LAWYER", async () => {

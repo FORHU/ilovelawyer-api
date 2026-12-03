@@ -88,6 +88,13 @@ model User {
   privacyNoticeVersion String?
   privacyNoticeShownAt DateTime?
 
+  // "I am 18 or older", ticked at sign-up. Required for a KR client account (password or first-time
+  // Google: AGE_CONFIRMATION_REQUIRED) and asked nowhere else. ageConfirmedAt is server time;
+  // ageConfirmationVersion is the AGE_CONFIRMATION_VERSION wording shown. Both are set together or
+  // not at all. Null for every account opened before this, and for UK/PH and lawyer accounts.
+  ageConfirmedAt         DateTime?
+  ageConfirmationVersion String?
+
   // Independent of Email Verification and of login itself — a new User starts PENDING
   // regardless of signup method. Login still succeeds for a PENDING/DENIED user (they
   // need a session to finish solo/org setup and to see /account-pending); the frontend's

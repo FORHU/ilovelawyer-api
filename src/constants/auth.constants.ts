@@ -50,6 +50,19 @@ export function termsVersionFor(role: string, site?: TenantCode | null): string 
   return role === "USER" ? versions.client : versions.lawyer;
 }
 
+/** Stamped on User.ageConfirmationVersion with ageConfirmedAt when a KR client ticks "I am 18 or
+ * older" at sign-up. Placeholder until the final T12 wording (Hana pack D08) lands in
+ * ilovelawyer-client: bump it whenever that sentence materially changes. */
+export const AGE_CONFIRMATION_VERSION = "kr-t12-draft";
+
+/** Sites whose new client (USER) accounts must confirm they are 18 or older at sign-up. */
+const AGE_CONFIRMATION_SITES: ReadonlySet<TenantCode> = new Set(["KR"]);
+
+/** Whether a new account of `role` opened on `site` must send the 18+ confirmation. */
+export function requiresAgeConfirmation(role: string, site?: TenantCode | null): boolean {
+  return role === "USER" && !!site && AGE_CONFIRMATION_SITES.has(site);
+}
+
 /** Set a version only once the corresponding public notice has been published. */
 export function publishedNoticeVersion(role: string, site?: TenantCode | null): string | null {
   if (!site || (role !== "USER" && role !== "LAWYER")) return null;
