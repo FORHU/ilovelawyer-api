@@ -1,5 +1,4 @@
 import path from "path";
-import { randomUUID } from "crypto";
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
 import GmailMailboxSvc from "./gmail-mailbox.service";
 import SecurityAuditSvc from "./security-audit.service";
@@ -40,11 +39,6 @@ export function emailPdfName(subject: string | null, date: string | null): strin
 /** Whether a case can take this file as a document: the same types an upload accepts. */
 export function isSupportedAttachment(filename: string): boolean {
   return ALLOWED_DOCUMENT_FILENAME_PATTERN.test(filename);
-}
-
-/** Same layout as DocumentSvc's presigned keys, so these files sit beside uploaded ones. */
-function caseDocumentKey(caseId: string, filename: string): string {
-  return `documents/cases/${caseId}/${Date.now()}-${randomUUID().slice(0, 8)}${path.extname(filename).toLowerCase()}`;
 }
 
 /**
@@ -105,7 +99,9 @@ export default class GmailCaseImportSvc {
 
     const documents = [];
     for (const [i, file] of toSave.entries()) {
-      const key = caseDocumentKey(caseId, file.name);
+      const { key } = await ClientCaseSvc.presignDocument(workspace, userId, caseId, {
+        filename: file.name, contentType: file.contentType, fileSize: file.buffer.length,
+      });
       await GmailCaseImportSvc.upload(key, file.buffer, file.contentType);
       documents.push(
         await ClientCaseSvc.addDocument(workspace, userId, caseId, {
