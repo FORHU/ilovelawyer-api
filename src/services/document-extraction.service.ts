@@ -422,8 +422,8 @@ export default class DocumentExtractionSvc {
       let savedCategory: string | null = doc.category ?? null;
       if (category) {
         await DocumentRepo.updateCategory(documentId, category)
-          .then(() => {
-            savedCategory = category;
+          .then((current) => {
+            savedCategory = current;
           })
           .catch((categoryErr) => {
             logger.warn("Failed to save document category", { categoryErr, documentId });

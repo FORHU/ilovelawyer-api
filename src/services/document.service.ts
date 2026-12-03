@@ -244,7 +244,12 @@ export default class DocumentSvc {
         [verified] = await DocumentSvc.verifyUploads([{ ...data, key }]);
       }
       const file = await tx.file.create({ data: { filename: verified.name, fileUrl: s3UrlForKey(verified.key), s3Key: verified.key } });
-      const created = await DocumentRepo.create(organizationId, userId, { ...draft, name: verified.name, fileId: file.id, caseId: data.caseId,
+      // The grant row is locked by checkUploads above. A successful concurrent note edit is
+      // included, and a later edit sees a consumed grant. Existing drafts have no client note.
+      const grant = draft ? await tx.documentUploadGrant.findUniqueOrThrow({ where: { key: data.key }, select: { pendingClientNote: true } }) : null;
+      const note = grant?.pendingClientNote;
+      const noteFields = note == null ? {} : { clientNote: note || null, clientNoteBy: "CLIENT" as const };
+      const created = await DocumentRepo.create(organizationId, userId, { ...draft, ...noteFields, name: verified.name, fileId: file.id, caseId: data.caseId,
         consultationId: data.consultationId, mimeType: verified.contentType, fileSize: verified.fileSize }, tx);
       if (draft?.evidenceSuggestionId) {
         await tx.caseMissingEvidence.updateMany({ where: { id: draft.evidenceSuggestionId, caseId: data.caseId, filledByDocumentId: null },

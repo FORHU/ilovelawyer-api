@@ -6,6 +6,7 @@ import { assertClientAiOpen } from "../constants/client-sites.constants";
 import { caseDetailsBlock } from "../utils/client-intake-extract";
 import { conversationLines, languageOf } from "../utils/client-questions-plan";
 import { buildEvidencePrompt, buildNotePrompt, evidenceStateOf as stateOf, parseEvidenceReply, readNoteReply, type EvidenceState } from "../utils/client-evidence-plan";
+import prisma from "../lib/prisma";
 import DocumentNoteRepo from "../repositories/document-note.repository";
 import ClientIntakeSvc from "./client-intake.service";
 import { buildFactExcerptPack } from "../utils/case-document-excerpts";
@@ -36,6 +37,22 @@ function ukDay(at: Date): string {
  * No chat credit is spent: the call counts toward the case's AI usage like the intake reading.
  */
 export default class ClientEvidenceSvc {
+  static async categorizeDocuments(workspace: ClientWorkspace, caseId: string, ids: string[], value: string) {
+    const category = maskResidentNumbers(value.trim(), workspace.tenantCode);
+    await prisma.$transaction(async (tx) => {
+      // One transaction also covers selections larger than a page or the driver's bind limit.
+      for (let offset = 0; offset < ids.length; offset += 1000) {
+        const batch = ids.slice(offset, offset + 1000);
+        const changed = await tx.document.updateMany({
+          where: { id: { in: batch }, caseId, organizationId: workspace.id, status: "ACTIVE", case: { organizationId: workspace.id, status: "ACTIVE", clientPurgeAt: null } },
+          data: { category },
+        });
+        if (changed.count !== batch.length) throw new HttpError("Document not found", 404);
+      }
+    });
+    return { count: ids.length, category };
+  }
+
   /** The case's suggestions, without writing any: null when there are none yet. Never calls the AI. */
   static async read(workspace: ClientWorkspace, caseId: string): Promise<EvidenceState | null> {
     await ClientCaseSvc.load(workspace, caseId);

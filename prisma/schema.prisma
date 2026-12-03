@@ -241,6 +241,8 @@ model Session {
 }
 
 model DocumentUploadGrant {
+  // Stored with Document.clientNote encryption so confirmation can move the ciphertext atomically.
+  pendingClientNote String? @db.Text
   evidenceDraftId String? @unique
   evidenceSource String?
   evidenceSuggestionId String?
@@ -1040,6 +1042,7 @@ enum ClientSide {
 }
 
 model Case {
+  clientEvidenceReferences ClientEvidenceReference[]
   id                    String                   @id @default(uuid())
   traceEvents           ConsultationTraceEvent[]
   userId                String?
@@ -2110,6 +2113,7 @@ model Party {
 // ── Case Documents ───────────────────────────────────────────────────────────
 
 model Document {
+  clientEvidenceReferences ClientEvidenceReference[]
   evidenceDraftId String? @unique
   evidenceSuggestionId String?
   evidenceSource String?
@@ -3019,6 +3023,26 @@ enum MissingEvidenceStatus {
   OPEN
   RESOLVED
   DISMISSED
+}
+
+/// A client's record of material held elsewhere. Its identity survives attaching an original.
+model ClientEvidenceReference {
+  id         String
+  caseId     String
+  label      String   @db.Text
+  heldBy     String?  @db.Text
+  note       String?  @db.Text
+  documentId String?
+  // Kept when the linked document is deleted; cleared when the client explicitly detaches it.
+  attachedAt DateTime?
+  revision   Int      @default(1)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  case       Case     @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  document   Document? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+
+  @@id([caseId, id])
+  @@index([documentId])
 }
 
 /// What the case's own documents don't yet establish — one row per gap, rather than the prose

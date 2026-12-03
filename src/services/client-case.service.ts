@@ -110,6 +110,8 @@ const LAWYER_COMMITTED: ClientRequestStatus[] = ["CONFIRMED", "ENGAGED"];
 /** A document as the client app lists it. A Document has no upload time of its own: it's made when
  * the upload is confirmed, so createdAt is when it was uploaded. createdAt stays for older apps. */
 function toDocumentDto(d: {
+  category?: string | null;
+  documentType?: string | null;
   evidenceSuggestionId?: string | null;
   evidenceSource?: string | null;
   id: string;
@@ -124,6 +126,8 @@ function toDocumentDto(d: {
   return {
     // The evidence step's note on it: drafted by the AI ("AI") until the client writes their own
     // ("CLIENT"). Null note with noteBy "AI" means the AI had nothing useful to say.
+    category: d.category ?? null,
+    documentType: d.documentType ?? null,
     evidenceSuggestionId: d.evidenceSuggestionId ?? null,
     evidenceSource: d.evidenceSource ?? null,
     note: openDocumentNote(d.clientNote),
@@ -664,8 +668,9 @@ export default class ClientCaseSvc {
   /** A link that opens the document in the browser, good for CLIENT_DOCUMENT_LINK_SECONDS. */
   static async documentUrl(workspace: ClientWorkspace, caseId: string, documentId: string) {
     const doc = await ClientCaseSvc.loadDocument(workspace, caseId, documentId);
-    if (doc.ragStatus === "FAILED") throw new HttpError("This file couldn't be read, so it can't be opened", 409, "DOCUMENT_UNREADABLE");
-    if (!doc.file?.s3Key) throw new HttpError("Document has no file", 404);
+    if (!doc.file?.s3Key?.trim() || doc.file.deletedAt || doc.file.fileStatus === "FOR_DELETION") {
+      throw new HttpError("Document has no available original", 404, "DOCUMENT_ORIGINAL_UNAVAILABLE");
+    }
     const url = documentFileUrl(doc.file.s3Key, doc.name, { id: doc.id, caseId }, CLIENT_DOCUMENT_LINK_SECONDS);
     return { url, expiresAt: new Date(Date.now() + CLIENT_DOCUMENT_LINK_SECONDS * 1000) };
   }

@@ -140,9 +140,14 @@ router.post("/cases/:caseId/story/facts", requireClientAi, requireConsent("AI_PR
 // writes the list with the AI, so it needs AI-processing consent.
 // The evidence step after the questions: proof suggested from the story and answers. Starting asks
 // the AI once (consent needed); reading and "I don't have this" never do.
+// A manual record of physical or externally held evidence, independent of AI processing.
+router.get("/cases/:caseId/evidence/references", asyncHandler(ClientCaseCtrl.listEvidenceReferences));
+router.post("/cases/:caseId/evidence/references", asyncHandler(ClientCaseCtrl.addEvidenceReference));
+router.patch("/cases/:caseId/evidence/references/:referenceId", asyncHandler(ClientCaseCtrl.updateEvidenceReference));
 router.get("/cases/:caseId/evidence/drafts", asyncHandler(ClientCaseCtrl.listEvidenceDrafts));
 router.post("/cases/:caseId/evidence/drafts", asyncHandler(ClientCaseCtrl.startEvidenceDraft));
 router.post("/cases/:caseId/evidence/drafts/:draftId/uploaded", asyncHandler(ClientCaseCtrl.uploadedEvidenceDraft));
+router.patch("/cases/:caseId/evidence/drafts/:draftId/note", asyncHandler(ClientCaseCtrl.setEvidenceDraftNote));
 router.post("/cases/:caseId/evidence/drafts/:draftId/confirm", asyncHandler(ClientCaseCtrl.confirmEvidenceDraft));
 router.delete("/cases/:caseId/evidence/drafts/:draftId", asyncHandler(ClientCaseCtrl.removeEvidenceDraft));
 router.get("/cases/:caseId/evidence-suggestions", asyncHandler(ClientCaseCtrl.evidence));
@@ -151,6 +156,7 @@ router.patch("/cases/:caseId/evidence-suggestions/:suggestionId", asyncHandler(C
 // Done reads the case again (the intake reading), so it needs AI-processing consent.
 router.post("/cases/:caseId/evidence/done", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.evidenceDone));
 // The client's own note on a document: no AI involved.
+router.patch("/cases/:caseId/documents/category", asyncHandler(ClientCaseCtrl.categorizeDocuments));
 router.patch("/cases/:caseId/documents/:documentId/note", asyncHandler(ClientCaseCtrl.setDocumentNote));
 // A plain read, for the case page's "questions left" banner: never writes a list or asks the AI.
 router.get("/cases/:caseId/questions", asyncHandler(ClientCaseCtrl.questions));

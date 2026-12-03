@@ -93,7 +93,7 @@ describe("DocumentExtractionSvc socket events", () => {
       return { ...baseDoc, id, ragStatus };
     }) as any;
     DocumentRepo.updateExtractionMeta = (async () => ({})) as any;
-    DocumentRepo.updateCategory = (async () => ({})) as any;
+    DocumentRepo.updateCategory = async (_id, category) => category;
     cleanups = 0;
     (s3 as any).downloadObjectToTempFile = async () => ({
       path: "/tmp/doc1",
