@@ -50,7 +50,7 @@ model User {
   // One-time fence for the "you're over your tier's case limit" notice (grandfathering).
   caseLimitNotifiedAt  DateTime?
 
-  // A solo lawyer's free trial of their tier (PlanTrialSvc): set once, PLAN_TRIAL_DAYS after the
+  // A solo lawyer's free trial of their tier (PlanTrialSvc): set once using the site duration after the
   // account is approved and solo, never cleared. Past it with no live subscription, the account is
   // read-only (AccountLimitsSvc). Null: no trial (firm lawyers, guests, not approved yet).
   planTrialEndsAt          DateTime?
@@ -4012,6 +4012,8 @@ enum OrganizationStatus {
 }
 
 model Tenant {
+  /// Length in days for newly started signed-in solo lawyer trials.
+  planTrialDays             Int                        @default(14)
   id                        String                     @id @default(uuid())
   code                      String                     @unique
   name                      String

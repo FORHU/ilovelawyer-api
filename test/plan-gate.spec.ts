@@ -6,7 +6,7 @@ import { describe, it, beforeEach, afterEach } from "mocha";
 import prisma from "../src/lib/prisma";
 import AuthSvc from "../src/services/auth.service";
 import PlanGateSvc, { planGateOf, workspaceOf, type PlanGateFacts } from "../src/services/plan-gate.service";
-import { DAY_MS, PLAN_TRIAL_DAYS } from "../src/constants/plan-trial.constants";
+import { DAY_MS } from "../src/constants/plan-trial.constants";
 
 const gated: PlanGateFacts = { role: "LAWYER", verifyBeforePlan: true, workspace: "SOLO", everVerified: false, planChosen: false };
 
@@ -50,6 +50,7 @@ describe("Plan gate (verify before plan)", () => {
 
     beforeEach(() => {
       row = {
+        tenant: { id: "uk", planTrialDays: 9 },
         role: "LAWYER",
         verifyBeforePlan: true,
         planChosenAt: null,
@@ -105,12 +106,12 @@ describe("Plan gate (verify before plan)", () => {
       expect(await PlanGateSvc.stateOf("u1")).to.equal("OPEN");
     });
 
-    it("starts a verified solo lawyer's 14-day trial when they choose it, under the trial's own guards", async () => {
+    it("starts a verified solo lawyer's site-configured trial when they choose it, under the trial's own guards", async () => {
       const now = new Date("2026-11-01T10:00:00Z");
       await PlanGateSvc.startWithoutPaying("u1", now);
       expect(updates).to.have.length(1);
       expect(updates[0].where).to.deep.include({ id: "u1", verifyBeforePlan: true, approvalStatus: "ACTIVE", trialExpiresAt: null, planTrialEndsAt: null });
-      expect(updates[0].data).to.deep.equal({ planTrialEndsAt: new Date(now.getTime() + PLAN_TRIAL_DAYS * DAY_MS), planChosenAt: now });
+      expect(updates[0].data).to.deep.equal({ planTrialEndsAt: new Date(now.getTime() + 9 * DAY_MS), planChosenAt: now });
     });
 
     it("lets a verified founder in on the unpaid plan, with no trial, once their account is approved", async () => {

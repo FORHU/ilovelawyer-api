@@ -1,4 +1,5 @@
 import Joi from "joi";
+import { maxPlanTrialDays } from "../constants/plan-trial.constants";
 import { LAWYER_REJECTION_REASONS } from "../services/lawyer-verification.service";
 import { LAWYER_VERIFICATION_STATUSES, UK_JURISDICTIONS } from "../types/client-handoff";
 import { LAWYER_COUNTRIES } from "../constants/lawyer-application.constants";
@@ -84,6 +85,9 @@ export const updateUserTenantSchema = Joi.object({ tenantCode: Joi.string().vali
 // present; each group's own fields travel together. The old flat subscriptionPlan* fields are
 // retired — per-tier pricing now goes through the payment-plans endpoints below.
 export const updateTenantSettingsSchema = Joi.object({
+  planTrialDays: Joi.number().strict().integer().positive().custom((days, helpers) =>
+    days <= maxPlanTrialDays() ? days : helpers.error("number.max", { limit: maxPlanTrialDays() }),
+  ).optional(),
   autoApproveSignups: Joi.boolean().strict().optional(),
   accountTopUpFeeType: Joi.string().valid("FIXED", "PERCENT").optional(),
   accountTopUpFeeAmount: Joi.number().min(0).optional(),
@@ -92,7 +96,7 @@ export const updateTenantSettingsSchema = Joi.object({
   accountTopUpRate: Joi.number().positive().optional(),
 })
   .and("accountTopUpFeeType", "accountTopUpFeeAmount")
-  .or("autoApproveSignups", "accountTopUpFeeType", "accountTopUpRate");
+  .or("autoApproveSignups", "accountTopUpFeeType", "accountTopUpRate", "planTrialDays");
 
 export const createPaymentPlanSchema = Joi.object({
   defaultAiModel: Joi.string().max(80).allow(null).optional(),
