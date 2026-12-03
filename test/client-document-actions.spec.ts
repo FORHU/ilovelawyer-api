@@ -140,6 +140,7 @@ describe("Client document actions", () => {
 
   describe("GET /cases/:caseId/documents/:documentId/url", () => {
     it("hands back a short-lived inline file link", async () => {
+      ragStatus = "READY";
       const before = Date.now();
       const res = await call("get", "d1/url");
       expect(res.status).to.equal(200);
@@ -152,6 +153,12 @@ describe("Client document actions", () => {
       const expiresAt = Date.parse(res.body.expiresAt);
       expect(expiresAt).to.be.at.least(before + CLIENT_DOCUMENT_LINK_SECONDS * 1000 - 1000);
       expect(expiresAt).to.be.at.most(Date.now() + CLIENT_DOCUMENT_LINK_SECONDS * 1000);
+    });
+
+    it("refuses a document that couldn't be read with 409 DOCUMENT_UNREADABLE (#193)", async () => {
+      const res = await call("get", "d1/url");
+      expect(res.status).to.equal(409);
+      expect(res.body.code).to.equal("DOCUMENT_UNREADABLE");
     });
   });
 
@@ -169,6 +176,9 @@ describe("Client document actions", () => {
         size: 2048,
         uploadedAt: uploadedAt.toISOString(),
         createdAt: uploadedAt.toISOString(),
+        failureReason: null,
+        note: null,
+        noteBy: null,
       });
     });
 
@@ -199,8 +209,8 @@ describe("Client document actions", () => {
       });
       const dto = await ClientCaseSvc.get(workspace, "case-1");
       expect(dto.documents).to.deep.equal([
-        { id: "d1", name: "Payslip.pdf", status: "READY", syncStatus: "done", size: 2048, uploadedAt, createdAt: uploadedAt },
-        { id: "d2", name: "Letter.pdf", status: "PENDING", syncStatus: "processing", size: null, uploadedAt, createdAt: uploadedAt },
+        { id: "d1", name: "Payslip.pdf", status: "READY", syncStatus: "done", size: 2048, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null },
+        { id: "d2", name: "Letter.pdf", status: "PENDING", syncStatus: "processing", size: null, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null },
       ]);
     });
   });

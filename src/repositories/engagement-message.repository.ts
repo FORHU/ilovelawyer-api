@@ -68,6 +68,7 @@ export default class EngagementMessageRepo {
 
   /** A document on the case that can be shared in the thread: active, on this case. */
   static async findCaseDocument(documentId: string, caseId: string) {
-    return prisma.document.findFirst({ where: { id: documentId, caseId, status: "ACTIVE" }, select: { id: true } });
+    // A document that couldn't be read never reaches the lawyer (#193).
+    return prisma.document.findFirst({ where: { id: documentId, caseId, status: "ACTIVE", ragStatus: { not: "FAILED" } }, select: { id: true } });
   }
 }

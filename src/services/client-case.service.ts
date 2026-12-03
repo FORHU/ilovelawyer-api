@@ -659,6 +659,7 @@ export default class ClientCaseSvc {
   /** A link that opens the document in the browser, good for CLIENT_DOCUMENT_LINK_SECONDS. */
   static async documentUrl(workspace: ClientWorkspace, caseId: string, documentId: string) {
     const doc = await ClientCaseSvc.loadDocument(workspace, caseId, documentId);
+    if (doc.ragStatus === "FAILED") throw new HttpError("This file couldn't be read, so it can't be opened", 409, "DOCUMENT_UNREADABLE");
     if (!doc.file?.s3Key) throw new HttpError("Document has no file", 404);
     const url = documentFileUrl(doc.file.s3Key, doc.name, { id: doc.id, caseId }, CLIENT_DOCUMENT_LINK_SECONDS);
     return { url, expiresAt: new Date(Date.now() + CLIENT_DOCUMENT_LINK_SECONDS * 1000) };

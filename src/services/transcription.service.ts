@@ -112,6 +112,9 @@ const TRANSCRIBE_POLL_INTERVAL_MS = 5_000;
 // Kept under DocumentExtractionQueue's 15-minute JOB_HARD_TIMEOUT_MS, same as its Textract poll.
 const TRANSCRIBE_MAX_WAIT_MS = 12 * 60_000;
 
+/** Starts the error transcribeS3Media throws when Transcribe itself rejected the media (#193). */
+export const TRANSCRIBE_JOB_FAILED = "AWS Transcribe job failed";
+
 /** Transcribes S3 media end-to-end (start job, poll to completion) and returns the formatted
  * transcript text. Throws if the job fails or times out. */
 export async function transcribeS3Media(
@@ -127,7 +130,7 @@ export async function transcribeS3Media(
     await new Promise((resolve) => setTimeout(resolve, TRANSCRIBE_POLL_INTERVAL_MS));
     const result = await getTranscribeJobResult(jobName);
     if (result.status === "COMPLETED") return result.transcript ?? "";
-    if (result.status === "FAILED") throw new Error(`AWS Transcribe job failed: ${result.failureReason ?? "unknown reason"}`);
+    if (result.status === "FAILED") throw new Error(`${TRANSCRIBE_JOB_FAILED}: ${result.failureReason ?? "unknown reason"}`);
   }
   throw new Error("Timed out waiting for AWS Transcribe job");
 }

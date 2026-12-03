@@ -20,7 +20,8 @@ import prisma from "../src/lib/prisma";
 import DocumentRepo from "../src/repositories/document.repository";
 import DocumentChunkRepo from "../src/repositories/document-chunk.repository";
 import ConsentSvc from "../src/services/consent.service";
-import DocumentExtractionSvc, { EMBED_ROUND_CHUNKS, imageWithoutTextPlaceholder } from "../src/services/document-extraction.service";
+import DocumentExtractionSvc, { EMBED_ROUND_CHUNKS, failureReasonOf, imageWithoutTextPlaceholder } from "../src/services/document-extraction.service";
+import { TRANSCRIBE_JOB_FAILED } from "../src/services/transcription.service";
 
 interface Emitted {
   userId: string;
@@ -312,16 +313,39 @@ describe("DocumentExtractionSvc socket events", () => {
   });
 
   describe("failure reason (#193)", () => {
-    it("is CORRUPTED when the document has no file", async () => {
+    it("is PROCESSING_FAILED when the document has no file", async () => {
       doc = { ...baseDoc, file: null } as any;
       await DocumentExtractionSvc.process("doc1");
-      expect(failureReasons).to.deep.equal(["CORRUPTED"]);
+      expect(failureReasons).to.deep.equal(["PROCESSING_FAILED"]);
     });
 
-    it("is CORRUPTED when no text could be extracted", async () => {
+    it("is PROCESSING_FAILED, not CORRUPTED, when a valid file has no text (a blank page, a scan OCR found nothing in)", async () => {
       pages = [{ pageNumber: 1, text: "   " }];
       await DocumentExtractionSvc.process("doc1");
-      expect(failureReasons).to.deep.equal(["CORRUPTED"]);
+      expect(failureReasons).to.deep.equal(["PROCESSING_FAILED"]);
+    });
+
+    it("is PROCESSING_FAILED when reading the file hits an AWS or disk error, not the file's fault", async () => {
+      (textExtraction as any).extractPagesFromFile = async () => {
+        throw Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException", $metadata: { httpStatusCode: 400 } });
+      };
+      await DocumentExtractionSvc.process("doc1");
+      expect(failureReasons).to.deep.equal(["PROCESSING_FAILED"]);
+    });
+
+    describe("failureReasonOf", () => {
+      it("blames the file only for its own errors when reading it", () => {
+        expect(failureReasonOf(new Error("bad xref table"), "read")).to.equal("CORRUPTED");
+        expect(failureReasonOf(new Error("Unsupported document type for extraction (mimeType=image/gif)"), "read")).to.equal("UNSUPPORTED");
+        expect(failureReasonOf(Object.assign(new Error("Rate exceeded"), { $metadata: {} }), "read")).to.equal("PROCESSING_FAILED");
+        expect(failureReasonOf(Object.assign(new Error("no space left"), { code: "ENOSPC" }), "read")).to.equal("PROCESSING_FAILED");
+      });
+
+      it("calls only a job Transcribe rejected UNSUPPORTED", () => {
+        expect(failureReasonOf(new Error(`${TRANSCRIBE_JOB_FAILED}: The media format provided does not match`), "transcribe")).to.equal("UNSUPPORTED");
+        expect(failureReasonOf(Object.assign(new Error("Rate exceeded"), { $metadata: {} }), "transcribe")).to.equal("PROCESSING_FAILED");
+        expect(failureReasonOf(new Error("Timed out waiting for AWS Transcribe job"), "transcribe")).to.equal("PROCESSING_FAILED");
+      });
     });
 
     it("is CORRUPTED when reading the file throws", async () => {
