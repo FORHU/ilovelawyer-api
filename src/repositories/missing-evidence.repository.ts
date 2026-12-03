@@ -91,10 +91,13 @@ export default class MissingEvidenceRepo {
   /** A document the client removed no longer fills anything: the gaps it filled are open again (an
    * intake fill only; the lawyer's own triage, `status`, is left alone). */
   static async clearFilledByDocument(caseId: string, documentId: string) {
-    await prisma.caseMissingEvidence.updateMany({
-      where: { caseId, filledByDocumentId: documentId },
-      data: { filledByDocumentId: null, filledAt: null, filledViaIntake: false },
-    });
+    const affected = await prisma.caseMissingEvidence.findMany({ where: { caseId, filledByDocumentId: documentId }, select: { id: true } });
+    for (const gap of affected) {
+      const next = await prisma.document.findFirst({ where: { caseId, evidenceSuggestionId: gap.id, id: { not: documentId }, status: "ACTIVE" },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true, createdAt: true } });
+      await prisma.caseMissingEvidence.updateMany({ where: { id: gap.id, caseId, filledByDocumentId: documentId },
+        data: { filledByDocumentId: next?.id ?? null, filledAt: next?.createdAt ?? null, filledViaIntake: !!next } });
+    }
   }
 
   static async markFilledByDocument(id: string, caseId: string, documentId: string) {

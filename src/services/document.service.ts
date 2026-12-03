@@ -9,7 +9,7 @@ import OrganizationRepo from "../repositories/organization.repository";
 import DocumentChunkSvc from "./document-chunk.service";
 import AuditSvc, { AuditAction } from "./audit.service";
 import DocumentExtractionQueue from "../queues/document-extraction.queue";
-import { s3UrlForKey, getPresignedUploadUrl, getProxyFileUrl, getObjectBuffer, getObjectHead, uploadToS3, deleteFromS3 } from "../utils/s3";
+import { s3UrlForKey, getPresignedUploadUrl, getProxyFileUrl, getObjectBuffer, getObjectHead, copyS3Object, uploadToS3, deleteFromS3 } from "../utils/s3";
 import { CONTENT_SNIFF_BYTES, contentMatchesExtension, extensionOf, heicToJpeg } from "../utils/upload-content";
 import logger from "../utils/logger";
 import { extractText } from "../utils/document-text-extraction";
@@ -24,6 +24,12 @@ import { ALLOWED_DOCUMENT_EXTENSIONS, DOCUMENT_CONFIRM_TX_TIMEOUT_MS } from "../
 import { DocumentStatus } from "@prisma/client";
 import SecurityAuditSvc from "./security-audit.service";
 import type { WorkspaceScope } from "../utils/workspace";
+
+export interface EvidenceDraftFields {
+  evidenceDraftId: string;
+  evidenceSource: "FILE" | "GMAIL";
+  evidenceSuggestionId?: string;
+}
 
 /** Flattens the related File row's fileUrl onto the Document, matching the Swagger `UserDocument`
  * contract (a top-level `fileUrl`, not a nested `file` object) — see docs/adr for the fileUrl gap
@@ -113,9 +119,10 @@ export default class DocumentSvc {
     caseId?: string,
     consultationId?: string,
     fileSize?: number,
+    draft?: EvidenceDraftFields,
   ) {
     await DocumentSvc.assertCanUploadTo(scope, userId, caseId, consultationId);
-    return DocumentSvc.presignKey(userId, filename, contentType, caseId, consultationId, fileSize);
+    return DocumentSvc.presignKey(userId, filename, contentType, caseId, consultationId, fileSize, draft);
   }
 
   /** presign's key-building half, without the case check — so presignMany can check the batch's
@@ -127,14 +134,15 @@ export default class DocumentSvc {
     caseId?: string,
     consultationId?: string,
     fileSize?: number,
+    draft?: EvidenceDraftFields,
   ) {
     const ext = path.extname(filename);
     if (!Number.isSafeInteger(fileSize) || fileSize! < 0) throw new HttpError("fileSize is required", 400);
     const prefix = caseId ? `documents/cases/${caseId}` : consultationId ? `documents/consultations/${consultationId}` : `documents/users/${userId}`;
-    const key = `${prefix}/${crypto.randomUUID()}${ext.toLowerCase()}`;
+    const key = `${prefix}/${draft ? "pending-evidence/" : ""}${crypto.randomUUID()}${ext.toLowerCase()}`;
     const uploadUrl = await getPresignedUploadUrl(key, contentType, fileSize);
     await prisma.documentUploadGrant.create({ data: {
-      key, userId, caseId, consultationId, filename, contentType, fileSize: fileSize!, expiresAt: new Date(Date.now() + 3_600_000),
+      ...draft, key, userId, caseId, consultationId, filename, contentType, fileSize: fileSize!, expiresAt: new Date(Date.now() + 3_600_000),
     } });
     return { uploadUrl, key };
   }
@@ -157,11 +165,14 @@ export default class DocumentSvc {
   }
 
   /** Check ownership before any S3 access, then consume once inside the File creation transaction. */
-  static async checkUploads(userId: string, items: { key: string; name: string; fileSize?: number; contentType?: string }[], caseId?: string, consultationId?: string, tx?: Prisma.TransactionClient) {
+  static async checkUploads(userId: string, items: { key: string; name: string; fileSize?: number; contentType?: string }[], caseId?: string, consultationId?: string, tx?: Prisma.TransactionClient, evidenceDraftId?: string) {
     for (const item of [...items].sort((a, b) => a.key.localeCompare(b.key))) {
-      const where = { key: item.key, userId, caseId: caseId ?? null, consultationId: consultationId ?? null,
+      const where = { key: item.key, userId, evidenceDraftId: evidenceDraftId ?? null, cancelledAt: null,
+        ...(evidenceDraftId ? { uploadedAt: { not: null } } : {}), caseId: caseId ?? null, consultationId: consultationId ?? null,
         filename: item.name, fileSize: item.fileSize, contentType: item.contentType, expiresAt: { gt: new Date() } };
-      const count = tx ? (await tx.documentUploadGrant.deleteMany({ where })).count : await prisma.documentUploadGrant.count({ where });
+      const count = !tx ? await prisma.documentUploadGrant.count({ where }) : evidenceDraftId
+        ? (await tx.documentUploadGrant.updateMany({ where, data: { cancelledAt: new Date() } })).count
+        : (await tx.documentUploadGrant.deleteMany({ where })).count;
       if (count !== 1) throw new HttpError("Upload is unavailable for this user and destination", 400);
     }
   }
@@ -215,18 +226,33 @@ export default class DocumentSvc {
     scope: WorkspaceScope,
     userId: string,
     data: { key: string; name: string; caseId?: string; consultationId?: string; contentType?: string; fileSize?: number },
+    draft?: EvidenceDraftFields,
   ) {
     await DocumentSvc.assertCanUploadTo(scope, userId, data.caseId, data.consultationId);
     const organizationId = await DocumentSvc.organizationFor(scope, data.caseId, data.consultationId);
-    await DocumentSvc.checkUploads(userId, [data], data.caseId, data.consultationId);
-    const [verified] = await DocumentSvc.verifyUploads([data]);
+    await DocumentSvc.checkUploads(userId, [data], data.caseId, data.consultationId, undefined, draft?.evidenceDraftId);
+    const direct = draft ? undefined : (await DocumentSvc.verifyUploads([data]))[0];
     const doc = await prisma.$transaction(async tx => {
-      await DocumentSvc.checkUploads(userId, [data], data.caseId, data.consultationId, tx);
+      await DocumentSvc.checkUploads(userId, [data], data.caseId, data.consultationId, tx, draft?.evidenceDraftId);
+      // Serialize remove/confirm before copying. A still-valid browser PUT can only rewrite the
+      // pending key, never the immutable case copy being validated and attached here.
+      let verified = direct;
+      if (!verified) {
+        const key = data.key.replace("/pending-evidence/", "/");
+        if (key === data.key) throw new HttpError("Invalid evidence key", 400);
+        await copyS3Object(data.key, key);
+        [verified] = await DocumentSvc.verifyUploads([{ ...data, key }]);
+      }
       const file = await tx.file.create({ data: { filename: verified.name, fileUrl: s3UrlForKey(verified.key), s3Key: verified.key } });
-      return DocumentRepo.create(organizationId, userId, { name: verified.name, fileId: file.id, caseId: data.caseId,
+      const created = await DocumentRepo.create(organizationId, userId, { ...draft, name: verified.name, fileId: file.id, caseId: data.caseId,
         consultationId: data.consultationId, mimeType: verified.contentType, fileSize: verified.fileSize }, tx);
+      if (draft?.evidenceSuggestionId) {
+        await tx.caseMissingEvidence.updateMany({ where: { id: draft.evidenceSuggestionId, caseId: data.caseId, filledByDocumentId: null },
+          data: { filledByDocumentId: created.id, filledAt: new Date(), filledViaIntake: true } });
+      }
+      return created;
     }, { timeout: DOCUMENT_CONFIRM_TX_TIMEOUT_MS });
-    await DocumentSvc.discardConvertedOriginals([data.key], [verified]);
+    if (direct) await DocumentSvc.discardConvertedOriginals([data.key], [direct]);
     if (data.caseId || data.consultationId) DocumentExtractionQueue.enqueue(doc.id);
     return doc;
   }

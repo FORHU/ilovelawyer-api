@@ -128,7 +128,7 @@ describe("#990 - more upload file types", () => {
       deleted = [];
       created = [];
       fileRows = [];
-      stub(CaseAccess, "canEdit", async () => true);
+      stub(CaseAccess, "assertCanContribute", async () => ({ id: "case-1", organizationId: "org-1" }));
       stub(CaseAccess, "loadAccessibleCase", async () => ({ id: "case-1", organizationId: "org-1" }));
       stub(s3, "s3UrlForKey", (key: string) => `https://s3.example/${key}`);
       stub(s3, "getObjectHead", async (key: string) => {
@@ -146,10 +146,6 @@ describe("#990 - more upload file types", () => {
         objects.delete(key);
       });
       stub(upload, "heicToJpeg", async () => bytes(0xff, 0xd8, 0xff, 0xe0, 1, 2, 3));
-      stub(FilesRepo, "create", async (filename: string, _url: string, s3Key: string) => {
-        fileRows.push({ filename, s3Key });
-        return { id: "file-1" };
-      });
       stub(FilesRepo, "createFile", async (rows: { filename: string; s3Key: string }[]) => {
         fileRows.push(...rows);
         return rows.map((r, i) => ({ id: `file-${i}`, ...r }));
@@ -162,7 +158,16 @@ describe("#990 - more upload file types", () => {
         created.push(...rows);
         return rows.map((r, i) => ({ id: `doc-${i}`, ...r }));
       });
-      stub(prisma, "$transaction", async (fn: (tx: unknown) => unknown) => fn({}));
+      const grants = new Map([
+        ["k/a.wav", "recording.wav"], ["k/a.m4a", "voice-memo.m4a"], ["k/p.heic", "phone-photo.heic"],
+      ]);
+      const match = (where: { key: string; userId: string; caseId: string; filename: string }) =>
+        where.userId === "user-1" && where.caseId === "case-1" && grants.get(where.key) === where.filename;
+      stub(prisma.documentUploadGrant, "count", async ({ where }: { where: Parameters<typeof match>[0] }) => Number(match(where)));
+      stub(prisma, "$transaction", async (fn: (tx: unknown) => unknown) => fn({
+        documentUploadGrant: { deleteMany: async ({ where }: { where: Parameters<typeof match>[0] }) => ({ count: Number(match(where) && grants.delete(where.key)) }) },
+        file: { create: async ({ data }: { data: { filename: string; s3Key: string } }) => { fileRows.push(data); return { id: "file-1" }; } },
+      }));
       stub(DocumentExtractionQueue, "enqueue", () => undefined);
       stub(DocumentExtractionQueue, "enqueueMany", () => undefined);
     });
@@ -180,7 +185,7 @@ describe("#990 - more upload file types", () => {
       expect(deleted).to.deep.equal([]);
     });
 
-    it("refuses and removes a file that isn't what its extension says", async () => {
+    it("refuses invalid bytes and leaves their grant available for expiry cleanup", async () => {
       objects.set("k/a.m4a", Buffer.from("MZ\u0090\u0000", "latin1"));
       let err: { statusCode?: number; message?: string } | undefined;
       try {
@@ -191,7 +196,7 @@ describe("#990 - more upload file types", () => {
       expect(err?.statusCode).to.equal(400);
       expect(err?.message).to.match(/Supported formats/);
       expect(created).to.deep.equal([]);
-      expect(deleted).to.deep.equal(["k/a.m4a"]);
+      expect(deleted).to.deep.equal([]);
     });
 
     it("stores a HEIC photo as a JPEG, replacing the original", async () => {

@@ -12,7 +12,7 @@ import IntakeChatSvc from "./intake-chat.service";
 import ClientRequestSvc from "./client-request.service";
 import ClientRequestNotifySvc from "./client-request-notify.service";
 import ClientCaseDeletionSvc from "./client-case-deletion.service";
-import DocumentSvc, { documentFileUrl } from "./document.service";
+import DocumentSvc, { documentFileUrl, type EvidenceDraftFields } from "./document.service";
 import OrganizationSvc from "./organization.service";
 import HttpError from "../utils/http-error";
 import { emitToUser } from "../lib/socket";
@@ -110,6 +110,8 @@ const LAWYER_COMMITTED: ClientRequestStatus[] = ["CONFIRMED", "ENGAGED"];
 /** A document as the client app lists it. A Document has no upload time of its own: it's made when
  * the upload is confirmed, so createdAt is when it was uploaded. createdAt stays for older apps. */
 function toDocumentDto(d: {
+  evidenceSuggestionId?: string | null;
+  evidenceSource?: string | null;
   id: string;
   name: string;
   ragStatus: RagStatus;
@@ -122,6 +124,8 @@ function toDocumentDto(d: {
   return {
     // The evidence step's note on it: drafted by the AI ("AI") until the client writes their own
     // ("CLIENT"). Null note with noteBy "AI" means the AI had nothing useful to say.
+    evidenceSuggestionId: d.evidenceSuggestionId ?? null,
+    evidenceSource: d.evidenceSource ?? null,
     note: openDocumentNote(d.clientNote),
     noteBy: d.clientNoteBy ?? null,
     id: d.id,
@@ -610,10 +614,11 @@ export default class ClientCaseSvc {
     userId: string,
     caseId: string,
     file: { key: string; name: string; contentType?: string; fileSize?: number; missingEvidenceId?: string },
+    draft?: EvidenceDraftFields,
   ) {
     await ClientCaseSvc.load(workspace, caseId);
     const { missingEvidenceId, ...fileFields } = file;
-    const doc = await DocumentSvc.create(firmScope(workspace.id), userId, { ...fileFields, caseId });
+    const doc = await DocumentSvc.create(firmScope(workspace.id), userId, { ...fileFields, caseId }, draft);
     if (missingEvidenceId) {
       // #159: the client's explicit "this fills that gap" action. Silently ignored if the id
       // doesn't belong to this case (MissingEvidenceRepo.markFilledByDocument returns null then)

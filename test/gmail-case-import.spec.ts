@@ -92,12 +92,14 @@ describe("Gmail case import naming", () => {
 describe("GmailCaseImportSvc", () => {
   const workspace = { id: "ws-1" } as ClientWorkspace;
   const realLoad = ClientCaseSvc.load;
+  const realPresign = ClientCaseSvc.presignDocument;
   const realAdd = ClientCaseSvc.addDocument;
   const realGet = GmailMailboxSvc.getMessageWithAttachments;
   const realUpload = GmailCaseImportSvc.upload;
   const realRecord = SecurityAuditSvc.record;
   const realTokens = AuthRepo.findGmailTokens;
 
+  let grants: { key: string; filename: string; contentType: string; fileSize?: number }[];
   let uploads: { key: string; size: number; contentType: string }[];
   let added: { name: string; key: string; contentType?: string }[];
   let audits: { action: string; targetId?: string | null; payload?: unknown }[];
@@ -105,6 +107,7 @@ describe("GmailCaseImportSvc", () => {
   let caseExists: boolean;
 
   beforeEach(() => {
+    grants = [];
     uploads = [];
     added = [];
     audits = [];
@@ -113,6 +116,12 @@ describe("GmailCaseImportSvc", () => {
     (ClientCaseSvc as any).load = async () => {
       if (!caseExists) throw new HttpError("Case not found", 404);
       return {};
+    };
+    ClientCaseSvc.presignDocument = async (owner, userId, caseId, file) => {
+      expect([owner, userId, caseId]).to.deep.equal([workspace, "user-1", "case-1"]);
+      const key = `documents/cases/${caseId}/grant-${grants.length}`;
+      grants.push({ key, ...file });
+      return { key, uploadUrl: "unused-by-server" };
     };
     (ClientCaseSvc as any).addDocument = async (_w: unknown, _u: string, _c: string, file: { key: string; name: string; contentType?: string }) => {
       added.push(file);
@@ -136,6 +145,7 @@ describe("GmailCaseImportSvc", () => {
   });
 
   afterEach(() => {
+    ClientCaseSvc.presignDocument = realPresign;
     (ClientCaseSvc as any).load = realLoad;
     (ClientCaseSvc as any).addDocument = realAdd;
     (GmailMailboxSvc as any).getMessageWithAttachments = realGet;
@@ -161,7 +171,8 @@ describe("GmailCaseImportSvc", () => {
     expect(requestedParts).to.deep.equal(["1"]);
     expect(added.map((d) => d.name)).to.deep.equal(["Email - Deposit dispute final notice - 2026-03-03.pdf", "tenancy-agreement.pdf"]);
     expect(added.map((d) => d.contentType)).to.deep.equal(["application/pdf", "application/pdf"]);
-    expect(uploads.every((u) => /^documents\/cases\/case-1\/\d+-[0-9a-f]{8}\.pdf$/.test(u.key))).to.equal(true);
+    expect(grants.map((g) => g.filename)).to.deep.equal(added.map((d) => d.name));
+    expect(grants.map((g) => [g.key, g.fileSize, g.contentType])).to.deep.equal(uploads.map((u) => [u.key, u.size, u.contentType]));
     expect(added.map((d) => d.key)).to.deep.equal(uploads.map((u) => u.key));
     expect(result.documents.map((d) => d.id)).to.deep.equal(["doc-1", "doc-2"]);
     expect(audits).to.have.length(1);

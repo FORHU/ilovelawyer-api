@@ -35,9 +35,38 @@ export async function purgeFlaggedFiles(remove = deleteFromS3, now = new Date())
   }
 }
 
+/** A live grant is consumed in the same transaction that creates its File. Lock an expired
+ * grant before removing its bytes, so cleanup cannot race a successful confirmation. */
+export async function purgeExpiredUploadGrants(remove = deleteFromS3, now = new Date()) {
+  await prisma.documentUploadGrant.deleteMany({ where: { evidenceDraftId: null, expiresAt: { lt: now } } });
+  let after: string | undefined;
+  for (;;) {
+    const rows: { key: string }[] = await prisma.documentUploadGrant.findMany({
+      where: { evidenceDraftId: { not: null }, key: { gt: after }, expiresAt: { lt: now } }, orderBy: { key: "asc" }, select: { key: true }, take: 100,
+    });
+    if (!rows.length) return;
+    after = rows[rows.length - 1].key;
+    for (const { key } of rows) {
+      try {
+        await prisma.$transaction(async tx => {
+          const acquired = await tx.documentUploadGrant.deleteMany({ where: { key, evidenceDraftId: { not: null }, expiresAt: { lt: now } } });
+          if (!acquired.count) return;
+          // HEIC verification may have written a converted object before a failed transaction.
+          if (!key.includes("/pending-evidence/")) throw new Error("Invalid draft cleanup key");
+          const snapshot = key.replace("/pending-evidence/", "/");
+          const keys = /\.heic$/i.test(snapshot) ? [key, snapshot, snapshot.replace(/\.heic$/i, ".jpg")] : [key, snapshot];
+          for (const objectKey of keys) {
+            if (!await tx.file.findUnique({ where: { s3Key: objectKey }, select: { id: true } })) await remove(objectKey);
+          }
+        }, { timeout: 60_000 });
+      } catch (err) { logger.warn("Expired upload cleanup will retry", { err }); }
+    }
+  }
+}
+
 export function scheduleFileCleanup() {
   cron.schedule("15 3 * * *", () => withCronLock("file-cleanup", async () => {
-    await prisma.documentUploadGrant.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+    await purgeExpiredUploadGrants();
     if (process.env.PURGE_FLAGGED_S3_FILES === "true") await purgeFlaggedFiles();
   }).catch(err => logger.error("File cleanup failed", { err })), { timezone: "UTC" });
 }

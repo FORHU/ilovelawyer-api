@@ -31,6 +31,7 @@ export const SECURITY_AUDIT_ACTIONS = [
   "gmail.attachment_downloaded",
   // An email (as a PDF) and/or its attachments copied from Gmail into a case as documents.
   "gmail.imported_to_case",
+  "gmail.staged_for_case",
   // "Suggest by AI": the inbox searched for a case and the matches ranked by Intake (counts only).
   "gmail.suggested_for_case",
 
@@ -226,6 +227,7 @@ export const SECURITY_AUDIT_ACTION_LABELS: Record<SecurityAuditAction, string> =
   "integration.disconnected": "Integration disconnected",
   "gmail.searched": "Gmail inbox searched",
   "gmail.attachment_downloaded": "Gmail attachment downloaded",
+  "gmail.staged_for_case": "Gmail evidence staged for review",
   "gmail.imported_to_case": "Email from Gmail added to a case",
   "gmail.suggested_for_case": "Gmail searched by AI for a case",
   "org.created": "Organization created",
