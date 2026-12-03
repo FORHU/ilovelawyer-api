@@ -3031,6 +3031,8 @@ model ClientEvidenceReference {
   heldBy     String?  @db.Text
   note       String?  @db.Text
   documentId String?
+  // Kept when the linked document is deleted; cleared when the client explicitly detaches it.
+  attachedAt DateTime?
   revision   Int      @default(1)
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt

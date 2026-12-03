@@ -1,4 +1,4 @@
-import type { ClientEvidenceReference, DocumentStatus } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import HttpError from "../utils/http-error";
 import { openIntakeField, sealIntakeField } from "../utils/intake-field-crypto";
@@ -7,8 +7,14 @@ import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
 export type ReferenceFields = { label: string; heldBy?: string | null; note?: string | null };
 export type ReferenceChanges = Partial<ReferenceFields> & { revision: number; documentId?: string | null };
 
-const include = { document: { select: { status: true } } } as const;
-type Row = ClientEvidenceReference & { document: { status: DocumentStatus } | null };
+const documentSelect = { caseId: true, status: true, file: { select: { s3Key: true, fileStatus: true, deletedAt: true } } } as const;
+const include = { document: { select: documentSelect } } as const;
+type Row = Prisma.ClientEvidenceReferenceGetPayload<{ include: typeof include }>;
+
+function retainedOriginal(document: Row["document"], caseId: string) {
+  return document?.caseId === caseId && document.status === "ACTIVE" && Boolean(document.file?.s3Key?.trim()) &&
+    !document.file?.deletedAt && document.file?.fileStatus !== "FOR_DELETION";
+}
 const unavailable = () => new HttpError("Evidence reference not found", 404);
 
 function protect(fields: Partial<ReferenceFields>) {
@@ -20,13 +26,14 @@ function protect(fields: Partial<ReferenceFields>) {
 }
 
 function present(row: Row) {
+  const attached = retainedOriginal(row.document, row.caseId);
   return {
     id: row.id,
     label: openIntakeField(row.label, "ClientEvidenceReference.label"),
     heldBy: openIntakeField(row.heldBy, "ClientEvidenceReference.heldBy"),
     note: openIntakeField(row.note, "ClientEvidenceReference.note"),
-    documentId: row.document?.status === "ACTIVE" ? row.documentId : null,
-    state: !row.documentId ? "AWAITING_ORIGINAL" : row.document?.status === "ACTIVE" ? "ATTACHED" : "UNAVAILABLE",
+    documentId: attached ? row.documentId : null,
+    state: attached ? "ATTACHED" : row.attachedAt ? "UNAVAILABLE" : "AWAITING_ORIGINAL",
     revision: row.revision,
   };
 }
@@ -51,12 +58,18 @@ export default class ClientEvidenceReferenceSvc {
   static async update(workspace: ClientWorkspace, caseId: string, id: string, changes: ReferenceChanges) {
     await ClientCaseSvc.load(workspace, caseId);
     return prisma.$transaction(async (tx) => {
-      if (changes.documentId && !await tx.document.findFirst({ where: { id: changes.documentId, caseId, status: "ACTIVE" }, select: { id: true } })) {
-        throw new HttpError("Document not found", 404);
+      if (changes.documentId) {
+        const document = await tx.document.findFirst({ where: { id: changes.documentId, caseId }, select: documentSelect });
+        if (!retainedOriginal(document, caseId)) throw new HttpError("Document not found", 404);
       }
       const updated = await tx.clientEvidenceReference.updateMany({
         where: { caseId, id, revision: changes.revision },
-        data: { ...protect(changes), documentId: changes.documentId, revision: { increment: 1 } },
+        data: {
+          ...protect(changes),
+          documentId: changes.documentId,
+          attachedAt: changes.documentId === undefined ? undefined : changes.documentId ? new Date() : null,
+          revision: { increment: 1 },
+        },
       });
       const row = await tx.clientEvidenceReference.findUnique({ where: { caseId_id: { caseId, id } }, include });
       if (!row) throw unavailable();
