@@ -16,6 +16,14 @@ on:
       - 'src/utils/kr-resident-number.ts'
       - 'src/controllers/client-case.controller.ts'
       - 'test/client-document-*.spec.ts'
+      - 'test/native-client-session.spec.ts'
+      - 'src/routes/native-auth.route.ts'
+      - 'src/routes/auth.route.ts'
+      - 'src/services/auth.service.ts'
+      - 'src/repositories/auth.repository.ts'
+      - 'src/utils/loginToken.ts'
+      - 'src/utils/native-client.ts'
+      - 'src/middleware/valid-session.middleware.ts'
 
 permissions:
   contents: read
@@ -55,4 +63,5 @@ jobs:
             --require ./test/support/s3-head-test-double.ts \
             test/client-document-category.spec.ts test/client-document-folders.spec.ts \
             test/client-case.spec.ts test/document-upload-case-access.spec.ts \
-            test/upload-file-types.spec.ts test/client-document-actions.spec.ts
+            test/upload-file-types.spec.ts test/client-document-actions.spec.ts \
+            test/native-client-session.spec.ts
