@@ -22,6 +22,8 @@ export interface DocumentSocketPayload {
   pageCount?: number | null;
   /** READY only — the AI-assigned category, if categorization finished. */
   category?: string | null;
+  /** READY only — the folder the document is in, after the AI filed it by category (FolderSvc). */
+  folderId?: string | null;
 }
 
 /** AiGenerationLockSvc's job status events — pushed to every viewer of a case, not just

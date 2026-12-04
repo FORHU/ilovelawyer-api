@@ -6,6 +6,7 @@ import type { ClientWorkspace } from "./client-case.service";
 import { lockClientFolderCase } from "./client-document-folder.service";
 import DocumentRepo from "../repositories/document.repository";
 import FilesRepo from "../repositories/files.repository";
+import FolderRepo from "../repositories/folder.repository";
 import CaseTimelineRepo from "../repositories/case-timeline.repository";
 import OrganizationRepo from "../repositories/organization.repository";
 import DocumentChunkSvc from "./document-chunk.service";
@@ -88,7 +89,7 @@ export default class DocumentSvc {
    * its chat answers just as a case's documents are, so naming one takes what sending a message
    * in it does (ChatSvc.assertConsultationWritable) — before this, any consultationId was taken
    * on trust. */
-  private static async assertCanUploadTo(scope: WorkspaceScope, userId: string, caseId?: string, consultationId?: string) {
+  static async assertCanUploadTo(scope: WorkspaceScope, userId: string, caseId?: string, consultationId?: string) {
     if (caseId) await DocumentSvc.assertCanUploadToCase(caseId, scope, userId);
     if (consultationId) await ChatSvc.assertConsultationWritable(scope, userId, consultationId);
   }
@@ -141,15 +142,21 @@ export default class DocumentSvc {
     fileSize?: number,
     draft?: EvidenceDraftFields,
   ) {
-    const ext = path.extname(filename);
     if (!Number.isSafeInteger(fileSize) || fileSize! < 0) throw new HttpError("fileSize is required", 400);
-    const prefix = caseId ? `documents/cases/${caseId}` : consultationId ? `documents/consultations/${consultationId}` : `documents/users/${userId}`;
-    const key = `${prefix}/${draft ? "pending-evidence/" : ""}${crypto.randomUUID()}${ext.toLowerCase()}`;
+    const key = DocumentSvc.newUploadKey(userId, filename, caseId, consultationId, !!draft);
     const uploadUrl = await getPresignedUploadUrl(key, contentType, fileSize);
     await prisma.documentUploadGrant.create({ data: {
       ...draft, key, userId, caseId, consultationId, filename, contentType, fileSize: fileSize!, expiresAt: new Date(Date.now() + 3_600_000),
     } });
     return { uploadUrl, key };
+  }
+
+  /** A fresh S3 key for an upload, scoped by case, consultation or user (ADR 0011). Folders never
+   * appear in keys, so moving or renaming a folder copies no objects. */
+  static newUploadKey(userId: string, filename: string, caseId?: string, consultationId?: string, pendingEvidence = false): string {
+    const ext = path.extname(filename);
+    const prefix = caseId ? `documents/cases/${caseId}` : consultationId ? `documents/consultations/${consultationId}` : `documents/users/${userId}`;
+    return `${prefix}/${pendingEvidence ? "pending-evidence/" : ""}${crypto.randomUUID()}${ext.toLowerCase()}`;
   }
 
   static async presignMany(
@@ -170,9 +177,10 @@ export default class DocumentSvc {
   }
 
   /** Check ownership before any S3 access, then consume once inside the File creation transaction. */
-  static async checkUploads(userId: string, items: { key: string; name: string; fileSize?: number; contentType?: string }[], caseId?: string, consultationId?: string, tx?: Prisma.TransactionClient, evidenceDraftId?: string) {
+  static async checkUploads(userId: string, items: { key: string; name: string; fileSize?: number; contentType?: string; folderId?: string | null }[], caseId?: string, consultationId?: string, tx?: Prisma.TransactionClient, evidenceDraftId?: string) {
     for (const item of [...items].sort((a, b) => a.key.localeCompare(b.key))) {
-      const where = { key: item.key, userId, evidenceDraftId: evidenceDraftId ?? null, cancelledAt: null,
+      // folderId must be the one presigned (lawyer uploads); every other path presigns none.
+      const where = { key: item.key, userId, evidenceDraftId: evidenceDraftId ?? null, cancelledAt: null, folderId: item.folderId ?? null,
         ...(evidenceDraftId ? { uploadedAt: { not: null } } : {}), caseId: caseId ?? null, consultationId: consultationId ?? null,
         filename: item.name, fileSize: item.fileSize, contentType: item.contentType, expiresAt: { gt: new Date() } };
       const count = !tx ? await prisma.documentUploadGrant.count({ where }) : evidenceDraftId
@@ -270,15 +278,19 @@ export default class DocumentSvc {
   }
 
   /** Bulk variant of `create()` — confirms several files uploaded to S3 in one transaction.
-   * Extraction is queued when either caseId or consultationId is given. */
+   * Extraction is queued when either caseId or consultationId is given. Per item, `folderId`,
+   * `category` and `documentType` are stored as given (the lawyer upload endpoints check the
+   * folder first); a folder or category means extraction skips AI categorization. `batchLimit:
+   * false` skips the 1 GB per-request check — the lawyer upload endpoints have no size limit. */
   static async createMany(
     scope: WorkspaceScope,
     userId: string,
-    items: { key: string; name: string; contentType?: string; fileSize?: number }[],
+    items: { key: string; name: string; contentType?: string; fileSize?: number; folderId?: string | null; category?: string; documentType?: string }[],
     caseId?: string,
     consultationId?: string,
+    options: { batchLimit?: boolean } = {},
   ) {
-    assertBatchWithinLimit(items.map((item) => item.fileSize));
+    if (options.batchLimit !== false) assertBatchWithinLimit(items.map((item) => item.fileSize));
     await DocumentSvc.assertCanUploadTo(scope, userId, caseId, consultationId);
     const documentOrganizationId = await DocumentSvc.organizationFor(scope, caseId, consultationId);
     const originals = items;
@@ -298,6 +310,9 @@ export default class DocumentSvc {
         fileId: file.id,
         mimeType: items[i].contentType,
         fileSize: items[i].fileSize,
+        folderId: items[i].folderId ?? null,
+        category: items[i].category,
+        documentType: items[i].documentType,
       }));
 
       const createdDocuments = await DocumentRepo.createManyAndReturn(userDocumentData, tx);
@@ -326,14 +341,14 @@ export default class DocumentSvc {
   }
 
   /** Reads of a case's documents need the case to be one the user can open (#346). */
-  static async listByCase(scope: WorkspaceScope, caseId: string, userId: string, status?: DocumentStatus) {
+  static async listByCase(scope: WorkspaceScope, caseId: string, userId: string, status?: DocumentStatus, folderId?: string) {
     await CaseAccess.loadAccessibleCase(caseId, userId);
-    const docs = await DocumentRepo.listByCase(scope, caseId, status);
+    const docs = await DocumentRepo.listByCase(scope, caseId, status, folderId);
     return Promise.all(docs.map(mapDocumentToDto));
   }
 
-  static async listByConsultation(scope: WorkspaceScope, consultationId: string, status?: DocumentStatus, userId?: string) {
-    const docs = await DocumentRepo.listByConsultation(scope, consultationId, status, userId);
+  static async listByConsultation(scope: WorkspaceScope, consultationId: string, status?: DocumentStatus, userId?: string, folderId?: string) {
+    const docs = await DocumentRepo.listByConsultation(scope, consultationId, status, userId, folderId);
     return Promise.all(docs.map(mapDocumentToDto));
   }
 
@@ -389,16 +404,51 @@ export default class DocumentSvc {
     id: string,
     scope: WorkspaceScope,
     actorId: string,
-    data: { name?: string; caseId?: string | null; consultationId?: string | null; isExhibit?: boolean },
+    data: { name?: string; caseId?: string | null; consultationId?: string | null; isExhibit?: boolean; folderId?: string | null },
   ) {
     const doc = await DocumentSvc.loadForChange(id, scope, actorId);
     if (data.caseId && data.caseId !== doc.caseId) {
       const target = await CaseAccess.assertCanEdit(data.caseId, actorId);
       if (target.organizationId !== scope.organizationId) throw new HttpError("Case not found or not editable", 404);
     }
+    data = await DocumentSvc.withFolder(doc, data);
     const updated = await DocumentRepo.update(id, scope, data, actorId);
     if (!updated) throw new HttpError("Document not found", 404);
     if (data.caseId || data.consultationId) DocumentExtractionQueue.enqueue(id);
+  }
+
+  /** Checks a requested folder is in the case (or, for a case-less document, the consultation)
+   * the document will be in after this update. A document moved to another case or consultation
+   * without naming a folder lands at that one's root, since its old folder isn't there. */
+  private static async withFolder<T extends { caseId?: string | null; consultationId?: string | null; folderId?: string | null }>(
+    doc: { caseId: string | null; consultationId: string | null },
+    data: T,
+  ): Promise<T> {
+    const caseId = data.caseId !== undefined ? data.caseId : doc.caseId;
+    const consultationId = data.consultationId !== undefined ? data.consultationId : doc.consultationId;
+    if (data.folderId) {
+      const folder = await FolderRepo.findById(data.folderId);
+      const fits = !!folder && (folder.caseId ? folder.caseId === caseId : !caseId && folder.consultationId === consultationId);
+      if (!fits) throw new HttpError("Folder not found", 404);
+      return data;
+    }
+    if (data.folderId === undefined && (caseId !== doc.caseId || (!caseId && consultationId !== doc.consultationId))) {
+      return { ...data, folderId: null };
+    }
+    return data;
+  }
+
+  /** Bulk move into a folder (null = the root) — same per-document path as update(), fanned out
+   * with allSettled like archiveMany so one refused id doesn't fail the rest. */
+  static async moveMany(ids: string[], folderId: string | null, scope: WorkspaceScope, actorId: string) {
+    const results = await Promise.allSettled(ids.map((id) => this.update(id, scope, actorId, { folderId })));
+    const succeeded: string[] = [];
+    const failed: { id: string; error: string }[] = [];
+    results.forEach((result, i) => {
+      if (result.status === "fulfilled") succeeded.push(ids[i]);
+      else failed.push({ id: ids[i], error: result.reason instanceof Error ? result.reason.message : "Failed to move document" });
+    });
+    return { succeeded, failed };
   }
 
   /** Archiving/unarchiving is independent of delete. It moves the document between the Document
@@ -431,6 +481,9 @@ export default class DocumentSvc {
     const updated = await DocumentRepo.setStatus(id, scope, "ACTIVE", actorId);
     if (!updated) throw new HttpError("Document not found", 404);
     await OrganizationRepo.writeAudit({ caseId: updated.caseId ?? undefined, actorId, action: "document.unarchive", payload: { documentId: id } });
+    // A document restored into an archived folder would stay hidden: restore that folder and the
+    // ones above it too (archiving a folder archives everything in it, see FolderSvc.archive).
+    if (updated.folderId) await FolderRepo.setStatus((await FolderRepo.path(updated.folderId)).map((f) => f.id), "ACTIVE");
     // Same reasoning as archive() above, in reverse — listByCaseOrConsultation's cached array
     // from while this document was excluded shouldn't linger past the moment it's restored.
     await DocumentChunkSvc.invalidateCacheForDocument(updated);

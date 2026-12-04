@@ -17,6 +17,9 @@ const inWorkspace = (scope: WorkspaceScope, userId?: string): Prisma.DocumentWhe
   return userId ? { OR: [{ organizationId }, { organizationId: null, userId }] } : { organizationId };
 };
 
+const folderFilter = (folderId?: string): Prisma.DocumentWhereInput =>
+  folderId === undefined ? {} : { folderId: folderId === "root" ? null : folderId };
+
 interface NewUserDocument {
   organizationId: string | null;
   userId: string;
@@ -80,17 +83,18 @@ export default class DocumentRepo {
     });
   }
 
-  static async listByCase(scope: WorkspaceScope, caseId: string, status: DocumentStatus = "ACTIVE") {
+  /** `folderId`: one folder's documents, "root" for those in no folder; absent = all of them. */
+  static async listByCase(scope: WorkspaceScope, caseId: string, status: DocumentStatus = "ACTIVE", folderId?: string) {
     return prisma.document.findMany({
-      where: { ...scopeWhere(scope), caseId, status },
+      where: { ...scopeWhere(scope), caseId, status, ...folderFilter(folderId) },
       orderBy: { createdAt: "desc" },
       include: { file: true },
     });
   }
 
-  static async listByConsultation(scope: WorkspaceScope, consultationId: string, status: DocumentStatus = "ACTIVE", userId?: string) {
+  static async listByConsultation(scope: WorkspaceScope, consultationId: string, status: DocumentStatus = "ACTIVE", userId?: string, folderId?: string) {
     return prisma.document.findMany({
-      where: { ...inWorkspace(scope, userId), consultationId, status },
+      where: { ...inWorkspace(scope, userId), consultationId, status, ...folderFilter(folderId) },
       orderBy: { createdAt: "desc" },
       include: { file: true },
     });
@@ -259,7 +263,7 @@ export default class DocumentRepo {
   static async update(
     id: string,
     scope: WorkspaceScope,
-    data: { name?: string; caseId?: string | null; consultationId?: string | null; isExhibit?: boolean },
+    data: { name?: string; caseId?: string | null; consultationId?: string | null; isExhibit?: boolean; folderId?: string | null },
     userId?: string,
   ) {
     const result = await prisma.document.updateMany({ where: { id, ...inWorkspace(scope, userId) }, data });
