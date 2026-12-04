@@ -1,4 +1,5 @@
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
+import { clientFolderCase } from "./client-document-folder.service";
 import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import CaseAreaSvc from "./case-area.service";
@@ -40,15 +41,14 @@ function ukDay(at: Date): string {
  */
 export default class ClientEvidenceSvc {
   static async categorizeDocuments(workspace: ClientWorkspace, caseId: string, ids: string[], value: string | null) {
-    if (value === null && workspace.tenantCode !== "KR") throw new HttpError("A category is required", 400);
     const category = value === null ? null : maskResidentNumbers(value.trim(), workspace.tenantCode);
     await prisma.$transaction(async (tx) => {
       // One transaction also covers selections larger than a page or the driver's bind limit.
       for (let offset = 0; offset < ids.length; offset += 1000) {
         const batch = ids.slice(offset, offset + 1000);
         const changed = await tx.document.updateMany({
-          where: { id: { in: batch }, caseId, organizationId: workspace.id, status: "ACTIVE", case: { organizationId: workspace.id, status: "ACTIVE", clientPurgeAt: null } },
-          data: { category, ...(workspace.tenantCode === "KR" && { clientCategorySet: true }) },
+          where: { id: { in: batch }, caseId, organizationId: workspace.id, status: "ACTIVE", case: clientFolderCase(workspace, caseId) },
+          data: { category, clientCategorySet: true },
         });
         if (changed.count !== batch.length) throw new HttpError("Document not found", 404);
       }

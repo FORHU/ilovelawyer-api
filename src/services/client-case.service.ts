@@ -624,8 +624,7 @@ export default class ClientCaseSvc {
   ) {
     await ClientCaseSvc.load(workspace, caseId);
     const { missingEvidenceId, category, ...fileFields } = file;
-    if (category && workspace.tenantCode !== "KR") throw new HttpError("Folders are unavailable", 400);
-    const clientFolder = category ? maskResidentNumbers(category.trim(), workspace.tenantCode) : undefined;
+    const clientFolder = category ? { name: maskResidentNumbers(category.trim(), workspace.tenantCode), workspace, caseId } : undefined;
     const doc = await DocumentSvc.create(firmScope(workspace.id), userId, { ...fileFields, caseId }, draft, clientFolder);
     if (missingEvidenceId) {
       // #159: the client's explicit "this fills that gap" action. Silently ignored if the id

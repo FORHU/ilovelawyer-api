@@ -1,0 +1,58 @@
+name: Client case document folders
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/client-document-folders.yml'
+      - 'prisma/**'
+      - 'src/services/client-document-folder.service.ts'
+      - 'src/services/client-evidence.service.ts'
+      - 'src/services/client-case.service.ts'
+      - 'src/services/document.service.ts'
+      - 'src/repositories/document.repository.ts'
+      - 'src/routes/client.route.ts'
+      - 'src/validation/client-case.validation.ts'
+      - 'src/middleware/require-client-account.middleware.ts'
+      - 'src/utils/kr-resident-number.ts'
+      - 'src/controllers/client-case.controller.ts'
+      - 'test/client-document-*.spec.ts'
+
+permissions:
+  contents: read
+
+jobs:
+  folders:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: qa_281_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/qa_281_ci
+      NODE_ENV: development
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npx prisma migrate deploy
+      - run: npx tsc --noEmit
+      - name: Check case folders for KR, PH and UK
+        run: |
+          export FILE_TOKEN_SECRET="$(openssl rand -hex 32)"
+          export ACCESS_TOKEN_SECRET="$(openssl rand -hex 32)"
+          export REFRESH_TOKEN_SECRET="$(openssl rand -hex 32)"
+          npx mocha --exit --timeout 24000 --require ts-node/register \
+            --require ./test/support/security-audit-test-double.ts \
+            --require ./test/support/llm-usage-test-double.ts \
+            --require ./test/support/s3-head-test-double.ts \
+            test/client-document-category.spec.ts test/client-document-folders.spec.ts \
+            test/client-case.spec.ts test/document-upload-case-access.spec.ts \
+            test/upload-file-types.spec.ts test/client-document-actions.spec.ts
