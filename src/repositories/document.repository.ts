@@ -35,7 +35,7 @@ export default class DocumentRepo {
   static async create(
     organizationId: string | null,
     userId: string,
-    data: { name: string; fileId: string; caseId?: string; consultationId?: string; mimeType?: string; fileSize?: number },
+    data: { name: string; fileId: string; caseId?: string; consultationId?: string; mimeType?: string; fileSize?: number; category?: string; clientCategorySet?: boolean },
     client: DbClient = prisma,
   ) {
     const created = await client.document.create({ data: { organizationId, userId, ...data }, include: { file: true } });
@@ -284,7 +284,7 @@ export default class DocumentRepo {
    * best-effort, so a null/undefined category here just leaves the column unset. */
   static async updateCategory(id: string, category: string) {
     // A client can assign a category while the classifier is still running.
-    const saved = await prisma.document.updateMany({ where: { id, OR: [{ category: null }, { category: "" }] }, data: { category } });
+    const saved = await prisma.document.updateMany({ where: { id, clientCategorySet: false, OR: [{ category: null }, { category: "" }] }, data: { category } });
     if (saved.count) return category;
     return (await prisma.document.findUnique({ where: { id }, select: { category: true } }))?.category ?? null;
   }

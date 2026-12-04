@@ -277,7 +277,7 @@ describe("Client app cases", () => {
       expect(dto.areas).to.deep.equal([{ code: "EMPLOYMENT", name: "Employment" }]);
       expect(dto.others).to.deep.equal([{ id: "p1", name: "Acme Ltd", role: "Opposing party" }]);
       expect(dto.documents).to.deep.equal([
-        { note: null, noteBy: null, id: "d1", name: "Contract.pdf", status: "READY", syncStatus: "done", size: null, uploadedAt: new Date("2026-10-20"), createdAt: new Date("2026-10-20") },
+        { category: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null, failureReason: null, note: null, noteBy: null, id: "d1", name: "Contract.pdf", status: "READY", syncStatus: "done", size: null, uploadedAt: new Date("2026-10-20"), createdAt: new Date("2026-10-20") },
       ]);
     });
 
@@ -709,10 +709,27 @@ describe("Client app cases", () => {
       "POST /cases/story",
       "POST /cases/:caseId/story",
       "POST /cases/:caseId/story/facts",
+      "GET /cases/:caseId/timeline-events/",
+      "POST /cases/:caseId/timeline-events/",
+      "PATCH /cases/:caseId/timeline-events/:eventId",
+      "GET /cases/:caseId/evidence/references",
+      "POST /cases/:caseId/evidence/references",
+      "PATCH /cases/:caseId/evidence/references/:referenceId",
+      "GET /cases/:caseId/evidence/drafts",
+      "POST /cases/:caseId/evidence/drafts",
+      "POST /cases/:caseId/evidence/drafts/:draftId/uploaded",
+      "GET /cases/:caseId/evidence/drafts/:draftId/url",
+      "PATCH /cases/:caseId/evidence/drafts/:draftId/note",
+      "POST /cases/:caseId/evidence/drafts/:draftId/confirm",
+      "DELETE /cases/:caseId/evidence/drafts/:draftId",
       "GET /cases/:caseId/evidence-suggestions",
       "POST /cases/:caseId/evidence-suggestions",
       "PATCH /cases/:caseId/evidence-suggestions/:suggestionId",
       "POST /cases/:caseId/evidence/done",
+      "GET /cases/:caseId/documents/folders",
+      "POST /cases/:caseId/documents/folders",
+      "PATCH /cases/:caseId/documents/category",
+      "POST /cases/:caseId/documents/:documentId/note-review",
       "PATCH /cases/:caseId/documents/:documentId/note",
       "GET /cases/:caseId/questions",
       "POST /cases/:caseId/questions",
@@ -747,6 +764,7 @@ describe("Client app cases", () => {
       "GET /gmail/messages",
       "GET /gmail/messages/:messageId",
       "GET /gmail/messages/:messageId/attachments/:partId/download",
+      "POST /cases/:caseId/evidence/drafts/gmail",
       "POST /cases/:caseId/gmail-imports",
       "POST /cases/:caseId/gmail-suggestions",
       "GET /lawyers",

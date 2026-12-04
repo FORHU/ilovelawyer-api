@@ -159,6 +159,8 @@ router.patch("/cases/:caseId/evidence-suggestions/:suggestionId", asyncHandler(C
 // Done reads the case again (the intake reading), so it needs AI-processing consent.
 router.post("/cases/:caseId/evidence/done", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.evidenceDone));
 // The client's own note on a document: no AI involved.
+router.get("/cases/:caseId/documents/folders", asyncHandler(ClientCaseCtrl.listDocumentFolders));
+router.post("/cases/:caseId/documents/folders", asyncHandler(ClientCaseCtrl.createDocumentFolder));
 router.patch("/cases/:caseId/documents/category", asyncHandler(ClientCaseCtrl.categorizeDocuments));
 router.post("/cases/:caseId/documents/:documentId/note-review", asyncHandler(ClientCaseCtrl.reviewNote));
 router.patch("/cases/:caseId/documents/:documentId/note", asyncHandler(ClientCaseCtrl.setDocumentNote));

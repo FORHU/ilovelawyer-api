@@ -1,3 +1,4 @@
+import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { ClientRequestStatus, ClientSide, DocumentFailureReason, DocumentNoteAuthor, OrganizationRole, Prisma, RagStatus } from "@prisma/client";
 import { noteReviewOf, openDocumentNote } from "../repositories/document-note.repository";
 import ClientCaseRepo, { type ClientCaseRow } from "../repositories/client-case.repository";
@@ -618,12 +619,13 @@ export default class ClientCaseSvc {
     workspace: ClientWorkspace,
     userId: string,
     caseId: string,
-    file: { key: string; name: string; contentType?: string; fileSize?: number; missingEvidenceId?: string },
+    file: { key: string; name: string; contentType?: string; fileSize?: number; missingEvidenceId?: string; category?: string },
     draft?: EvidenceDraftFields,
   ) {
     await ClientCaseSvc.load(workspace, caseId);
-    const { missingEvidenceId, ...fileFields } = file;
-    const doc = await DocumentSvc.create(firmScope(workspace.id), userId, { ...fileFields, caseId }, draft);
+    const { missingEvidenceId, category, ...fileFields } = file;
+    const clientFolder = category ? { name: maskResidentNumbers(category.trim(), workspace.tenantCode), workspace, caseId } : undefined;
+    const doc = await DocumentSvc.create(firmScope(workspace.id), userId, { ...fileFields, caseId }, draft, clientFolder);
     if (missingEvidenceId) {
       // #159: the client's explicit "this fills that gap" action. Silently ignored if the id
       // doesn't belong to this case (MissingEvidenceRepo.markFilledByDocument returns null then)

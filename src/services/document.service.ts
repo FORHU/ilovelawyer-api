@@ -2,6 +2,8 @@ import crypto from "crypto";
 import path from "path";
 import type { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
+import type { ClientWorkspace } from "./client-case.service";
+import { lockClientFolderCase } from "./client-document-folder.service";
 import DocumentRepo from "../repositories/document.repository";
 import FilesRepo from "../repositories/files.repository";
 import CaseTimelineRepo from "../repositories/case-timeline.repository";
@@ -230,12 +232,14 @@ export default class DocumentSvc {
     userId: string,
     data: { key: string; name: string; caseId?: string; consultationId?: string; contentType?: string; fileSize?: number },
     draft?: EvidenceDraftFields,
+    clientFolder?: { name: string; workspace: ClientWorkspace; caseId: string },
   ) {
     await DocumentSvc.assertCanUploadTo(scope, userId, data.caseId, data.consultationId);
     const organizationId = await DocumentSvc.organizationFor(scope, data.caseId, data.consultationId);
     await DocumentSvc.checkUploads(userId, [data], data.caseId, data.consultationId, undefined, draft?.evidenceDraftId);
     const direct = draft ? undefined : (await DocumentSvc.verifyUploads([data]))[0];
     const doc = await prisma.$transaction(async tx => {
+      if (clientFolder) await lockClientFolderCase(tx, clientFolder.workspace, clientFolder.caseId);
       await DocumentSvc.checkUploads(userId, [data], data.caseId, data.consultationId, tx, draft?.evidenceDraftId);
       // Serialize remove/confirm before copying. A still-valid browser PUT can only rewrite the
       // pending key, never the immutable case copy being validated and attached here.
@@ -252,7 +256,7 @@ export default class DocumentSvc {
       const grant = draft ? await tx.documentUploadGrant.findUniqueOrThrow({ where: { key: data.key }, select: { pendingClientNote: true } }) : null;
       const note = grant?.pendingClientNote;
       const noteFields = note == null ? {} : { clientNote: note || null, clientNoteBy: "CLIENT" as const };
-      const created = await DocumentRepo.create(organizationId, userId, { ...draft, ...noteFields, name: verified.name, fileId: file.id, caseId: data.caseId,
+      const created = await DocumentRepo.create(organizationId, userId, { ...draft, ...noteFields, ...(clientFolder && { category: clientFolder.name, clientCategorySet: true }), name: verified.name, fileId: file.id, caseId: data.caseId,
         consultationId: data.consultationId, mimeType: verified.contentType, fileSize: verified.fileSize }, tx);
       if (draft?.evidenceSuggestionId) {
         await tx.caseMissingEvidence.updateMany({ where: { id: draft.evidenceSuggestionId, caseId: data.caseId, filledByDocumentId: null },
