@@ -251,6 +251,41 @@ describe("Case portfolio", () => {
       expect(originalDoc.ragStatus).to.equal("READY");
     });
 
+    it("copies the folder tree, with each document in its folder's copy", async () => {
+      const firm = await makeOrg("Gil Firm");
+      const leaverId = await memberOf(firm.organizationId);
+      const source = await CaseRepo.create(firmScope(firm.organizationId), leaverId, { caseName: "Foldered" });
+      const evidence = await prisma.folder.create({ data: { caseId: source.id, name: "Evidence", origin: "UPLOAD", createdById: leaverId } });
+      const year = await prisma.folder.create({ data: { caseId: source.id, name: "2024", origin: "UPLOAD", parentId: evidence.id, createdById: leaverId } });
+      const ai = await prisma.folder.create({ data: { caseId: source.id, name: "Contracts", origin: "AI", status: "ARCHIVED", createdById: leaverId } });
+      await prisma.document.createMany({
+        data: [
+          { userId: leaverId, organizationId: firm.organizationId, caseId: source.id, name: "in-year.pdf", folderId: year.id },
+          { userId: leaverId, organizationId: firm.organizationId, caseId: source.id, name: "in-ai.pdf", folderId: ai.id },
+          { userId: leaverId, organizationId: firm.organizationId, caseId: source.id, name: "loose.pdf" },
+        ],
+      });
+
+      await OrganizationSvc.leave(firm.organizationId, leaverId);
+      const copyId = await CaseCopySvc.copy({ sourceCaseId: source.id, userId: leaverId, targetOrganizationId: null, sourceOrganizationName: "Gil Firm" });
+
+      const folders = await prisma.folder.findMany({ where: { caseId: copyId } });
+      expect(folders).to.have.length(3);
+      expect(folders.every((f) => ![evidence.id, year.id, ai.id].includes(f.id))).to.equal(true);
+      const copiedEvidence = folders.find((f) => f.name === "Evidence")!;
+      const copiedYear = folders.find((f) => f.name === "2024")!;
+      const copiedAi = folders.find((f) => f.name === "Contracts")!;
+      expect(copiedYear.parentId).to.equal(copiedEvidence.id);
+      expect(copiedAi).to.include({ origin: "AI", status: "ARCHIVED", createdById: leaverId });
+
+      const docs = await prisma.document.findMany({ where: { caseId: copyId } });
+      expect(docs.find((d) => d.name === "in-year.pdf")!.folderId).to.equal(copiedYear.id);
+      expect(docs.find((d) => d.name === "in-ai.pdf")!.folderId).to.equal(copiedAi.id);
+      expect(docs.find((d) => d.name === "loose.pdf")!.folderId).to.equal(null);
+      // The original's tree is untouched.
+      expect(await prisma.folder.count({ where: { caseId: source.id } })).to.equal(3);
+    });
+
     it("reuses a copy made since the original last changed instead of duplicating it", async () => {
       const firm = await makeOrg("Fay Firm");
       const leaverId = await memberOf(firm.organizationId);

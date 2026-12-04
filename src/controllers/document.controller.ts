@@ -9,6 +9,7 @@ import {
   updateDocumentSchema,
   listDocumentsSchema,
   bulkDocumentIdsSchema,
+  moveDocumentsSchema,
 } from "../validation/document.validation";
 
 export default class DocumentCtrl {
@@ -68,17 +69,17 @@ export default class DocumentCtrl {
     const { error, value } = listDocumentsSchema.validate(req.query, { convert: true });
     if (error) throw new HttpError(error.message, 400);
 
-    const { caseId, consultationId, status } = value;
+    const { caseId, consultationId, status, folderId } = value;
 
     if (caseId) {
-      const docs = await DocumentSvc.listByCase(workspaceOf(req), caseId, req.user.userId, status);
+      const docs = await DocumentSvc.listByCase(workspaceOf(req), caseId, req.user.userId, status, folderId);
       return res.status(200).json(docs);
     }
 
     if (consultationId) {
       // Same rule as opening the consultation itself — a case-linked one follows its case (#346).
       await ChatSvc.assertConsultationAccess(workspaceOf(req), req.user.userId, consultationId);
-      const docs = await DocumentSvc.listByConsultation(workspaceOf(req), consultationId, status, req.user.userId);
+      const docs = await DocumentSvc.listByConsultation(workspaceOf(req), consultationId, status, req.user.userId, folderId);
       return res.status(200).json(docs);
     }
 
@@ -105,6 +106,15 @@ export default class DocumentCtrl {
 
     await DocumentSvc.update(req.params.id, workspaceOf(req), req.user.userId, value);
     return res.status(204).send();
+  }
+
+  /** Bulk move into a folder — POST /api/documents/move. */
+  static async moveMany(req: Request, res: Response) {
+    const { error, value } = moveDocumentsSchema.validate(req.body);
+    if (error) throw new HttpError(error.message, 400);
+
+    const result = await DocumentSvc.moveMany(value.ids, value.folderId, workspaceOf(req), req.user.userId);
+    return res.status(200).json(result);
   }
 
   static async delete(req: Request, res: Response) {

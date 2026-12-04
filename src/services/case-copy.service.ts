@@ -16,10 +16,12 @@ const CONSULTATION_INCLUDE = {
   messages: true,
   messageGroups: true,
   documents: { include: { file: true } },
+  folders: true,
 } satisfies Prisma.ConsultationInclude;
 
 type SourceConsultation = Prisma.ConsultationGetPayload<{ include: typeof CONSULTATION_INCLUDE }>;
 type SourceDocument = SourceConsultation["documents"][number];
+type SourceFolder = SourceConsultation["folders"][number];
 
 /** New ids for everything copied, made up front so cross-references can be rewritten. */
 type IdMaps = {
@@ -28,6 +30,7 @@ type IdMaps = {
   messages: Map<string, string>;
   documents: Map<string, string>;
   files: Map<string, string>;
+  folders: Map<string, string>;
 };
 
 /** Where the copy lands. `caseId` is the copied case (null for a standalone consultation), and
@@ -42,7 +45,8 @@ const mapped = <T>(ids: Map<string, string>, id: T | null) => (id ? (ids.get(id 
  * organization untouched; the copy is fully independent from then on.
  *
  * Copied: the case and its parties, notes, timeline, calendar events, documents (files copied in
- * S3, not shared), and consultations with their messages. Not copied: AI analysis — the copied
+ * S3, not shared), their folders (the whole tree, names, origin and archive state kept), and
+ * consultations with their messages. Not copied: AI analysis — the copied
  * documents are re-indexed, which regenerates it the same way a fresh upload does — and anything
  * tied to the old organization's people (access grants, views, audit history, terminal layouts).
  * Every copied party, document, consultation, event and timeline entry records the original item
@@ -65,6 +69,7 @@ export default class CaseCopySvc {
         timelineEvents: true,
         events: true,
         documents: { include: { file: true } },
+        folders: true,
         consultations: { where: { status: { not: ConsultationStatus.FOR_DELETION } }, include: CONSULTATION_INCLUDE },
       },
     });
@@ -78,10 +83,11 @@ export default class CaseCopySvc {
 
     const caseId = crypto.randomUUID();
     const target: Target = { userId: request.userId, organizationId: request.targetOrganizationId, caseId, sourceCaseId: source.id };
-    const { ids, documents, files } = await CaseCopySvc.prepare(
+    const { ids, documents, files, folders } = await CaseCopySvc.prepare(
       source.consultations,
       source.documents,
       (fileId, ext) => `documents/cases/${caseId}/${Date.now()}-${fileId.slice(0, 8)}${ext}`,
+      source.folders,
     );
 
     await prisma.$transaction(
@@ -118,7 +124,7 @@ export default class CaseCopySvc {
           });
         }
 
-        await CaseCopySvc.writeIn(tx, source.consultations, documents, files, ids, target);
+        await CaseCopySvc.writeIn(tx, source.consultations, documents, files, ids, target, folders);
 
         if (source.timelineEvents.length) {
           await tx.caseTimelineEvent.createMany({
@@ -187,13 +193,13 @@ export default class CaseCopySvc {
     if (existing && existing._count.messages === source.messages.length) return existing.id;
 
     const target: Target = { userId: request.userId, organizationId: request.targetOrganizationId, caseId: null, sourceCaseId: null };
-    const { ids, documents, files } = await CaseCopySvc.prepare(
+    const { ids, documents, files, folders } = await CaseCopySvc.prepare(
       [source],
       [],
       (fileId, ext, ids) => `documents/consultations/${ids.consultations.get(source.id)}/${Date.now()}-${fileId.slice(0, 8)}${ext}`,
     );
 
-    await prisma.$transaction((tx) => CaseCopySvc.writeIn(tx, [source], documents, files, ids, target), { timeout: 60_000 });
+    await prisma.$transaction((tx) => CaseCopySvc.writeIn(tx, [source], documents, files, ids, target, folders), { timeout: 60_000 });
 
     DocumentExtractionQueue.enqueueMany([...ids.documents.values()]);
     return ids.consultations.get(source.id)!;
@@ -206,6 +212,7 @@ export default class CaseCopySvc {
     consultations: SourceConsultation[],
     ownDocuments: SourceDocument[],
     keyFor: (fileId: string, ext: string, ids: IdMaps) => string,
+    ownFolders: SourceFolder[] = [],
   ) {
     const ids: IdMaps = {
       consultations: new Map(consultations.map((c) => [c.id, crypto.randomUUID()])),
@@ -213,7 +220,11 @@ export default class CaseCopySvc {
       messages: new Map(consultations.flatMap((c) => c.messages.map((m) => [m.id, crypto.randomUUID()] as const))),
       documents: new Map(),
       files: new Map(),
+      folders: new Map(),
     };
+    const folders = new Map<string, SourceFolder>();
+    for (const folder of [...ownFolders, ...consultations.flatMap((c) => c.folders)]) folders.set(folder.id, folder);
+    for (const id of folders.keys()) ids.folders.set(id, crypto.randomUUID());
 
     // A document can hang off the case, one of its consultations, or both — copy each once.
     const documents = new Map<string, SourceDocument>();
@@ -243,7 +254,7 @@ export default class CaseCopySvc {
       });
     }
 
-    return { ids, documents: [...documents.values()], files };
+    return { ids, documents: [...documents.values()], files, folders: [...folders.values()] };
   }
 
   /** Writes the copied consultations (with their message groups and messages), files and documents. */
@@ -254,6 +265,7 @@ export default class CaseCopySvc {
     files: Prisma.FileCreateManyInput[],
     ids: IdMaps,
     target: Target,
+    folders: SourceFolder[] = [],
   ) {
     for (const c of consultations) {
       const consultationId = ids.consultations.get(c.id)!;
@@ -312,15 +324,55 @@ export default class CaseCopySvc {
 
     if (files.length) await tx.file.createMany({ data: files });
 
+    // Folders, parents before children (a child's row needs its parent's). Each lands in the
+    // copied case, or for a consultation folder the copied consultation.
+    const ownerOf = (f: SourceFolder) =>
+      f.caseId ? { caseId: f.caseId === target.sourceCaseId ? target.caseId : null, consultationId: null } : { caseId: null, consultationId: mapped(ids.consultations, f.consultationId) };
+    const copyable = folders.filter((f) => {
+      const owner = ownerOf(f);
+      return !!(owner.caseId || owner.consultationId);
+    });
+    const byId = new Map(copyable.map((f) => [f.id, f]));
+    const depthOf = (f: SourceFolder): number => (f.parentId && byId.has(f.parentId) ? 1 + depthOf(byId.get(f.parentId)!) : 0);
+    const levels: SourceFolder[][] = [];
+    for (const f of copyable) (levels[depthOf(f)] ??= []).push(f);
+    for (const level of levels) {
+      if (!level?.length) continue;
+      await tx.folder.createMany({
+        data: level.map((f) => ({
+          id: ids.folders.get(f.id)!,
+          name: f.name,
+          origin: f.origin,
+          status: f.status,
+          parentId: f.parentId && byId.has(f.parentId) ? ids.folders.get(f.parentId)! : null,
+          ...ownerOf(f),
+          createdById: target.userId,
+          createdAt: f.createdAt,
+        })),
+      });
+    }
+    // A copied document keeps its folder only where that folder's copy sits with it.
+    const copiedFolderOwner = new Map(copyable.map((f) => [ids.folders.get(f.id)!, ownerOf(f)]));
+    const folderFor = (d: SourceDocument, caseId: string | null, consultationId: string | null) => {
+      const folderId = d.folderId && byId.has(d.folderId) ? ids.folders.get(d.folderId)! : null;
+      const owner = folderId ? copiedFolderOwner.get(folderId) : undefined;
+      if (!folderId || !owner) return null;
+      return owner.caseId ? (owner.caseId === caseId ? folderId : null) : !caseId && owner.consultationId === consultationId ? folderId : null;
+    };
+
     if (documents.length) {
       await tx.document.createMany({
-        data: documents.map((d) => ({
+        data: documents.map((d) => {
+          const caseId = target.sourceCaseId && d.caseId === target.sourceCaseId ? target.caseId : null;
+          const consultationId = mapped(ids.consultations, d.consultationId);
+          return {
           id: ids.documents.get(d.id)!,
           copiedFromId: d.id,
           userId: target.userId,
           organizationId: target.organizationId,
-          caseId: target.sourceCaseId && d.caseId === target.sourceCaseId ? target.caseId : null,
-          consultationId: mapped(ids.consultations, d.consultationId),
+          caseId,
+          consultationId,
+          folderId: folderFor(d, caseId, consultationId),
           messageId: mapped(ids.messages, d.messageId),
           name: d.name,
           fileId: mapped(ids.files, d.fileId),
@@ -333,7 +385,8 @@ export default class CaseCopySvc {
           status: d.status,
           createdAt: d.createdAt,
           // ragStatus defaults to PENDING: the copy is re-indexed from scratch.
-        })),
+          };
+        }),
       });
     }
   }

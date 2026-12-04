@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand, GetObjectCommand, CopyObjectCommand, DeleteObjectCommand, HeadBucketCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, CopyObjectCommand, DeleteObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import jwt from "jsonwebtoken";
 import type { Readable } from "stream";
@@ -97,7 +97,8 @@ export async function copyS3Object(sourceKey: string, destinationKey: string): P
  * `contentLength`, the size is signed into the URL (as the content-length header), so S3 rejects
  * a PUT of any other size with a 403 — the declared size the batch limit was checked against
  * can't be swapped for a bigger file. Without it (older clients), any size is accepted. */
-export async function getPresignedUploadUrl(key: string, contentType: string, contentLength?: number): Promise<string> {
+/** `expiresIn` (seconds) defaults to an hour; a large lawyer upload asks for longer (LawyerUploadSvc). */
+export async function getPresignedUploadUrl(key: string, contentType: string, contentLength?: number, expiresIn = PRESIGN_EXPIRY_SECONDS): Promise<string> {
   const command = new PutObjectCommand({
     Bucket: AWS_S3_BUCKET,
     Key: key,
@@ -105,7 +106,7 @@ export async function getPresignedUploadUrl(key: string, contentType: string, co
     ...(contentLength !== undefined ? { ContentLength: contentLength } : {}),
   });
   return getSignedUrl(client, command, {
-    expiresIn: PRESIGN_EXPIRY_SECONDS,
+    expiresIn,
     ...(contentLength !== undefined ? { signableHeaders: new Set(["content-length"]) } : {}),
   });
 }
@@ -231,6 +232,42 @@ export async function getObjectHead(key: string, bytes: number): Promise<Buffer>
 
 /** Downloads an object's full contents into memory — used by the text preview to read an
  * uploaded Case Document's bytes back out of S3. Extraction uses downloadObjectToTempFile. */
+/** Starts an S3 multipart upload for a large file and returns its upload id. The browser then
+ * PUTs each part to a presigned URL (getPresignedPartUrl) and the API completes it. */
+export async function createMultipartUpload(key: string, contentType: string): Promise<string> {
+  const res = await client.send(new CreateMultipartUploadCommand({ Bucket: AWS_S3_BUCKET, Key: key, ContentType: contentType }));
+  if (!res.UploadId) throw new Error("S3 returned no multipart upload id");
+  return res.UploadId;
+}
+
+/** A presigned PUT for one part, with its exact size signed in, so a part of another size is
+ * refused by S3 just as a single upload of another size is. */
+export async function getPresignedPartUrl(key: string, uploadId: string, partNumber: number, contentLength: number, expiresIn: number): Promise<string> {
+  const command = new UploadPartCommand({ Bucket: AWS_S3_BUCKET, Key: key, UploadId: uploadId, PartNumber: partNumber, ContentLength: contentLength });
+  return getSignedUrl(client, command, { expiresIn, signableHeaders: new Set(["content-length"]) });
+}
+
+export async function completeMultipartUpload(key: string, uploadId: string, parts: { partNumber: number; etag: string }[]): Promise<void> {
+  await client.send(new CompleteMultipartUploadCommand({
+    Bucket: AWS_S3_BUCKET,
+    Key: key,
+    UploadId: uploadId,
+    MultipartUpload: { Parts: [...parts].sort((a, b) => a.partNumber - b.partNumber).map((p) => ({ PartNumber: p.partNumber, ETag: p.etag })) },
+  }));
+}
+
+/** Drops an unfinished multipart upload's parts. Best-effort: an upload already completed or
+ * aborted is fine. */
+export async function abortMultipartUpload(key: string, uploadId: string): Promise<void> {
+  await client.send(new AbortMultipartUploadCommand({ Bucket: AWS_S3_BUCKET, Key: key, UploadId: uploadId }));
+}
+
+/** The object's size in bytes (S3 HeadObject), or null when S3 doesn't say. */
+export async function getObjectSize(key: string): Promise<number | null> {
+  const res = await client.send(new HeadObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key }));
+  return res.ContentLength ?? null;
+}
+
 export async function getObjectBuffer(key: string): Promise<Buffer> {
   const res = await client.send(new GetObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key }));
   const stream = res.Body as Readable;

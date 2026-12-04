@@ -12,6 +12,7 @@ import { MEDIA_DOCUMENT_EXTENSIONS, MEDIA_DOCUMENT_MIME_TYPES } from "../constan
 import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
 import { embedTexts, isRateLimit } from "../utils/embedding";
 import { categorizeDocument, describeImage, extractEvidenceFacts } from "../utils/chatWonder";
+import FolderSvc from "./folder.service";
 import { VISION_FALLBACK_MAX_BYTES } from "../utils/ocr";
 import logger from "../utils/logger";
 import LlmUsageSvc from "./llm-usage.service";
@@ -92,7 +93,7 @@ export default class DocumentExtractionSvc {
     doc: { id: string; userId: string; caseId: string | null; consultationId: string | null },
     event: DocumentSocketEvent,
     ragStatus: RagStatus,
-    extra: Pick<DocumentSocketPayload, "pageCount" | "category"> = {},
+    extra: Pick<DocumentSocketPayload, "pageCount" | "category" | "folderId"> = {},
   ): void {
     try {
       const payload: DocumentSocketPayload = {
@@ -283,10 +284,11 @@ export default class DocumentExtractionSvc {
       // failure here (already swallowed inside categorizeDocument) never affects ragStatus.
       // Sliced to what Chat Wonder's categorization prompt actually reads (first 3000
       // chars) so a large document doesn't ship its full text over the wire for nothing.
-      // Skipped entirely when the client already supplied a category (e.g. uploaded straight
-      // into a folder) — that choice must stick, not get silently overwritten once this resolves.
+      // Skipped entirely when the client already supplied a category or a folder (e.g. uploaded
+      // straight into a folder, or as part of a folder upload) — that choice must stick, not get
+      // silently overwritten once this resolves.
       let categoryPromise: Promise<string | null>;
-      if (doc.category?.trim()) {
+      if (doc.category?.trim() || doc.folderId) {
         logger.info("Document extraction: skipping auto-categorization, category already set", {
           documentId,
           category: doc.category,
@@ -430,10 +432,23 @@ export default class DocumentExtractionSvc {
           });
       }
 
-      // After the category write (not right after READY) so a client that refetches on this
-      // event already sees the category. The DB row has been READY since a moment ago, so a
+      // A document with a category and no folder goes into the AI folder of that name — the
+      // folder it showed in while folders were only categories. Best-effort, like the category.
+      let folderId: string | null = doc.folderId ?? null;
+      if (!folderId && savedCategory) {
+        await FolderSvc.fileByCategory(doc, savedCategory)
+          .then((filed) => {
+            folderId = filed;
+          })
+          .catch((folderErr) => {
+            logger.warn("Failed to file document into its category folder", { folderErr, documentId });
+          });
+      }
+
+      // After the category and folder writes (not right after READY) so a client that refetches
+      // on this event already sees them. The DB row has been READY since a moment ago, so a
       // client that polls instead loses nothing.
-      DocumentExtractionSvc.emit(doc, "document:ready", "READY", { pageCount: pages.length, category: savedCategory });
+      DocumentExtractionSvc.emit(doc, "document:ready", "READY", { pageCount: pages.length, category: savedCategory, folderId });
 
       if (doc.caseId) {
         // Best-effort — must never bubble into the outer catch and flip an already-READY
