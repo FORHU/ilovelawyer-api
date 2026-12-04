@@ -24,6 +24,9 @@ import transcriptionRoute from "./transcription.route";
 import eventRoute from "./event.route";
 import notificationRoute from "./notification.route";
 import noteRoute from "./note.route";
+import folderRoute from "./folder.route";
+import lawyerUploadRoute from "./lawyer-upload.route";
+import storageRoute from "./storage.route";
 import calendarRoute from "./calendar.route";
 import legalRoute from "./legal.route";
 import sendEmailRoute from "./send-email.route";
@@ -71,7 +74,7 @@ router.use(planGate);
 // expansion, source analysis); a guest's only AI is the capped chat send (trialMessageLimit).
 router.use(
   [
-    "/organizations", "/case-document", "/generated-document", "/my-cases", "/shared-cases", "/documents",
+    "/organizations", "/case-document", "/generated-document", "/my-cases", "/shared-cases", "/documents", "/folders", "/lawyer/uploads",
     "/transcriptions", "/send-email", "/terminal", "/legal-rag", "/tts", "/law", "/legal-source-analysis", "/persona-routing",
   ],
   blockTrialWrites,
@@ -98,6 +101,9 @@ router.use("/bookmarks", bookmarkRoute);
 router.use("/consents", consentRoute);
 router.use("/feedback", feedbackRoute);
 router.use("/documents", userDocumentRoute);
+router.use("/folders", folderRoute);
+router.use("/lawyer/uploads", lawyerUploadRoute);
+router.use("/storage", storageRoute);
 router.use("/legal-source-analysis", legalSourceCacheRoute);
 router.use("/transcriptions", transcriptionRoute);
 router.use("/events", eventRoute);

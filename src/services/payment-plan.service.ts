@@ -10,6 +10,7 @@ import logger from "../utils/logger";
 import { TenantCode, asTenantCode } from "../types/tenant-code";
 import { PLAN_CURRENCIES, type PlanCurrency, currencyOfTiers, isPlanCurrency, legacyFeeUsd, planPrice } from "../constants/payment-plan.constants";
 import { TENANT_SETTING_KEYS } from "../constants/tenant-settings.constants";
+import { DEFAULT_STORAGE_LIMIT_BYTES } from "../constants/document-upload.constants";
 import { expirePaymentPlanCheckout } from "../payments/payment-plan-subscription-provider";
 import { tenantFor } from "../payments/forhu-payment";
 import PaymentPlanSubscriptionRepo from "../repositories/payment-plan-subscription.repository";
@@ -36,6 +37,8 @@ export interface PaymentPlanInput {
   caseLimit: number;
   /** Client requests a lawyer can take on per calendar month; 0 = unlimited. */
   clientRequestLimit?: number;
+  /** Bytes a lawyer on this tier may store; null = unlimited (StorageQuotaSvc). */
+  storageLimitBytes?: number | null;
 }
 
 /** `code` is set once at create: it's the stable slug signup and upgrades refer to. */
@@ -181,6 +184,7 @@ export default class PaymentPlanSvc {
           defaultAiModel: input.defaultAiModel,
           caseLimit: input.caseLimit,
           clientRequestLimit: code === "KR" ? 0 : input.clientRequestLimit ?? 0,
+          storageLimitBytes: input.storageLimitBytes === undefined ? DEFAULT_STORAGE_LIMIT_BYTES : input.storageLimitBytes,
           updatedById: adminId,
         },
       });
@@ -224,6 +228,7 @@ export default class PaymentPlanSvc {
         defaultAiModel: patch.defaultAiModel,
         caseLimit: patch.caseLimit,
         clientRequestLimit: before.tenant.code === "KR" ? 0 : patch.clientRequestLimit,
+        storageLimitBytes: patch.storageLimitBytes,
         updatedById: adminId,
       },
     });

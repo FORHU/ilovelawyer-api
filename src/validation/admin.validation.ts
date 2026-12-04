@@ -115,6 +115,8 @@ export const createPaymentPlanSchema = Joi.object({
   // Client requests a lawyer can take on per calendar month; 0 = unlimited. Optional: older admin
   // builds don't send it, and it defaults to 0.
   clientRequestLimit: Joi.number().integer().min(0).optional(),
+  // Bytes a lawyer on this tier may store; null = unlimited. Optional: defaults to Standard's 15 GB.
+  storageLimitBytes: Joi.number().integer().min(0).allow(null).optional(),
 });
 
 // No `code`: it's the stable slug signup and upgrades refer to, set once at create.
@@ -128,6 +130,7 @@ export const updatePaymentPlanSchema = Joi.object({
   includedAllowanceUsd: Joi.number().min(0).optional(),
   caseLimit: Joi.number().integer().min(0).optional(),
   clientRequestLimit: Joi.number().integer().min(0).optional(),
+  storageLimitBytes: Joi.number().integer().min(0).allow(null).optional(),
   isActive: Joi.boolean().strict().optional(),
 }).min(1);
 

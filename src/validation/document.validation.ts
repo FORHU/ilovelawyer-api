@@ -77,12 +77,22 @@ export const updateDocumentSchema = Joi.object({
   caseId: Joi.string().allow(null).optional(),
   consultationId: Joi.string().allow(null).optional(),
   isExhibit: Joi.boolean().optional(),
+  // null = back to the case's or consultation's root.
+  folderId: Joi.string().allow(null).optional(),
 });
 
 export const listDocumentsSchema = Joi.object({
   caseId: Joi.string().optional(),
   consultationId: Joi.string().optional(),
   status: Joi.string().valid("ACTIVE", "ARCHIVED").default("ACTIVE"),
+  // One folder's documents ("root" = those in no folder). Read only with caseId or consultationId.
+  folderId: Joi.string().optional(),
+});
+
+/** Bulk move into a folder (null = the root): POST /api/documents/move. */
+export const moveDocumentsSchema = Joi.object({
+  ids: Joi.array().items(Joi.string()).min(1).max(BULK_ACTION_MAX).required(),
+  folderId: Joi.string().allow(null).required(),
 });
 
 /** Shared by the bulk archive, restore and delete endpoints — same {ids} shape for each. */

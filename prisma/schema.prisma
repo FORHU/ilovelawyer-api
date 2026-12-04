@@ -254,9 +254,17 @@ model DocumentUploadGrant {
   consultationId String?
   filename       String
   contentType    String
-  fileSize       Int
+  // Float (DOUBLE PRECISION), not Int: files can pass 2 GB, and a double holds whole byte counts
+  // exactly up to 2^53 while staying a plain number in code and JSON (a BigInt would not).
+  fileSize       Float
+  // Set by the lawyer upload endpoints (LawyerUploadSvc): reserves space against the storage quota
+  // until confirmed or expired. Null for every other upload path.
+  quotaReserved  Boolean @default(false)
+  // The folder the file was presigned into (lawyer uploads only), re-checked on confirm.
+  folderId       String?
   expiresAt      DateTime
   @@index([expiresAt])
+  @@index([userId, expiresAt])
 }
 
 model File {
@@ -342,6 +350,7 @@ model Consultation {
   participants   ConsultationParticipant[]
   traceEvents    ConsultationTraceEvent[]
   documents      Document[]
+  folders        Folder[]
   transcriptions Transcription[]
 
   @@index([userId])
@@ -1046,6 +1055,7 @@ model Case {
   approvedHandoff ApprovedHandoff?
   clientEvidenceReferences ClientEvidenceReference[]
   clientDocumentFolders ClientDocumentFolder[]
+  folders               Folder[]
   id                    String                   @id @default(uuid())
   traceEvents           ConsultationTraceEvent[]
   userId                String?
@@ -2124,6 +2134,40 @@ model ClientDocumentFolder {
   @@id([caseId, name])
 }
 
+/// How a Folder came to be. The AI only ever files documents into AI folders (one per category
+/// per case or consultation, see the partial unique indexes in the add_folders migration); USER
+/// and UPLOAD folders may share a name with each other or with an AI folder, like Drive.
+enum FolderOrigin {
+  AI // made by auto-categorization, and by the category backfill
+  USER // "New folder"
+  UPLOAD // created by a folder upload, keeping the uploaded folder's original name
+}
+
+/// A nested folder of documents in exactly one case or one consultation (CHECK constraint in the
+/// migration). Folders never appear in S3 keys, so renaming or moving one copies no objects.
+model Folder {
+  id             String         @id @default(uuid())
+  name           String
+  origin         FolderOrigin   @default(USER)
+  parentId       String?
+  caseId         String?
+  consultationId String?
+  createdById    String
+  status         DocumentStatus @default(ACTIVE)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  parent       Folder?       @relation("FolderTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children     Folder[]      @relation("FolderTree")
+  case         Case?         @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  consultation Consultation? @relation(fields: [consultationId], references: [id], onDelete: Cascade)
+  documents    Document[]
+
+  @@index([caseId, parentId])
+  @@index([consultationId, parentId])
+  @@index([parentId])
+}
+
 model Document {
   clientEvidenceReferences ClientEvidenceReference[]
   evidenceDraftId String? @unique
@@ -2140,9 +2184,13 @@ model Document {
   fileId               String?
   documentType         String?
   category             String?
+  // Where the document sits (null = the case's or consultation's root). `category` stays the
+  // AI's label; the AI files a root document into the AI folder of that name (FolderSvc).
+  folderId             String?
   // A client can explicitly leave this file unfiled while the classifier is running.
   clientCategorySet    Boolean @default(false)
-  fileSize             Int?
+  // Bytes. Float (DOUBLE PRECISION), not Int: files can pass 2 GB; see DocumentUploadGrant.fileSize.
+  fileSize             Float?
   mimeType             String?
   ragStatus            RagStatus @default(PENDING)
   failureReason        DocumentFailureReason?
@@ -2176,6 +2224,7 @@ model Document {
   case               Case?               @relation(fields: [caseId], references: [id])
   consultation       Consultation?       @relation(fields: [consultationId], references: [id], onDelete: SetNull)
   message            Message?            @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  folder             Folder?             @relation(fields: [folderId], references: [id], onDelete: SetNull)
   file               File?               @relation(fields: [fileId], references: [id])
   chunks             CaseDocumentChunk[]
   extractedWitnesses Witness[]
@@ -2190,6 +2239,7 @@ model Document {
   @@index([caseId, status])
   @@index([consultationId])
   @@index([messageId])
+  @@index([folderId])
 }
 
 /// Who wrote a document's client note: drafted by the AI, or the client's own.
@@ -4196,6 +4246,10 @@ model PaymentPlan {
   includedAllowanceUsd   Float
   // 0 = unlimited, matching MAX_CASES_PER_ACCOUNT's off-by-default convention.
   caseLimit              Int             @default(0)
+  // Bytes a lawyer on this tier may store (StorageQuotaSvc). Null = unlimited. A lawyer with no
+  // tier gets DEFAULT_STORAGE_LIMIT_BYTES (Standard's 15 GB). Float for the same reason as
+  // Document.fileSize.
+  storageLimitBytes      Float?
   // Client requests (the UK client hand-off) a lawyer on this tier can take on per calendar month:
   // the ones they hold plus the ones they were engaged on that month (AccountLimitsSvc
   // .assertCanTakeClientRequest). 0 = unlimited.

@@ -80,10 +80,12 @@ interface DefaultTier {
   includedAllowanceUsd: number;
   caseLimit: number;
   clientRequestLimit: number;
+  /** Bytes a lawyer on the tier may store; null = unlimited (StorageQuotaSvc). */
+  storageLimitBytes: number | null;
 }
 
 export const PAYMENT_PLAN_DEFAULT_TIERS = [
-  { code: "standard", name: "Standard", level: 0, priceMinor: { USD: 2_000, GBP: 1_600, PHP: 109_900, KRW: 29_000 }, includedAllowanceUsd: 10, caseLimit: 5, clientRequestLimit: 3 },
-  { code: "pro", name: "Pro", level: 1, priceMinor: { USD: 5_000, GBP: 3_900, PHP: 279_900, KRW: 69_000 }, includedAllowanceUsd: 30, caseLimit: 10, clientRequestLimit: 10 },
-  { code: "max", name: "Max", level: 2, priceMinor: { USD: 10_000, GBP: 7_900, PHP: 559_900, KRW: 139_000 }, includedAllowanceUsd: 80, caseLimit: 50, clientRequestLimit: 0 },
+  { code: "standard", name: "Standard", level: 0, priceMinor: { USD: 2_000, GBP: 1_600, PHP: 109_900, KRW: 29_000 }, includedAllowanceUsd: 10, caseLimit: 5, clientRequestLimit: 3, storageLimitBytes: 15 * 1024 ** 3 },
+  { code: "pro", name: "Pro", level: 1, priceMinor: { USD: 5_000, GBP: 3_900, PHP: 279_900, KRW: 69_000 }, includedAllowanceUsd: 30, caseLimit: 10, clientRequestLimit: 10, storageLimitBytes: 100 * 1024 ** 3 },
+  { code: "max", name: "Max", level: 2, priceMinor: { USD: 10_000, GBP: 7_900, PHP: 559_900, KRW: 139_000 }, includedAllowanceUsd: 80, caseLimit: 50, clientRequestLimit: 0, storageLimitBytes: 1024 ** 4 },
 ] as const satisfies readonly DefaultTier[];
