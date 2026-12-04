@@ -149,12 +149,12 @@ describe("AuthSvc Google sign-in", () => {
   });
 
   describe("loginWithGoogle", () => {
-    it("creates a new user with a lowercased email and Terms recorded, and sends one pending email", async () => {
+    it("creates a new user with a lowercased email and Terms recorded, and sends no pending email yet (#1083)", async () => {
       const result = await AuthSvc.loginWithGoogle("token", true, null, true);
 
       expect(createdGoogleUsers).to.have.length(1);
       expect(createdGoogleUsers[0]).to.include({ email: "jane@firm.com", googleId: "sub-1", role: "LAWYER", termsVersion: TERMS_VERSION });
-      expect(sentEmails).to.deep.equal(["signup-pending"]);
+      expect(sentEmails).to.deep.equal([]);
       expect(sessions).to.have.length(1);
       expect(result.user).to.deep.equal({ id: "new-user" });
       expect(result.isNewAccount).to.equal(true);
@@ -365,17 +365,6 @@ describe("AuthSvc Google sign-in", () => {
       } catch (err) {
         expect(err).to.equal(boom);
       }
-    });
-
-    it("still signs the user in when the pending-approval email fails", async () => {
-      (mailerModule as any).sendEmail = async () => {
-        throw new Error("smtp down");
-      };
-
-      const result = await AuthSvc.loginWithGoogle("token", true, null, true);
-
-      expect(result.accessToken).to.be.a("string").that.is.not.empty;
-      expect(sessions).to.have.length(1);
     });
 
     it("embeds the Remember Me choice in the refresh token", async () => {
