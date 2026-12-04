@@ -15,8 +15,25 @@ type Notify = Parameters<typeof ClientRequestNotifySvc.tellCaseDeleted>[0];
 const missing = () => new HttpError("Case not found", 404);
 const holdDays = 30;
 
+/** Any way erasing the case's sessions can fail: the client gets a 503 they can act on rather than
+ * a bare 500 (#273), and the real cause goes to the log. */
+const erasureUnavailable = (message: string) => new HttpError(message, 503, "CASE_ERASURE_UNAVAILABLE");
+const TRY_LATER = "We couldn't delete this case right now. Try again later.";
+// Delete now has already scheduled the case (and ended any lawyer request) when erasing fails.
+const SCHEDULED_INSTEAD =
+  "We couldn't delete this case right now. It's scheduled for deletion in 30 days. You can restore it, or try deleting it again later.";
+
 /** Deployment supplies every independently addressable session-owning worker. */
-async function eraseRuntimeSessions(caseId: string) {
+async function eraseRuntimeSessions(caseId: string, failure = TRY_LATER) {
+  try {
+    await eraseFromTargets(caseId);
+  } catch (err) {
+    logger.error("Case session erasure failed", { err, reason: err instanceof Error ? err.message : String(err), caseId });
+    throw erasureUnavailable(failure);
+  }
+}
+
+async function eraseFromTargets(caseId: string) {
   const configured = process.env.CASE_SESSION_ERASURE_TARGETS;
   if (!configured?.trim()) throw new Error("Case session erasure targets are not configured");
   const targets = configured.split(",").map(value => {
@@ -84,21 +101,37 @@ export default class ClientCaseDeletionSvc {
 
   static async deleteNow(organizationId: string, userId: string, id: string) {
     await this.schedule(organizationId, userId, id);
+    // Before the case is marked as started: if erasing fails, it stays scheduled and can be restored.
+    await eraseRuntimeSessions(id, SCHEDULED_INSTEAD);
     const now = new Date();
     const claim = await prisma.case.updateMany({
       where: { id, userId, organizationId, clientPurgeAt: { not: null } },
       data: { clientPurgeAt: now, clientPurgeStarted: true },
     });
     if (!claim.count) throw missing();
-    await this.purge(id, now);
+    await this.purge(id, now, { erased: true });
   }
 
-  static async purge(id: string, now: Date) {
+  static async purge(id: string, now: Date, { erased = false } = {}) {
     const due = { id, clientPurgeAt: { lte: now }, organization: { isPersonal: true }, user: { role: "USER" as const } };
+    // Erase before marking it started, so a failed erasure leaves nothing half-done for the next run.
+    if (!erased) {
+      if (!(await prisma.case.findFirst({ where: due, select: { id: true } }))) return;
+      await eraseRuntimeSessions(id);
+    }
     if (!(await prisma.case.updateMany({ where: due, data: { clientPurgeStarted: true } })).count) return;
-    await eraseRuntimeSessions(id);
+    // Anything failing from here hands the case back unstarted: the client's Delete now stays
+    // available and the next run retries, instead of the case being stuck (#273).
+    const notice = await this.erase(id, now, due).catch(async err => {
+      await prisma.case.updateMany({ where: { id }, data: { clientPurgeStarted: false } });
+      throw err;
+    });
+    if (notice) await ClientRequestNotifySvc.tellCaseDeleted(notice).catch(err => logger.error("Case deletion notification failed", { err, caseId: id }));
+  }
+
+  private static async erase(id: string, now: Date, due: Prisma.CaseWhereInput) {
     await IntakeChatSvc.forgetSession(id);
-    const notice = await prisma.$transaction(async tx => {
+    return prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "Case" WHERE id = ${id} FOR UPDATE`;
       const item = await tx.case.findFirst({ where: due, select: { organizationId: true, userId: true, deletionNotify: true } });
       if (!item?.userId || !item.organizationId) return null;
@@ -121,6 +154,5 @@ export default class ClientCaseDeletionSvc {
       await tx.file.updateMany({ where: { id: { in: fileIds }, ...unreferencedFile }, data: { fileStatus: "FOR_DELETION", deletedAt: now } });
       return item.deletionNotify as Notify | null;
     });
-    if (notice) await ClientRequestNotifySvc.tellCaseDeleted(notice).catch(err => logger.error("Case deletion notification failed", { err, caseId: id }));
   }
 }
