@@ -74,6 +74,13 @@ const isolated = ["localhost", "127.0.0.1"].includes(db.hostname) && /^\/qa_717_
       expect((await prisma.file.findUniqueOrThrow({ where: { id: shared } })).fileStatus).to.equal("ACTIVE");
       expect(await prisma.document.count({ where: { caseId: sibling, organizationId: firm.id, userId: lawyer.id, fileId: shared } })).to.equal(1);
 
+      // A purge that fails after it started (an open lawyer request here) hands the case back unstarted.
+      const blocked = randomUUID();
+      await prisma.case.create({ data: { id: blocked, userId, organizationId: workspace.id, caseName: "Blocked", clientPurgeAt: new Date(Date.now() - 1000) } });
+      await prisma.clientRequest.create({ data: { caseId: blocked, clientId: userId, consentVersion: "fixture", consentAcceptedAt: new Date(), status: "ROUTED" } });
+      await purgeDueClientCases();
+      expect((await prisma.case.findUniqueOrThrow({ where: { id: blocked } })).clientPurgeStarted).to.equal(false);
+
       // Delete now, with every worker up: each erases once, and the case is gone straight away.
       const second = randomUUID();
       await prisma.case.create({ data: { id: second, userId, organizationId: workspace.id, caseName: "Second" } });

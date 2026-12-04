@@ -120,8 +120,18 @@ export default class ClientCaseDeletionSvc {
       await eraseRuntimeSessions(id);
     }
     if (!(await prisma.case.updateMany({ where: due, data: { clientPurgeStarted: true } })).count) return;
+    // Anything failing from here hands the case back unstarted: the client's Delete now stays
+    // available and the next run retries, instead of the case being stuck (#273).
+    const notice = await this.erase(id, now, due).catch(async err => {
+      await prisma.case.updateMany({ where: { id }, data: { clientPurgeStarted: false } });
+      throw err;
+    });
+    if (notice) await ClientRequestNotifySvc.tellCaseDeleted(notice).catch(err => logger.error("Case deletion notification failed", { err, caseId: id }));
+  }
+
+  private static async erase(id: string, now: Date, due: Prisma.CaseWhereInput) {
     await IntakeChatSvc.forgetSession(id);
-    const notice = await prisma.$transaction(async tx => {
+    return prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "Case" WHERE id = ${id} FOR UPDATE`;
       const item = await tx.case.findFirst({ where: due, select: { organizationId: true, userId: true, deletionNotify: true } });
       if (!item?.userId || !item.organizationId) return null;
@@ -144,6 +154,5 @@ export default class ClientCaseDeletionSvc {
       await tx.file.updateMany({ where: { id: { in: fileIds }, ...unreferencedFile }, data: { fileStatus: "FOR_DELETION", deletedAt: now } });
       return item.deletionNotify as Notify | null;
     });
-    if (notice) await ClientRequestNotifySvc.tellCaseDeleted(notice).catch(err => logger.error("Case deletion notification failed", { err, caseId: id }));
   }
 }
