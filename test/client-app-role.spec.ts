@@ -220,10 +220,10 @@ describe("Client app decides the account role", () => {
       }
     });
 
-    it("creates a LAWYER from the lawyer app and tells them to wait for approval", async () => {
+    it("creates a LAWYER from the lawyer app, with no pending email until the Lawyer Application (#1083)", async () => {
       await inApp("lawyer", signup);
       expect(created.map((d) => d.role)).to.deep.equal(["LAWYER"]);
-      expect(emails).to.deep.equal(["signup-pending"]);
+      expect(emails).to.deep.equal([]);
     });
 
     it("creates a USER from the client app, with no approval wait", async () => {

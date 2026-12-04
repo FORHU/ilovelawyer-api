@@ -230,19 +230,19 @@ describe("AuthSvc — auto-approve at email verification", () => {
         pendingUser({ email: data.email, name: data.name, tenantId: data.tenantId });
     });
 
-    it("sends the pending-approval email when the switch is off", async () => {
+    it("sends no pending-approval email at signup, even with the switch off (#1083: it waits for the Lawyer Application)", async () => {
       await AuthSvc.signup("jane", "jane@example.com", "Password123!", "Jane", "PH");
-      expect(sentTemplates).to.deep.equal(["signup-pending"]);
+      expect(sentTemplates).to.have.length(0);
     });
 
-    it("skips the pending-approval email for an invited address — verifyOtp approves it", async () => {
+    it("leaves an invited address PENDING at signup, with no email — verifyOtp approves it", async () => {
       invitedEmails.add("jane@example.com");
       const user = await AuthSvc.signup("jane", "jane@example.com", "Password123!", "Jane", "PH");
       expect(sentTemplates).to.have.length(0);
       expect(user.approvalStatus).to.equal("PENDING");
     });
 
-    it("skips the pending-approval email when the switch is on, and leaves approval to verifyOtp", async () => {
+    it("leaves the account PENDING at signup when the switch is on, with no email, and leaves approval to verifyOtp", async () => {
       onTenants.add(PH);
       const user = await AuthSvc.signup("jane", "jane@example.com", "Password123!", "Jane", "PH");
       expect(sentTemplates).to.have.length(0);
@@ -269,10 +269,10 @@ describe("AuthSvc — auto-approve at email verification", () => {
 
     // acceptedTerms: true — a brand-new Google account can't be created without it (see
     // test/auth-google.spec.ts for the TERMS_ACCEPTANCE_REQUIRED path).
-    it("creates the account PENDING and sends the pending email when the switch is off", async () => {
+    it("creates the account PENDING, with no pending email (#1083), when the switch is off", async () => {
       const result = await AuthSvc.loginWithGoogle("token", true, "PH", true);
       expect(result.user).to.include({ approvalStatus: "PENDING" });
-      expect(sentTemplates).to.deep.equal(["signup-pending"]);
+      expect(sentTemplates).to.have.length(0);
     });
 
     it("returns the account ACTIVE with no pending email when the switch is on", async () => {
