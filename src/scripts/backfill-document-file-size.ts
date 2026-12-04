@@ -1,6 +1,6 @@
 /**
- * Fills Document.fileSize where it is null, from S3 HeadObject on the document's file, so the
- * storage quota (StorageQuotaSvc) counts every stored file (folder upload plan, phase 2). Documents
+ * Fills Document.fileSize where it is null, from S3 HeadObject on the document's file, so folder
+ * and file sizes show for every stored file (folder upload plan). Documents
  * with no file, or whose object is gone, are reported and left null.
  *   Dry run (default):  npx ts-node src/scripts/backfill-document-file-size.ts
  *   Do it:              npx ts-node src/scripts/backfill-document-file-size.ts --apply

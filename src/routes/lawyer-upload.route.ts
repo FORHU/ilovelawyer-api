@@ -5,7 +5,7 @@ import resolveOrganization from "../middleware/resolve-organization.middleware";
 import requireLawyer from "../middleware/require-lawyer.middleware";
 import LawyerUploadCtrl from "../controllers/lawyer-upload.controller";
 
-/** /api/lawyer/uploads — the lawyer app's uploads, limited only by the lawyer's storage quota. */
+/** /api/lawyer/uploads — the lawyer app's uploads, with no size limit. */
 const router = express.Router();
 
 router.use(validSession, asyncHandler(requireLawyer), asyncHandler(resolveOrganization));

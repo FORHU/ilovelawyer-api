@@ -281,8 +281,7 @@ export default class DocumentSvc {
    * Extraction is queued when either caseId or consultationId is given. Per item, `folderId`,
    * `category` and `documentType` are stored as given (the lawyer upload endpoints check the
    * folder first); a folder or category means extraction skips AI categorization. `batchLimit:
-   * false` skips the 1 GB per-request check — the lawyer upload endpoints use the storage quota
-   * instead. */
+   * false` skips the 1 GB per-request check — the lawyer upload endpoints have no size limit. */
   static async createMany(
     scope: WorkspaceScope,
     userId: string,

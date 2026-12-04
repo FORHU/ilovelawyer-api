@@ -1,6 +1,5 @@
 import { Request, Response } from "express";
 import LawyerUploadSvc from "../services/lawyer-upload.service";
-import StorageQuotaSvc from "../services/storage-quota.service";
 import HttpError from "../utils/http-error";
 import { workspaceOf } from "../utils/workspace";
 import {
@@ -40,10 +39,5 @@ export default class LawyerUploadCtrl {
     const { error, value } = lawyerCancelSchema.validate(req.body);
     if (error) throw new HttpError(error.message, 400);
     return res.status(200).json(await LawyerUploadSvc.cancel(req.user.userId, value.items));
-  }
-
-  /** GET /api/storage/usage — the lawyer's own storage, with a breakdown by case. */
-  static async usage(req: Request, res: Response) {
-    return res.status(200).json(await StorageQuotaSvc.usageWithBreakdown(req.user.userId));
   }
 }

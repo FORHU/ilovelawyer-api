@@ -41,9 +41,6 @@ export const FOLDER_MAX_DEPTH = 10;
 /** Longest folder name, matching the Folder_name_check constraint in the add_folders migration. */
 export const FOLDER_NAME_MAX_LENGTH = 255;
 
-/** Storage a lawyer with no tier (User.paymentPlanId null: firm members, unsubscribed) may use:
- * Standard's 15 GB (decided 2026-12-04). See StorageQuotaSvc. */
-export const DEFAULT_STORAGE_LIMIT_BYTES = 15 * 1024 ** 3;
 
 /** A lawyer upload's grant and URL last long enough for the file at this slow-line rate
  * (bytes/second) plus an hour, between 1 and 24 hours. */
@@ -56,5 +53,3 @@ export const MULTIPART_THRESHOLD_BYTES = 100 * 1024 * 1024;
 /** Default part size; raised for huge files to stay within S3's 10,000 parts. */
 export const MULTIPART_PART_BYTES = 100 * 1024 * 1024;
 export const S3_MAX_PARTS = 10_000;
-/** Largest object S3 stores. */
-export const S3_MAX_OBJECT_BYTES = 5 * 1024 ** 4;

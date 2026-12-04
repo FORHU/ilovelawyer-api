@@ -257,9 +257,6 @@ model DocumentUploadGrant {
   // Float (DOUBLE PRECISION), not Int: files can pass 2 GB, and a double holds whole byte counts
   // exactly up to 2^53 while staying a plain number in code and JSON (a BigInt would not).
   fileSize       Float
-  // Set by the lawyer upload endpoints (LawyerUploadSvc): reserves space against the storage quota
-  // until confirmed or expired. Null for every other upload path.
-  quotaReserved  Boolean @default(false)
   // The folder the file was presigned into (lawyer uploads only), re-checked on confirm.
   folderId       String?
   expiresAt      DateTime
@@ -4246,10 +4243,6 @@ model PaymentPlan {
   includedAllowanceUsd   Float
   // 0 = unlimited, matching MAX_CASES_PER_ACCOUNT's off-by-default convention.
   caseLimit              Int             @default(0)
-  // Bytes a lawyer on this tier may store (StorageQuotaSvc). Null = unlimited. A lawyer with no
-  // tier gets DEFAULT_STORAGE_LIMIT_BYTES (Standard's 15 GB). Float for the same reason as
-  // Document.fileSize.
-  storageLimitBytes      Float?
   // Client requests (the UK client hand-off) a lawyer on this tier can take on per calendar month:
   // the ones they hold plus the ones they were engaged on that month (AccountLimitsSvc
   // .assertCanTakeClientRequest). 0 = unlimited.

@@ -1,8 +1,6 @@
 import prisma from "../lib/prisma";
 import DocumentSvc from "./document.service";
-import StorageQuotaSvc from "./storage-quota.service";
 import HttpError from "../utils/http-error";
-import { formatBytes } from "../utils/upload-batch-limit";
 import logger from "../utils/logger";
 import {
   abortMultipartUpload,
@@ -16,7 +14,6 @@ import {
   LAWYER_UPLOAD_MIN_RATE_BYTES_PER_SECOND,
   MULTIPART_PART_BYTES,
   MULTIPART_THRESHOLD_BYTES,
-  S3_MAX_OBJECT_BYTES,
   S3_MAX_PARTS,
 } from "../constants";
 import type { WorkspaceScope } from "../utils/workspace";
@@ -59,8 +56,8 @@ export function multipartPartSize(fileSize: number): number {
 
 /**
  * The lawyer app's upload endpoints (folder upload plan, phases 2–3): the same presign → S3 PUT →
- * confirm pipeline as /api/documents, but with no 1 GB cap. The lawyer's storage quota is the
- * only limit (StorageQuotaSvc), each file can name a folder, and large files go up in parts
+ * confirm pipeline as /api/documents, but with no size limit at all — not per file, per upload, per
+ * lawyer or per plan (decided 2026-12-04). Each file can name a folder, and large files go up in parts
  * (S3 multipart upload). The client app and the old endpoints keep their 1 GB checks.
  */
 export default class LawyerUploadSvc {
@@ -100,40 +97,29 @@ export default class LawyerUploadSvc {
   ): Promise<LawyerPresignItem[]> {
     await DocumentSvc.assertCanUploadTo(scope, userId, caseId, consultationId);
     await LawyerUploadSvc.assertFoldersFit(files.map((f) => f.folderId), caseId, consultationId);
-    const tooBig = files.find((f) => f.fileSize > S3_MAX_OBJECT_BYTES);
-    if (tooBig) {
-      throw new HttpError(`${tooBig.filename} is ${formatBytes(tooBig.fileSize)}; the largest file that can be stored is ${formatBytes(S3_MAX_OBJECT_BYTES)}.`, 400, "FILE_TOO_LARGE");
-    }
-
-    // Space first, so a full quota refuses before any multipart upload is started at S3.
-    const totalBytes = files.reduce((sum, f) => sum + f.fileSize, 0);
     const planned = files.map((file) => {
       const expiresIn = lawyerUploadExpirySeconds(file.fileSize);
       return { file, key: DocumentSvc.newUploadKey(userId, file.filename, caseId, consultationId), expiresIn, expiresAt: new Date(Date.now() + expiresIn * 1000) };
     });
-    await prisma.$transaction(async (tx) => {
-      await StorageQuotaSvc.lock(userId, tx);
-      await StorageQuotaSvc.assertCanStore(userId, totalBytes, tx);
-      await tx.documentUploadGrant.createMany({
-        data: planned.map(({ file, key, expiresAt }) => ({
-          key,
-          userId,
-          caseId: caseId ?? null,
-          consultationId: consultationId ?? null,
-          filename: file.filename,
-          contentType: file.contentType,
-          fileSize: file.fileSize,
-          folderId: file.folderId ?? null,
-          quotaReserved: true,
-          expiresAt,
-        })),
-      });
+    // The grants confirm checks each file against (destination, name, size, type, folder).
+    await prisma.documentUploadGrant.createMany({
+      data: planned.map(({ file, key, expiresAt }) => ({
+        key,
+        userId,
+        caseId: caseId ?? null,
+        consultationId: consultationId ?? null,
+        filename: file.filename,
+        contentType: file.contentType,
+        fileSize: file.fileSize,
+        folderId: file.folderId ?? null,
+        expiresAt,
+      })),
     });
 
     try {
       return await Promise.all(planned.map(({ file, key, expiresIn }) => LawyerUploadSvc.sign(key, file, expiresIn)));
     } catch (err) {
-      // Release the reservation: nothing can be uploaded against it.
+      // Nothing can be uploaded against these grants now.
       await prisma.documentUploadGrant.updateMany({ where: { key: { in: planned.map((p) => p.key) }, userId }, data: { cancelledAt: new Date() } });
       throw err;
     }
@@ -142,7 +128,7 @@ export default class LawyerUploadSvc {
   /** The caller's own open grant for this key: the only uploads they may complete or cancel. */
   private static async openGrant(userId: string, key: string) {
     const grant = await prisma.documentUploadGrant.findFirst({
-      where: { key, userId, quotaReserved: true, cancelledAt: null, expiresAt: { gt: new Date() } },
+      where: { key, userId, evidenceDraftId: null, cancelledAt: null, expiresAt: { gt: new Date() } },
     });
     if (!grant) throw new HttpError("Upload is unavailable for this user", 404);
     return grant;
@@ -160,12 +146,12 @@ export default class LawyerUploadSvc {
     }
   }
 
-  /** The upload panel's Cancel: releases each file's reserved space now (not at expiry) and drops
-   * any multipart parts already sent. Keys already confirmed or not the caller's are skipped. */
+  /** The upload panel's Cancel: closes each file's grant now (not at expiry) and drops any
+   * multipart parts already sent. Keys already confirmed or not the caller's are skipped. */
   static async cancel(userId: string, items: { key: string; uploadId?: string }[]) {
     const keys = items.map((i) => i.key);
     const { count } = await prisma.documentUploadGrant.updateMany({
-      where: { key: { in: keys }, userId, quotaReserved: true, cancelledAt: null },
+      where: { key: { in: keys }, userId, evidenceDraftId: null, cancelledAt: null },
       data: { cancelledAt: new Date() },
     });
     await Promise.all(
@@ -176,8 +162,7 @@ export default class LawyerUploadSvc {
     return { cancelled: count };
   }
 
-  /** Files already in S3 become documents. Space was reserved at presign, so there's no quota
-   * check here: the grant's reservation turns into the document's size in the same transaction. */
+  /** Files already in S3 become documents, each checked against its grant from presign. */
   static async confirm(scope: WorkspaceScope, userId: string, items: LawyerConfirmItem[], caseId?: string, consultationId?: string) {
     // A folder deleted since presign: refuse rather than fail on the foreign key.
     await LawyerUploadSvc.assertFoldersFit(items.map((i) => i.folderId), caseId, consultationId);

@@ -8,8 +8,7 @@ const allowedFilename = Joi.string()
   .pattern(ALLOWED_DOCUMENT_FILENAME_PATTERN)
   .messages({ "string.pattern.base": UNSUPPORTED_FILE_TYPE_MESSAGE });
 
-/** Bytes of one file. No size cap here: the lawyer's storage quota is the only limit
- * (LawyerUploadSvc, StorageQuotaSvc). */
+/** Bytes of one file. No size cap: lawyer uploads aren't limited by size (decided 2026-12-04). */
 const fileSize = Joi.number().integer().min(0);
 
 /** 50 files per request is only how the web app chunks a selection, not a limit on uploads. */

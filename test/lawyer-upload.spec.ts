@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, it } from "mocha";
 import prisma from "../src/lib/prisma";
 import * as s3 from "../src/utils/s3";
 import DocumentSvc from "../src/services/document.service";
-import StorageQuotaSvc from "../src/services/storage-quota.service";
 import LawyerUploadSvc, { lawyerUploadExpirySeconds, multipartPartSize } from "../src/services/lawyer-upload.service";
 import requireLawyer from "../src/middleware/require-lawyer.middleware";
 import HttpError from "../src/utils/http-error";
@@ -20,8 +19,7 @@ const GB = 1024 ** 3;
 const stash = {
   assertCanUploadTo: DocumentSvc.assertCanUploadTo,
   createMany: DocumentSvc.createMany,
-  lock: StorageQuotaSvc.lock,
-  assertCanStore: StorageQuotaSvc.assertCanStore,
+  grantCreateMany: prisma.documentUploadGrant.createMany,
   presignUrl: s3.getPresignedUploadUrl,
   createMultipart: s3.createMultipartUpload,
   partUrl: s3.getPresignedPartUrl,
@@ -32,7 +30,7 @@ const stash = {
 
 function restore() {
   Object.assign(DocumentSvc, { assertCanUploadTo: stash.assertCanUploadTo, createMany: stash.createMany });
-  Object.assign(StorageQuotaSvc, { lock: stash.lock, assertCanStore: stash.assertCanStore });
+  (prisma.documentUploadGrant as any).createMany = stash.grantCreateMany;
   Object.assign(s3, { getPresignedUploadUrl: stash.presignUrl, createMultipartUpload: stash.createMultipart, getPresignedPartUrl: stash.partUrl });
   (prisma as any).$transaction = stash.transaction;
   (prisma.folder as any).findMany = stash.folderFindMany;
@@ -86,24 +84,17 @@ describe("multipartPartSize", () => {
 
 describe("LawyerUploadSvc.presign", () => {
   let grants: any[];
-  let checkedBytes: number[];
 
   beforeEach(() => {
     grants = [];
-    checkedBytes = [];
     (DocumentSvc as any).assertCanUploadTo = async () => {};
-    (StorageQuotaSvc as any).lock = async () => {};
-    (StorageQuotaSvc as any).assertCanStore = async (_userId: string, bytes: number) => {
-      checkedBytes.push(bytes);
-    };
     (s3 as any).getPresignedUploadUrl = async (key: string, _type: string, size: number, expiresIn: number) => `https://s3/${key}?size=${size}&exp=${expiresIn}`;
-    (prisma as any).$transaction = async (fn: (tx: unknown) => Promise<unknown>) =>
-      fn({ documentUploadGrant: { createMany: async ({ data }: { data: any[] }) => grants.push(...data) } });
+    (prisma.documentUploadGrant as any).createMany = async ({ data }: { data: any[] }) => grants.push(...data);
     (prisma.folder as any).findMany = async () => [{ id: "f1", caseId: "c1", consultationId: null }];
   });
   afterEach(restore);
 
-  it("checks the whole request against the quota and reserves each file", async () => {
+  it("records a grant for each file, with its folder, and signs its upload", async () => {
     const items = await LawyerUploadSvc.presign(
       scope,
       "u1",
@@ -114,8 +105,7 @@ describe("LawyerUploadSvc.presign", () => {
       "c1",
     );
     expect(items).to.have.length(2);
-    expect(checkedBytes).to.deep.equal([90 * MB]);
-    expect(grants.map((g) => [g.folderId, g.quotaReserved, g.caseId])).to.deep.equal([["f1", true, "c1"], [null, true, "c1"]]);
+    expect(grants.map((g) => [g.folderId, g.caseId, g.fileSize])).to.deep.equal([["f1", "c1", 60 * MB], [null, "c1", 30 * MB]]);
     expect(grants[0].key.startsWith("documents/cases/c1/")).to.equal(true);
     expect((items[0] as { uploadUrl: string }).uploadUrl).to.contain(`size=${60 * MB}`);
   });
@@ -142,25 +132,14 @@ describe("LawyerUploadSvc.presign", () => {
     const { multipart } = item as any;
     expect(multipart.uploadId).to.equal("upload-1");
     expect(multipart.parts.map((p: any) => p.url)).to.deep.equal([`part-1-${100 * MB}`, `part-2-${100 * MB}`, `part-3-${50 * MB}`]);
-    expect(checkedBytes).to.deep.equal([250 * MB]);
   });
 
-  it("refuses a file bigger than S3 can store", async () => {
-    const error = await errorOf(() =>
-      LawyerUploadSvc.presign(scope, "u1", [{ filename: "huge.mp4", contentType: "video/mp4", fileSize: 6 * 1024 * GB }], "c1"),
-    );
-    expect(error.code).to.equal("FILE_TOO_LARGE");
-  });
-
-  it("reserves nothing when the quota refuses", async () => {
-    (StorageQuotaSvc as any).assertCanStore = async () => {
-      throw new HttpError("full", 413, "STORAGE_LIMIT_REACHED");
-    };
-    const error = await errorOf(() =>
-      LawyerUploadSvc.presign(scope, "u1", [{ filename: "a.pdf", contentType: "application/pdf", fileSize: 1 }], "c1"),
-    );
-    expect(error.code).to.equal("STORAGE_LIMIT_REACHED");
-    expect(grants).to.deep.equal([]);
+  it("has no size limit: a 30 GB file is signed like any other", async () => {
+    (s3 as any).createMultipartUpload = async () => "upload-2";
+    (s3 as any).getPresignedPartUrl = async () => "part";
+    const [item] = await LawyerUploadSvc.presign(scope, "u1", [{ filename: "hearing.mp4", contentType: "video/mp4", fileSize: 30 * GB }], "c1");
+    expect((item as any).multipart.parts).to.have.length(Math.ceil((30 * GB) / (100 * MB)));
+    expect(grants).to.have.length(1);
   });
 });
 
