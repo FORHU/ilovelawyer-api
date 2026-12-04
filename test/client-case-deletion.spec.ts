@@ -41,7 +41,13 @@ const isolated = ["localhost", "127.0.0.1"].includes(db.hostname) && /^\/qa_717_
       await ClientCaseDeletionSvc.restore(workspace.id, userId, id);
       expect(await ClientCaseDeletionSvc.list(workspace.id, userId)).to.be.empty;
       delete process.env.CASE_SESSION_ERASURE_TARGETS;
-      await assert.rejects(() => ClientCaseDeletionSvc.deleteNow(workspace.id, userId, id), /not configured/);
+      // #273: no targets is a 503 the client can show, and the case stays scheduled and restorable.
+      await assert.rejects(() => ClientCaseDeletionSvc.deleteNow(workspace.id, userId, id), { statusCode: 503, code: "CASE_ERASURE_UNAVAILABLE", message: /scheduled for deletion in 30 days/ });
+      const [stillPending] = await ClientCaseDeletionSvc.list(workspace.id, userId);
+      expect(stillPending.clientPurgeStarted).to.equal(false);
+      expect(stillPending.clientPurgeAt!.getTime() - Date.now()).to.be.closeTo(30 * 86_400_000, 10000);
+      // The hold passes; the daily run takes it from here.
+      await prisma.case.update({ where: { id }, data: { clientPurgeAt: new Date(Date.now() - 1000) } });
       const workers: string[] = [];
       process.env.CASE_SESSION_ERASURE_TARGETS = "https://worker-a.test,https://worker-b.test";
       let workerBUnavailable = true;
@@ -57,6 +63,8 @@ const isolated = ["localhost", "127.0.0.1"].includes(db.hostname) && /^\/qa_717_
       expect(workers).to.be.empty;
       await purgeDueClientCases();
       expect(await prisma.case.count({ where: { id } })).to.equal(1);
+      // A failed erasure leaves it unstarted, so nothing is half-done for the next run.
+      expect((await prisma.case.findUniqueOrThrow({ where: { id } })).clientPurgeStarted).to.equal(false);
       expect((await prisma.file.findUniqueOrThrow({ where: { id: exclusive } })).fileStatus).to.equal("ACTIVE");
       workerBUnavailable = false;
       await purgeDueClientCases();
@@ -65,6 +73,14 @@ const isolated = ["localhost", "127.0.0.1"].includes(db.hostname) && /^\/qa_717_
       expect((await prisma.file.findUniqueOrThrow({ where: { id: exclusive } })).fileStatus).to.equal("FOR_DELETION");
       expect((await prisma.file.findUniqueOrThrow({ where: { id: shared } })).fileStatus).to.equal("ACTIVE");
       expect(await prisma.document.count({ where: { caseId: sibling, organizationId: firm.id, userId: lawyer.id, fileId: shared } })).to.equal(1);
+
+      // Delete now, with every worker up: each erases once, and the case is gone straight away.
+      const second = randomUUID();
+      await prisma.case.create({ data: { id: second, userId, organizationId: workspace.id, caseName: "Second" } });
+      workers.length = 0;
+      await ClientCaseDeletionSvc.deleteNow(workspace.id, userId, second);
+      expect(workers).to.deep.equal(["worker-a.test", "worker-b.test"]);
+      expect(await prisma.case.findUnique({ where: { id: second } })).to.be.null;
     } finally {
       axios.delete = originalDelete;
       IntakeChatSvc.forgetSession = originalForget;
