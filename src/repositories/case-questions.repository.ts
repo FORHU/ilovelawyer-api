@@ -52,6 +52,15 @@ export default class CaseQuestionsRepo {
     });
   }
 
+  static async revise(caseId: string, seen: Date, data: { status: CaseQuestionsStatus; total: number; plan: QuestionPlan }): Promise<boolean> {
+    const updated = await prisma.caseQuestions.updateMany({
+      where: { caseId, updatedAt: seen },
+      data: { ...data, plan: sealIntakeField(JSON.stringify(data.plan), CASE_QUESTIONS_PLAN, true),
+        updatedAt: new Date(Math.max(Date.now(), seen.getTime() + 1)) },
+    });
+    return updated.count === 1;
+  }
+
   /** Saves an answer's change to the list only if nothing else saved one since `seen` (when it was
    * read): two quick answers never overwrite each other. False when another got there first. */
   static async saveIfUnchanged(caseId: string, seen: Date, data: { status: CaseQuestionsStatus; plan: QuestionPlan }, exchange: {

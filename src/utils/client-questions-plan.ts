@@ -93,6 +93,10 @@ export interface QuestionPlan {
   version: 1 | 2;
   turns?: QuestionTurn[];
   proposedTown?: string;
+  /** A town from the story whose UK region still needs an answer. */
+  knownTown?: string;
+  /** The intake reading already checked for a location while this question was open. */
+  storyPlaceCheckedAt?: string;
   questions: PlannedQuestion[];
   /** Details the AI found already answered, with its reason: logged, never asked. */
   dropped: { detail: QuestionDetail; because: string }[];
@@ -114,7 +118,7 @@ export interface OpenDetailsInput {
 export function openDetails({ tenantCode, place, missing, unmetReadiness }: OpenDetailsInput): QuestionDetail[] {
   const lacks = (field: string) => missing.includes(field);
   const unmet = (key: string) => unmetReadiness?.includes(key) ?? false;
-  const placeOpen = tenantCode === "UK" ? (!place.ukJurisdiction && !place.outsideUk) || unmet("place") : !place.where?.trim();
+  const placeOpen = tenantCode === "UK" ? !place.outsideUk && (!place.ukJurisdiction || (!place.where?.trim() && unmet("place"))) : !place.where?.trim();
   const open: Record<QuestionDetail, boolean> = {
     place: placeOpen,
     otherSide: lacks("parties") || unmet("otherSide"),
@@ -315,7 +319,7 @@ Write everything (every question, why, chip and follow-up) in ${language} only, 
 
 For each question:
 - question: one short question to the client, in plain everyday words, using what they already told you (their employer's or landlord's name, for example). Never ask two things at once.
-- Treat a self-introduction as the speaker's identity. Ask about the other side if only the client and a witness are named. Keep the total and any deduction distinct. "He gave no invoices" describes evidence and leaves his reason for the deduction open.
+- Treat a self-introduction as the speaker's identity. Ask about the other side if only the client and a witness are named. Keep the total and any deduction distinct. Missing supporting evidence leaves the stated reason open unless the client also reports an explanation.
 - why: one short sentence saying why their lawyer needs this. Never a legal conclusion, a likely outcome, or advice.
 - In the question and the why, never use legal terms (such as jurisdiction, liability, claimant, statute): say it the way the client would.
 - chips: always 2 to 4 short likely answers (at most 5 words each) the client can tap, for every question. Never "I don't know", "Skip" or "Other": the screen has its own skip.

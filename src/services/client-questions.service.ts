@@ -3,6 +3,8 @@ import CaseAccess from "../utils/case-access";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import ClientIntakeSvc from "./client-intake.service";
 import CaseQuestionsRepo, { type CaseQuestionsRow } from "../repositories/case-questions.repository";
+import ClientCaseRepo, { type ClientCaseRow } from "../repositories/client-case.repository";
+import type { CaseIntake } from "../types/client-intake";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import { assertClientAiOpen } from "../constants/client-sites.constants";
 import { caseDetailsBlock } from "../utils/client-intake-extract";
@@ -161,6 +163,16 @@ function ukDay(at: Date): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 }
 
+function planningChanged(): HttpError {
+  return new HttpError("The case changed while its questions were being prepared. Try again.", 409, "QUESTIONS_PREPARING");
+}
+
+function useKnownTown(plan: QuestionPlan, place: PlannedQuestion, town: string) {
+  delete plan.proposedTown;
+  plan.knownTown = town;
+  Object.assign(place, ukPlaceQuestion(), { question: `Which part of the UK is ${town} in?` });
+}
+
 /**
  * The Questions step after a client's story (the new-client flow, step 3): the details the case still
  * needs, asked one at a time. The list is written once. Free-text replies can answer the current
@@ -175,8 +187,30 @@ export default class ClientQuestionsSvc {
     const caseRow = await ClientCaseSvc.load(workspace, caseId);
 
     const existing = await CaseQuestionsRepo.find(caseId);
+    if (existing && existing.status !== "PLANNING") {
+      resume(existing, workspace.tenantCode, caseRow);
+      const plan = existing.plan;
+      const place = plan?.questions.find((q) => q.detail === "place" && q.status === "OPEN");
+      if (workspace.tenantCode !== "UK" || !place || !plan) return stateOf(existing);
+      const known = caseRow.outsideUk || !!(caseRow.jurisdiction && caseRow.ukJurisdiction);
+      const intake = known ? null : await ClientIntakeSvc.get(workspace, caseId);
+      if (intake?.status === "RUNNING") throw new HttpError("We're still reading your story.", 409, "INTAKE_RUNNING");
+      if (intake?.generatedAt && plan.storyPlaceCheckedAt === intake.generatedAt && plan.knownTown === (caseRow.jurisdiction ?? undefined)) return stateOf(existing);
+      const checked = await ClientQuestionsSvc.fillStoryPlace(workspace, userId, caseRow, intake);
+      if (caseRow.outsideUk || (caseRow.jurisdiction && caseRow.ukJurisdiction)) {
+        plan.turns ??= legacyHistory(plan.questions);
+        plan.questions = plan.questions.filter((q) => q !== place);
+      } else if (caseRow.jurisdiction && !caseRow.ukJurisdiction) {
+        useKnownTown(plan, place, caseRow.jurisdiction);
+      }
+      if (!checked && !known && !caseRow.jurisdiction) return stateOf(existing);
+      if (checked && intake?.generatedAt) plan.storyPlaceCheckedAt = intake.generatedAt;
+      const status = plan.questions.some((q) => q.status === "OPEN") ? "OPEN" : "DONE";
+      const change = { status, total: plan.questions.length, plan } as const;
+      if (!await CaseQuestionsRepo.revise(caseId, existing.updatedAt, change)) throw planningChanged();
+      return stateOf(change);
+    }
     if (existing) {
-      if (existing.status !== "PLANNING") return stateOf(resume(existing, workspace.tenantCode, caseRow));
       if (Date.now() - existing.updatedAt.getTime() < PLANNING_STALE_MS) {
         throw new HttpError("Your questions are being prepared. Try again in a moment.", 409, "QUESTIONS_PREPARING");
       }
@@ -189,13 +223,6 @@ export default class ClientQuestionsSvc {
       throw new HttpError("We're still reading your story. Try again in a moment.", 409, "INTAKE_RUNNING");
     }
 
-    const details = openDetails({
-      tenantCode: workspace.tenantCode,
-      place: { ukJurisdiction: caseRow.ukJurisdiction, outsideUk: caseRow.outsideUk, where: caseRow.jurisdiction },
-      missing: intake.formFields.missing,
-      unmetReadiness: intake.completeness ? intake.completeness.criteria.filter((c) => !c.met).map((c) => c.key) : null,
-    });
-
     if (!(await CaseQuestionsRepo.claim(caseId))) {
       // Another start got there first: show its list, or ask to wait while it's written.
       const raced = await CaseQuestionsRepo.find(caseId);
@@ -204,14 +231,18 @@ export default class ClientQuestionsSvc {
     }
 
     try {
+      const checked = workspace.tenantCode === "UK" && await ClientQuestionsSvc.fillStoryPlace(workspace, userId, caseRow, intake);
+      const details = openDetails({
+        tenantCode: workspace.tenantCode,
+        place: { ukJurisdiction: caseRow.ukJurisdiction, outsideUk: caseRow.outsideUk, where: caseRow.jurisdiction },
+        missing: intake.formFields.missing,
+        unmetReadiness: intake.completeness ? intake.completeness.criteria.filter((c) => !c.met).map((c) => c.key) : null,
+      });
       const plan = await ClientQuestionsSvc.write(workspace, userId, caseRow, details, intake.formFields.typeOfAction);
-      const town = intake.formFields.incidentTown?.text;
-      const region = town && ukPlaceChipOf(town);
       const place = plan.questions.find((q) => q.detail === "place");
-      if (workspace.tenantCode === "UK" && place && town && region && region !== "Outside the UK") {
-        plan.proposedTown = town;
-        place.question = `Did this happen in ${town}, ${region}?`;
-        place.chips = ["Yes", "Somewhere else"];
+      if (checked && intake.generatedAt) plan.storyPlaceCheckedAt = intake.generatedAt;
+      if (workspace.tenantCode === "UK" && place && caseRow.jurisdiction && !caseRow.ukJurisdiction) {
+        useKnownTown(plan, place, caseRow.jurisdiction);
       }
       const total = plan.questions.length;
       await CaseQuestionsRepo.save(caseId, { status: total ? "OPEN" : "DONE", total, plan });
@@ -221,6 +252,32 @@ export default class ClientQuestionsSvc {
       await CaseQuestionsRepo.release(caseId).catch((releaseErr) => logger.error("Client questions: couldn't release a failed list", { err: releaseErr, caseId }));
       throw err;
     }
+  }
+
+  private static async fillStoryPlace(workspace: ClientWorkspace, userId: string, row: ClientCaseRow, intake: CaseIntake | null): Promise<boolean> {
+    if (row.outsideUk || (row.ukJurisdiction && row.jurisdiction) || !intake) return true;
+    let incident = intake.formFields.incidentTown;
+    if (intake.generatedAt && (incident === undefined || (incident && incident.ukJurisdiction === undefined) || intake.status === "STALE")) {
+      const reread = await ClientIntakeSvc.readStoryTown(workspace, userId, row.id);
+      if (reread === undefined) return false;
+      incident = reread;
+    }
+    if (!incident?.sources.some((s) => s.kind === "CLIENT" && s.messageId)) return !!intake.generatedAt && incident !== undefined;
+    const town = incident.text;
+    if (row.jurisdiction && row.jurisdiction.toLowerCase() !== town.toLowerCase()) return true;
+    const region = incident.ukJurisdiction ?? null;
+    if (region && row.ukJurisdiction && row.ukJurisdiction !== region) return true;
+    const ukJurisdiction = row.ukJurisdiction || region;
+    if (row.jurisdiction && row.ukJurisdiction === ukJurisdiction) return true;
+    await CaseAccess.assertCanEdit(row.id, userId);
+    await ClientCaseSvc.prepareChanges(workspace, row.id, { where: town, ...(ukJurisdiction && { ukJurisdiction }) });
+    if (!await ClientCaseRepo.fillStoryPlace(row, workspace.id, town, ukJurisdiction)) throw planningChanged();
+    row.jurisdiction = town;
+    row.ukJurisdiction = ukJurisdiction;
+    // An older reading also lacks classified participants. Refresh it through the usual
+    // budgeted intake job after the location change has made its fingerprint stale.
+    if (intake.formFields.opponents === undefined) await ClientIntakeSvc.scheduleAuto(row.id, userId, "case-details");
+    return true;
   }
 
   /** Where a case's questions are, without starting them: null when there's no list yet (or it's
@@ -252,7 +309,7 @@ export default class ClientQuestionsSvc {
       } else {
         const proposed = plan.proposedTown;
         const confirmed = proposed && /^yes$/i.test(value);
-        const town = confirmed ? proposed : result.town;
+        const town = confirmed ? proposed : result.town ?? plan.knownTown;
         const region = ukPlaceChipOf(confirmed ? proposed : value);
         if (region) {
           if (region === "Outside the UK") Object.assign(place, { ukJurisdiction: null, outsideUk: true, where: "" });
@@ -263,6 +320,7 @@ export default class ClientQuestionsSvc {
           value = town && place.where ? `${town}, ${region}` : region;
           follow = place.where ? undefined : ukPlaceQuestion().followUps[region];
           delete plan.proposedTown;
+          delete plan.knownTown;
         } else {
           value = null;
           if (proposed && /^(?:no|somewhere else)$/i.test(result.answer!)) {
@@ -279,10 +337,11 @@ export default class ClientQuestionsSvc {
       if (workspace.tenantCode === "UK" && region) {
         Object.assign(place, { ukJurisdiction: region === "Outside the UK" ? null : region, outsideUk: region === "Outside the UK", where: region === "Outside the UK" ? "" : result.town ?? "" });
         edit.value = place.where ? `${place.where}, ${region}` : region;
-        if (plan.proposedTown) {
+        if (plan.proposedTown || plan.knownTown) {
           const proposedQuestion = plan.questions.find((q) => q.detail === "place" && q.status === "OPEN");
           if (proposedQuestion) Object.assign(proposedQuestion, ukPlaceQuestion());
           delete plan.proposedTown;
+          delete plan.knownTown;
         }
       } else if (result.town && workspace.tenantCode !== "UK") edit.value = place.where = result.town;
       else throw new HttpError("Please tell us the location you want to correct.", 422, "QUESTION_PLACE_UNCLEAR");

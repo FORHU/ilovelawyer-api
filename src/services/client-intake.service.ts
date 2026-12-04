@@ -14,7 +14,7 @@ import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder"
 import CaseAccess from "../utils/case-access";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import { excerptsWithHandles } from "../utils/case-document-handles";
-import { buildIntakePrompt, parseIntakeReply, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, type IntakeMessageInput } from "../utils/client-intake-extract";
+import { buildIntakePrompt, parseIntakeReply, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, INCIDENT_TOWN_INSTRUCTION, parseIncidentTown, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
 import type { CaseIntake, IntakeCompleteness, IntakeFormFields, IntakePerson } from "../types/client-intake";
@@ -243,7 +243,7 @@ export default class ClientIntakeSvc {
       }),
     };
 
-    if (parsed.incidentTown) intake.formFields.incidentTown = parsed.incidentTown;
+    if (parsed.incidentTown !== undefined) intake.formFields.incidentTown = parsed.incidentTown;
     await ClientIntakeRepo.saveResult(caseId, { data: intake, fingerprint });
   }
 
@@ -388,7 +388,26 @@ export default class ClientIntakeSvc {
     }
   }
 
-  private static async conversationOf(source: ClientIntakeCaseSource): Promise<{ messages: IntakeMessageInput[]; latestMessageId: string | null }> {
+  /** Older intake summaries can mention the town in prose without having a sourced town field.
+   * Read the client's messages with the same extraction rule when they reopen Questions. */
+  static async readStoryTown(workspace: ClientWorkspace, userId: string, caseId: string): Promise<IntakeFormFields["incidentTown"]> {
+    const { messages } = await ClientIntakeSvc.conversationOf({ id: caseId });
+    if (!messages.some((m) => m.role === "user")) return null;
+    const story = messages.map((m, i) => `M${i + 1} (${m.role}): ${m.text}`).join("\n");
+    try {
+      const prompt = `Extract the location of this UK client's dispute from the conversation below. Apply the latest explicit correction. ${INCIDENT_TOWN_INSTRUCTION}\nReturn only a JSON object with the incidentTown field.\n${story}`;
+      const reply = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode,
+        { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
+      const raw = String(reply.response ?? reply.intermediate_response ?? "");
+      const field = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)).incidentTown;
+      if (Array.isArray(field)) return parseIncidentTown(field, messages);
+    } catch {
+      logger.warn("Client questions: could not read the incident location from the earlier story", { caseId });
+    }
+    return undefined;
+  }
+
+  private static async conversationOf(source: Pick<ClientIntakeCaseSource, "id">): Promise<{ messages: IntakeMessageInput[]; latestMessageId: string | null }> {
     const rows = (await IntakeChatRepo.listByCase(source.id)).filter((m) => m.role === "user" || m.role === "assistant");
     // The client's first message is where they tell what happened (a whole story, on the story-first
     // way in), so it's read in full; later turns are answers and are cut to MAX_MESSAGE_CHARS.

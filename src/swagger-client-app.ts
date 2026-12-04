@@ -81,7 +81,8 @@ const intakeFormFields = {
   properties: {
     parties: { type: "array", items: intakePerson },
     opponents: { type: "array", items: intakePerson, description: "People identified as opposing the client." },
-    incidentTown: intakeItem,
+    incidentTown: { ...intakeItem, nullable: true, properties: { ...intakeItem.properties,
+      ukJurisdiction: { type: "string", enum: ["England and Wales", "Scotland", "Northern Ireland"], nullable: true } } },
     witnesses: { type: "array", items: intakePerson },
     typeOfAction: { type: "array", items: { type: "string" }, description: "The case's own area names, e.g. \"Employment\" — set at case creation" },
     venue: { type: "string", nullable: true },

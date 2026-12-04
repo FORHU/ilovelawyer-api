@@ -12,6 +12,7 @@ import crypto from "crypto";
 import { docsForPrompt, documentHandles, excerptsWithHandles, resolveDocumentRef, type CaseDoc } from "./case-document-handles";
 import type { CaseIntake, IntakeEvent, IntakeFormFields, IntakeItem, IntakePerson, IntakeSource, IntakeStoryLine } from "../types/client-intake";
 import { CLIENT_STORY_MAX_LENGTH } from "../constants/client-case.constants";
+import { UK_JURISDICTIONS } from "../types/client-handoff";
 
 export interface IntakeMessageInput {
   id: string;
@@ -19,6 +20,8 @@ export interface IntakeMessageInput {
   text: string;
   at: Date;
 }
+
+export const INCIDENT_TOWN_INSTRUCTION = `incidentTown: return [] if the location of the dispute is uncertain, negated or more than one place is plausible. Otherwise return one {"text":"town or city exactly as named","sources":["M1"],"ukJurisdiction":null}. Cite the client's own account of the event or the property, workplace or transaction in dispute. A home address, mailing address or travel destination alone does not establish this. For a UK case, set ukJurisdiction to "England and Wales", "Scotland" or "Northern Ireland" only when the identified place and its context establish that region. Otherwise leave it null.`;
 
 export interface IntakeDocumentInput {
   id: string;
@@ -261,9 +264,9 @@ Conversation (cite by its handle, e.g. M1):
 ${chatLines || "(no conversation yet)"}
 
 From the conversation and the documents only — never invent or infer anything not stated — extract:
-- For every person add "kind": "client", "opponent", "witness", "other" or "unknown". Read relationships from the client's account. Use first-person identification for the speaker and the stated relationship for the other side. A landlord could be either the client or their opponent. A helper speaking for someone is distinct from the person whose case it is. Keep all names for redaction even when their role is unknown.
-- incidentTown: an array with at most one sourced item. Its text is just the town or city where the disputed events took place, if explicit in the client's account. A person's current address or a place they merely visited is insufficient.
-- Apply the client's latest explicit correction to their own account across all fields, including the summary and storySoFar. An assistant question repeating an earlier amount, name or assumption is not evidence. Keep genuinely conflicting documentary accounts attributed to their sources. Distinguish a total from a deduction, and a lack of invoices from a stated reason.
+- For every person add "kind": "client", "opponent", "witness", "other" or "unknown". Read relationships from the client's account. Use first-person identification for the speaker and the stated relationship for the other side. A helper speaking for someone is distinct from the person whose case it is. Keep all names for redaction even when their role is unknown.
+- ${INCIDENT_TOWN_INSTRUCTION}
+- Apply the client's latest explicit correction to their own account across all fields, including the summary and storySoFar. An assistant question repeating an earlier amount, name or assumption is not evidence. Keep genuinely conflicting documentary accounts attributed to their sources. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
 - people: every actual name you see anywhere above — in the conversation or in a document excerpt — of a person, company or organisation, whoever they are: the client themselves if a document uses their name, the other side, a witness, an insurer, a solicitor on a letter, anyone. This list drives redaction before a lawyer sees any of this, so completeness matters more than relevance — include a name even if their role is unclear or they otherwise wouldn't be worth mentioning. Give each their name exactly as written, their role if known (or "unclear" if not), and the message or document handle(s) it came from. If this person saw or can speak to what happened but is not themselves bringing or defending the claim, their role MUST contain the word "witness" (e.g. "witness", "witness — coworker who was present", "witness to the dismissal") — that exact word, not just the idea of it, is what tells the intake form to list them as a witness rather than a party, so never describe one only as "coworker", "bystander", or "passerby" without it.
 - timeline: dated events, each with a date (YYYY-MM-DD if a full date is given, or null if not), datePrecision ("DAY"/"MONTH"/"YEAR"/"UNKNOWN"), and its source handle(s). Never work out a date yourself — only use one that is actually stated or computable from a stated relative date ("last Tuesday") against today's date.
 - facts: other important factual statements, each with its source handle(s).
@@ -285,7 +288,7 @@ ${input.documentExcerpts}
 The "summary" must be consistent with every other field you produce here, not written as if the documents list or excerpts above didn't exist. If a document is listed above, the summary must not say no documents were provided — say what they show instead, or that they're still being read if excerpts aren't available yet. If "timeline"/"facts" below cite a document for something, the summary citing or contradicting that same fact must agree with it.
 
 Reply with only this JSON and nothing else, omitting a list entirely (as []) when there's nothing to put in it:
-{"summary": "80-150 words, plain English, neutral, third person, no legal conclusions", "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sources": ["M1"]}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "sources": ["M1"]}], "roleAndTerms": [{"text": "", "sources": ["M1"]}], "reasonGiven": [{"text": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", "D1 p.2"]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
+{"summary": "80-150 words, plain English, neutral, third person, no legal conclusions", "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sources": ["M1"], "ukJurisdiction": null}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "sources": ["M1"]}], "roleAndTerms": [{"text": "", "sources": ["M1"]}], "reasonGiven": [{"text": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", "D1 p.2"]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
 }
 
 /** A day as the client sees it, UK time (same rule as client-request-brief.service.ts's ukDay). */
@@ -335,6 +338,22 @@ function stableId(kind: string, text: string): string {
 
 const MAX_LIST = 40;
 
+export function parseIncidentTown(value: unknown, messages: IntakeMessageInput[]): NonNullable<IntakeFormFields["incidentTown"]> | null {
+  if (!Array.isArray(value) || value.length !== 1) return null;
+  const [raw] = arr(value);
+  const town = str(raw?.text);
+  if (!raw || !town || town.length > 100 || !/^[\p{L}\p{M}][\p{L}\p{M} .’'-]*$/u.test(town)) return null;
+  const literal = town.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const named = new RegExp(`(?<![\\p{L}\\p{M}])${literal}(?![\\p{L}\\p{M}])`, "iu");
+  const sources = parseSources(raw, [], messages).filter((s) =>
+    messages.some((m) => m.id === s.messageId && m.role === "user" && named.test(m.text)));
+  if (!sources.length) return null;
+  const item = { id: stableId("town", town), text: town, sources };
+  return "ukJurisdiction" in raw
+    ? { ...item, ukJurisdiction: UK_JURISDICTIONS.find((region) => region === raw.ukJurisdiction) ?? null }
+    : item;
+}
+
 /** The same text (or name) twice gets the same stable id, which breaks list keys downstream. Keeps
  * the first and folds the later ones' sources into it, so nothing the AI cited is lost. */
 function dedupe<T extends { id: string; sources?: IntakeSource[] }>(items: T[]): T[] {
@@ -358,7 +377,7 @@ function str(v: unknown): string {
 }
 
 export interface ParsedIntake {
-  incidentTown?: IntakeItem;
+  incidentTown?: IntakeFormFields["incidentTown"];
   summary: string | null;
   people: CaseIntake["people"];
   timeline: CaseIntake["timeline"];
@@ -467,9 +486,7 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
   const relationship = simpleList("relationship", "relationship");
   const roleAndTerms = simpleList("roleAndTerms", "roleAndTerms");
   const reasonGiven = simpleList("reasonGiven", "reasonGiven");
-  const incidentTown = simpleList("incidentTown", "town").find((item) =>
-    item.text.length <= 100 && item.sources.some((s) => messages.some((m) => m.id === s.messageId && m.role === "user" && m.text.toLowerCase().includes(item.text.toLowerCase()))),
-  );
+  const incidentTown = parseIncidentTown(parsed.incidentTown, messages);
 
   const deadlinesAll = arr(parsed.deadlines)
     .map((raw): CaseIntake["deadlines"][number] | null => {
@@ -520,13 +537,13 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
   const suggestedAreas = [...new Set((Array.isArray(parsed.suggestedAreas) ? parsed.suggestedAreas : []).map(str).filter((c) => known.has(c)))].slice(0, SUGGESTED_AREAS_MAX);
 
   const nothingUsable =
-    !summary &&
+    !summary && !incidentTown &&
     ![people, timeline, facts, goals, concerns, questionsForLawyer, deadlines, relationship, roleAndTerms, reasonGiven, missing, conflicts, storySoFar].some((l) => l.length);
   if (nothingUsable) return null;
 
   return {
     summary,
-    ...(incidentTown && { incidentTown }),
+    ...(Array.isArray(parsed.incidentTown) && { incidentTown }),
     people,
     timeline,
     facts,

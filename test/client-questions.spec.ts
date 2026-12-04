@@ -263,13 +263,17 @@ describe("Client questions", () => {
     let released: number;
     let saved: any[];
     let prompts: string[];
+    let places: { town: string; region: string | null }[];
+    let refreshes: string[];
     let aiReply: unknown;
     let aiFails: boolean;
 
     beforeEach(() => {
-      stash(ClientCaseSvc, ["load"]);
-      stash(ClientIntakeSvc, ["get"]);
-      stash(CaseQuestionsRepo, ["find", "claim", "save", "release"]);
+      stash(ClientCaseSvc, ["load", "prepareChanges"]);
+      stash(CaseAccess, ["assertCanEdit"]);
+      stash(ClientCaseRepo, ["fillStoryPlace"]);
+      stash(ClientIntakeSvc, ["get", "scheduleAuto"]);
+      stash(CaseQuestionsRepo, ["find", "claim", "save", "release", "revise"]);
       stash(IntakeChatRepo, ["listByCase"]);
       stash(chatWonder, ["callChatWonderRest", "getChatWonderSessionId"]);
 
@@ -283,6 +287,19 @@ describe("Client questions", () => {
       claims = 0;
       released = 0;
       saved = [];
+      places = [];
+      refreshes = [];
+      (ClientIntakeSvc as any).scheduleAuto = async (_caseId: string, _userId: string, reason: string) => { refreshes.push(reason); };
+      (CaseAccess as any).assertCanEdit = async () => {};
+      (ClientCaseSvc as any).prepareChanges = async () => ({});
+      (ClientCaseRepo as any).fillStoryPlace = async (_row: unknown, _org: string, town: string, region: string | null) => {
+        places.push({ town, region });
+        return true;
+      };
+      (CaseQuestionsRepo as any).revise = async (_id: string, _seen: Date, change: unknown) => {
+        Object.assign(stored, change);
+        return true;
+      };
       prompts = [];
       aiFails = false;
       aiReply = {
@@ -337,10 +354,59 @@ describe("Client questions", () => {
       expect(state.current!.chips).to.deep.equal([...UK_PLACE_CHIPS]);
     });
 
-    it("asks the client to confirm a sourced tenancy town once", async () => {
-      intake.formFields.incidentTown = { text: "Leeds" };
+    it("uses the incident town from the opening story without asking the client for it again", async () => {
+      const story = "I'm Priya. My landlord, Mr Whitfield, is keeping £1,120 of my £1,450 deposit after I moved out of 14 Alder Court in Leeds on 12 March 2026. He gave no invoices.";
+      (IntakeChatRepo as any).listByCase = async () => [{ id: "m1", role: "user", content: story }];
+      intake.formFields.incidentTown = { text: "Leeds", ukJurisdiction: "England and Wales", sources: [{ kind: "CLIENT", messageId: "m1" }] };
       const state = await ClientQuestionsSvc.start(UK, "user-1", CASE_ID);
-      expect(state.current).to.deep.include({ question: "Did this happen in Leeds, England and Wales?", chips: ["Yes", "Somewhere else"] });
+      expect(state.current?.detail).to.equal("terms");
+      expect(saved[0].plan.questions.map((q: any) => q.detail)).not.to.include("place");
+      expect(places).to.deep.equal([{ town: "Leeds", region: "England and Wales" }]);
+      expect(state.history).to.deep.equal([]);
+    });
+
+    it("repairs a saved location question from the original story without duplicating turns or calling again", async () => {
+      await ClientQuestionsSvc.start(UK, "user-1", CASE_ID);
+      stored.plan.version = 1;
+      intake.generatedAt = new Date().toISOString();
+      (IntakeChatRepo as any).listByCase = async () => [{ id: "m1", role: "user", content: "I live in London. The accident happened at work in Stirling." }];
+      aiReply = { incidentTown: [{ text: "Stirling", sources: ["M1"], ukJurisdiction: "Scotland" }] };
+      const repaired = await ClientQuestionsSvc.start(UK, "user-1", CASE_ID);
+      expect(places).to.deep.equal([{ town: "Stirling", region: "Scotland" }]);
+      expect(repaired).to.deep.include({ total: 3, answered: 0, history: [] });
+      expect(repaired.current?.id).to.equal("terms");
+      expect(await ClientQuestionsSvc.start(UK, "user-1", CASE_ID)).to.deep.equal(repaired);
+      expect(prompts).to.have.length(2);
+      expect(refreshes).to.deep.equal(["case-details"]);
+    });
+
+    it("recognizes a place supplied in an updated story while the region question is still open", async () => {
+      intake.generatedAt = "2026-09-10T12:00:00.000Z";
+      intake.formFields.incidentTown = null;
+      expect((await ClientQuestionsSvc.start(UK, "user-1", CASE_ID)).current?.id).to.equal("place");
+      intake.generatedAt = "2026-09-10T13:00:00.000Z";
+      intake.formFields.incidentTown = { text: "Belfast", ukJurisdiction: "Northern Ireland", sources: [{ kind: "CLIENT", messageId: "m2" }] };
+      expect((await ClientQuestionsSvc.start(UK, "user-1", CASE_ID)).current?.id).to.equal("terms");
+      expect(places).to.deep.equal([{ town: "Belfast", region: "Northern Ireland" }]);
+    });
+
+    it("keeps an uncertain region open, carries forward the known town, and preserves a conflicting saved location", async () => {
+      intake.formFields.incidentTown = { text: "Newport", ukJurisdiction: null, sources: [{ kind: "CLIENT", messageId: "m1" }] };
+      expect((await ClientQuestionsSvc.start(UK, "user-1", CASE_ID)).current?.question).to.include("Newport");
+      expect(places).to.deep.equal([{ town: "Newport", region: null }]);
+      stored = null;
+      caseRow.jurisdiction = "Edinburgh";
+      caseRow.ukJurisdiction = "Scotland";
+      intake.completeness.criteria = [{ key: "place", met: false }];
+      expect((await ClientQuestionsSvc.start(UK, "user-1", CASE_ID)).current?.id).to.equal("terms");
+      expect(places).to.have.length(1);
+    });
+
+    it("retries planning if someone edited the case while the story location was being saved", async () => {
+      intake.formFields.incidentTown = { text: "Glasgow", ukJurisdiction: "Scotland", sources: [{ kind: "CLIENT", messageId: "m1" }] };
+      (ClientCaseRepo as any).fillStoryPlace = async () => false;
+      expect(await errorOf(ClientQuestionsSvc.start(UK, "user-1", CASE_ID))).to.deep.equal({ status: 409, code: "QUESTIONS_PREPARING" });
+      expect(stored).to.equal(null);
     });
 
     it("comes back to the same list without writing it again", async () => {
@@ -655,6 +721,14 @@ describe("Client questions", () => {
       expect(state.current?.id).to.equal("terms");
       expect(state.history[0]?.value).to.equal("Leeds, England and Wales");
       expect(state.correctedDetails?.otherSide).to.equal("Mr Whitfield");
+    });
+
+    it("finishes the location when the client supplies the region for a known town", async () => {
+      stored.plan.knownTown = "Newport";
+      const state = await answer("place", "England and Wales");
+      expect(caseUpdates[0]).to.include({ jurisdiction: "Newport", ukJurisdiction: "England and Wales" });
+      expect(state.current?.id).to.equal("terms");
+      expect(state.history[0]?.value).to.equal("Newport, England and Wales");
     });
 
     it("confirms or rejects a proposed town without persisting the suggestion as an answer", async () => {

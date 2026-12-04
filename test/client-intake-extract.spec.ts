@@ -33,8 +33,19 @@ describe("Client intake extraction", () => {
       const parsed = extract("Leeds");
       expect(parsed.people.map((p) => [p.name, p.kind])).to.deep.equal([["Priya", "unknown"], ["Mr Whitfield", "opponent"]]);
       expect(parsed.incidentTown?.sources[0]?.messageId).to.equal("msg-1");
-      expect(extract("York").incidentTown).to.equal(undefined);
+      expect(extract("York").incidentTown).to.equal(null);
       expect(parsed.reasonGiven).to.deep.equal([]);
+    });
+
+    it("accepts a town quoted by the client and leaves competing, partial or assistant-only place names unresolved", () => {
+      const account = [{ ...messages[0]!, text: "I live in Derbyshire. The collision happened in Stirling." },
+        { ...messages[0]!, id: "assistant", role: "ai" as const, text: "Was it in Derby?" }];
+      const town = (text: string, source: string) => ({ text, sources: [source], ukJurisdiction: "Scotland" });
+      const extract = (candidates: ReturnType<typeof town>[]) => parseIntakeReply(reply({ summary: "The client reported a collision.", incidentTown: candidates }), [], account)?.incidentTown;
+      expect(extract([town("Stirling", "M1")])).to.include({ text: "Stirling", ukJurisdiction: "Scotland" });
+      expect(extract([town("Derby", "M1")])).to.equal(null);
+      expect(extract([town("Derby", "M2")])).to.equal(null);
+      expect(extract([town("Stirling", "M1"), town("Derbyshire", "M1")])).to.equal(null);
     });
 
     it("presents corrected roles and amounts after a stale extraction, retaining both sources of a disagreement", () => {

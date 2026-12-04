@@ -1,3 +1,5 @@
+import type { UkJurisdiction } from "./client-handoff";
+
 /** The client app's Intake tab (ClientIntakeSvc): GET /api/client/cases/:caseId/intake, also
  * returned by POST .../intake/refresh. Mirrored in swagger-client-app.ts and in
  * ilovelawyer-client's src/lib/types.ts — change all three together.
@@ -93,7 +95,8 @@ export interface IntakeCompleteness {
  * case type. See deriveFormFields (client-intake-extract.ts). */
 export interface IntakeFormFields {
   opponents?: IntakePerson[];
-  incidentTown?: IntakeItem;
+  /** Missing on older extractions. Null when the story was checked and the town is unclear. */
+  incidentTown?: (IntakeItem & { ukJurisdiction?: UkJurisdiction | null }) | null;
   parties: IntakePerson[];
   witnesses: IntakePerson[];
   /** The case's own area names (e.g. "Employment") — set at case creation, so this is empty only
