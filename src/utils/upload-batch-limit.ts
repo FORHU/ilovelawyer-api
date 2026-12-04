@@ -1,9 +1,9 @@
 import { DOCUMENT_UPLOAD_BATCH_MAX_BYTES } from "../constants";
 import HttpError from "./http-error";
 
-/** "1.4 GB", "350 MB", "12 KB" — binary units, matching how the limit itself is defined. */
+/** "1 TB", "1.4 GB", "350 MB", "12 KB" — binary units, matching how the limit itself is defined. */
 export function formatBytes(bytes: number): string {
-  const units = ["B", "KB", "MB", "GB"];
+  const units = ["B", "KB", "MB", "GB", "TB"];
   let value = bytes;
   let unit = 0;
   while (value >= 1024 && unit < units.length - 1) {

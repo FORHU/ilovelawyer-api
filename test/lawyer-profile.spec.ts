@@ -6,6 +6,9 @@ import { describe, it, beforeEach, afterEach } from "mocha";
 import LawyerProfileSvc, { missingFields, nextVerificationStatus } from "../src/services/lawyer-profile.service";
 import LawyerProfileRepo from "../src/repositories/lawyer-profile.repository";
 import PracticeAreaRepo from "../src/repositories/practice-area.repository";
+import AuthRepo from "../src/repositories/auth.repository";
+import * as mailerModule from "../src/utils/mailer";
+import * as templateModule from "../src/utils/template";
 import usersRoute from "../src/routes/users.route";
 import { updateLawyerProfileSchema } from "../src/validation/lawyer-profile.validation";
 import { listRoutes } from "./support/list-routes";
@@ -149,8 +152,11 @@ describe("Lawyer Application", () => {
       countOpenForLawyers: LawyerProfileRepo.countOpenForLawyers,
     };
     const originalFindByIds = PracticeAreaRepo.findByIds;
+    const originalMail = { findById: AuthRepo.findById, sendEmail: mailerModule.sendEmail, renderTemplate: templateModule.renderTemplate };
     let stored: any;
     let who: { role: string; tenantCode: string | null } | null;
+    let sent: { template: string; to: string }[];
+    let mailFails: boolean;
 
     beforeEach(() => {
       stored = null;
@@ -160,10 +166,52 @@ describe("Lawyer Application", () => {
       (LawyerProfileRepo as any).findLawyerTenant = async () => who;
       (LawyerProfileRepo as any).countOpenForLawyers = async () => new Map();
       (PracticeAreaRepo as any).findByIds = async (ids: string[]) => AREAS.filter((a) => ids.includes(a.id));
+      sent = [];
+      mailFails = false;
+      let template = "";
+      (AuthRepo as any).findById = async (id: string) => ({ id, email: "jane@firm.co.uk", name: "Jane" });
+      (templateModule as any).renderTemplate = async (name: string) => ((template = name), "<html/>");
+      (mailerModule as any).sendEmail = async ({ to }: { to: string }) => {
+        if (mailFails) throw new Error("SES down");
+        sent.push({ template, to });
+      };
     });
     afterEach(() => {
       Object.assign(LawyerProfileRepo, original);
       (PracticeAreaRepo as any).findByIds = originalFindByIds;
+      (AuthRepo as any).findById = originalMail.findById;
+      (mailerModule as any).sendEmail = originalMail.sendEmail;
+      (templateModule as any).renderTemplate = originalMail.renderTemplate;
+    });
+
+    describe("the 'thanks for signing up' email (#1083)", () => {
+      it("is sent once, when the application is first submitted", async () => {
+        await LawyerProfileSvc.update("u1", completePatch);
+        expect(stored.verificationStatus).to.equal("PENDING");
+        expect(sent).to.deep.equal([{ template: "signup-pending", to: "jane@firm.co.uk" }]);
+
+        await LawyerProfileSvc.update("u1", { bio: "Employment specialist" });
+        expect(sent).to.have.length(1);
+      });
+
+      it("isn't sent for an application that's still incomplete", async () => {
+        await LawyerProfileSvc.update("u1", { registration: { country: "UK", regulator: "SRA" } });
+        expect(stored.verificationStatus).to.equal("UNSUBMITTED");
+        expect(sent).to.deep.equal([]);
+      });
+
+      it("isn't sent again when a rejected application is resubmitted", async () => {
+        stored = row({ ...complete, verificationStatus: "REJECTED", submittedAt: new Date("2026-11-01") });
+        await LawyerProfileSvc.update("u1", { registration: { country: "UK", registrationNumber: "654321" } });
+        expect(stored.verificationStatus).to.equal("PENDING");
+        expect(sent).to.deep.equal([]);
+      });
+
+      it("doesn't fail the save when the email can't be sent", async () => {
+        mailFails = true;
+        const dto = await LawyerProfileSvc.update("u1", completePatch);
+        expect(dto.verification.status).to.equal("PENDING");
+      });
     });
 
     it("shows an empty, unsubmitted UK application to a UK lawyer who hasn't filled it in", async () => {

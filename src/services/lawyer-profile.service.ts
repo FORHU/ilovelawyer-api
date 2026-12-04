@@ -8,7 +8,11 @@ import LawyerProfileRepo, {
   type UkRegistrationFields,
 } from "../repositories/lawyer-profile.repository";
 import PracticeAreaSvc from "./practice-area.service";
+import AuthRepo from "../repositories/auth.repository";
 import HttpError from "../utils/http-error";
+import logger from "../utils/logger";
+import { sendEmail } from "../utils/mailer";
+import { renderTemplate } from "../utils/template";
 import { FEE_CURRENCY_BY_COUNTRY, isLawyerCountry, type LawyerCountry } from "../constants/lawyer-application.constants";
 
 /** The registration part of a save, tagged with the country it's for. */
@@ -211,8 +215,25 @@ export default class LawyerProfileSvc {
     }
 
     const saved = await LawyerProfileRepo.upsert(userId, after);
+    // #1083: the "thanks for signing up" email goes out when the application is first submitted.
+    // submittedAt is never cleared, so a resubmission (after a rejection, or an edit to checked
+    // fields) doesn't send it again.
+    if (!before.submittedAt && saved.verificationStatus === "PENDING") await LawyerProfileSvc.sendApplicationReceived(userId);
     const openEngagements = (await LawyerProfileRepo.countOpenForLawyers([userId])).get(userId) ?? 0;
     return toDto(saved, openEngagements);
+  }
+
+  /** Non-fatal by design: the application is saved by then, and a mail failure must not turn the
+   * save into an error the lawyer would retry. */
+  private static async sendApplicationReceived(userId: string) {
+    try {
+      const user = await AuthRepo.findById(userId);
+      if (!user) return;
+      const html = await renderTemplate("signup-pending", { name: user.name || "there" });
+      await sendEmail({ to: user.email, subject: "We've received your ilovelawyer application", html });
+    } catch (err) {
+      logger.error("Failed to send signup-pending email", { err, userId });
+    }
   }
 
   /** The country a lawyer applies in: their site. Only lawyers on a site with a Lawyer Application

@@ -110,18 +110,8 @@ export default class AuthSvc {
       throw err;
     }
 
-    // Sent immediately, before email verification — the user should know to expect the
-    // wait from the very start. approvalStatus defaults to PENDING (see schema.prisma).
-    // Skipped for a client-app (USER) account, when the Tenant auto-approves signups, or when an
-    // organization invited this address: there's no wait, and verifyOtp flips the account to
-    // ACTIVE (see autoApproveIfEnabled).
-    if (
-      role === "LAWYER" &&
-      !(await TenantSettingSvc.isAutoApproveOn(tenantId)) &&
-      !(await OrganizationEmailInviteRepo.hasLiveInvite(email))
-    ) {
-      await AuthSvc.sendSignupPendingEmail(user);
-    }
+    // No "thanks for signing up" here (#1083): a lawyer gets it once they submit their Lawyer
+    // Application (LawyerProfileSvc.update), not alongside the verification code.
 
     await SecurityAuditSvc.record({ action: "auth.signup", actorId: user.id, payload: { method: "password" } });
     return user;
@@ -167,18 +157,6 @@ export default class AuthSvc {
       );
     }
     return new HttpError(duplicateEmailMessage(existing, "Email already in use", requestTenantCode), 409);
-  }
-
-  /** Non-fatal by design: the account row already exists by the time this runs, so letting a
-   * mail failure turn into a 500 would leave the client with no session (Google) or a retry
-   * that 409s "Email already in use" (password) for an account that was actually created. */
-  private static async sendSignupPendingEmail(user: { id: string; email: string; name: string | null }) {
-    try {
-      const html = await renderTemplate("signup-pending", { name: user.name || "there" });
-      await sendEmail({ to: user.email, subject: "Your ilovelawyer signup is pending approval", html });
-    } catch (err) {
-      logger.error("Failed to send signup-pending email", { err, userId: user.id });
-    }
   }
 
   /** Flips a freshly verified PENDING account straight to ACTIVE when it's a client-app (USER)
@@ -735,15 +713,8 @@ export default class AuthSvc {
 
       // Google has already verified the email, so this is the verification moment — the
       // counterpart of verifyOtp's call for password signups.
-      const autoApproved = await AuthSvc.autoApproveIfEnabled(user);
+      await AuthSvc.autoApproveIfEnabled(user);
       caseLawyerInvite = await AuthSvc.redeemCaseInvite(user, caseInviteToken);
-
-      // Same as password signup — sent once, only by the request that actually created the
-      // account. Returning users and the loser of a creation race never hit this (the winner
-      // already auto-approved and emailed).
-      if (!autoApproved) {
-        await AuthSvc.sendSignupPendingEmail(user);
-      }
 
       // The Google profile photo becomes the default avatar — copied once, here, and never on a
       // returning login or a link. Waited on briefly so the response (and the new user's first
