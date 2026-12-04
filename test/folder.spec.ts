@@ -272,6 +272,15 @@ describe("FolderSvc", () => {
     });
   });
 
+  describe("remove", () => {
+    it("refuses to delete a folder that isn't archived, like a file", async () => {
+      useFolders([folder("a", null)]);
+      const error = await errorOf(() => FolderSvc.remove(scope, "u1", "a"));
+      expect(error.statusCode).to.equal(409);
+      expect(error.code).to.equal("FOLDER_NOT_ARCHIVED");
+    });
+  });
+
   describe("fileByCategory", () => {
     let filed: Array<[string, string]>;
 

@@ -41,14 +41,31 @@ export default class FolderRepo {
       where: { ...ownerWhere(owner), parentId, status },
       orderBy: [{ name: "asc" }, { createdAt: "asc" }],
     });
+    return FolderRepo.withTotals(folders, status);
+  }
+
+  /** The Archived view's folders: every archived folder whose parent isn't archived (an archived
+   * folder's archived subfolders go with it), each with its archived files' count and size and the
+   * ids of its whole subtree — the files filed anywhere in it are shown as part of the folder. */
+  static async listArchivedRoots(owner: FolderOwner): Promise<Array<FolderSummary & { folderIds: string[] }>> {
+    const folders = await prisma.folder.findMany({
+      where: { ...ownerWhere(owner), status: "ARCHIVED", OR: [{ parentId: null }, { parent: { status: "ACTIVE" } }] },
+      orderBy: [{ name: "asc" }, { createdAt: "asc" }],
+    });
+    return FolderRepo.withTotals(folders, "ARCHIVED");
+  }
+
+  /** Each folder's subtree: its document count and bytes (documents with `status`) and folder ids. */
+  private static async withTotals<F extends { id: string }>(folders: F[], status: DocumentStatus) {
     if (!folders.length) return [];
-    const rows = await prisma.$queryRaw<Array<{ rootId: string; documentCount: bigint; totalBytes: bigint }>>`
+    const rows = await prisma.$queryRaw<Array<{ rootId: string; documentCount: bigint; totalBytes: bigint; folderIds: string[] }>>`
       WITH RECURSIVE tree AS (
         SELECT f.id, f.id AS "rootId" FROM "Folder" f WHERE f.id IN (${Prisma.join(folders.map((f) => f.id))})
         UNION ALL
         SELECT c.id, t."rootId" FROM "Folder" c JOIN tree t ON c."parentId" = t.id
       )
-      SELECT t."rootId", COUNT(d.id)::bigint AS "documentCount", COALESCE(SUM(d."fileSize"), 0)::bigint AS "totalBytes"
+      SELECT t."rootId", COUNT(d.id)::bigint AS "documentCount", COALESCE(SUM(d."fileSize"), 0)::bigint AS "totalBytes",
+        ARRAY_AGG(DISTINCT t.id) AS "folderIds"
       FROM tree t LEFT JOIN "Document" d ON d."folderId" = t.id AND d.status = ${status}::"DocumentStatus"
       GROUP BY t."rootId"`;
     const totals = new Map(rows.map((r) => [r.rootId, r]));
@@ -56,6 +73,7 @@ export default class FolderRepo {
       ...folder,
       documentCount: Number(totals.get(folder.id)?.documentCount ?? 0),
       totalBytes: Number(totals.get(folder.id)?.totalBytes ?? 0),
+      folderIds: totals.get(folder.id)?.folderIds ?? [folder.id],
     }));
   }
 

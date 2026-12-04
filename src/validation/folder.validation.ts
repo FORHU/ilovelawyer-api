@@ -24,6 +24,8 @@ export const listFoldersSchema = Joi.object({
   status: Joi.string().valid("ACTIVE", "ARCHIVED").default("ACTIVE"),
 }).xor("caseId", "consultationId");
 
+export const listArchivedFoldersSchema = Joi.object({ ...owner }).xor("caseId", "consultationId");
+
 export const createFolderSchema = Joi.object({
   ...owner,
   name: folderName.required(),

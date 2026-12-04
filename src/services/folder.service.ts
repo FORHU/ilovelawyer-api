@@ -94,6 +94,13 @@ export default class FolderSvc {
     return FolderRepo.listChildren(owner, parentId, query.status);
   }
 
+  /** The Archived view's folders (archived ones whose parent isn't archived). */
+  static async listArchived(scope: WorkspaceScope, userId: string, query: { caseId?: string; consultationId?: string }) {
+    const owner: FolderOwner = { caseId: query.caseId ?? null, consultationId: query.caseId ? null : (query.consultationId ?? null) };
+    await FolderSvc.authorize(scope, userId, owner, "read");
+    return FolderRepo.listArchivedRoots(owner);
+  }
+
   /** The folder and its ancestors, top level first: the breadcrumb. */
   static async path(scope: WorkspaceScope, userId: string, id: string) {
     await FolderSvc.load(scope, userId, id, "read");
@@ -215,11 +222,15 @@ export default class FolderSvc {
     return { restoredFolders: folderIds.length, failed };
   }
 
-  /** Deletes the folder, its subfolders and every document in them. Documents go one by one
-   * through DocumentSvc.delete, so their audit rows and S3 cleanup still happen. If any document
-   * can't be deleted, the folders stay (409) so nothing is left half-gone without saying so. */
+  /** Deletes an archived folder, its subfolders and every document in them — like a file, a folder
+   * must be archived first (409 FOLDER_NOT_ARCHIVED). Documents go one by one through
+   * DocumentSvc.delete, so their audit rows and S3 cleanup still happen. If any document can't be
+   * deleted, the folders stay (409) so nothing is left half-gone without saying so. */
   static async remove(scope: WorkspaceScope, userId: string, id: string) {
-    await FolderSvc.load(scope, userId, id, "edit");
+    const folder = await FolderSvc.load(scope, userId, id, "edit");
+    if (folder.status !== "ARCHIVED") {
+      throw new HttpError("Archive the folder before deleting it", 409, "FOLDER_NOT_ARCHIVED");
+    }
     const folderIds = await FolderRepo.subtreeIds(id);
     const documentIds = await FolderRepo.documentIdsIn(folderIds);
     const failed = await FolderSvc.forEachChunk(documentIds, (ids) => DocumentSvc.deleteMany(ids, scope, userId));

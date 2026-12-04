@@ -82,6 +82,28 @@ describe("FolderRepo against the database", () => {
     expect((await prisma.document.findUnique({ where: { id: doc.id } }))!.folderId).to.equal(aiId);
   });
 
+  it("lists archived folders whose parent isn't archived, with their subtree", async () => {
+    const top = await FolderRepo.create({ ...owner(), name: "Old", origin: "USER", parentId: null, createdById: userId });
+    const sub = await FolderRepo.create({ ...owner(), name: "Older", origin: "USER", parentId: top.id, createdById: userId });
+    const live = await FolderRepo.create({ ...owner(), name: "Live", origin: "USER", parentId: null, createdById: userId });
+    const lone = await FolderRepo.create({ ...owner(), name: "Lone", origin: "USER", parentId: live.id, createdById: userId });
+    await FolderRepo.setStatus([top.id, sub.id, lone.id], "ARCHIVED");
+    await prisma.document.createMany({
+      data: [
+        { userId, caseId, name: "x.pdf", fileSize: 10, folderId: sub.id, status: "ARCHIVED" },
+        { userId, caseId, name: "y.pdf", fileSize: 5, folderId: lone.id, status: "ARCHIVED" },
+      ],
+    });
+
+    const roots = await FolderRepo.listArchivedRoots(owner());
+    const byName = new Map(roots.map((r) => [r.name, r]));
+    // "Older" goes with "Old"; "Lone" is listed because its parent "Live" is active.
+    expect([...byName.keys()].filter((n) => ["Old", "Older", "Lone", "Live"].includes(n)).sort()).to.deep.equal(["Lone", "Old"]);
+    expect(byName.get("Old")).to.include({ documentCount: 1, totalBytes: 10 });
+    expect([...byName.get("Old")!.folderIds].sort()).to.deep.equal([top.id, sub.id].sort());
+    expect(byName.get("Lone")).to.include({ documentCount: 1, totalBytes: 5 });
+  });
+
   it("deletes subfolders with their folder and leaves documents at the root", async () => {
     const top = await FolderRepo.create({ ...owner(), name: "Gone", origin: "USER", parentId: null, createdById: userId });
     const child = await FolderRepo.create({ ...owner(), name: "Child", origin: "USER", parentId: top.id, createdById: userId });

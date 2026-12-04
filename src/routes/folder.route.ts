@@ -16,6 +16,7 @@ router.param(
 );
 
 router.get("/", guestListNeedsCase, asyncHandler(FolderCtrl.list));
+router.get("/archived", guestListNeedsCase, asyncHandler(FolderCtrl.listArchived));
 router.post("/", asyncHandler(FolderCtrl.create));
 router.post("/tree", asyncHandler(FolderCtrl.createTree));
 router.get("/:id/path", asyncHandler(FolderCtrl.path));

@@ -5,6 +5,7 @@ import { workspaceOf } from "../utils/workspace";
 import {
   createFolderSchema,
   createFolderTreeSchema,
+  listArchivedFoldersSchema,
   listFoldersSchema,
   updateFolderSchema,
 } from "../validation/folder.validation";
@@ -15,6 +16,13 @@ export default class FolderCtrl {
     const { error, value } = listFoldersSchema.validate(req.query, { convert: true });
     if (error) throw new HttpError(error.message, 400);
     return res.status(200).json(await FolderSvc.list(workspaceOf(req), req.user.userId, value));
+  }
+
+  /** GET /api/folders/archived?caseId=|consultationId= — the Archived view's folders. */
+  static async listArchived(req: Request, res: Response) {
+    const { error, value } = listArchivedFoldersSchema.validate(req.query, { convert: true });
+    if (error) throw new HttpError(error.message, 400);
+    return res.status(200).json(await FolderSvc.listArchived(workspaceOf(req), req.user.userId, value));
   }
 
   /** GET /api/folders/:id/path — the breadcrumb, top level first. */
