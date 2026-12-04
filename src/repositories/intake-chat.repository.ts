@@ -1,5 +1,5 @@
 import prisma from "../lib/prisma";
-import { IntakeMessageRole, IntakeMessageReplyStatus } from "@prisma/client";
+import { IntakeMessageRole, IntakeMessageReplyStatus, type Prisma } from "@prisma/client";
 import { openIntakeMessage, openIntakeMessages, sealIntakeMessageContent, sealIntakePendingReply } from "../utils/intake-message-content";
 
 /** Stable 32-bit key for a case id, for the advisory lock below — same idiom as cron-lock.ts's
@@ -45,12 +45,14 @@ export default class IntakeChatRepo {
    * together and kept in that order: the answer is stamped a millisecond after the question, since
    * two rows written within the same millisecond would otherwise sort either way (listByCase orders
    * by createdAt). Neither asks the AI for a reply. */
-  static async createExchange(caseId: string, userId: string, asked: string, said: string): Promise<void> {
-    const at = new Date();
-    await prisma.$transaction([
-      prisma.intakeMessage.create({ data: { caseId, role: "assistant", content: sealIntakeMessageContent(asked), createdAt: at } }),
-      prisma.intakeMessage.create({ data: { caseId, role: "user", content: sealIntakeMessageContent(said), userId, createdAt: new Date(at.getTime() + 1) } }),
-    ]);
+  static async createExchange(tx: Prisma.TransactionClient, caseId: string, userId: string, asked: string, said: string, messageId: string, reply?: string): Promise<void> {
+    const at = Date.now();
+    const messages: Prisma.IntakeMessageCreateManyInput[] = [
+      { caseId, role: "assistant", content: sealIntakeMessageContent(asked), createdAt: new Date(at) },
+      { id: messageId, caseId, role: "user", content: sealIntakeMessageContent(said), userId, createdAt: new Date(at + 1) },
+    ];
+    if (reply) messages.push({ caseId, role: "assistant", content: sealIntakeMessageContent(reply), parentMessageId: messageId, createdAt: new Date(at + 2) });
+    await tx.intakeMessage.createMany({ data: messages });
   }
 
   /** The SQS-redelivery idempotency guard, same idiom as ChatRepo.findAssistantReplyByParent: a

@@ -1,5 +1,7 @@
 import prisma from "../lib/prisma";
 import type { CaseIntake } from "../types/client-intake";
+import { applyFactEdits } from "../utils/client-question-turn";
+import { openPlan } from "./case-questions.repository";
 
 /** What ClientIntakeSvc.generateInner reads to build the prompt: the case's own fields, its
  * parties, and its ACTIVE documents. Caller-scoped by caseId alone — same as
@@ -18,6 +20,7 @@ export interface ClientIntakeCaseSource {
   clientSide: "CLAIMANT" | "RESPONDENT" | null;
   notes: string | null;
   lawyerReadiness: unknown;
+  clientQuestions?: { plan: string | null } | null;
   parties: { name: string; designation: string }[];
   /** clientNote is sealed: open with openDocumentNote. */
   documents: { id: string; name: string; ragStatus: string; clientNote: string | null; clientNoteBy?: "AI" | "CLIENT" | null; noteDisposition?: string | null }[];
@@ -38,6 +41,7 @@ export default class ClientIntakeRepo {
         clientSide: true,
         notes: true,
         lawyerReadiness: true,
+        clientQuestions: { select: { plan: true } },
         parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } },
         documents: { where: { status: "ACTIVE" }, select: { id: true, name: true, ragStatus: true, clientNote: true, clientNoteBy: true, noteDisposition: true }, orderBy: { createdAt: "asc" } },
       },
@@ -45,7 +49,11 @@ export default class ClientIntakeRepo {
   }
 
   static async find(caseId: string) {
-    return prisma.caseClientIntake.findUnique({ where: { caseId } });
+    const row = await prisma.caseClientIntake.findUnique({ where: { caseId }, include: { case: { select: { clientQuestions: { select: { plan: true } } } } } });
+    if (!row) return null;
+    const { case: source, ...stored } = row;
+    if (stored.data) applyFactEdits(stored.data as unknown as CaseIntake, openPlan(source.clientQuestions?.plan ?? null)?.turns ?? []);
+    return stored;
   }
 
   /** Written once a run produces usable content, or is given up on with `data: null` after a

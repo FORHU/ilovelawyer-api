@@ -101,6 +101,20 @@ export function caseDetailsPeople(parties: { name: string; designation: string }
  * wrong bucket. */
 const WITNESS_ROLE = /witness/i;
 
+export function participantKind(person: Pick<IntakePerson, "kind" | "role">): NonNullable<IntakePerson["kind"]> {
+  if (person.kind) return person.kind;
+  if (/^(?:the )?(?:opposing party|opponent|other side)$/i.test(person.role)) return "opponent";
+  if (WITNESS_ROLE.test(person.role)) return "witness";
+  return "unknown";
+}
+
+/** A literal first-person introduction rules out filing the speaker as their own opponent.
+ * A helper can also introduce themselves, so this alone doesn't assign the client's role. */
+export function introducesSelf(text: string, name: string): boolean {
+  const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[.!?]\\s+)\\s*(?:I['’]m|I am|my name is)\\s+${literal}(?=$|[\\s.,!?])`, "iu").test(text);
+}
+
 /** #157: the ticket's named field groups, derived from data ClientIntakeSvc already has — not a
  * second AI call. parties/typeOfAction/venue are the deterministic case-creation form data (never
  * guessed); witnesses/timeline/clientGoals/relationship/roleAndTerms/reasonGiven are the already-
@@ -119,10 +133,12 @@ export function deriveFormFields(input: {
   typeOfAction: string[];
   venue: string | null;
 }): IntakeFormFields {
-  const parties = input.people.filter((p) => !WITNESS_ROLE.test(p.role));
-  const witnesses = input.people.filter((p) => WITNESS_ROLE.test(p.role));
+  const parties = input.people.filter((p) => participantKind(p) !== "witness");
+  const clientNames = new Set(input.people.filter((p) => participantKind(p) === "client").map((p) => p.name.toLowerCase()));
+  const opponents = Array.from(new Map(input.people.filter((p) => participantKind(p) === "opponent" && !clientNames.has(p.name.toLowerCase())).map((p) => [p.name.toLowerCase(), p])).values());
+  const witnesses = input.people.filter((p) => participantKind(p) === "witness");
   const missing: IntakeFormFields["missing"] = [];
-  if (!parties.length) missing.push("parties");
+  if (!opponents.length) missing.push("parties");
   if (!witnesses.length) missing.push("witnesses");
   if (!input.typeOfAction.length) missing.push("typeOfAction");
   if (!input.venue) missing.push("venue");
@@ -132,6 +148,7 @@ export function deriveFormFields(input: {
   if (!input.roleAndTerms.length) missing.push("roleAndTerms");
   if (!input.reasonGiven.length) missing.push("reasonGiven");
   return {
+    opponents,
     parties,
     witnesses,
     typeOfAction: input.typeOfAction,
@@ -244,6 +261,9 @@ Conversation (cite by its handle, e.g. M1):
 ${chatLines || "(no conversation yet)"}
 
 From the conversation and the documents only — never invent or infer anything not stated — extract:
+- For every person add "kind": "client", "opponent", "witness", "other" or "unknown". Read relationships from the client's account. Use first-person identification for the speaker and the stated relationship for the other side. A landlord could be either the client or their opponent. A helper speaking for someone is distinct from the person whose case it is. Keep all names for redaction even when their role is unknown.
+- incidentTown: an array with at most one sourced item. Its text is just the town or city where the disputed events took place, if explicit in the client's account. A person's current address or a place they merely visited is insufficient.
+- Apply the client's latest explicit correction to their own account across all fields, including the summary and storySoFar. An assistant question repeating an earlier amount, name or assumption is not evidence. Keep genuinely conflicting documentary accounts attributed to their sources. Distinguish a total from a deduction, and a lack of invoices from a stated reason.
 - people: every actual name you see anywhere above — in the conversation or in a document excerpt — of a person, company or organisation, whoever they are: the client themselves if a document uses their name, the other side, a witness, an insurer, a solicitor on a letter, anyone. This list drives redaction before a lawyer sees any of this, so completeness matters more than relevance — include a name even if their role is unclear or they otherwise wouldn't be worth mentioning. Give each their name exactly as written, their role if known (or "unclear" if not), and the message or document handle(s) it came from. If this person saw or can speak to what happened but is not themselves bringing or defending the claim, their role MUST contain the word "witness" (e.g. "witness", "witness — coworker who was present", "witness to the dismissal") — that exact word, not just the idea of it, is what tells the intake form to list them as a witness rather than a party, so never describe one only as "coworker", "bystander", or "passerby" without it.
 - timeline: dated events, each with a date (YYYY-MM-DD if a full date is given, or null if not), datePrecision ("DAY"/"MONTH"/"YEAR"/"UNKNOWN"), and its source handle(s). Never work out a date yourself — only use one that is actually stated or computable from a stated relative date ("last Tuesday") against today's date.
 - facts: other important factual statements, each with its source handle(s).
@@ -265,7 +285,7 @@ ${input.documentExcerpts}
 The "summary" must be consistent with every other field you produce here, not written as if the documents list or excerpts above didn't exist. If a document is listed above, the summary must not say no documents were provided — say what they show instead, or that they're still being read if excerpts aren't available yet. If "timeline"/"facts" below cite a document for something, the summary citing or contradicting that same fact must agree with it.
 
 Reply with only this JSON and nothing else, omitting a list entirely (as []) when there's nothing to put in it:
-{"summary": "80-150 words, plain English, neutral, third person, no legal conclusions", "people": [{"name": "", "role": "", "sources": ["M1"]}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "sources": ["M1"]}], "roleAndTerms": [{"text": "", "sources": ["M1"]}], "reasonGiven": [{"text": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", "D1 p.2"]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
+{"summary": "80-150 words, plain English, neutral, third person, no legal conclusions", "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sources": ["M1"]}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "sources": ["M1"]}], "roleAndTerms": [{"text": "", "sources": ["M1"]}], "reasonGiven": [{"text": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", "D1 p.2"]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
 }
 
 /** A day as the client sees it, UK time (same rule as client-request-brief.service.ts's ukDay). */
@@ -338,6 +358,7 @@ function str(v: unknown): string {
 }
 
 export interface ParsedIntake {
+  incidentTown?: IntakeItem;
   summary: string | null;
   people: CaseIntake["people"];
   timeline: CaseIntake["timeline"];
@@ -405,7 +426,9 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
       const sources = parseSources(raw, docs, messages);
       if (!sources.length) return null;
       const role = str(raw.role) || "involved";
-      return { id: stableId("person", name), name, role, text: role, sources };
+      const kind = raw.kind === "opponent" && messages.some((m) => m.role === "user" && introducesSelf(m.text, name)) ? "unknown" : raw.kind;
+      const person = { id: stableId("person", name), name, role, text: role, sources };
+      return kind === "client" || kind === "opponent" || kind === "other" || kind === "unknown" || kind === "witness" ? { ...person, kind } : person;
     })
     .filter((x): x is CaseIntake["people"][number] => x !== null);
   const people = dedupe(peopleAll).slice(0, MAX_LIST);
@@ -444,6 +467,9 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
   const relationship = simpleList("relationship", "relationship");
   const roleAndTerms = simpleList("roleAndTerms", "roleAndTerms");
   const reasonGiven = simpleList("reasonGiven", "reasonGiven");
+  const incidentTown = simpleList("incidentTown", "town").find((item) =>
+    item.text.length <= 100 && item.sources.some((s) => messages.some((m) => m.id === s.messageId && m.role === "user" && m.text.toLowerCase().includes(item.text.toLowerCase()))),
+  );
 
   const deadlinesAll = arr(parsed.deadlines)
     .map((raw): CaseIntake["deadlines"][number] | null => {
@@ -500,6 +526,7 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
 
   return {
     summary,
+    ...(incidentTown && { incidentTown }),
     people,
     timeline,
     facts,

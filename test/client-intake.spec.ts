@@ -16,7 +16,8 @@ import ClientIntakeRepo from "../src/repositories/client-intake.repository";
 import AiGenerationJobRepo from "../src/repositories/ai-generation-job.repository";
 import AiGenerationLockSvc from "../src/services/ai-generation-lock.service";
 import LlmUsageRepo from "../src/repositories/llm-usage.repository";
-import ChatRepo from "../src/repositories/chat.repository";
+import IntakeChatRepo from "../src/repositories/intake-chat.repository";
+import CaseAreaSvc from "../src/services/case-area.service";
 import ConsentRepo from "../src/repositories/consent.repository";
 import AiGenerationQueue from "../src/queues/ai-generation.queue";
 
@@ -50,7 +51,8 @@ describe("ClientIntakeSvc", () => {
     stash(AiGenerationJobRepo, ["findBySubjectAndKind"]);
     stash(AiGenerationLockSvc, ["getStatus", "begin"]);
     stash(LlmUsageRepo, ["sumCostUsd"]);
-    stash(ChatRepo, ["listMessagesByConsultation"]);
+    stash(IntakeChatRepo, ["listByCase"]);
+    stash(CaseAreaSvc, ["refsOf"]);
     stash(AiGenerationQueue, ["enqueue"]);
 
     caseRow = { id: CASE_ID, documents: [] };
@@ -77,7 +79,8 @@ describe("ClientIntakeSvc", () => {
     (AiGenerationLockSvc as any).getStatus = async () => null;
     (AiGenerationLockSvc as any).begin = async () => {};
     (LlmUsageRepo as any).sumCostUsd = async () => 0;
-    (ChatRepo as any).listMessagesByConsultation = async () => [];
+    IntakeChatRepo.listByCase = async () => [];
+    CaseAreaSvc.refsOf = async () => [{ code: "EMPLOYMENT", name: "Employment" }];
     (AiGenerationQueue as any).enqueue = () => {};
   });
 

@@ -10,6 +10,7 @@
  * list is fixed once written: its length is the "M" in "N of M details".
  */
 import type { TenantCode } from "../types/tenant-code";
+import type { QuestionTurn } from "./client-question-turn";
 import { CLIENT_STORY_MAX_LENGTH } from "../constants/client-case.constants";
 
 export const QUESTION_DETAILS = ["place", "otherSide", "relationship", "terms", "reasonGiven", "status", "witnesses", "goal"] as const;
@@ -88,41 +89,10 @@ export function plannedFollowUp(question: PlannedQuestion, answer: string, tenan
   return { chip, followUp };
 }
 
-/** The small check on a typed or spoken answer: does it answer the question, or does it need one
- * more question to complete the detail? */
-export function buildAnswerCheckPrompt(input: { detail: QuestionDetail; question: string; answer: string; tenantCode: TenantCode; language: PlanLanguage }): string {
-  return `A client is answering questions about their legal problem before a lawyer reads it. You are not giving legal advice.
-
-The detail being asked for: ${DETAIL_GUIDE[input.detail].replace("{currency}", CURRENCY[input.tenantCode])}
-The question: ${input.question}
-The client's answer: ${input.answer}
-
-Does the answer give the detail? If it does, or if it plainly says the client doesn't know, it is complete. If it gives only part of it (for example "yes" when the names matter, or a job but no pay when both were asked), write one short follow-up question for the missing part, in ${LANGUAGE_NAME[input.language]} only, in plain everyday words with no legal terms, with a "why" sentence in ${LANGUAGE_NAME[input.language]} saying why their lawyer needs it (never a legal conclusion or advice), and 2 to 4 short chips in ${LANGUAGE_NAME[input.language]}.
-
-Reply with only this JSON and nothing else:
-{"complete": true, "followUp": null}
-or
-{"complete": false, "followUp": {"question": "", "why": "", "chips": []}}`;
-}
-
-/** The follow-up the check asks for, or null: complete, unparseable, no usable question, or written
- * in another language than the case's (then the next question just comes). */
-export function parseAnswerCheck(reply: string, language: PlanLanguage = "en"): QuestionPrompt | null {
-  const start = reply.indexOf("{");
-  const end = reply.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(reply.slice(start, end + 1)) as Record<string, unknown>;
-    if (parsed.complete !== false) return null;
-    const followUp = cleanPrompt(parsed.followUp);
-    return followUp ? inLanguage(followUp, language, null) : null;
-  } catch {
-    return null;
-  }
-}
-
 export interface QuestionPlan {
-  version: 1;
+  version: 1 | 2;
+  turns?: QuestionTurn[];
+  proposedTown?: string;
   questions: PlannedQuestion[];
   /** Details the AI found already answered, with its reason: logged, never asked. */
   dropped: { detail: QuestionDetail; because: string }[];
@@ -309,10 +279,10 @@ const CURRENCY: Record<TenantCode, string> = { UK: "pounds (£)", KR: "won (₩)
 export function conversationLines(messages: { role: string; content: string }[]): string {
   const kept = messages.filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim());
   const firstId = kept.findIndex((m) => m.role === "user");
-  return kept
-    .map((m, i) => `${m.role === "user" ? "Client" : "Assistant"}: ${m.content.trim().slice(0, i === firstId ? CLIENT_STORY_MAX_LENGTH : MESSAGE_MAX_CHARS)}`)
-    .slice(-CONVERSATION_MAX_MESSAGES)
-    .join("\n\n");
+  const lines = kept
+    .map((m, i) => `${m.role === "user" ? "Client" : "Assistant"}: ${m.content.trim().slice(0, i === firstId ? CLIENT_STORY_MAX_LENGTH : MESSAGE_MAX_CHARS)}`);
+  if (firstId >= 0 && firstId < lines.length - CONVERSATION_MAX_MESSAGES) return [lines[firstId], ...lines.slice(1 - CONVERSATION_MAX_MESSAGES)].join("\n\n");
+  return lines.slice(-CONVERSATION_MAX_MESSAGES).join("\n\n");
 }
 
 export function buildQuestionsPrompt(input: {
@@ -345,6 +315,7 @@ Write everything (every question, why, chip and follow-up) in ${language} only, 
 
 For each question:
 - question: one short question to the client, in plain everyday words, using what they already told you (their employer's or landlord's name, for example). Never ask two things at once.
+- Treat a self-introduction as the speaker's identity. Ask about the other side if only the client and a witness are named. Keep the total and any deduction distinct. "He gave no invoices" describes evidence and leaves his reason for the deduction open.
 - why: one short sentence saying why their lawyer needs this. Never a legal conclusion, a likely outcome, or advice.
 - In the question and the why, never use legal terms (such as jurisdiction, liability, claimant, statute): say it the way the client would.
 - chips: always 2 to 4 short likely answers (at most 5 words each) the client can tap, for every question. Never "I don't know", "Skip" or "Other": the screen has its own skip.
@@ -451,4 +422,4 @@ export function parseQuestionsReply(
 
 /** A version stamp for a stored list's shape (QuestionPlan.version), so a later change can tell
  * an old list apart. */
-export const QUESTION_PLAN_VERSION = 1 as const;
+export const QUESTION_PLAN_VERSION = 2 as const;

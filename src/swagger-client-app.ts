@@ -69,7 +69,7 @@ const intakeSource = {
   },
 };
 const intakeItem = { type: "object", properties: { id: { type: "string" }, text: { type: "string" }, sources: { type: "array", items: intakeSource } } };
-const intakePerson = { type: "object", properties: { ...intakeItem.properties, name: { type: "string" }, role: { type: "string" } } };
+const intakePerson = { type: "object", properties: { ...intakeItem.properties, name: { type: "string" }, role: { type: "string" }, kind: { type: "string", enum: ["client", "opponent", "witness", "other", "unknown"] } } };
 const intakeEvent = {
   type: "object",
   properties: { ...intakeItem.properties, date: { type: "string", nullable: true }, datePrecision: { type: "string", enum: ["DAY", "MONTH", "YEAR", "UNKNOWN"] } },
@@ -80,6 +80,8 @@ const intakeFormFields = {
     "#157: the ticket's named field groups for the question-loop UI's fill progress, matching the ticket's own case-draft screenshot (case title is set at case creation and isn't repeated here). Not a second AI call — parties/typeOfAction/venue are the deterministic case-creation form data; witnesses/timeline/clientGoals/relationship/roleAndTerms/reasonGiven are the already-extracted people/timeline/goals/relationship/roleAndTerms/reasonGiven split out. relationship/roleAndTerms/reasonGiven are deliberately generic across practice areas, not employment-specific.",
   properties: {
     parties: { type: "array", items: intakePerson },
+    opponents: { type: "array", items: intakePerson, description: "People identified as opposing the client." },
+    incidentTown: intakeItem,
     witnesses: { type: "array", items: intakePerson },
     typeOfAction: { type: "array", items: { type: "string" }, description: "The case's own area names, e.g. \"Employment\" — set at case creation" },
     venue: { type: "string", nullable: true },
@@ -1490,8 +1492,9 @@ export const clientAppPaths: Paths = {
               },
               history: {
                 type: "array",
-                items: { type: "object", properties: { id: { type: "string" }, question: { type: "string" }, why: { type: "string" }, answer: { type: "string", nullable: true }, skipped: { type: "boolean" } } },
+                items: { type: "object", properties: { id: { type: "string" }, question: { type: "string" }, why: { type: "string" }, answer: { type: "string", nullable: true }, skipped: { type: "boolean" }, value: { type: "string", nullable: true, description: "Accepted answer to this question. Null for an interruption." }, reply: { type: "string" }, messageId: { type: "string" } } },
               },
+              correctedDetails: { type: "object", additionalProperties: { type: "string" }, description: "Latest corrected case detail values keyed by detail." },
             },
           }),
         },
@@ -1508,7 +1511,7 @@ export const clientAppPaths: Paths = {
       tags: [TAG],
       summary: "Answer the question the client is on",
       description:
-        "Kept on the list and in the case's chat (the question, then the answer), with no AI reply asked for. A place answer goes onto the case (a UK part of the UK, or outside the UK, then the town; a KR town). It may lead to one follow-up within the same detail: the list's own for that chip, or, for a typed or spoken answer that isn't a chip, one a small AI check asks for. After the last question the intake reading runs once and the lawyer readiness check is asked again next time. Returns the same state as POST .../questions.",
+        "Accepts a direct answer, an explicit correction, or both. A correction is acknowledged in the transcript and updates the case details. The current question remains open until answered or skipped. A confirmed place is also written to the case. Returns the same state as POST .../questions.",
       security,
       parameters: [caseId],
       requestBody: {
@@ -1530,6 +1533,8 @@ export const clientAppPaths: Paths = {
         404: err("Case not found"),
         409: err("QUESTIONS_NOT_STARTED, QUESTIONS_DONE, QUESTION_NOT_CURRENT (the screen is behind: read the state again), or TURN_IN_PROGRESS (a chat answer is being written)"),
         429: err("Too many answers in a short time"),
+        422: err("QUESTION_PLACE_UNCLEAR: clarify the corrected location"),
+        503: err("QUESTION_ANSWER_UNCLEAR: interpretation unavailable, safe to retry"),
       },
     },
   },

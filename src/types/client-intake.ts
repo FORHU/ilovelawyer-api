@@ -38,6 +38,7 @@ export interface IntakeEvent extends IntakeItem {
 
 export interface IntakePerson extends IntakeItem {
   name: string;
+  kind?: "client" | "opponent" | "witness" | "other" | "unknown";
   /** How they're involved (e.g. "the employer", "a witness"). */
   role: string;
 }
@@ -91,6 +92,8 @@ export interface IntakeCompleteness {
  * employment case's "employee and employer" / "job title and salary") rather than gated to one
  * case type. See deriveFormFields (client-intake-extract.ts). */
 export interface IntakeFormFields {
+  opponents?: IntakePerson[];
+  incidentTown?: IntakeItem;
   parties: IntakePerson[];
   witnesses: IntakePerson[];
   /** The case's own area names (e.g. "Employment") — set at case creation, so this is empty only

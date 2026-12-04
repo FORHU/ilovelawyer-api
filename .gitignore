@@ -26,3 +26,4 @@ mirror-api/
 
 # Local audit indexes for rotated application logs
 .*-audit.json
+/plans/

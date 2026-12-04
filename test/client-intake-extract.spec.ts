@@ -6,6 +6,8 @@ import { expect } from "chai";
 import { describe, it } from "mocha";
 import { parseIntakeReply, buildIntakePrompt, caseDetailsBlock, caseDetailsPeople, deriveFormFields, readinessBlock, type IntakeMessageInput } from "../src/utils/client-intake-extract";
 import type { CaseDoc } from "../src/utils/case-document-handles";
+import type { CaseIntake } from "../src/types/client-intake";
+import { applyFactEdits, type QuestionTurn } from "../src/utils/client-question-turn";
 
 const docs: CaseDoc[] = [
   { id: "doc-1", name: "Employment contract.pdf" },
@@ -24,6 +26,33 @@ function reply(obj: unknown): string {
 
 describe("Client intake extraction", () => {
   describe("parseIntakeReply", () => {
+    it("grounds the incident town in the client's message and guards an explicit self-introduction", () => {
+      const account = [{ ...messages[0]!, text: "I'm Priya. My landlord, Mr Whitfield, kept £1,120 of my £1,450 deposit in Leeds. He gave no invoices." }];
+      const people = [{ name: "Priya", role: "tenant", kind: "opponent", sources: ["M1"] }, { name: "Mr Whitfield", role: "landlord", kind: "opponent", sources: ["M1"] }];
+      const extract = (town: string) => parseIntakeReply(reply({ people, incidentTown: [{ text: town, sources: ["M1"] }] }), [], account)!;
+      const parsed = extract("Leeds");
+      expect(parsed.people.map((p) => [p.name, p.kind])).to.deep.equal([["Priya", "unknown"], ["Mr Whitfield", "opponent"]]);
+      expect(parsed.incidentTown?.sources[0]?.messageId).to.equal("msg-1");
+      expect(extract("York").incidentTown).to.equal(undefined);
+      expect(parsed.reasonGiven).to.deep.equal([]);
+    });
+
+    it("presents corrected roles and amounts after a stale extraction, retaining both sources of a disagreement", () => {
+      const raw = parseIntakeReply(reply({
+        people: [{ name: "Priya", role: "opposing party", kind: "opponent", sources: ["D1"] }, { name: "Mr Whitfield", role: "landlord", kind: "opponent", sources: ["M1"] }],
+        roleAndTerms: [{ text: "£1,120 withheld from a £1,450 deposit", sources: ["M1"] }, { text: "£1,120 on the receipt", sources: ["D1"] }],
+      }), docs, messages)!;
+      const intake: CaseIntake = { ...raw, generatedAt: null, status: "STALE", updates: { allowed: true, leftToday: 1 }, completeness: null, formFields: deriveFormFields({ ...raw, typeOfAction: [], venue: null }) };
+      const turn: QuestionTurn = { id: "place", question: "Where?", why: "", answer: "I'm Priya. He kept £1,020.", skipped: false, value: null, messageId: "correction-1",
+        edits: [{ detail: "otherSide", value: "Mr Whitfield", people: [{ name: "Priya", kind: "client" }] }, { detail: "terms", value: "£1,020 withheld from a £1,450 deposit", replace: { before: "£1,120", after: "£1,020" } }] };
+      applyFactEdits(intake, [turn]);
+      const repeated = structuredClone(intake);
+      expect(applyFactEdits(intake, [turn])).to.deep.equal(repeated);
+      expect(intake.formFields.opponents?.map((p) => p.name)).to.deep.equal(["Mr Whitfield"]);
+      expect(intake.people.map((p) => p.name)).to.deep.equal(["Priya", "Mr Whitfield"]);
+      expect(intake.conflicts[0]?.sources.map((s) => s.kind)).to.deep.equal(["DOCUMENT", "CLIENT"]);
+      expect(intake.formFields.roleAndTerms.map((i) => [i.text, i.sources[0]?.messageId])).to.deep.equal([["£1,120 on the receipt", null], ["£1,020 withheld from a £1,450 deposit", "correction-1"]]);
+    });
     it("merges items with identical text into one, keeping every cited source", () => {
       const parsed = parseIntakeReply(
         reply({
@@ -245,7 +274,7 @@ describe("Client intake extraction", () => {
 
     it("splits people into parties and witnesses by role, and lists nothing missing when every group has something", () => {
       const result = deriveFormFields({
-        people: [person("the employer"), person("a witness to the dismissal")],
+        people: [{ ...person("the employer"), kind: "opponent" }, person("a witness to the dismissal")],
         timeline: [{ id: "e1", text: "Dismissed", sources: [], date: "2026-03-03", datePrecision: "DAY" }],
         goals: [{ id: "g1", text: "Get my job back", sources: [] }],
         relationship: [{ id: "r1", text: "Employee of Acme Logistics since 2021", sources: [] }],

@@ -19,6 +19,8 @@ import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
 import type { CaseIntake, IntakeCompleteness, IntakeFormFields, IntakePerson } from "../types/client-intake";
 import logger from "../utils/logger";
+import { openPlan } from "../repositories/case-questions.repository";
+import { applyFactEdits } from "../utils/client-question-turn";
 import CaseAreaSvc, { type CaseAreaRef } from "./case-area.service";
 
 const MAX_MESSAGES = 60;
@@ -167,8 +169,11 @@ export default class ClientIntakeSvc {
         suggestFrom: suggestion?.areas,
       });
 
+      const corrected = openPlan(source.clientQuestions?.plan ?? null)?.turns?.filter((turn) => turn.edits?.length)
+        .map((turn) => ({ clientMessage: turn.answer, edits: turn.edits }));
+      const instructions = corrected?.length ? `\nClient-confirmed changes in chronological order. Use the latest client account of each fact; retain contrary document evidence separately.\n${JSON.stringify(corrected)}` : "";
       const session = await getChatWonderSessionId();
-      const reply = await callChatWonderRest(prompt, session, undefined, tenantCode, {
+      const reply = await callChatWonderRest(prompt + instructions, session, undefined, tenantCode, {
         audience: "clients", usage: { feature: "clientIntake", userId, caseId },
       });
       parsed = parseIntakeReply(
@@ -238,6 +243,7 @@ export default class ClientIntakeSvc {
       }),
     };
 
+    if (parsed.incidentTown) intake.formFields.incidentTown = parsed.incidentTown;
     await ClientIntakeRepo.saveResult(caseId, { data: intake, fingerprint });
   }
 
@@ -303,12 +309,13 @@ export default class ClientIntakeSvc {
       // No AI run yet, but parties/typeOfAction/venue are the case-creation form's own data, so
       // they're real here too — only witnesses/timeline/clientGoals (AI-extracted) are empty.
       const caseAreaNames = (await CaseAreaSvc.refsOf(source.caseAreas)).map((a) => a.name);
-      return {
+      const people = caseDetailsPeople(source.parties).map((p) => ({ id: "", name: p.name, role: p.role, text: p.role, sources: [] }));
+      return applyFactEdits({
         generatedAt: null,
         status,
         updates: { allowed: !liveJob, leftToday: Math.max(0, CLIENT_INTAKE_DAILY_CAP - ClientIntakeRepo.usedToday(stored)) },
         summary: null,
-        people: [],
+        people,
         timeline: [],
         facts: [],
         goals: [],
@@ -320,7 +327,7 @@ export default class ClientIntakeSvc {
         storySoFar: [],
         completeness: completenessOf(source.lawyerReadiness),
         formFields: deriveFormFields({
-          people: caseDetailsPeople(source.parties).map((p) => ({ id: "", name: p.name, role: p.role, text: p.role, sources: [] })),
+          people,
           timeline: [],
           goals: [],
           relationship: [],
@@ -329,7 +336,7 @@ export default class ClientIntakeSvc {
           typeOfAction: caseAreaNames,
           venue: source.ukJurisdiction ?? source.jurisdiction ?? null,
         }),
-      };
+      }, openPlan(source.clientQuestions?.plan ?? null)?.turns ?? []);
     }
 
     return {
@@ -386,7 +393,10 @@ export default class ClientIntakeSvc {
     // The client's first message is where they tell what happened (a whole story, on the story-first
     // way in), so it's read in full; later turns are answers and are cut to MAX_MESSAGE_CHARS.
     const firstId = rows.find((m) => m.role === "user")?.id;
-    const messages = rows.slice(-MAX_MESSAGES).map((m): IntakeMessageInput => ({
+    const recent = rows.slice(-MAX_MESSAGES);
+    const first = firstId && rows.find((row) => row.id === firstId);
+    if (first && !recent.some((row) => row.id === first.id)) recent[0] = first;
+    const messages = recent.map((m): IntakeMessageInput => ({
       id: m.id,
       role: m.role === "user" ? "user" : "ai",
       text: m.content.slice(0, m.id === firstId ? CLIENT_STORY_MAX_LENGTH : MAX_MESSAGE_CHARS),
