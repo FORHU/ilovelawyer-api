@@ -13,6 +13,7 @@ import ClientBillingSvc from "../services/client-billing.service";
 import ClientCaseSummarySvc from "../services/client-case-summary.service";
 import ClientStorySvc from "../services/client-story.service";
 import ClientQuestionsSvc, { type AnswerVia } from "../services/client-questions.service";
+import ClientFolders from "../services/client-document-folder.service";
 import ClientEvidenceSvc from "../services/client-evidence.service";
 import HttpError from "../utils/http-error";
 import ClientCaseDeletionSvc from "../services/client-case-deletion.service";
@@ -26,7 +27,7 @@ import {
   correctClientStorySchema,
   dismissEvidenceSuggestionSchema,
   documentNoteSchema, noteDecisionSchema,
-  bulkDocumentCategorySchema,
+  bulkDocumentCategorySchema, clientDocumentFolderSchema,
   skipClientQuestionSchema,
   createClientCaseSchema,
   exportClientCaseSummarySchema,
@@ -128,8 +129,17 @@ export default class ClientCaseCtrl {
     res.json(await ClientEvidenceReferenceSvc.update(clientWorkspaceOf(req), req.params.caseId, req.params.referenceId, changes));
   }
 
+  static async listDocumentFolders(req: Request, res: Response) {
+    res.json(await ClientFolders.list(clientWorkspaceOf(req), req.params.caseId));
+  }
+
+  static async createDocumentFolder(req: Request, res: Response) {
+    const { name } = validate<{ name: string }>(clientDocumentFolderSchema, req.body);
+    res.status(201).json(await ClientFolders.create(clientWorkspaceOf(req), req.params.caseId, name));
+  }
+
   static async categorizeDocuments(req: Request, res: Response) {
-    const { documentIds, category } = validate<{ documentIds: string[]; category: string }>(bulkDocumentCategorySchema, req.body);
+    const { documentIds, category } = validate<{ documentIds: string[]; category: string | null }>(bulkDocumentCategorySchema, req.body);
     res.json(await ClientEvidenceSvc.categorizeDocuments(clientWorkspaceOf(req), req.params.caseId, documentIds, category));
   }
 

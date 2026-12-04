@@ -230,6 +230,7 @@ export default class DocumentSvc {
     userId: string,
     data: { key: string; name: string; caseId?: string; consultationId?: string; contentType?: string; fileSize?: number },
     draft?: EvidenceDraftFields,
+    clientFolder?: string,
   ) {
     await DocumentSvc.assertCanUploadTo(scope, userId, data.caseId, data.consultationId);
     const organizationId = await DocumentSvc.organizationFor(scope, data.caseId, data.consultationId);
@@ -252,7 +253,7 @@ export default class DocumentSvc {
       const grant = draft ? await tx.documentUploadGrant.findUniqueOrThrow({ where: { key: data.key }, select: { pendingClientNote: true } }) : null;
       const note = grant?.pendingClientNote;
       const noteFields = note == null ? {} : { clientNote: note || null, clientNoteBy: "CLIENT" as const };
-      const created = await DocumentRepo.create(organizationId, userId, { ...draft, ...noteFields, name: verified.name, fileId: file.id, caseId: data.caseId,
+      const created = await DocumentRepo.create(organizationId, userId, { ...draft, ...noteFields, ...(clientFolder && { category: clientFolder, clientCategorySet: true }), name: verified.name, fileId: file.id, caseId: data.caseId,
         consultationId: data.consultationId, mimeType: verified.contentType, fileSize: verified.fileSize }, tx);
       if (draft?.evidenceSuggestionId) {
         await tx.caseMissingEvidence.updateMany({ where: { id: draft.evidenceSuggestionId, caseId: data.caseId, filledByDocumentId: null },

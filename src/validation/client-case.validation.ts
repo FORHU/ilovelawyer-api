@@ -156,10 +156,11 @@ export const skipClientQuestionSchema = Joi.object({
 /** How long the client's own note on a document may be. */
 export const DOCUMENT_NOTE_MAX_LENGTH = 500;
 
-// The client's own note on a document; empty clears it.
+const folderName = Joi.string().trim().max(200);
+export const clientDocumentFolderSchema = Joi.object({ name: folderName.required() });
 export const bulkDocumentCategorySchema = Joi.object({
   documentIds: Joi.array().items(Joi.string().uuid().required()).min(1).unique().required(),
-  category: Joi.string().trim().max(200).required(),
+  category: folderName.allow(null).required(),
 });
 
 export const noteDecisionSchema = Joi.object({
@@ -168,6 +169,7 @@ export const noteDecisionSchema = Joi.object({
   note: Joi.when("action", { is: Joi.valid("EDIT", "MANUAL"), then: Joi.string().trim().min(1).max(DOCUMENT_NOTE_MAX_LENGTH).required(), otherwise: Joi.forbidden() }),
 });
 
+// The client's own note on a document; empty clears it.
 export const documentNoteSchema = Joi.object({
   note: Joi.string().trim().allow("").max(DOCUMENT_NOTE_MAX_LENGTH).required(),
 });
@@ -193,6 +195,7 @@ export const sendVoiceMessageSchema = Joi.object({
 });
 
 export const addClientDocumentSchema = Joi.object({
+  category: folderName.optional(),
   key: Joi.string().required(),
   name: filename,
   contentType: Joi.string().optional(),

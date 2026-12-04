@@ -1045,6 +1045,7 @@ enum ClientSide {
 model Case {
   approvedHandoff ApprovedHandoff?
   clientEvidenceReferences ClientEvidenceReference[]
+  clientDocumentFolders ClientDocumentFolder[]
   id                    String                   @id @default(uuid())
   traceEvents           ConsultationTraceEvent[]
   userId                String?
@@ -2115,6 +2116,14 @@ model Party {
 
 // ── Case Documents ───────────────────────────────────────────────────────────
 
+model ClientDocumentFolder {
+  caseId String
+  name   String
+  case   Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@id([caseId, name])
+}
+
 model Document {
   clientEvidenceReferences ClientEvidenceReference[]
   evidenceDraftId String? @unique
@@ -2131,6 +2140,8 @@ model Document {
   fileId               String?
   documentType         String?
   category             String?
+  // A client can explicitly leave this file unfiled while the classifier is running.
+  clientCategorySet    Boolean @default(false)
   fileSize             Int?
   mimeType             String?
   ragStatus            RagStatus @default(PENDING)
