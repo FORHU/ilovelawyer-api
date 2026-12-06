@@ -33,6 +33,13 @@ export default class CaseQuestionsRepo {
     return row ? { caseId: row.caseId, status: row.status, total: row.total, plan: openPlan(row.plan), updatedAt: row.updatedAt } : null;
   }
 
+  /** Several cases' lists at once, for the case list's progress. Keyed by case id. */
+  static async findMany(caseIds: string[]): Promise<Map<string, CaseQuestionsRow>> {
+    if (!caseIds.length) return new Map();
+    const rows = await prisma.caseQuestions.findMany({ where: { caseId: { in: caseIds } } });
+    return new Map(rows.map((row) => [row.caseId, { caseId: row.caseId, status: row.status, total: row.total, plan: openPlan(row.plan), updatedAt: row.updatedAt }]));
+  }
+
   /** Marks the list as being written. False when another request got there first (the row exists). */
   static async claim(caseId: string): Promise<boolean> {
     try {
