@@ -66,9 +66,8 @@ export default class ClientIntakeSvc {
       });
     }
 
-    await ClientIntakeSvc.claimLock(caseId);
-    const AiGenerationQueue = (await import("../queues/ai-generation.queue")).default;
-    AiGenerationQueue.enqueue({ kind: "clientIntake", caseId, userId });
+    if (!await ClientIntakeSvc.claimLock(caseId)) return ClientIntakeSvc.get(workspace, caseId);
+    await ClientIntakeSvc.enqueue(caseId, userId);
     return ClientIntakeSvc.get(workspace, caseId);
   }
 
@@ -97,10 +96,20 @@ export default class ClientIntakeSvc {
       }
       if (!(await ClientIntakeSvc.claimLock(caseId))) return;
 
-      const AiGenerationQueue = (await import("../queues/ai-generation.queue")).default;
-      AiGenerationQueue.enqueue({ kind: "clientIntake", caseId, userId });
+      await ClientIntakeSvc.enqueue(caseId, userId);
     } catch (err) {
       logger.error("Client intake: failed to schedule automatic run", { err, caseId, reason });
+    }
+  }
+
+  private static async enqueue(caseId: string, userId: string): Promise<void> {
+    try {
+      const AiGenerationQueue = (await import("../queues/ai-generation.queue")).default;
+      AiGenerationQueue.enqueue({ kind: "clientIntake", caseId, userId });
+    } catch {
+      const message = "The intake worker is unavailable. Please try again later.";
+      await AiGenerationLockSvc.finish(caseId, "clientIntake", "FAILED", message);
+      throw new HttpError(message, 503, "INTAKE_WORKER_UNAVAILABLE");
     }
   }
 
