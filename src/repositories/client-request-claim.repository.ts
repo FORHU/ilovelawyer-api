@@ -1,4 +1,4 @@
-import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
+import { isKrConsultationVersion } from "../markets/kr/consultation";
 import type { ClaimOutcome, Prisma, ReleaseReason } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { ROUTING_WINDOW_MS } from "./client-request.repository";
@@ -51,7 +51,7 @@ export async function lockRouted(tx: Tx, requestId: string, now: Date, where: Pr
 export async function afterClaimEnded(tx: Tx, requestId: string, lawyerId: string, now: Date) {
   const open = await tx.clientRequestClaim.findMany({ where: { requestId, outcome: null }, select: { quotedAt: true } });
   const request = await tx.clientRequest.findUniqueOrThrow({ where: { id: requestId }, select: { consentVersion: true, requestedOnly: true } });
-  const endDirect = request.consentVersion === KR_CONSULTATION_VERSION;
+  const endDirect = isKrConsultationVersion(request.consentVersion);
   await tx.clientRequest.update({
     where: { id: requestId },
     data: {
@@ -129,6 +129,7 @@ export default class ClientRequestClaimRepo {
     claim: { id: string; requestId: string; lawyerId: string },
     now: Date = new Date(),
     audit?: { caseId: string; action: string; payload: object },
+    capture?: (tx: Prisma.TransactionClient) => Promise<string>,
   ): Promise<{ approved: true } | { refused: ApproveRefusal }> {
     try {
       await prisma.$transaction(async (tx) => {
@@ -144,6 +145,7 @@ export default class ClientRequestClaimRepo {
           data: { outcome: "ENGAGED", openRequestId: null },
         });
         if (ended.count !== 1) throw new RequestMovedOn();
+        if (capture) await capture(tx);
         if (audit) await tx.auditEvent.create({ data: { caseId: audit.caseId, actorId: claim.lawyerId, action: audit.action, payload: audit.payload } });
       });
       return { approved: true };
@@ -228,7 +230,7 @@ export default class ClientRequestClaimRepo {
     try {
       await prisma.$transaction(async (tx) => {
         const rerouted = await tx.clientRequest.updateMany({
-          where: { id: unpaid.requestId, status: "CONFIRMED" },
+          where: { id: unpaid.requestId, status: "CONFIRMED", disclosure: null },
           data: {
             status: "ROUTED",
             routedAt: now,

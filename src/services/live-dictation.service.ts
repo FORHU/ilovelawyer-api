@@ -39,6 +39,12 @@ export const LIVE_DICTATION_LANGUAGE: Record<TenantCode, LanguageCode> = {
   PH: "en-US",
 };
 
+/** Older native clients omit their interface language and retain the site's default. */
+export function languageForDictation(site: TenantCode, requested: unknown): LanguageCode {
+  if (site === "KR" && requested === "en") return "en-US";
+  return LIVE_DICTATION_LANGUAGE[site];
+}
+
 /** The sample rate a start asked for, or the default. Whole hertz in Transcribe's PCM range only. */
 export function liveSampleRate(requested: unknown): number {
   if (requested === undefined || requested === null) return DEFAULT_SAMPLE_RATE;
@@ -178,6 +184,10 @@ export interface LiveDictationEvents {
 export function liveDictationFailure(err: unknown): { message: string; code: string } {
   const name = (err as { name?: string } | null)?.name;
   const message = (err as Error | null)?.message ?? "";
+  if (err instanceof HttpError && err.code) return { message: err.message, code: err.code };
+  if (["AccessDeniedException", "UnrecognizedClientException", "InvalidSignatureException", "CredentialsProviderError", "ExpiredTokenException", "ServiceUnavailableException"].includes(name ?? "")) {
+    return { message: "The speech service is unavailable. You can type instead.", code: "DICTATION_PROVIDER_UNAVAILABLE" };
+  }
   if (name === "LimitExceededException") {
     return { message: "Voice input is busy right now. Try again in a moment, or type instead.", code: "DICTATION_BUSY" };
   }
@@ -304,12 +314,12 @@ export class LiveDictationLimiter {
 export default class LiveDictationSvc {
   /** Who may stream and in which language: a client account (read fresh, like requireClientAccount),
    * on a site whose AI is open, with AI-processing consent on, as the record-then-upload input asks. */
-  static async authorize(userId: string): Promise<LanguageCode> {
+  static async authorize(userId: string, requestedLanguage?: unknown): Promise<LanguageCode> {
     const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, name: true, username: true } });
     if (user?.role !== "USER") throw new HttpError("This is only available in the client app", 403, "CLIENT_ACCOUNT_ONLY");
     const workspace = await ClientCaseSvc.workspaceFor(userId, user.name || user.username);
     assertClientAiOpen(workspace.tenantCode);
     await ConsentSvc.assertMayRunAi(userId);
-    return LIVE_DICTATION_LANGUAGE[workspace.tenantCode];
+    return languageForDictation(workspace.tenantCode, requestedLanguage);
   }
 }

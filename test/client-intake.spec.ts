@@ -134,6 +134,16 @@ describe("ClientIntakeSvc", () => {
   });
 
   describe("beginQueued()", () => {
+    it("finishes the claimed intake as failed when the worker cannot enqueue", async () => {
+      stash(AiGenerationLockSvc, ["finish"]);
+      let status = "";
+      AiGenerationLockSvc.finish = async (_caseId, _kind, result) => { status = result; };
+      AiGenerationQueue.enqueue = () => { throw new Error("Queue unavailable"); };
+      const error = await errorOf(ClientIntakeSvc.beginQueued(workspace, "user-1", CASE_ID));
+      expect(error?.code).to.equal("INTAKE_WORKER_UNAVAILABLE");
+      expect(status).to.equal("FAILED");
+    });
+
     it("refuses with 402 once the case's AI budget is used up", async () => {
       (LlmUsageRepo as any).sumCostUsd = async () => 1000;
       const err = await errorOf(ClientIntakeSvc.beginQueued(workspace, "user-1", CASE_ID));

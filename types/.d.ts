@@ -10,6 +10,7 @@ declare global {
        */
       user: {
         userId: string;
+        nativeTenant?: "PH" | "UK" | "KR";
       };
       /** Set by resolve-organization.middleware: a firm, or a lawyer's own workspace (no
        * organization). Read it through workspaceOf() / firmIdOf() in src/utils/workspace.ts, and

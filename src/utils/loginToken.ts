@@ -7,15 +7,18 @@ import {
     REFRESH_TOKEN_EXPIRY_DAYS,
 } from "../config";
 
-export default function loginToken(userId: string, remember = false) {
-  const accessToken = jwt.sign({ userId }, ACCESS_TOKEN_SECRET, { expiresIn: ACCESS_TOKEN_EXPIRY });
+import type { TenantCode } from "../types/tenant-code";
+
+export default function loginToken(userId: string, remember = false, nativeTenant?: TenantCode) {
+  const claims = nativeTenant ? { userId, nativeTenant } : { userId };
+  const accessToken = jwt.sign(claims, ACCESS_TOKEN_SECRET, { expiresIn: nativeTenant ? "15m" : ACCESS_TOKEN_EXPIRY });
   // jti keeps the token unique even when two are issued for the same user within
   // the same second (jwt's iat has 1s resolution) — e.g. React Strict Mode's
   // double-invoked refresh effect, which otherwise collides on Session.refreshToken's
   // unique constraint.
-  const refreshToken = jwt.sign({ userId, remember, jti: crypto.randomUUID() }, REFRESH_TOKEN_SECRET, {
+  const refreshToken = jwt.sign({ ...claims, remember, jti: crypto.randomUUID() }, REFRESH_TOKEN_SECRET, {
     expiresIn: `${REFRESH_TOKEN_EXPIRY_DAYS}d`,
   });
 
-    return { accessToken, refreshToken };
+  return { accessToken, refreshToken };
 }

@@ -7,6 +7,7 @@ import OrganizationRepo from "../repositories/organization.repository";
 import ClientRequestRepo from "../repositories/client-request.repository";
 import { organizationCardProviderNamed, type CardChargeResult } from "../payments/organization-card-provider";
 import { tenantFor, type StripeTenant } from "../payments/forhu-payment";
+import EngagementStartSvc from "./engagement-start.service";
 import CaseSeedSvc from "./case-seed.service";
 import EngagementAiBudgetSvc, { meteredCaseIdOf } from "./engagement-ai-budget.service";
 import NotificationSvc from "./notification.service";
@@ -223,7 +224,8 @@ export default class OrganizationChargeSvc {
       emitToUser(request.clientId, "client-request:updated", updated);
       if (charge.lawyerId) {
         const claimRow = request.claims.find((c) => c.lawyerId === charge.lawyerId && c.outcome === "ENGAGED");
-        if (claimRow) await OrganizationChargeSvc.seedLawyerCase(request.id, request.caseId, claimRow.id, charge.lawyerId, charge.organizationId);
+        if (claimRow && request.disclosure) await EngagementStartSvc.seedLawyerCase(request.id, request.caseId, claimRow.id, charge.lawyerId, charge.organizationId, request.disclosure);
+        else if (claimRow) await OrganizationChargeSvc.seedLawyerCase(request.id, request.caseId, claimRow.id, charge.lawyerId, charge.organizationId);
         emitToUser(charge.lawyerId, "client-request:updated", updated);
         await OrganizationChargeSvc.notify(charge.lawyerId, {
           title: "You're engaged on a client request",

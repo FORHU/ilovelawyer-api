@@ -1,6 +1,6 @@
 import { openField, sealField } from "../utils/field-crypto";
 import { CLIENT_REQUEST_DIRECT_WINDOW_MS } from "../constants/client-request.constants";
-import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
+import { isKrConsultationVersion, KR_CONSULTATION_VERSIONS, krSharingVersion } from "../markets/kr/consultation";
 import HttpError from "../utils/http-error";
 import { ClaimOutcome, ClientRequestStatus, PassReason, Prisma, type CompletionConfirmedBy, type LawyerExit } from "@prisma/client";
 import prisma from "../lib/prisma";
@@ -27,7 +27,7 @@ function expiredWhere(now: Date): Prisma.ClientRequestWhereInput {
 
 /** A request limited to the client's named lawyer that nobody is on: what endDirect acts on. */
 function directWhere(): Prisma.ClientRequestWhereInput {
-  return { status: "ROUTED", requestedOnly: true, consentVersion: { not: KR_CONSULTATION_VERSION }, claims: { none: { outcome: null } } };
+  return { status: "ROUTED", requestedOnly: true, consentVersion: { notIn: KR_CONSULTATION_VERSIONS }, claims: { none: { outcome: null } } };
 }
 
 /** How a claim ends without an engagement: these show in the lawyer's history straight away. */
@@ -88,18 +88,20 @@ export default class ClientRequestRepo {
     briefGeneratedAt?: Date;
     conflictNames?: string[];
     sharingConsents?: Prisma.KrRequestConsentUncheckedCreateNestedManyWithoutRequestInput;
-  }) {
+  }, freeze?: (tx: Prisma.TransactionClient) => Promise<{summary:string;caseAreas:string[];stored:string}>) {
     return prisma.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<{id: string}[]>`SELECT id FROM "Case" WHERE id = ${data.caseId} AND "clientPurgeAt" IS NULL FOR UPDATE`;
       if (!rows.length) throw new HttpError("Case not found", 404);
-      if (data.consentVersion === KR_CONSULTATION_VERSION) {
+      const snapshot = freeze ? await freeze(tx) : null;
+      const scoped = snapshot ? { disclosure:snapshot.stored, briefGeneratedAt:new Date(), brief: { summary:snapshot.summary, caseAreas:snapshot.caseAreas, ukJurisdiction:null, urgency:"ROUTINE", knownDeadline:null, clientNote:"", generatedAt:new Date().toISOString(), intake:null } } : {};
+      if (isKrConsultationVersion(data.consentVersion)) {
         if (await ClientRequestRepo.findOpenForCase(data.caseId, tx)) throw new HttpError("이미 진행 중인 요청이 있습니다.", 409, "REQUEST_ALREADY_OPEN");
         const routedAt = new Date();
         const conflictNames = data.conflictNames?.map((name) => sealField(name, "ClientRequest.conflictNames", true));
-        return tx.clientRequest.create({ data: { ...data, conflictNames, requestedOnly: true, status: "ROUTED", routedAt,
+        return tx.clientRequest.create({ data: { ...data, ...scoped, conflictNames, requestedOnly: true, status: "ROUTED", routedAt,
           routingExpiresAt: new Date(routedAt.getTime() + CLIENT_REQUEST_DIRECT_WINDOW_MS) } });
       }
-      return tx.clientRequest.create({ data: { ...data, requestedOnly: !!data.requestedLawyerId } });
+      return tx.clientRequest.create({ data: { ...data, ...scoped, requestedOnly: !!data.requestedLawyerId } });
     });
   }
 
@@ -328,7 +330,7 @@ export default class ClientRequestRepo {
         routingExpiresAt: { gt: now },
         briefGeneratedAt: null,
         updatedAt: { lt: staleBefore },
-        consentVersion: { not: KR_CONSULTATION_VERSION },
+        consentVersion: { notIn: KR_CONSULTATION_VERSIONS },
       },
       select: { id: true, routedAt: true, createdAt: true },
       orderBy: [{ routedAt: "asc" }, { id: "asc" }],
@@ -377,7 +379,7 @@ export default class ClientRequestRepo {
 
   static async endKrDirect(id: string, lawyerId: string) {
     return prisma.clientRequest.updateMany({
-      where: { id, consentVersion: KR_CONSULTATION_VERSION, requestedLawyerId: lawyerId, status: "ROUTED", claims: { none: { outcome: null } } },
+      where: { id, consentVersion: { in: KR_CONSULTATION_VERSIONS }, requestedLawyerId: lawyerId, status: "ROUTED", claims: { none: { outcome: null } } },
       data: { status: "EXPIRED", routingExpiresAt: new Date() },
     });
   }
@@ -502,8 +504,9 @@ export default class ClientRequestRepo {
   static async recordApprovalConsents(clientId: string, id: string, lawyerId: string, receipts: {purpose: string; version: string}[]) {
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw(Prisma.sql`SELECT id FROM "ClientRequest" WHERE id = ${id} AND "clientId" = ${clientId} FOR UPDATE`);
-      const request = await tx.clientRequest.findFirst({ where: { id, clientId, requestedLawyerId: lawyerId, consentVersion: KR_CONSULTATION_VERSION, status: "ROUTED", claims: { some: { lawyerId, outcome: null, expiresAt: { gt: new Date() } } } }, select: { id: true } });
+      const request = await tx.clientRequest.findFirst({ where: { id, clientId, requestedLawyerId: lawyerId, consentVersion: { in: KR_CONSULTATION_VERSIONS }, status: "ROUTED", claims: { some: { lawyerId, outcome: null, expiresAt: { gt: new Date() } } } }, select: { id: true, disclosure: true } });
       if (!request) throw new HttpError("상담 요청을 확인하세요.", 409, "INVALID_REQUEST_STATUS");
+      if (receipts.some(r => r.version !== krSharingVersion(!!request.disclosure))) throw new HttpError("Review the current consent before approval.", 409, "CONSENT_VERSION_STALE");
       await tx.krRequestConsent.createMany({ data: receipts.map((r) => ({ ...r, requestId: id, lawyerId })), skipDuplicates: true });
     });
   }

@@ -49,16 +49,17 @@ export async function captureApprovedHandoff(
   source: { id: string; userId: string | null; organizationId: string | null },
   ownedId: string,
   capturedAt: Date,
+  selectedIds?: string[],
 ) {
   const caseId = source.id;
   const [docs, references, reviewed] = await Promise.all([
     tx.document.findMany({
-      where: { caseId, ...scopeWhere(caseScope(source)), status: "ACTIVE" },
+      where: { caseId, ...scopeWhere(caseScope(source)), status: "ACTIVE", ...(selectedIds && { id: { in: selectedIds } }) },
       include: { file: true },
       orderBy: { id: "asc" },
     }),
-    tx.clientEvidenceReference.findMany({ where: { caseId }, orderBy: { id: "asc" } }),
-    tx.clientTimelineEvent.findMany({
+    selectedIds ? Promise.resolve([]) : tx.clientEvidenceReference.findMany({ where: { caseId }, orderBy: { id: "asc" } }),
+    selectedIds ? Promise.resolve([]) : tx.clientTimelineEvent.findMany({
       where: { caseId, revision: { gt: 0 } },
       include: { links: { orderBy: { position: "asc" } } },
     }),
@@ -74,7 +75,7 @@ export async function captureApprovedHandoff(
           ? "MISSING"
           : "PENDING";
     const transferId = status === "PENDING" ? randomUUID() : null;
-    const confirmed = confirmedDocumentNote(doc);
+    const confirmed = selectedIds ? null : confirmedDocumentNote(doc);
     sources.set(sourceKey("DOCUMENT", doc.id), {
       id: randomUUID(),
       kind: "DOCUMENT",

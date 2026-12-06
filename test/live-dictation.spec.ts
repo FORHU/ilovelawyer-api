@@ -11,6 +11,7 @@ import {
   LiveDictationSession,
   liveDictationFailure,
   liveSampleRate,
+  languageForDictation,
   piecesOf,
   type LiveDictationEvents,
   type LiveTranscriptPiece,
@@ -45,6 +46,17 @@ function recorder() {
 }
 
 describe("LiveDictationSvc", () => {
+  it("uses the KR page language when provided, and the site language on older clients", () => {
+    expect(languageForDictation("KR", "en")).to.equal("en-US");
+    expect(languageForDictation("KR", "ko")).to.equal("ko-KR");
+    expect(languageForDictation("KR", undefined)).to.equal("ko-KR");
+    expect(languageForDictation("UK", "en")).to.equal("en-GB");
+  });
+
+  it("distinguishes service access from unintelligible speech", () => {
+    expect(liveDictationFailure(Object.assign(new Error(), { name: "UnrecognizedClientException" })).code).to.equal("DICTATION_PROVIDER_UNAVAILABLE");
+  });
+
   describe("piecesOf", () => {
     it("reads partial and final results, skipping empty ones", () => {
       const event: TranscriptResultStream = {

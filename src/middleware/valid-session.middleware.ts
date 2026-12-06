@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import { nativeClientTenant } from "../utils/native-client";
 import LawyerAddendumSvc from "../services/lawyer-addendum.service";
 import { SECRET_KEY, ACCESS_TOKEN_SECRET } from "../config";
 
@@ -13,6 +14,13 @@ const sessionMiddleware = (req: Request, res: Response, next: NextFunction) => {
 
   jwt.verify(token, ACCESS_TOKEN_SECRET, (err: any, user: any) => {
     if (err) return res.status(401).json({ message: "Authorization token expired" });
+    if (user.nativeTenant || req.headers["x-client-tenant"] !== undefined) {
+      try {
+        if (nativeClientTenant(req) !== user.nativeTenant) return res.status(401).json({ message: "Invalid native session" });
+      } catch {
+        return res.status(401).json({ message: "Invalid native session" });
+      }
+    }
     req.user = user;
     // Account/setup and billing stay available while an agreement is due. All case, file,
     // collaboration and AI routes use the same authenticated session middleware.

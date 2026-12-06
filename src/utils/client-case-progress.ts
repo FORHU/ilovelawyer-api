@@ -21,7 +21,7 @@ export interface ProgressFacts {
   /** Null when no Questions list has been written yet. */
   questions: { status: CaseQuestionsStatus; plan: QuestionPlan | null } | null;
   /** The most useful proof still missing (open, not filled, not waved off by the client). */
-  topMissingEvidence: string | null;
+  topMissingEvidence: string | {id:string;label:string} | null;
 }
 
 export interface CaseProgress {
@@ -30,7 +30,7 @@ export interface CaseProgress {
   steps: Record<PreparationStep, boolean>;
   /** What to do next: a missing piece of proof by name, else the first unfinished step. Null
    * when everything is done. The app words a step itself, in the client's language. */
-  next: { kind: "evidence"; label: string } | { kind: "step"; step: PreparationStep } | null;
+  next: { kind: "evidence"; id?:string; label: string } | { kind: "step"; step: PreparationStep } | null;
   events: number;
   documents: number;
   /** Questions still to answer on the Questions list (follow-ups don't count). */
@@ -54,7 +54,7 @@ export function caseProgress(facts: ProgressFacts): CaseProgress {
   };
   const firstUndone = PREPARATION_STEPS.find((s) => !steps[s]);
   const next: CaseProgress["next"] = facts.topMissingEvidence
-    ? { kind: "evidence", label: facts.topMissingEvidence }
+    ? { kind: "evidence", ...(typeof facts.topMissingEvidence === "string" ? {label:facts.topMissingEvidence} : facts.topMissingEvidence) }
     : firstUndone
       ? { kind: "step", step: firstUndone }
       : null;

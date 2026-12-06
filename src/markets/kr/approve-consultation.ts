@@ -1,12 +1,13 @@
 import { Prisma } from "@prisma/client";
 import prisma from "../../lib/prisma";
 import ClientRequestRepo from "../../repositories/client-request.repository";
+import { readDisclosure } from "../../services/consultation-disclosure.service";
 import logger from "../../utils/logger";
 import HttpError from "../../utils/http-error";
 import { captureApprovedHandoff } from "./approved-handoff-capture";
 import { deliverApprovedHandoff } from "./approved-handoff";
 import { saveApprovalAlert } from "./approval-alert";
-import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION } from "./consultation";
+import { KR_CONSULTATION_VERSIONS, krSharingVersion } from "./consultation";
 
 type Approval = {
   requestId: string;
@@ -51,8 +52,9 @@ function recordApproval(a: Approval) {
     if (ownClaim?.outcome === "ENGAGED" && ownClaim.lawyerCaseId)
       return { caseId: ownClaim.lawyerCaseId, notification: null };
     if (!ownClaim) throw new HttpError("상담 요청 상태를 다시 확인하세요.", 409, "INVALID_REQUEST_STATUS");
+    const receipt = await tx.clientRequest.findUniqueOrThrow({where:{id:a.requestId},select:{disclosure:true}});
     const grants = await tx.krRequestConsent.count({ where: { requestId: a.requestId, lawyerId: a.lawyerId,
-      purpose: { in: ["APPROVAL_CASE", "APPROVAL_SENSITIVE"] }, version: KR_SHARING_VERSION } });
+      purpose: { in: ["APPROVAL_CASE", "APPROVAL_SENSITIVE"] }, version: krSharingVersion(!!receipt.disclosure) } });
     if (grants !== 2) throw new HttpError("사건 자료 제공에 관한 동의가 필요합니다.", 403, "CONSENT_REQUIRED");
     const conflict = await ClientRequestRepo.findEngagedLawyerForCase(
       a.caseId,
@@ -70,7 +72,7 @@ function recordApproval(a: Approval) {
       where: {
         id: a.requestId,
         caseId: a.caseId,
-        consentVersion: KR_CONSULTATION_VERSION,
+        consentVersion: { in: KR_CONSULTATION_VERSIONS },
         status: "ROUTED",
         requestedOnly: true,
         requestedLawyerId: a.lawyerId,
@@ -84,21 +86,22 @@ function recordApproval(a: Approval) {
         "INVALID_REQUEST_STATUS",
       );
     const source = await tx.case.findUniqueOrThrow({ where: { id: a.caseId } });
+    const disclosure = receipt.disclosure ? readDisclosure(receipt.disclosure) : null;
     const owned = await tx.case.create({
       data: {
         userId: a.lawyerId,
         organizationId: a.organizationId,
         copiedFromCaseId: a.caseId,
         copiedAt: now,
-        caseName: source.caseName,
-        jurisdiction: source.jurisdiction,
-        ukJurisdiction: source.ukJurisdiction,
-        outsideUk: source.outsideUk,
-        caseAreas: source.caseAreas,
-        notes: source.notes,
+        caseName: disclosure ? "상담 요청" : source.caseName,
+        jurisdiction: disclosure ? null : source.jurisdiction,
+        ukJurisdiction: disclosure ? null : source.ukJurisdiction,
+        outsideUk: disclosure ? false : source.outsideUk,
+        caseAreas: disclosure ? [] : source.caseAreas,
+        notes: disclosure ? disclosure.summary : source.notes,
       },
     });
-    await captureApprovedHandoff(tx, source, owned.id, now);
+    await captureApprovedHandoff(tx, source, owned.id, now, disclosure?.documentIds);
     const claim = await tx.clientRequestClaim.updateMany({
       where: {
         id: a.claimId,

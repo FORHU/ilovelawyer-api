@@ -3,6 +3,7 @@ import path from "path";
 import type { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import type { ClientWorkspace } from "./client-case.service";
+import { saveEvidenceDate } from "./client-timeline.service";
 import { lockClientFolderCase } from "./client-document-folder.service";
 import DocumentRepo from "../repositories/document.repository";
 import FilesRepo from "../repositories/files.repository";
@@ -29,6 +30,7 @@ import SecurityAuditSvc from "./security-audit.service";
 import type { WorkspaceScope } from "../utils/workspace";
 
 export interface EvidenceDraftFields {
+  timelineEvent?: import("./evidence-date.service").EvidenceDate;
   evidenceDraftId: string;
   evidenceSource: "FILE" | "GMAIL";
   evidenceSuggestionId?: string;
@@ -264,8 +266,10 @@ export default class DocumentSvc {
       const grant = draft ? await tx.documentUploadGrant.findUniqueOrThrow({ where: { key: data.key }, select: { pendingClientNote: true } }) : null;
       const note = grant?.pendingClientNote;
       const noteFields = note == null ? {} : { clientNote: note || null, clientNoteBy: "CLIENT" as const };
-      const created = await DocumentRepo.create(organizationId, userId, { ...draft, ...noteFields, ...(clientFolder && { category: clientFolder.name, clientCategorySet: true }), name: verified.name, fileId: file.id, caseId: data.caseId,
+      const {timelineEvent,...documentFields}=draft ?? {};
+      const created = await DocumentRepo.create(organizationId, userId, { ...documentFields, ...noteFields, ...(clientFolder && { category: clientFolder.name, clientCategorySet: true }), name: verified.name, fileId: file.id, caseId: data.caseId,
         consultationId: data.consultationId, mimeType: verified.contentType, fileSize: verified.fileSize }, tx);
+      if (timelineEvent && data.caseId) await saveEvidenceDate(tx,data.caseId,created.id,timelineEvent);
       if (draft?.evidenceSuggestionId) {
         await tx.caseMissingEvidence.updateMany({ where: { id: draft.evidenceSuggestionId, caseId: data.caseId, filledByDocumentId: null },
           data: { filledByDocumentId: created.id, filledAt: new Date(), filledViaIntake: true } });

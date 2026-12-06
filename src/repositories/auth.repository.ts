@@ -403,6 +403,13 @@ export default class AuthRepo {
     return prisma.session.findUnique({ where: { refreshToken } });
   }
 
+  static async rotateNativeSession(previous: string, next: string, expiresAt: Date): Promise<boolean> {
+    const result = await prisma.session.updateMany({
+      where: { refreshToken: previous, expiresAt: { gt: new Date() } }, data: { refreshToken: next, expiresAt },
+    });
+    return result.count === 1;
+  }
+
   static async createSession(userId: string, refreshToken: string, expiresAt: Date) {
     return prisma.session.create({ data: { userId, refreshToken, expiresAt } });
   }

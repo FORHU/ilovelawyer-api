@@ -91,6 +91,10 @@ async function write(
   return presentClientEvent(await tx.clientTimelineEvent.findUniqueOrThrow({ where: key, include }));
 }
 
+export async function saveEvidenceDate(tx: Tx, caseId:string, documentId:string, event: {date:string;purpose:string}) {
+  return write(tx,caseId,documentId,{title:event.purpose,explanation:null,people:[],date:event.date,datePrecision:"DAY",approximate:false,disputed:false,links:[{kind:"DOCUMENT",itemId:documentId}]},"CLIENT",null);
+}
+
 export default class ClientTimeline {
   static list(workspace: ClientWorkspace, caseId: string) {
     return prisma.$transaction(
