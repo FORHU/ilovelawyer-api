@@ -14,7 +14,11 @@ try {
   $audio.Position = 0
   $engine.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new())
   $engine.SetInputToAudioStream($audio, $format)
-  while ($null -ne ($result = $engine.Recognize())) { [Console]::WriteLine($result.Text) }
+  # SAPI can detach input immediately after returning the last recognized phrase.
+  do {
+    $result = $engine.Recognize()
+    if ($null -ne $result) { [Console]::WriteLine($result.Text) }
+  } while ($null -ne $result -and $engine.AudioState -ne [System.Speech.Recognition.AudioState]::Stopped -and $audio.Position -lt $audio.Length)
 } finally {
   $engine.Dispose()
   $audio.Dispose()
