@@ -29,6 +29,9 @@ import {
 } from "../utils/lawyer-readiness-jev";
 import logger from "../utils/logger";
 import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
+import CaseTimelineRepo from "../repositories/case-timeline.repository";
+import CaseQuestionsRepo from "../repositories/case-questions.repository";
+import { caseProgress } from "../utils/client-case-progress";
 import ClientIntakeSvc from "./client-intake.service";
 import { DEFAULT_CLIENT_TENANT_CODE } from "../constants/auth.constants";
 import { assertClientAiOpen } from "../constants/client-sites.constants";
@@ -269,9 +272,27 @@ export default class ClientCaseSvc {
     return { id: member.organizationId, role: member.role, tenantCode: asTenantCode(member.organization.tenant.code) };
   }
 
+  /** The client's cases, each with its preparation progress for the case card (caseProgress). */
   static async list(workspace: ClientWorkspace, archived = false) {
     const [rows, label] = await Promise.all([ClientCaseRepo.list(workspace.id, archived ? "ARCHIVED" : "ACTIVE"), CaseAreaSvc.labeller(workspace.tenantCode)]);
-    return rows.map((row) => toDto(row, label, workspace.tenantCode));
+    const ids = rows.map((row) => row.id);
+    const [events, questions, missing] = await Promise.all([
+      CaseTimelineRepo.countByCase(ids),
+      CaseQuestionsRepo.findMany(ids),
+      MissingEvidenceRepo.topOpenForClient(ids),
+    ]);
+    return rows.map((row) => ({
+      ...toDto(row, label, workspace.tenantCode),
+      progress: caseProgress({
+        notes: row.notes,
+        areaCount: CaseAreaSvc.clientPicks(row).length,
+        place: row.jurisdiction || row.ukJurisdiction,
+        documentCount: row.documents.length,
+        eventCount: events.get(row.id) ?? 0,
+        questions: questions.get(row.id) ?? null,
+        topMissingEvidence: missing.get(row.id) ?? null,
+      }),
+    }));
   }
 
   static async get(workspace: ClientWorkspace, caseId: string) {

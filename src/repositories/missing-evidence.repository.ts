@@ -32,6 +32,22 @@ export default class MissingEvidenceRepo {
   }
 
   /** Open gaps first, then the most severe, so the panel leads with what still needs work. */
+  /** Each case's most useful proof still to add: open, not filled by an upload and not one the
+   * client said they don't have; most severe first, then newest (as list orders them). Keyed by
+   * case id; a case with none is left out. */
+  static async topOpenForClient(caseIds: string[]): Promise<Map<string, string>> {
+    if (!caseIds.length) return new Map();
+    const rows = await prisma.caseMissingEvidence.findMany({
+      where: { caseId: { in: caseIds }, status: "OPEN", filledByDocumentId: null, clientDismissedAt: null },
+      select: { caseId: true, label: true, severity: true, createdAt: true },
+    });
+    const bySeverity = { CRITICAL: 0, MODERATE: 1, MINOR: 2 } as const;
+    rows.sort((a, b) => bySeverity[a.severity] - bySeverity[b.severity] || b.createdAt.getTime() - a.createdAt.getTime());
+    const top = new Map<string, string>();
+    for (const row of rows) if (!top.has(row.caseId)) top.set(row.caseId, row.label);
+    return top;
+  }
+
   static async list(caseId: string) {
     const rows = await prisma.caseMissingEvidence.findMany({ where: { caseId } });
     const byStatus = { OPEN: 0, RESOLVED: 1, DISMISSED: 2 } as const;

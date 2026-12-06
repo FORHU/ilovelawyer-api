@@ -15,6 +15,13 @@ export interface TimelineInput {
 }
 
 export default class CaseTimelineRepo {
+  /** How many events each case has, for the case list. Keyed by case id; none means 0. */
+  static async countByCase(caseIds: string[]): Promise<Map<string, number>> {
+    if (!caseIds.length) return new Map();
+    const rows = await prisma.caseTimelineEvent.groupBy({ by: ["caseId"], where: { caseId: { in: caseIds } }, _count: { _all: true } });
+    return new Map(rows.map((row) => [row.caseId, row._count._all]));
+  }
+
   static async list(caseId: string) {
     return prisma.caseTimelineEvent.findMany({
       where: { caseId },
