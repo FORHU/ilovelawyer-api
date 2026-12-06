@@ -46,7 +46,7 @@ export async function streamApprovedOriginal(req: Request, res: Response) {
       where: {
         lawyerCaseId: caseId,
         lawyerId: owned.userId!,
-        request: { caseId: owned.copiedFromCaseId, consentVersion: KR_CONSULTATION_VERSION },
+        request: { caseId: owned.copiedFromCaseId, consentVersion: KR_CONSULTATION_VERSION, disclosure: null },
       },
       select: { id: true },
     }));

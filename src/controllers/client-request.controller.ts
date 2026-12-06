@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import type { ObjectSchema } from "joi";
+import { consultationPreview } from "../services/consultation-disclosure.service";
 import ClientRequestSvc from "../services/client-request.service";
 import QuotationPaymentSvc from "../services/quotation-payment.service";
 import EngagementMessageSvc from "../services/engagement-message.service";
@@ -32,10 +33,14 @@ function validate<T>(schema: ObjectSchema<T>, input: unknown): T {
 /** The client app's lawyer requests (/api/client/lawyer-requests). requireClientAccount has set
  * the request's workspace to the client's personal workspace. */
 export default class ClientRequestCtrl {
+  static async preview(req: Request, res: Response) {
+    res.json(await consultationPreview(clientWorkspaceOf(req), req.params.caseId));
+  }
+
   static async consent(req: Request, res: Response) {
-    const { direct } = validate(clientRequestConsentSchema, req.query);
+    const { direct, selective } = validate(clientRequestConsentSchema, req.query);
     // In the client's site's words (Korean on KR).
-    res.status(200).json(ClientRequestSvc.consent(direct, clientWorkspaceOf(req).tenantCode));
+    res.status(200).json(ClientRequestSvc.consent(direct, clientWorkspaceOf(req).tenantCode, selective));
   }
 
   static async eligibility(req: Request, res: Response) {

@@ -1,4 +1,4 @@
-import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
+import { isKrConsultationVersion } from "../markets/kr/consultation";
 import KrApprovalEmail from "../markets/kr/approval-alert";
 import cron, { type ScheduledTask } from "node-cron";
 import ClientRequestClaimRepo from "../repositories/client-request-claim.repository";
@@ -176,7 +176,7 @@ export default class ClientRequestSweepQueue {
       payload: { requestId: claim.requestId, claimId: claim.id },
     });
 
-    const direct = claim.request.consentVersion === KR_CONSULTATION_VERSION;
+    const direct = isKrConsultationVersion(claim.request.consentVersion);
     const updated: ClientRequestUpdatedEvent = { requestId: claim.requestId, status: direct ? "EXPIRED" : "ROUTED", updatedAt: now.toISOString() };
     emitToUser(claim.lawyerId, "client-request:updated", updated);
     // Several lawyers: others may still be on it, one with a quote, so the client hears what they'd see.

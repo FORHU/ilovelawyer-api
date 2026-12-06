@@ -3,6 +3,11 @@
 export const KR_CONSULTATION_VERSION = "kr-2026-12-01-consultation-v1";
 
 export const KR_SHARING_VERSION = "kr-sharing-2026-12-v1";
+export const KR_SELECTIVE_CONSULTATION_VERSION = "kr-2026-12-06-consultation-v2";
+export const KR_CONSULTATION_VERSIONS = [KR_CONSULTATION_VERSION, KR_SELECTIVE_CONSULTATION_VERSION];
+export const isKrConsultationVersion = (version: string | null | undefined) => !!version && KR_CONSULTATION_VERSIONS.includes(version);
+export const krSharingVersion = (selective: boolean) => selective ? "kr-sharing-2026-12-v2" : KR_SHARING_VERSION;
+
 export const krSharingPurposes = [
   { purpose: "CASE_AREA", text: "상담 요청 시 사건 분야를 제공합니다." },
   { purpose: "CONFLICT_NAMES", text: "이해충돌 확인을 위해 아래에 입력한 이름을 제공합니다. 이름은 비워 둘 수 있습니다." },

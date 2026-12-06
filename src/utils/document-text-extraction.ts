@@ -1,3 +1,4 @@
+import { readLocalProofImage } from "./local-proof-ocr";
 import { createReadStream } from "fs";
 import { readFile } from "fs/promises";
 import { PDFParse } from "pdf-parse";
@@ -318,7 +319,18 @@ export async function extractPagesFromFile(
   return extractPages(await readFile(filePath), mimeType, filename, s3Key);
 }
 
-/** Extracts plain text from a Case Document's file bytes. Scanned PDFs try OCR once. */
+/** Proof-date suggestions use local parsers and an optional offline recognizer. */
+export async function extractLocalEvidenceText(buffer: Buffer, mimeType: string, filename: string): Promise<string> {
+  const type = resolveType(mimeType, filename);
+  if (type === "txt" || mimeType === "message/rfc822") return buffer.toString("utf8");
+  if (type === "image") return readLocalProofImage(buffer, "image");
+  const parse = { pdf:extractPdfPages,doc:extractDocPages,docx:extractDocxPages,xlsx:extractXlsxPages };
+  if (!type || !(type in parse)) return "";
+  const pages = await parse[type as keyof typeof parse](buffer);
+  if (type === "pdf" && (!pages.length || pages.some(p => !p.text.trim()))) return readLocalProofImage(buffer, "pdf");
+  return pages.map(p => p.text).join("\n");
+}
+
 export async function extractText(buffer: Buffer, mimeType?: string | null, filename?: string): Promise<string> {
   const { pages } = await extractPages(buffer, mimeType, filename);
   return pages.map((p) => p.text).join("\n\n");

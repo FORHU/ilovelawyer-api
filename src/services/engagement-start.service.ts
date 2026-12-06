@@ -2,6 +2,9 @@ import { Prisma, type Quotation } from "@prisma/client";
 import ClientRequestRepo from "../repositories/client-request.repository";
 import OrganizationRepo from "../repositories/organization.repository";
 import AuthRepo from "../repositories/auth.repository";
+import { readDisclosure } from "./consultation-disclosure.service";
+import { captureApprovedHandoff } from "../markets/kr/approved-handoff-capture";
+import { deliverApprovedHandoff } from "../markets/kr/approved-handoff";
 import CaseSeedSvc from "./case-seed.service";
 import NotificationSvc from "./notification.service";
 import WalletSvc from "./wallet.service";
@@ -37,7 +40,7 @@ export default class EngagementStartSvc {
     const now = new Date().toISOString();
     await OrganizationRepo.writeAudit({ caseId: request.caseId, action: "client_request.engaged", payload: { requestId: request.id, quotationId: quotation.id } });
     const claimRow = request.claims.find((c) => c.id === quotation.claimId);
-    if (claimRow) await EngagementStartSvc.seedLawyerCase(request.id, request.caseId, claimRow.id, claim.lawyerId, claim.organizationId);
+    if (claimRow) await EngagementStartSvc.seedLawyerCase(request.id, request.caseId, claimRow.id, claim.lawyerId, claim.organizationId, request.disclosure);
     const updated: ClientRequestUpdatedEvent = { requestId: request.id, status: "ENGAGED", updatedAt: now };
     emitToUser(request.clientId, "client-request:updated", updated);
     emitToUser(claim.lawyerId, "client-request:updated", updated);
@@ -77,10 +80,25 @@ export default class EngagementStartSvc {
     const request = await ClientRequestRepo.findForLawyer(requestId);
     if (!request) return;
     await OrganizationRepo.writeAudit({ caseId: request.caseId, actorId: claim.lawyerId, action: "client_request.engaged", payload: { requestId: request.id, claimId: claim.id } });
-    await EngagementStartSvc.seedLawyerCase(request.id, request.caseId, claim.id, claim.lawyerId, claim.organizationId);
+    await EngagementStartSvc.seedLawyerCase(request.id, request.caseId, claim.id, claim.lawyerId, claim.organizationId, request.disclosure);
     const updated: ClientRequestUpdatedEvent = { requestId: request.id, status: "ENGAGED", updatedAt: new Date().toISOString() };
     emitToUser(request.clientId, "client-request:updated", updated);
     emitToUser(claim.lawyerId, "client-request:updated", updated);
+  }
+
+  static async captureSelectedCase(tx: Prisma.TransactionClient, requestId: string, caseId: string, claimId: string, lawyerId: string, organizationId: string | null, storedDisclosure: string): Promise<string> {
+    const disclosure = readDisclosure(storedDisclosure);
+    if (disclosure.lawyerId !== lawyerId) throw new Error("Consultation recipient mismatch");
+    await tx.$queryRaw(Prisma.sql`SELECT id FROM "Case" WHERE id = ${caseId} FOR UPDATE`);
+    const claim = await tx.clientRequestClaim.findFirstOrThrow({where:{id:claimId, requestId,lawyerId,outcome:"ENGAGED"}});
+    if (claim.lawyerCaseId) return claim.lawyerCaseId;
+    if (await ClientRequestRepo.findEngagedLawyerForCase(caseId,tx,requestId)) throw new Error("Case already engaged");
+    const source = await tx.case.findUniqueOrThrow({where:{id:caseId}});
+    const now = new Date();
+    const owned = await tx.case.create({data:{caseName:"Consultation request",notes:[disclosure.summary, disclosure.clientNote ? `Personal note from the client\n${disclosure.clientNote}` : null].filter(Boolean).join("\n\n"),userId:lawyerId,organizationId,copiedFromCaseId:source.id,copiedAt:now,caseAreas:[]}});
+    await captureApprovedHandoff(tx,source,owned.id,now,disclosure.documentIds);
+    await tx.clientRequestClaim.update({where:{id:claimId},data:{lawyerCaseId:owned.id}});
+    return owned.id;
   }
 
   /**
@@ -111,7 +129,12 @@ export default class EngagementStartSvc {
    * the notifications/socket emits that come after it — same "skip, don't block" outcome as a
    * lock-loss.
    */
-  private static async seedLawyerCase(requestId: string, caseId: string, claimId: string, lawyerId: string, organizationId: string | null): Promise<void> {
+  static async seedLawyerCase(requestId: string, caseId: string, claimId: string, lawyerId: string, organizationId: string | null, storedDisclosure?: string | null): Promise<void> {
+    if (storedDisclosure) {
+      const destination = await prisma.$transaction(tx => EngagementStartSvc.captureSelectedCase(tx,requestId,caseId,claimId,lawyerId,organizationId,storedDisclosure));
+      await deliverApprovedHandoff(destination).catch(() => logger.warn("Consultation files pending delivery",{requestId}));
+      return;
+    }
     let seeded: { caseId: string };
     try {
       seeded = await CaseSeedSvc.seed({ sourceCaseId: caseId, lawyerId, organizationId });
