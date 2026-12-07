@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import type { EngagementEvidenceShare, Prisma } from "@prisma/client";
 import type { Request, Response } from "express";
-import { CLIENT_REQUEST_DIRECT_CONSENT_VERSION } from "../constants/client-request.constants";
 import prisma from "../lib/prisma";
-import { approvalPermissions, isKrConsultationVersion, krSharingVersion } from "../markets/kr/consultation";
+import { approvalPermissions, krSharingVersion } from "../markets/kr/consultation";
 import CaseAccess from "../utils/case-access";
 import { contentDisposition } from "../utils/content-disposition";
 import HttpError from "../utils/http-error";
+import { evidenceSharingEnabled, supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
 import { getOriginalStream, headOriginal } from "../utils/s3";
 import { readDisclosure } from "./consultation-disclosure.service";
 import { presentClientEvent } from "./client-timeline.service";
@@ -38,13 +38,8 @@ const documentScope = (caseId: string, organizationId: string) => ({
   file: { deletedAt: null, fileStatus: "ACTIVE" as const },
 });
 
-function enabled(tenant: string) {
-  return (tenant === "KR" || tenant === "UK") &&
-    (process.env.ENGAGEMENT_EVIDENCE_TENANTS ?? "").split(",").includes(tenant);
-}
-
 async function activeEngagement(actor: EvidenceActor, requestId: string, claimId?: string, db: Prisma.TransactionClient = prisma) {
-  if (!enabled(actor.tenantCode)) return null;
+  if (!evidenceSharingEnabled(actor.tenantCode)) return null;
   const request = await db.clientRequest.findFirst({
     where: {
       id: requestId, status: "ENGAGED", requestedLawyerId: { not: null },
@@ -70,12 +65,11 @@ async function activeEngagement(actor: EvidenceActor, requestId: string, claimId
       (request.tenantId !== null && request.tenantId !== tenantId) || claim.lawyerId !== request.requestedLawyerId) return null;
   if (actor.side === "CLIENT" && actor.organizationId !== sourceOrganization) return null;
   if (actor.side === "LAWYER" && (actor.userId !== claim.lawyerId || actor.organizationId !== claim.organizationId)) return null;
+  if (!supportsExplicitEvidence(actor.tenantCode, request.consentVersion, !!request.disclosure)) return null;
   if (actor.tenantCode === "KR") {
     const version = krSharingVersion(!!request.disclosure);
-    if (!isKrConsultationVersion(request.consentVersion) || !approvalPermissions.every(({ purpose }) =>
+    if (!approvalPermissions.every(({ purpose }) =>
       request.sharingConsents.some(receipt => receipt.lawyerId === claim.lawyerId && receipt.purpose === purpose && receipt.version === version))) return null;
-  } else if (request.consentVersion !== `${CLIENT_REQUEST_DIRECT_CONSENT_VERSION}-selective-v2` || !request.disclosure) {
-    return null;
   }
   if (request.disclosure && readDisclosure(request.disclosure).lawyerId !== claim.lawyerId) return null;
 
@@ -95,18 +89,26 @@ async function activeEngagement(actor: EvidenceActor, requestId: string, claimId
 type Engagement = NonNullable<Awaited<ReturnType<typeof activeEngagement>>>;
 const attachmentWithDocument = {
   message: { select: { claimId: true, documentId: true, author: { select: { id: true, name: true, username: true } } } },
+  sourceFile: { select: { id: true, s3Key: true, deletedAt: true, fileStatus: true } },
 } as const;
+
+const revisionId = (documentId: string, fileId: string, key: string, storageVersion: string) =>
+  digest([documentId, fileId, key, storageVersion]);
+
+async function versionHead(key: string, versionId?: string) {
+  return headOriginal(key, versionId).catch(error => {
+    if ([404, 405].includes(error?.$metadata?.httpStatusCode)) return null;
+    throw new HttpError("Evidence storage is unavailable", 503, "EVIDENCE_STORAGE_UNAVAILABLE");
+  });
+}
 
 async function currentRevision(document: { id: string; file: { id: string; s3Key: string | null } | null }) {
   const key = document.file?.s3Key;
   if (!key || !document.file) return null;
-  const object = await headOriginal(key).catch(error => {
-    if (error?.$metadata?.httpStatusCode === 404) return null;
-    throw new HttpError("Evidence storage is unavailable", 503, "EVIDENCE_STORAGE_UNAVAILABLE");
-  });
+  const object = await versionHead(key);
   if (!object?.versionId || object.versionId === "null" || object.length === undefined) return null;
   return { key, versionId: object.versionId, sizeBytes: object.length,
-    id: digest([document.id, document.file.id, key, object.versionId]) };
+    id: revisionId(document.id, document.file.id, key, object.versionId), fileId: document.file.id };
 }
 
 function belongsTo(share: EngagementEvidenceShare, engagement: Engagement) {
@@ -121,11 +123,17 @@ async function resolveShare(engagement: Engagement, shareId: string) {
   });
   if (!share || !belongsTo(share, engagement)) return null;
   const doc = share.message.documentId && await prisma.document.findFirst({
-    where: { id: share.message.documentId, ...documentScope(engagement.caseId, engagement.sourceOrganization) },
-    include: { file: true },
+    where: { id: share.message.documentId, caseId: engagement.caseId, organizationId: engagement.sourceOrganization, status: "ACTIVE" },
+    select: { id: true },
   });
-  const revision = doc ? await currentRevision(doc) : null;
-  return { share, doc: doc || null, revision: revision?.id === share.revisionId ? revision : null };
+  const file = share.sourceFile;
+  const key = file?.s3Key;
+  const versionId = share.storageVersionId;
+  if (!doc || !file || !key || file.deletedAt || file.fileStatus !== "ACTIVE" ||
+      revisionId(doc.id, file.id, key, versionId) !== share.revisionId) return { share, doc: null, revision: null };
+  const data = await versionHead(key, versionId);
+  const revision = data?.versionId === versionId && data.length !== undefined ? { key, versionId, sizeBytes: data.length } : null;
+  return { share, doc, revision };
 }
 
 const unavailable = (share: EngagementEvidenceShare) => ({
@@ -140,9 +148,9 @@ async function attachment(engagement: Engagement, shareId: string) {
   const { share, doc, revision } = result;
   if (!doc || !revision) return unavailable(share);
   const author = share.message.author;
-  const contentType = doc.mimeType ?? "application/octet-stream";
+  const contentType = share.contentType;
   return {
-    ...unavailable(share), filename: doc.name, contentType, evidenceDate: share.evidenceDate,
+    ...unavailable(share), filename: share.filename, contentType, evidenceDate: share.evidenceDate,
     sizeBytes: revision.sizeBytes, sharedBy: author ? { id: author.id, name: author.name ?? author.username } : null,
     availability: "available" as const, actions: safeInline(contentType) ? ["open", "download"] : ["download"],
   };
@@ -172,7 +180,7 @@ export default class EngagementEvidenceSvc {
   static async create(actor: EvidenceActor, requestId: string, claimId: string, input: {
     documentId: string; expectedRevisionId: string; key: string; body: string; sealedBody: string;
   }) {
-    if (actor.side !== "CLIENT" || !enabled(actor.tenantCode)) throw notFound();
+    if (actor.side !== "CLIENT" || !evidenceSharingEnabled(actor.tenantCode)) throw notFound();
     return prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "ClientRequest" WHERE id = ${requestId} AND "clientId" = ${actor.userId} FOR UPDATE`;
       const engagement = await activeEngagement(actor, requestId, claimId, tx);
@@ -195,6 +203,8 @@ export default class EngagementEvidenceSvc {
       if (!doc) throw notFound();
       const revision = await currentRevision(doc);
       if (!revision || revision.id !== input.expectedRevisionId) throw stale();
+      const stored = await versionHead(revision.key, revision.versionId);
+      if (stored?.versionId !== revision.versionId || stored.length !== revision.sizeBytes) throw stale();
       const evidenceDate = await evidenceDateOf(tx, engagement.caseId, doc.id);
       const message = await tx.engagementMessage.create({
         data: { requestId, claimId, authorId: actor.userId, side: "CLIENT", body: input.sealedBody, documentId: doc.id },
@@ -202,7 +212,9 @@ export default class EngagementEvidenceSvc {
       const share = await tx.engagementEvidenceShare.create({
         data: {
           messageId: message.id, requestId, senderId: actor.userId, recipientId: engagement.claim.lawyerId,
-          consentVersion: engagement.consentVersion, revisionId: revision.id, evidenceDate, idempotencyKey: input.key, inputDigest,
+          consentVersion: engagement.consentVersion, revisionId: revision.id, sourceFileId: revision.fileId,
+          storageVersionId: revision.versionId, filename: doc.name, contentType: doc.mimeType ?? "application/octet-stream",
+          evidenceDate, idempotencyKey: input.key, inputDigest,
           createdAt: message.createdAt,
         },
       });
@@ -242,9 +254,9 @@ export default class EngagementEvidenceSvc {
     const { doc, revision } = result;
     const range = req.headers.range;
     if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) throw new HttpError("Invalid byte range", 416);
-    const mime = doc.mimeType ?? "application/octet-stream";
+    const mime = result.share.contentType;
     const inline = safeInline(mime);
-    const disposition = contentDisposition(doc.name);
+    const disposition = contentDisposition(result.share.filename);
     const headers = {
       "Cache-Control": "private, no-store", "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "sandbox; default-src 'none'",

@@ -4,7 +4,7 @@ import prisma from "../lib/prisma";
 const WITH_PEOPLE = {
   author: { select: { id: true, name: true, username: true } },
   document: { select: { id: true, name: true, userId: true, createdAt: true, user: { select: { name: true, username: true } } } },
-  evidenceShare: true,
+  evidenceShare: { select: { id: true } },
 } as const;
 
 const PERSON = { select: { id: true, name: true, username: true } } as const;

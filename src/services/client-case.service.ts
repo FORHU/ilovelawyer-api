@@ -44,17 +44,13 @@ import { getPresignedUploadUrl } from "../utils/s3";
 import { randomUUID } from "crypto";
 import { evidenceSyncStatus } from "../utils/evidence-sync-status";
 import { suggestNextEvidence } from "../utils/chatWonder";
-import { CLIENT_REQUEST_DIRECT_CONSENT_VERSION } from "../constants/client-request.constants";
-import { isKrConsultationVersion } from "../markets/kr/consultation";
+import { privateEvidenceEventsEnabled, supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
 
 type EngagedLawyer = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>;
 
 function usesExplicitEvidenceSharing(tenantCode: TenantCode, engaged: EngagedLawyer): boolean {
-  if (engaged.requestedLawyerId !== engaged.lawyerId) return false;
-  if (tenantCode === "KR") return isKrConsultationVersion(engaged.consentVersion);
-  return tenantCode === "UK"
-    && engaged.selectiveDisclosure
-    && engaged.consentVersion === `${CLIENT_REQUEST_DIRECT_CONSENT_VERSION}-selective-v2`;
+  return privateEvidenceEventsEnabled(tenantCode) && engaged.requestedLawyerId === engaged.lawyerId &&
+    supportsExplicitEvidence(tenantCode, engaged.consentVersion, engaged.selectiveDisclosure);
 }
 
 /** The client's personal workspace, as clientWorkspaceOf(req) gives it. */

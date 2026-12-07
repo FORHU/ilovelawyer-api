@@ -20,6 +20,8 @@ describe("versioned engagement evidence", function () {
   const documentId = randomUUID();
   const storageKey = "synthetic-evidence.png";
   const original = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]);
+  const replacement = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff]);
+  const storage = new Map([["immutable-v1", original], ["new-unshared-v2", replacement]]);
   const originalEnv = process.env.ENGAGEMENT_EVIDENCE_TENANTS;
   const originalHead = s3.headOriginal;
   const originalStream = s3.getOriginalStream;
@@ -42,11 +44,17 @@ describe("versioned engagement evidence", function () {
     process.env.ENGAGEMENT_EVIDENCE_TENANTS = "KR";
     Object.assign(socket, { emitToUser: (_id: string, event: string) => notifications.push(event) });
     Object.assign(s3, {
-      headOriginal: async () => ({ versionId: version, length: original.length }),
+      headOriginal: async (_key: string, requestedVersion = version) => {
+        const bytes = requestedVersion && storage.get(requestedVersion);
+        if (!bytes) throw Object.assign(new Error("NoSuchVersion"), { $metadata: { httpStatusCode: 404 } });
+        return { versionId: requestedVersion, length: bytes.length };
+      },
       getOriginalStream: async (key: string, range?: string, versionId?: string) => {
         reads.push({ key, range, versionId });
-        return { body: Readable.from([range ? original.subarray(1, 3) : original]),
-          length: range ? 2 : original.length, range: range ? "bytes 1-2/5" : undefined };
+        const bytes = storage.get(versionId ?? version ?? "");
+        if (!bytes) throw Object.assign(new Error("NoSuchVersion"), { $metadata: { httpStatusCode: 404 } });
+        return { body: Readable.from([range ? bytes.subarray(1, 3) : bytes]),
+          length: range ? 2 : bytes.length, range: range ? "bytes 1-2/5" : undefined };
       },
     });
     const tenant = await prisma.tenant.upsert({
@@ -129,9 +137,15 @@ describe("versioned engagement evidence", function () {
     await request(app).get(`${lawyer()}${path}`).set(lawyerAuth(otherLawyerId)).expect(404);
     await request(app).get(`${client()}${path}`).set({ ...clientHeaders, "X-Client-Tenant": "PH" }).expect(401);
     version = "new-unshared-v2";
+    expect((await request(app).get(`${lawyer()}${path}`).set(lawyerAuth(lawyerId)).expect(200)).body).to.deep.equal(original);
+    expect((await send("retry").expect(201)).body).to.deep.equal(sent);
+    await send("already-replaced").expect(409);
+    expect(reads[2]).to.deep.equal({ key: storageKey, range: undefined, versionId: "immutable-v1" });
+    storage.delete("immutable-v1");
     await request(app).get(`${lawyer()}${path}`).set(lawyerAuth(lawyerId)).expect(404);
     expect((await send("retry").expect(201)).body.attachment).to.include({ availability: "unavailable", filename: null });
-    expect(reads).to.have.length(2);
+    expect(reads).to.have.length(3);
+    storage.set("immutable-v1", original);
     await prisma.clientRequest.update({ where: { id: requestId }, data: { status: "CLOSED" } });
     await request(app).get(`${lawyer()}${path}`).set(lawyerAuth(lawyerId)).expect(404);
   });
