@@ -1,3 +1,4 @@
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import ManualEditLog from "./manual-edit-log.service";
 import CaseAccess from "../utils/case-access";
 import DocumentRepo from "../repositories/document.repository";
@@ -85,7 +86,8 @@ export default class MissingEvidenceAiSvc {
 
     const buildPrompt = getMissingEvidencePromptBuilder(tenantCode);
     const pack = await buildFactExcerptPack(ready);
-    const prompt = `${buildPrompt(ready, promptClaims, ukJurisdiction)}
+    const replyLanguage = await krCaseAnalysisLanguage(caseId, tenantCode);
+    const prompt = `${buildPrompt(ready, promptClaims, ukJurisdiction, replyLanguage)}
 
 ${wrapExtractedText("Use only these excerpts and the attached case documents.", pack.text)}
 `;
@@ -96,10 +98,10 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     let sessionId = await getChatWonderSessionId();
     let result: { content: string };
     try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     } catch {
       sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }
 
     const parsed = extractMissingEvidence(String(result.content || ""));

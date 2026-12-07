@@ -1,3 +1,4 @@
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import ManualEditLog from "./manual-edit-log.service";
 import CaseChangeRun from "./case-change-run.service";
 import CaseChangeReads from "./case-change-reads";
@@ -204,6 +205,7 @@ export default class WitnessScoringSvc {
     }));
 
     const buildPrompt = getWitnessScoringPromptBuilder(tenantCode);
+    const replyLanguage = await krCaseAnalysisLanguage(caseId, tenantCode);
     const prompt = buildPrompt({
       caseName: snapshot.case.caseName,
       actionType: snapshot.case.actionType,
@@ -211,7 +213,7 @@ export default class WitnessScoringSvc {
       ukJurisdiction: snapshot.case.ukJurisdiction,
       witnesses,
       timeline: snapshot.timeline.map((t) => ({ title: t.title, occurredOn: t.occurredOn })),
-    });
+    }, replyLanguage);
 
     // Streaming WS path, not the blocking REST call — same reason as RedTeamSvc (Cloudflare 524).
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
@@ -219,10 +221,10 @@ export default class WitnessScoringSvc {
     let sessionId = await getChatWonderSessionId();
     let result: { content: string };
     try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     } catch {
       sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }
 
     const rows = extractWitnessFactors(result.content, new Set(witnesses.map((w) => w.id)));
