@@ -1,0 +1,94 @@
+import AiGenerationJobRepo from "../repositories/ai-generation-job.repository";
+import { RefreshOutcome, RefreshProgress, RefreshStep, RefreshStepOutcome } from "../types/case-refresh";
+import { classifyRefreshError, incomplete, recordRefreshStep, stepsFor, unmetPrerequisites } from "../utils/case-refresh-progress";
+import HttpError from "../utils/http-error";
+import logger from "../utils/logger";
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
+
+export type RefreshOperation = [RefreshStep, () => Promise<RefreshStepOutcome | void>];
+
+export const missingInput: RefreshStepOutcome = { status: "skipped", reason: "missing_input" };
+
+export default class CaseRefreshAttempt {
+  private readonly steps: RefreshOutcome["steps"] = {};
+  private writes = Promise.resolve();
+
+  constructor(private readonly caseId: string, private readonly workerId: string, private readonly progress: RefreshProgress) {}
+
+  async persist() {
+    const snapshot = { ...this.progress, steps: { ...this.progress.steps } };
+    this.writes = this.writes.then(async () => {
+      if (!(await AiGenerationJobRepo.saveRefreshProgress(this.caseId, this.workerId, snapshot))) {
+        throw new HttpError("The case refresh was superseded.", 409, "CASE_REFRESH_SUPERSEDED");
+      }
+    });
+    await this.writes;
+  }
+
+  async wave(operations: RefreshOperation[]) {
+    await assertCaseRefreshCurrent(this.caseId);
+    // Wait for every sibling to settle even if persistence throws, so the outer lock does not
+    // close while other steps still own work under it.
+    const results = await Promise.allSettled(operations.map(([step, run]) => this.run(step, run)));
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+  }
+
+  private async run(step: RefreshStep, run: () => Promise<RefreshStepOutcome | void>) {
+    if (!stepsFor(this.progress).includes(step)) return;
+    const saved = this.progress.steps[step];
+    if (saved && !incomplete(saved.outcome)) {
+      this.steps[step] = saved.outcome.status === "succeeded" ? { status: "skipped", reason: "already_succeeded" } : saved.outcome;
+      return;
+    }
+    if (saved && "retryable" in saved.outcome && !saved.outcome.retryable && !("prerequisites" in saved.outcome)) {
+      this.steps[step] = saved.outcome;
+      return;
+    }
+
+    const prerequisites = unmetPrerequisites(step, this.progress);
+    if (prerequisites.length) {
+      const upstream = prerequisites.map((dependency) => this.progress.steps[dependency]!.outcome);
+      const failed = upstream.some((outcome) => outcome.status === "failed" || (outcome.status === "skipped" && outcome.reason === "prerequisite_failed"));
+      const retryable = upstream.every((outcome) => "retryable" in outcome && outcome.retryable);
+      const outcome: RefreshStepOutcome = { status: "skipped", reason: failed ? "prerequisite_failed" : "prerequisite_deferred", prerequisites, retryable };
+      // Keep a prior attempt's own retry budget when this step also has an upstream blocker.
+      this.progress.steps[step] = { ...saved, attempts: saved?.attempts ?? 0, outcome };
+      this.steps[step] = outcome;
+      await this.persist();
+      return;
+    }
+    if (saved && (saved.retryAt ?? 0) > Date.now()) {
+      this.steps[step] = saved.outcome;
+      return;
+    }
+    const attempts = (saved?.attempts ?? 0) + 1;
+    // Reserve before spending. If the worker dies, redelivery cannot lose the bound.
+    recordRefreshStep(this.progress, step, { status: "skipped", reason: "busy", retryable: true }, attempts);
+    await this.persist();
+    let outcome: RefreshStepOutcome;
+    try {
+      outcome = (await run()) ?? { status: "succeeded" };
+    } catch (err) {
+      if (err instanceof HttpError && err.code === "CASE_REFRESH_SUPERSEDED") throw err;
+      outcome = classifyRefreshError(err);
+      logger.warn("Case refresh step failed", { err, caseId: this.caseId, step });
+    }
+    recordRefreshStep(this.progress, step, outcome, attempts);
+    this.steps[step] = this.progress.steps[step]!.outcome;
+    await this.persist();
+  }
+
+  result() {
+    const outcomes = Object.values(this.steps);
+    const complete = outcomes.every((outcome) => !incomplete(outcome));
+    const usable = Object.entries(this.steps).some(([step, outcome]) =>
+      step !== "damagesRating" &&
+      (outcome.status === "succeeded" || (outcome.status === "skipped" && ["already_succeeded", "preserved_edits", "unchanged"].includes(outcome.reason))),
+    );
+    return {
+      outcome: { partial: !complete && usable, steps: this.steps } satisfies RefreshOutcome,
+      complete,
+      failed: !complete && !usable,
+    };
+  }
+}

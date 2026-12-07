@@ -1,4 +1,5 @@
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import ManualEditLog from "./manual-edit-log.service";
 import { fieldChanges } from "../utils/manual-edit-changes";
 import CaseChangeRun from "./case-change-run.service";
@@ -178,6 +179,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     });
     if (!data.narrative) throw new HttpError("Chat Wonder returned no reconstruction text", 502);
 
+    await assertCaseRefreshCurrent(caseId);
     const row = await CaseReconstructionRepo.upsert(caseId, data);
     await OrganizationRepo.writeAudit({ caseId, actorId: userId, action: "reconstruction.generate", payload: { id: row.id } });
     return CaseReconstructionRepo.get(caseId);
@@ -323,6 +325,7 @@ Cap at 20 scenes. Every sourceRef's "quote" must be copied verbatim from EXTRACT
         const key = item.trim().toLowerCase();
         if (!key || existingTodos.has(key)) continue;
         existingTodos.add(key);
+        await assertCaseRefreshCurrent(caseId);
         await ProceduralDeadlineRepo.createProcedureItem(caseId, {
           kind: "TODO",
           label: item.trim(),
@@ -336,6 +339,7 @@ Cap at 20 scenes. Every sourceRef's "quote" must be copied verbatim from EXTRACT
 
     logger.info("Chat Wonder case reconstruction scenes reply", { caseId, sceneCount: scenes.length });
 
+    await assertCaseRefreshCurrent(caseId);
     await CaseReconstructionRepo.updateScenes(caseId, scenes);
     await OrganizationRepo.writeAudit({ caseId, actorId: userId, action: "reconstruction.generateScenes", payload: { sceneCount: scenes.length } });
     return CaseReconstructionRepo.get(caseId);
@@ -431,6 +435,7 @@ Cap at 20 scenes. Every sourceRef's "quote" must be copied verbatim from EXTRACT
       disputed: events.filter((e) => e.status === "DISPUTED").length,
     });
 
+    await assertCaseRefreshCurrent(caseId);
     await CaseReconstructionEventsRepo.upsert(caseId, events);
     await OrganizationRepo.writeAudit({ caseId, actorId: userId, action: "reconstruction.generateEvents", payload: { eventCount: events.length } });
     return CaseReconstructionEventsRepo.get(caseId);

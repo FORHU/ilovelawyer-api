@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { CaseChangeDeltas, CaseChangeReason, ChangedDocument } from "../types/case-change";
+import { RefreshOutcome } from "../types/case-refresh";
 
 export interface CaseChangeSummaryInput {
   id: string;
@@ -14,6 +15,7 @@ export interface CaseChangeSummaryInput {
   firstAnalysis: boolean;
   perPaneDeltas: CaseChangeDeltas;
   startedAt?: Date;
+  refreshOutcome?: RefreshOutcome;
 }
 
 // Written once per refresh, never updated — see the CaseChangeSummary schema comment.
@@ -25,6 +27,7 @@ export default class CaseChangeSummaryRepo {
         documentsAdded: data.documentsAdded as unknown as Prisma.InputJsonValue,
         documentsRemoved: data.documentsRemoved as unknown as Prisma.InputJsonValue,
         perPaneDeltas: data.perPaneDeltas as unknown as Prisma.InputJsonValue,
+        refreshOutcome: data.refreshOutcome as unknown as Prisma.InputJsonValue | undefined,
       },
     });
   }

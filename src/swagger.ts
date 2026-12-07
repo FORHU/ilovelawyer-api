@@ -241,6 +241,26 @@ const swaggerSpec: OAS3Definition = {
           createdAt: { type: "string", format: "date-time" },
         },
       },
+      CaseRefreshOutcome: {
+        type: "object",
+        required: ["partial", "steps"],
+        properties: {
+          partial: { type: "boolean", description: "The refresh left usable output and one or more incomplete steps." },
+          steps: {
+            type: "object",
+            additionalProperties: {
+              type: "object",
+              required: ["status"],
+              properties: {
+                status: { type: "string", enum: ["succeeded", "skipped", "failed"] },
+                reason: { type: "string", description: "Safe machine-readable description of a skip or failure." },
+                retryable: { type: "boolean", description: "Automatic retry budget remains for this outcome." },
+                prerequisites: { type: "array", items: { type: "string" } },
+              },
+            },
+          },
+        },
+      },
       CaseChangeSummary: {
         type: "object",
         properties: {
@@ -268,6 +288,7 @@ const swaggerSpec: OAS3Definition = {
             type: "object",
             description: "Keys: contradictions, findings, redTeam, reconstruction, outlook. Shapes in src/types/case-change.ts.",
           },
+          refreshOutcome: { allOf: [{ $ref: "#/components/schemas/CaseRefreshOutcome" }], nullable: true },
           createdAt: { type: "string", format: "date-time" },
         },
       },

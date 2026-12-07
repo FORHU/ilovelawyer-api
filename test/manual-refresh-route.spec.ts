@@ -53,7 +53,9 @@ describe("POST /:caseId/refresh (manual Refresh analysis)", () => {
     await CaseTerminalCtrl.refresh(req, res);
     expect(res.statusCode).to.equal(202);
     expect(res.body).to.include({ kind: "caseRefresh", status: "IN_PROGRESS" });
-    expect(queued).to.deep.equal([{ kind: "caseRefresh", caseId: "case-1", userId: "user-1" }]);
+    expect(queued[0]).to.include({
+      kind: "caseRefresh", caseId: "case-1", userId: "user-1", caseRefreshStartedAt: res.body.startedAt.toISOString(),
+    });
   });
 
   it("refuses a second click with 409 while the first run is alive, and queues nothing more", async () => {

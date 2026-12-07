@@ -9,6 +9,7 @@ import { TheoryStance } from "@prisma/client";
 import CaseTheoryRepo from "../repositories/case-theory.repository";
 import CaseFindingRepo from "../repositories/case-finding.repository";
 import CaseAccess from "../utils/case-access";
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseGraphSvc from "./case-graph.service";
 import CaseEdgeRepo from "../repositories/case-edge.repository";
 import OrganizationRepo from "../repositories/organization.repository";
@@ -398,6 +399,7 @@ Respond with exactly this fenced block and nothing else:
     if (!proposal) throw new HttpError("Chat Wonder returned no usable theory proposal", 502);
 
     const existing = await CaseTheoryRepo.findLatestAiDraft(caseId);
+    await assertCaseRefreshCurrent(caseId);
     const theory = existing
       ? await CaseTheoryRepo.replaceAiDraft(existing.id, caseId, proposal)
       : await CaseTheoryRepo.create(caseId, { authorUserId: null, title: proposal.title, thesis: proposal.thesis });

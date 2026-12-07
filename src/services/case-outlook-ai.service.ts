@@ -1,7 +1,9 @@
 import { krAnalysisLocale } from "../legal/kr/prompts/output-language";
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import { diffOutlook } from "../utils/case-change-delta";
 import CaseAccess from "../utils/case-access";
+import HttpError from "../utils/http-error";
 import CaseRepo from "../repositories/case.repository";
 import DocumentRepo from "../repositories/document.repository";
 import CaseFindingRepo from "../repositories/case-finding.repository";
@@ -23,9 +25,9 @@ import logger from "../utils/logger";
 // inserts a new CaseOutlook row, and a failed or unparseable run writes nothing, so the previous
 // outlook stays current. Returns the case's current outlook (null if it has never had one).
 export default class CaseOutlookAiSvc {
-  static async generateFromDocuments(caseId: string, userId?: string) {
+  static async generateFromDocuments(caseId: string, userId?: string, opts: { requireComplete?: boolean } = {}) {
     if (userId) await CaseAccess.assertCanEdit(caseId, userId);
-    return AiGenerationLockSvc.run(caseId, "caseOutlook", () => CaseOutlookAiSvc.generateFromDocumentsInner(caseId));
+    return AiGenerationLockSvc.run(caseId, "caseOutlook", () => CaseOutlookAiSvc.generateFromDocumentsInner(caseId, opts.requireComplete));
   }
 
   /** Case Summary's own Regenerate: claims the "caseOutlook" lock before the job is queued, so a
@@ -51,7 +53,7 @@ export default class CaseOutlookAiSvc {
     );
   }
 
-  private static async generateFromDocumentsInner(caseId: string) {
+  private static async generateFromDocumentsInner(caseId: string, requireComplete?: boolean) {
     const docs = await DocumentRepo.listAllByCase(caseId);
     const ready = docs.filter((d) => d.ragStatus === "READY").map((d) => ({ id: d.id, name: d.name }));
     if (ready.length < 1) return CaseOutlookRepo.latest(caseId);
@@ -113,6 +115,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     });
 
     if (!parsed) {
+      if (requireComplete) throw new HttpError("Chat Wonder returned no usable outlook", 502, "REFRESH_INVALID_OUTPUT");
       logger.warn("Case outlook: unusable reply, keeping the previous outlook", { caseId, replyChars: text.length });
       return current;
     }
@@ -127,6 +130,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     if (guarded.confidence !== parsed.confidence) {
       logger.info("Case outlook: confidence capped to LOW on thin evidence", { caseId, modelConfidence: parsed.confidence });
     }
+    await assertCaseRefreshCurrent(caseId);
     return CaseOutlookRepo.insert(caseId, guarded, inputFingerprint);
   }
 }

@@ -1,4 +1,5 @@
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import ManualEditLog from "./manual-edit-log.service";
 import CaseChangeRun from "./case-change-run.service";
 import CaseChangeReads from "./case-change-reads";
@@ -295,6 +296,7 @@ export default class WitnessScoringSvc {
         if (!row && !jev) return;
         savedCount += 1;
 
+        await assertCaseRefreshCurrent(caseId);
         await WitnessRepo.saveAiScore(w.id, caseId, {
           aiCredibility: rubric.score,
           aiRationale: reasons,

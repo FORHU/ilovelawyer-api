@@ -1,3 +1,8 @@
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
+import { RefreshProgress } from "../types/case-refresh";
+import { refreshCorpus } from "../utils/case-refresh-progress";
+import { isJobStale } from "../utils/ai-generation-lock.utils";
+import ConsentSvc from "./consent.service";
 import CaseChangeRun from "./case-change-run.service";
 import { diffFindings } from "../utils/case-change-delta";
 import CaseAccess from "../utils/case-access";
@@ -55,11 +60,25 @@ export default class CaseFindingAiSvc {
     if ((caseRecord.findingsFormatVersion ?? 1) >= FINDINGS_FORMAT_VERSION) return;
     const caseId = caseRecord.id;
     try {
+      await CaseAccess.assertCanEdit(caseId, caseRecord.userId);
+      if (!(await ConsentSvc.mayRunAi(caseRecord.userId))) return;
+      const docs = await DocumentRepo.listAllByCase(caseId);
+      if (!docs.some((d) => d.ragStatus === "READY")) return;
+      const refresh = await AiGenerationJobRepo.findBySubjectAndKind(caseId, "caseRefresh");
+      if (refresh?.status === "IN_PROGRESS" && !isJobStale(refresh)) return;
+      const progress = refresh?.refreshProgress as unknown as RefreshProgress | undefined;
+      if (progress?.inputKey === refreshCorpus(docs).inputKey && progress.steps.findings) return;
+      try {
+        const tenantCode = await CaseAccess.resolveTenantCode(caseId);
+        // KR repairs use caseRefresh's persisted per-step eligibility or a lawyer's explicit retry.
+        if (tenantCode === "KR") return;
+        getCaseFindingPromptBuilder(tenantCode);
+      } catch (err) {
+        if (err instanceof HttpError && err.statusCode === 501) return;
+        throw err;
+      }
       const job = await AiGenerationJobRepo.findBySubjectAndKind(caseId, "caseFinding");
       if (job?.status === "FAILED" && job.finishedAt && Date.now() - job.finishedAt.getTime() < OUTDATED_RETRY_AFTER_MS) return;
-      if (!(await DocumentRepo.listAllByCase(caseId)).some((d) => d.ragStatus === "READY")) return;
-      // Older KR cases can recover through the lawyer's explicit analysis refresh.
-      if (await CaseAccess.resolveTenantCode(caseId) === "KR") return;
       try {
         await AiGenerationLockSvc.begin(caseId, "caseFinding");
       } catch (err) {
@@ -84,9 +103,9 @@ export default class CaseFindingAiSvc {
     await AiGenerationLockSvc.finishWith(caseId, "caseFinding", () => CaseFindingAiSvc.generateFromDocumentsInner(caseId));
   }
 
-  static async generateFromDocuments(caseId: string, userId?: string) {
+  static async generateFromDocuments(caseId: string, userId?: string, opts: { requireComplete?: boolean } = {}) {
     if (userId) await CaseAccess.assertCanEdit(caseId, userId);
-    return AiGenerationLockSvc.run(caseId, "caseFinding", () => CaseFindingAiSvc.generateFromDocumentsInner(caseId));
+    return AiGenerationLockSvc.run(caseId, "caseFinding", () => CaseFindingAiSvc.generateFromDocumentsInner(caseId, undefined, opts.requireComplete));
   }
 
   /**
@@ -124,7 +143,7 @@ export default class CaseFindingAiSvc {
 
   /** With `only`, asks for that one category, Jev-checks it and replaces just its AI rows — the
    * other panels and the case's findings format stamp are left alone. */
-  private static async generateFromDocumentsInner(caseId: string, only?: RegenerableCategory) {
+  private static async generateFromDocumentsInner(caseId: string, only?: RegenerableCategory, requireComplete?: boolean) {
     const tenantCode = await CaseAccess.resolveTenantCode(caseId);
     const ukJurisdiction = tenantCode === "UK" ? await CaseAccess.resolveUkJurisdiction(caseId) : null;
     const clientSide = await CaseAccess.resolveClientSide(caseId);
@@ -177,12 +196,14 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     if (!parsed) {
       // A panel's Regenerate must report the failure; the background run just stays outdated (below).
       if (only) throw new HttpError("Chat Wonder returned no usable findings", 502);
+      if (requireComplete) throw new HttpError("Chat Wonder returned no usable findings", 502, "REFRESH_INVALID_OUTPUT");
       return CaseFindingRepo.list(caseId);
     }
     const batch = only ? parsed.filter((p) => p.category === only) : parsed;
     // Jev re-rates the categories it has a check for (see finding-jev.service.ts).
     const rows = await FindingJevSvc.verifyParsed(caseId, batch);
     logger.info("Case findings verified", { caseId, only: only ?? null, jevChecked: rows.filter((r) => r.jev !== undefined).length });
+    await assertCaseRefreshCurrent(caseId);
     if (only) return CaseFindingRepo.replaceAiFindings(caseId, rows, only);
     const saved = await CaseFindingRepo.replaceAiFindings(caseId, rows);
     // Only a parsed, saved batch counts as current — an unparseable reply leaves the case outdated

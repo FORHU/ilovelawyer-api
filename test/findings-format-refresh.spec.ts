@@ -11,6 +11,8 @@ import AiGenerationQueue from "../src/queues/ai-generation.queue";
 import CaseAccess from "../src/utils/case-access";
 import HttpError from "../src/utils/http-error";
 import { FINDINGS_FORMAT_VERSION } from "../src/constants";
+import CaseAccess from "../src/utils/case-access";
+import ConsentSvc from "../src/services/consent.service";
 
 describe("CaseFindingAiSvc.scheduleIfOutdated", () => {
   const originals = {
@@ -19,6 +21,9 @@ describe("CaseFindingAiSvc.scheduleIfOutdated", () => {
     tenant: CaseAccess.resolveTenantCode,
     begin: AiGenerationLockSvc.begin,
     enqueue: AiGenerationQueue.enqueue,
+    assertCanEdit: CaseAccess.assertCanEdit,
+    resolveTenant: CaseAccess.resolveTenantCode,
+    aiConsent: ConsentSvc.mayRunAi,
   };
   let job: unknown;
   let docs: { ragStatus: string }[];
@@ -40,6 +45,9 @@ describe("CaseFindingAiSvc.scheduleIfOutdated", () => {
       begun.push(`${caseId}:${kind}`);
     };
     (AiGenerationQueue as any).enqueue = (j: unknown) => enqueued.push(j);
+    (CaseAccess as any).assertCanEdit = async () => {};
+    (CaseAccess as any).resolveTenantCode = async () => "PH";
+    ConsentSvc.mayRunAi = async () => true;
   });
   afterEach(() => {
     (AiGenerationJobRepo as any).findBySubjectAndKind = originals.findJob;
@@ -47,6 +55,9 @@ describe("CaseFindingAiSvc.scheduleIfOutdated", () => {
     CaseAccess.resolveTenantCode = originals.tenant;
     (AiGenerationLockSvc as any).begin = originals.begin;
     (AiGenerationQueue as any).enqueue = originals.enqueue;
+    CaseAccess.assertCanEdit = originals.assertCanEdit;
+    CaseAccess.resolveTenantCode = originals.resolveTenant;
+    ConsentSvc.mayRunAi = originals.aiConsent;
   });
 
   const caseRow = (findingsFormatVersion: number | null) => ({ id: "case-1", userId: "owner-1", findingsFormatVersion });
@@ -65,6 +76,14 @@ describe("CaseFindingAiSvc.scheduleIfOutdated", () => {
       expect(enqueued).to.deep.equal([{ kind: "caseFinding", caseId: "case-1", userId: "owner-1" }]);
     });
   }
+
+  it("reopening a case with unsupported findings does not queue repeated repairs", async () => {
+    (CaseAccess as any).resolveTenantCode = async () => "KR";
+    await CaseFindingAiSvc.scheduleIfOutdated(caseRow(null));
+    await CaseFindingAiSvc.scheduleIfOutdated(caseRow(null));
+    expect(begun).to.deep.equal([]);
+    expect(enqueued).to.deep.equal([]);
+  });
 
   it("doesn't queue again while a run holds the lock", async () => {
     beginError = new HttpError("already running", 409);

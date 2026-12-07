@@ -8,6 +8,7 @@ import { ACCESS_TOKEN_SECRET } from "../src/config";
 import prisma from "../src/lib/prisma";
 import errorHandler from "../src/middleware/error-handler.middleware";
 import AiGenerationQueue from "../src/queues/ai-generation.queue";
+import { runCasePostExtraction } from "../src/queues/case-post-extraction";
 import caseRouter from "../src/routes/case.route";
 import AiGenerationLockSvc from "../src/services/ai-generation-lock.service";
 import AudioOverviewSvc from "../src/services/audio-overview.service";
@@ -109,6 +110,8 @@ describe("KR Terminal refresh of a synthetic older case (local Postgres)", () =>
           });
         } else if (prompt.includes("Red Team Threat Assessment")) {
           content = "### 절차상 쟁점\n추가 자료가 필요합니다.";
+        } else if (prompt.includes("pleaded claims")) {
+          content = block("CLAIMS", []);
         } else if (prompt.includes("[WITNESSES]")) {
           content = block("WITNESSES", [{ name: "박하늘", role: "임대인", documentId: doc.id, quote }]);
         } else if (prompt.includes("[SCORES]")) {
@@ -121,7 +124,7 @@ describe("KR Terminal refresh of a synthetic older case (local Postgres)", () =>
         return { content };
       });
 
-      const jobs: { kind: string; caseId: string; userId: string }[] = [];
+      const jobs: { caseRefreshStartedAt: string; kind: string; caseId: string; userId: string }[] = [];
       patch(AiGenerationQueue, "enqueueLawyerAction", (job: typeof jobs[number]) => jobs.push(job));
       patch(AiGenerationQueue, "enqueue", (job: typeof jobs[number]) => jobs.push(job));
       const app = express().use("/api/my-cases", caseRouter).use(errorHandler);
@@ -146,11 +149,14 @@ describe("KR Terminal refresh of a synthetic older case (local Postgres)", () =>
       await prisma.consent.updateMany({ where: { userId: lawyer.id }, data: { withdrawnAt: null } });
       const queued = await refresh().set("Authorization", lawyerAuth).expect(202);
       expect(queued.body).to.include({ kind: "caseRefresh", status: "IN_PROGRESS" });
-      expect(jobs).to.deep.equal([{ kind: "caseRefresh", caseId, userId: lawyer.id }]);
-      await CaseRefreshSvc.runQueued(jobs[0].caseId, jobs[0].userId);
+      expect(jobs).to.have.length(1);
+      expect(jobs[0]).to.include({ kind: "caseRefresh", caseId, userId: lawyer.id });
+      expect(jobs[0].caseRefreshStartedAt).to.equal(queued.body.startedAt);
+      await CaseRefreshSvc.runQueued(jobs[0].caseId, jobs[0].userId, "manual", jobs[0].caseRefreshStartedAt);
 
       const completed = await status().set("Authorization", lawyerAuth).expect(200);
       expect(completed.body).to.include({ status: "DONE" });
+      expect(completed.body.refreshOutcome, JSON.stringify(completed.body.refreshOutcome)).to.include({ partial: false });
       const snapshot = await request(app).get(`/api/my-cases/${caseId}/snapshot`).set("Authorization", lawyerAuth).expect(200);
       expect(snapshot.body.outlook).to.include({ rationale: "계약서만 있습니다." });
       expect(snapshot.body.caseMindMap).to.include({ documentCount: 1, isStale: false });
@@ -186,6 +192,11 @@ describe("KR Terminal refresh of a synthetic older case (local Postgres)", () =>
       expect(documents).to.have.length(1);
       expect(documents[0]).to.include({ id: doc.id, ragStatus: "READY", name });
       expect(await prisma.caseDocumentChunk.findUnique({ where: { id: chunk.id } })).to.deep.equal(chunk);
+      const callsAfterManualRun = providerCalls;
+      await runCasePostExtraction(caseId, lawyer.id);
+      await runCasePostExtraction(caseId, lawyer.id);
+      await CaseFindingAiSvc.scheduleIfOutdated({ id: caseId, userId: lawyer.id, findingsFormatVersion: 1 });
+      expect(providerCalls).to.equal(callsAfterManualRun);
       expect(jobs).to.have.length(1);
     } finally {
       restore.reverse().forEach((undo) => undo());

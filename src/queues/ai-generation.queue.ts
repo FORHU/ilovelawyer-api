@@ -71,6 +71,8 @@ export interface QueuedAiGenerationJob {
   kind: QueuedAiGenerationKind;
   caseId: string;
   userId: string;
+  /** Associates a manual refresh delivery with the lock that queued it. */
+  caseRefreshStartedAt?: string;
   // theoryDiff only — which pair to diff. Every other kind ignores these.
   theoryAId?: string;
   theoryBId?: string;
@@ -95,7 +97,7 @@ export interface QueuedAiGenerationJob {
 // message is actually being processed, well after both modules have finished loading, so the
 // cycle never matters at module-init time.
 const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Promise<unknown>> = {
-  caseRefresh: (job) => CaseRefreshSvc.runQueued(job.caseId, job.userId),
+  caseRefresh: (job) => CaseRefreshSvc.runQueued(job.caseId, job.userId, "manual", job.caseRefreshStartedAt),
   redTeam: (job) => RedTeamSvc.runQueued(job.caseId, job.userId),
   caseReconstruction: (job) => CaseReconstructionSvc.runQueued(job.caseId, job.userId),
   caseTheoryPropose: (job) => CaseTheorySvc.runQueuedPropose(job.caseId, job.userId),
@@ -199,12 +201,8 @@ export default class AiGenerationQueue {
   private static active = 0;
   private static memoryWait: WaitItem[] = [];
 
-  /** `delaySeconds` is only meaningful on the real SQS path — the in-memory fallback below (used
-   * when sendMessage itself fails, e.g. the queue is misconfigured/unreachable) runs the job
-   * immediately regardless, same as it always has for the other kinds. That's an accepted
-   * degraded-mode trade-off: an infra outage turns a delayed/debounced trigger into an immediate
-   * one rather than dropping it, and casePostExtraction's own pending/fingerprint checks
-   * (case-post-extraction.ts) still guard against that being wasteful. */
+  /** Delayed post-extraction retries also wait in the in-memory fallback, where an immediate
+   * delivery would arrive before the persisted backoff has expired. */
   static enqueue(job: QueuedAiGenerationJob, delaySeconds?: number): void {
     if (job.kind === "clientIntake" && !AI_GENERATION_QUEUE_URL) {
       throw new Error("The intake worker has no generation queue configured.");
@@ -212,8 +210,12 @@ export default class AiGenerationQueue {
     const body = JSON.stringify(job);
     sendMessage(AI_GENERATION_QUEUE_URL, body, delaySeconds).catch((err) => {
       logger.error("Failed to enqueue AI generation job", { err, job });
-      this.memoryWait.push({ job, receiptHandle: null });
-      this.pump();
+      const fallback = () => {
+        this.memoryWait.push({ job, receiptHandle: null });
+        this.pump();
+      };
+      if (job.kind === "casePostExtraction" && delaySeconds) setTimeout(fallback, delaySeconds * 1000).unref();
+      else fallback();
     });
   }
 
