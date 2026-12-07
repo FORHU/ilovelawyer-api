@@ -137,7 +137,10 @@ export default class EngagementMessageSvc {
       emitToUser(share.recipientId, CLIENT_HANDOFF_SOCKET_EVENTS.ENGAGEMENT_MESSAGE, event);
     }
     const scope = await EngagementEvidenceSvc.scope(actor, thread.id, thread.claim.id);
-    return { ...message, attachment: await EngagementEvidenceSvc.attachment(scope, share.id) };
+    const attachment = await EngagementEvidenceSvc.attachment(scope, share.id);
+    // Storage lookup can outlast a concurrent closure or consent change.
+    const currentScope = attachment && await EngagementEvidenceSvc.scope(actor, thread.id, thread.claim.id);
+    return { ...message, attachment: currentScope && currentScope.consentVersion === share.consentVersion ? attachment : null };
   }
 
   /** Marks the thread read for `side`, now. */

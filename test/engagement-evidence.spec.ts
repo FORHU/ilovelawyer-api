@@ -149,4 +149,41 @@ describe("versioned engagement evidence", function () {
     await prisma.clientRequest.update({ where: { id: requestId }, data: { status: "CLOSED" } });
     await request(app).get(`${lawyer()}${path}`).set(lawyerAuth(lawyerId)).expect(404);
   });
+
+  it("omits file actions when the engagement closes during Send response preparation", async () => {
+    await prisma.clientRequest.update({ where: { id: requestId }, data: { status: "ENGAGED" } });
+    const picker = await request(app).get(`${client()}/evidence/eligible`).set(clientHeaders).expect(200);
+    const head = s3.headOriginal;
+    let count = 0;
+    let signalProjection = () => {};
+    let resumeProjection = () => {};
+    const projectionStarted = new Promise<void>(resolve => { signalProjection = resolve; });
+    const projectionReleased = new Promise<void>(resolve => { resumeProjection = resolve; });
+    Object.assign(s3, {
+      headOriginal: async (key: string, versionId?: string) => {
+        if (versionId && ++count === 2) {
+          signalProjection();
+          await projectionReleased;
+        }
+        return head(key, versionId);
+      },
+    });
+    const retryKey = "close-during-send-response";
+    const send = request(app).post(`${client()}/messages`).set(clientHeaders).set("Idempotency-Key", retryKey)
+      .send({ documentId, expectedRevisionId: picker.body.items[0].revisionId })
+      .expect(201).timeout(10000).then(response => response);
+    try {
+      await Promise.race([projectionStarted, send.then(() => { throw new Error("Send skipped response projection"); })]);
+      await prisma.clientRequest.update({ where: { id: requestId }, data: { status: "CLOSED" } });
+    } finally {
+      resumeProjection();
+      Object.assign(s3, { headOriginal: head });
+    }
+    const sent = await send;
+    expect(sent.body.attachment).to.equal(null);
+    const share = await prisma.engagementEvidenceShare.findFirstOrThrow({
+      where: { requestId, idempotencyKey: retryKey },
+    });
+    await request(app).get(`${lawyer()}/evidence/${share.id}/file`).set(lawyerAuth(lawyerId)).expect(404);
+  });
 });
