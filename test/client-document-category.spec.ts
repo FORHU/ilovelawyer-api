@@ -34,10 +34,10 @@ describe("bulk document category inputs", () => {
     await prisma.document.createMany({ data: ids.map((id) => ({ ...data, id })) });
     const other = await prisma.document.create({ data: { ...data, caseId: second.id } });
     const archived = await prisma.document.create({ data: { ...data, status: "ARCHIVED" } });
-    const update = (documentIds: string[]) => Evidence.categorizeDocuments(workspace, matter.id, documentIds, "Receipts");
+    const update = (documentIds: string[]) => Evidence.categorizeDocuments(workspace, user.id, matter.id, documentIds, "Receipts");
     const outsideWorkspace = await prisma.document.create({ data: { ...data, organizationId: null } });
     for (const hidden of [other, archived, outsideWorkspace]) await assert.rejects(update([...ids, hidden.id]), { statusCode: 404 });
-    await assert.rejects(Evidence.categorizeDocuments({ ...workspace, id: randomUUID() }, matter.id, ids, "Receipts"), { statusCode: 404 });
+    await assert.rejects(Evidence.categorizeDocuments({ ...workspace, id: randomUUID() }, user.id, matter.id, ids, "Receipts"), { statusCode: 404 });
     assert.equal(await prisma.document.count({ where: { caseId: matter.id, category: "Receipts" } }), 0);
     assert.deepEqual(await update(ids), { count: ids.length, category: "Receipts" });
     assert.deepEqual(await update(ids), { count: ids.length, category: "Receipts" });
