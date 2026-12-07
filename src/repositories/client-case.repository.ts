@@ -40,6 +40,11 @@ export default class ClientCaseRepo {
     return prisma.case.findFirst({ where: { id, organizationId, clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
   }
 
+  /** Whether the case is archived, or already pending deletion: what a KR delete checks first (#1087). */
+  static async removalState(id: string, organizationId: string, userId: string) {
+    return prisma.case.findFirst({ where: { id, organizationId, userId }, select: { status: true, clientPurgeAt: true } });
+  }
+
   /** Forgets the stored check, so the next read asks Jev again (the case's details changed). */
   static async clearReadiness(id: string) {
     await prisma.case.update({ where: { id }, data: { lawyerReadiness: Prisma.DbNull } });
