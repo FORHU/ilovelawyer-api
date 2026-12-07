@@ -1,3 +1,4 @@
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import ManualEditLog from "./manual-edit-log.service";
 import CaseAccess from "../utils/case-access";
 import DocumentRepo from "../repositories/document.repository";
@@ -20,9 +21,9 @@ import AiGenerationLockSvc from "./ai-generation-lock.service";
  * and tied them to nothing). Mirrors CaseFindingAiSvc's prompt->parse->replace-AI-rows shape. */
 export default class MissingEvidenceAiSvc {
   /** Unqueued generate, holding the "missingEvidence" lock — the analysis refresh's step. */
-  static async generateFromDocuments(caseId: string, userId?: string) {
+  static async generateFromDocuments(caseId: string, userId?: string, opts: { requireComplete?: boolean } = {}) {
     if (userId) await CaseAccess.assertCanEdit(caseId, userId);
-    return AiGenerationLockSvc.run(caseId, "missingEvidence", () => MissingEvidenceAiSvc.generateInner(caseId));
+    return AiGenerationLockSvc.run(caseId, "missingEvidence", () => MissingEvidenceAiSvc.generateInner(caseId, opts.requireComplete));
   }
 
   /** Fast, synchronous half of the pane's own Regenerate — access check + claiming the job row —
@@ -67,7 +68,7 @@ export default class MissingEvidenceAiSvc {
     return row;
   }
 
-  private static async generateInner(caseId: string) {
+  private static async generateInner(caseId: string, requireComplete?: boolean) {
     const tenantCode = await CaseAccess.resolveTenantCode(caseId);
     const ukJurisdiction = tenantCode === "UK" ? await CaseAccess.resolveUkJurisdiction(caseId) : null;
     const docs = await DocumentRepo.listAllByCase(caseId);
@@ -111,6 +112,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       itemCount: parsed?.length ?? null,
     });
     // An unparseable reply leaves the case with the rows it already had, rather than wiping them.
+    if (requireComplete && !parsed) throw new HttpError("Chat Wonder returned no usable missing-evidence items", 502, "REFRESH_INVALID_OUTPUT");
     if (!parsed) return MissingEvidenceRepo.list(caseId);
 
     const rows: AiMissingEvidenceRow[] = parsed.map((item) => ({
@@ -122,6 +124,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       claimId: (item.claimHandle && byHandle.get(item.claimHandle)) || null,
       severity: item.severity,
     }));
+    await assertCaseRefreshCurrent(caseId);
     return MissingEvidenceRepo.replaceAiItems(caseId, rows);
   }
 }

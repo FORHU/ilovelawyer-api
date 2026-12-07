@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import CaseChangeSummaryRepo from "../repositories/case-change-summary.repository";
 import CaseRepo from "../repositories/case.repository";
 import { CaseChangeDeltas, CaseChangePane, CaseChangeReason, ChangedDocument, PaneNotRun } from "../types/case-change";
+import { RefreshOutcome } from "../types/case-refresh";
 import { countChanges } from "../utils/case-change-delta";
 import { diffDocumentIds, mindMapDocumentIds } from "../utils/ready-set-fingerprint";
 import HttpError from "../utils/http-error";
@@ -116,6 +117,8 @@ export default class CaseChangeRun {
     reason: Exclude<CaseChangeReason, "regenerate">;
     actorId: string | null;
     documents: RunDocument[];
+    refreshOutcome?: RefreshOutcome;
+    lastRefreshedAt?: Date | null;
   }): Promise<{ id: string; totalChanges: number } | null> {
     try {
       const readyDocumentIds = mindMapDocumentIds(input.documents);
@@ -123,7 +126,7 @@ export default class CaseChangeRun {
       // evidence and records no documents, so it is never the baseline.
       const [previous, lastRefreshedAt] = await Promise.all([
         CaseChangeSummaryRepo.latestRefresh(this.caseId),
-        CaseRepo.getLastRefreshedAt(this.caseId),
+        input.lastRefreshedAt === undefined ? CaseRepo.getLastRefreshedAt(this.caseId) : input.lastRefreshedAt,
       ]);
       // A case's first summary has nothing to compare with, so no document is "new" to it.
       const { added, removed } = previous ? diffDocumentIds(previous.readyDocumentIds, readyDocumentIds) : { added: [], removed: [] };
@@ -136,6 +139,7 @@ export default class CaseChangeRun {
         documentsAdded: named(added),
         documentsRemoved: named(removed),
         firstAnalysis: !previous && !lastRefreshedAt,
+        refreshOutcome: input.refreshOutcome,
       });
     } catch (err) {
       logger.warn("Change summary not saved", { err, caseId: this.caseId, id: this.id });
@@ -168,6 +172,7 @@ export default class CaseChangeRun {
     documentsAdded: ChangedDocument[];
     documentsRemoved: ChangedDocument[];
     firstAnalysis: boolean;
+    refreshOutcome?: RefreshOutcome;
   }): Promise<{ id: string; totalChanges: number }> {
     const totalChanges = countChanges(this.deltas);
     await CaseChangeSummaryRepo.create({

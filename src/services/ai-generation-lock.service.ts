@@ -6,6 +6,11 @@ import AiGenerationJobRepo from "../repositories/ai-generation-job.repository";
 import { emitToCase } from "../lib/socket";
 import logger from "../utils/logger";
 import LlmUsageSvc from "./llm-usage.service";
+import { Prisma } from "@prisma/client";
+
+function wasReplaced(err: unknown) {
+  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025";
+}
 
 /**
  * Generic "is a generation currently running" lock, shared by every Chat-Wonder-backed
@@ -75,6 +80,12 @@ export default class AiGenerationLockSvc {
     return AiGenerationJobRepo.findBySubjectAndKind(subjectId, kind);
   }
 
+  static serializeStatus(row: Awaited<ReturnType<typeof AiGenerationJobRepo.findBySubjectAndKind>>) {
+    if (!row) return null;
+    const { refreshProgress: _progress, refreshWorkerId: _worker, refreshOutcome, ...status } = row;
+    return { ...status, ...(refreshOutcome ? { refreshOutcome } : {}) };
+  }
+
   /** GET /api/my-cases/:caseId/ai-jobs/:kind — case-access-checked status lookup, reused by
    * every case-scoped Generate/Refresh/Scan button's polling hook. */
   static async getStatusForCase(caseId: string, userId: string, kind: AiGenerationKind) {
@@ -85,7 +96,11 @@ export default class AiGenerationLockSvc {
     // same test `begin` uses to reclaim it — close it out as failed instead.
     if (row?.status === "IN_PROGRESS" && isJobStale(row)) {
       logger.warn("AiGenerationLockSvc: closing a run that never finished", { caseId, kind, startedAt: row.startedAt });
-      await this.finish(caseId, kind, "FAILED", "Interrupted: the run stopped before it finished. Try again.");
+      try {
+        await this.finish(caseId, kind, "FAILED", "Interrupted: the run stopped before it finished. Try again.", undefined, row);
+      } catch (err) {
+        if (!wasReplaced(err)) throw err;
+      }
       return this.getStatus(caseId, kind);
     }
     return row;
@@ -99,21 +114,38 @@ export default class AiGenerationLockSvc {
    * finished/stale row" path does a check-then-update, which carries a narrow, low-stakes race
    * (worst case: two generations run concurrently, no worse than today's status quo).
    */
-  static async begin(subjectId: string, kind: AiGenerationKind): Promise<void> {
+  static async begin(
+    subjectId: string, kind: AiGenerationKind, expected?: { startedAt: Date; status: string } | null,
+  ): Promise<void> {
+    const conflict = () => new HttpError(`${kind} generation is already in progress`, 409);
     try {
+      if (expected) {
+        const existing = await this.getStatus(subjectId, kind);
+        if (!existing || existing.startedAt.getTime() !== expected.startedAt.getTime() || existing.status !== expected.status ||
+            (existing.status === "IN_PROGRESS" && !isJobStale(existing))) throw conflict();
+        const row = await AiGenerationJobRepo.markInProgress(subjectId, kind, existing);
+        this.emit(subjectId, "ai-job:started", kind, row);
+        return;
+      }
       const row = await AiGenerationJobRepo.create(subjectId, kind);
       this.emit(subjectId, "ai-job:started", kind, row);
       return;
     } catch (err) {
+      if (wasReplaced(err) || (expected === null && isUniqueConstraintError(err))) throw conflict();
       if (!isUniqueConstraintError(err)) throw err;
     }
 
     const existing = await this.getStatus(subjectId, kind);
-    if (existing?.status === "IN_PROGRESS" && !isJobStale(existing)) {
-      throw new HttpError(`${kind} generation is already in progress`, 409);
+    if (!existing || (existing.status === "IN_PROGRESS" && !isJobStale(existing))) {
+      throw conflict();
     }
-    const row = await AiGenerationJobRepo.markInProgress(subjectId, kind);
-    this.emit(subjectId, "ai-job:started", kind, row);
+    try {
+      const row = await AiGenerationJobRepo.markInProgress(subjectId, kind, existing);
+      this.emit(subjectId, "ai-job:started", kind, row);
+    } catch (err) {
+      if (!wasReplaced(err)) throw err;
+      throw conflict();
+    }
   }
 
   /**
@@ -124,9 +156,9 @@ export default class AiGenerationLockSvc {
    * logged, never thrown, since a missed progress tick must not fail the generation itself. A
    * report for a job that has already finished is dropped (see updateStage).
    */
-  static async setStage(subjectId: string, kind: AiGenerationKind, stage: string): Promise<void> {
+  static async setStage(subjectId: string, kind: AiGenerationKind, stage: string, workerId?: string): Promise<void> {
     try {
-      if (!(await AiGenerationJobRepo.updateStage(subjectId, kind, stage))) return;
+      if (!(await AiGenerationJobRepo.updateStage(subjectId, kind, stage, workerId))) return;
       const row = await this.getStatus(subjectId, kind);
       if (row?.status === "IN_PROGRESS") this.emit(subjectId, "ai-job:progress", kind, row);
     } catch (err) {
@@ -139,8 +171,10 @@ export default class AiGenerationLockSvc {
     kind: AiGenerationKind,
     status: "DONE" | "FAILED",
     error?: string,
+    workerId?: string,
+    interrupted?: { startedAt: Date; heartbeatAt?: Date | null },
   ): Promise<void> {
-    const row = await AiGenerationJobRepo.updateStatus(subjectId, kind, status, error);
+    const row = await AiGenerationJobRepo.updateStatus(subjectId, kind, status, error, workerId, interrupted);
     this.emit(subjectId, status === "DONE" ? "ai-job:done" : "ai-job:failed", kind, row);
   }
 
@@ -160,29 +194,37 @@ export default class AiGenerationLockSvc {
    * handing off to AiGenerationQueue) and just needs the actual work run and the lock closed
    * out. Calling `run` here instead would throw 409 against the row `begin()` just created.
    */
-  static async finishWith<T>(subjectId: string, kind: AiGenerationKind, fn: () => Promise<T>): Promise<T> {
-    const stopHeartbeat = this.startHeartbeat(subjectId, kind);
+  static async finishWith<T>(subjectId: string, kind: AiGenerationKind, fn: () => Promise<T>, workerId?: string): Promise<T> {
+    const stopHeartbeat = this.startHeartbeat(subjectId, kind, workerId);
+    let result: T;
     try {
       // Every LLM call the work makes (Chat Wonder, Jev, embeddings) is attributed to the case's
       // user and organization in the usage ledger.
-      const result = await LlmUsageSvc.runInCaseScope(subjectId, fn);
-      stopHeartbeat();
-      await this.finish(subjectId, kind, "DONE");
-      return result;
+      result = await LlmUsageSvc.runInCaseScope(subjectId, fn);
     } catch (err) {
-      stopHeartbeat();
-      await this.finish(subjectId, kind, "FAILED", err instanceof Error ? err.message : String(err));
+      const message = workerId && (!(err instanceof HttpError) || !err.code?.startsWith("CASE_REFRESH_"))
+        ? "The case refresh could not finish."
+        : err instanceof Error ? err.message : String(err);
+      try {
+        await this.finish(subjectId, kind, "FAILED", message, workerId);
+      } catch (finishError) {
+        if (!workerId || !wasReplaced(finishError)) throw finishError;
+      }
       throw err;
+    } finally {
+      stopHeartbeat();
     }
+    await this.finish(subjectId, kind, "DONE", undefined, workerId);
+    return result;
   }
 
   /** Stamps the job's heartbeat now and every HEARTBEAT_INTERVAL_MS until the returned stop is
    * called, so a run lost to a restart is recognised by its silence (isJobStale) instead of
    * looking busy for as long as the slowest legitimate run could take. Best-effort: a failed
    * stamp is logged, never thrown. */
-  private static startHeartbeat(subjectId: string, kind: AiGenerationKind): () => void {
+  private static startHeartbeat(subjectId: string, kind: AiGenerationKind, workerId?: string): () => void {
     const beat = () =>
-      AiGenerationJobRepo.touchHeartbeat(subjectId, kind).catch((err) =>
+      AiGenerationJobRepo.touchHeartbeat(subjectId, kind, workerId).catch((err) =>
         logger.warn("AiGenerationLockSvc: heartbeat failed", { err, subjectId, kind }),
       );
     void beat();

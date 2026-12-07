@@ -1,3 +1,4 @@
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import CaseChangeReads from "./case-change-reads";
 import { diffDamages } from "../utils/case-change-delta";
@@ -101,10 +102,11 @@ export default class DamagesExtractSvc {
    * `rereadAll` (a run the lawyer started) first marks every document unread, under the lock, so
    * documents read before — whose first read found nothing — are read again. Dismissed entries
    * stay dismissed and existing ones aren't duplicated. */
-  static async extractAllPending(caseId: string, userId: string, opts: { rereadAll?: boolean } = {}): Promise<{ batches: number }> {
+  static async extractAllPending(caseId: string, userId: string, opts: { rereadAll?: boolean; continueInRefresh?: boolean } = {}): Promise<{ batches: number; hasMore?: boolean }> {
     if (!opts.rereadAll && (await DocumentRepo.listPendingDamagesExtraction(caseId)).length === 0) return { batches: 0 };
     let batches = 0;
     const hasMore = await AiGenerationLockSvc.run(caseId, "damagesExtract", async () => {
+      await assertCaseRefreshCurrent(caseId);
       if (opts.rereadAll) await DocumentRepo.clearDamagesExtracted(caseId);
       let more = true;
       while (more && batches < MAX_BATCHES_PER_REFRESH) {
@@ -113,8 +115,8 @@ export default class DamagesExtractSvc {
       }
       return more;
     });
-    if (hasMore) DamagesExtractSvc.schedule(caseId, userId);
-    return { batches };
+    if (hasMore && !opts.continueInRefresh) DamagesExtractSvc.schedule(caseId, userId);
+    return opts.continueInRefresh ? { batches, hasMore } : { batches };
   }
 
   /** The Damages pane's own Regenerate: read new documents for damage items, then re-rate every
@@ -280,6 +282,7 @@ export default class DamagesExtractSvc {
     }
     const created = [];
     for (const h of fresh) {
+      await assertCaseRefreshCurrent(caseId);
       const row = await DamageClaimRepo.createFromAi(caseId, {
         kind: h.kind,
         title: h.title,
@@ -293,6 +296,7 @@ export default class DamagesExtractSvc {
       await CaseGraphSvc.ensureNode(caseId, "DAMAGE_CLAIM", row.id);
       created.push(row);
     }
+    await assertCaseRefreshCurrent(caseId);
     await DocumentRepo.markDamagesExtracted(batch.map((d) => d.id));
 
     if (created.length > 0 || filled.length > 0 || withdrawn.length > 0) {
@@ -332,6 +336,7 @@ export default class DamagesExtractSvc {
    * can't carry (isExcludedOnUkCriminalCase). Returns their ids. */
   private static async withdrawExcludedSuggestions(caseId: string): Promise<string[]> {
     const waiting = (await DamageClaimRepo.list(caseId)).filter((h) => h.source === "AI" && !h.accepted && isExcludedOnUkCriminalCase(h));
+    await assertCaseRefreshCurrent(caseId);
     for (const h of waiting) await DamageClaimRepo.delete(h.id, caseId);
     if (waiting.length) logger.info("Damages extract: withdrew suggestions a criminal case can't carry", { caseId, count: waiting.length });
     return waiting.map((h) => h.id);

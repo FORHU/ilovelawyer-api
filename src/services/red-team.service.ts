@@ -1,3 +1,4 @@
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import { diffRedTeam } from "../utils/case-change-delta";
 import CaseAccess from "../utils/case-access";
@@ -219,6 +220,7 @@ export default class RedTeamSvc {
     });
     if (!content) throw new HttpError("Chat Wonder returned no assessment text", 502);
 
+    await assertCaseRefreshCurrent(caseId);
     const row = await RedTeamRepo.upsert(caseId, content, claims, args);
     await OrganizationRepo.writeAudit({ caseId, actorId: userId, action: "redTeam.generate", payload: { id: row.id } });
     return row;

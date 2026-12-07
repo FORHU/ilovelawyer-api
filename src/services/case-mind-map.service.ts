@@ -1,3 +1,4 @@
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import CaseChangeReads from "./case-change-reads";
 import { diffMindMap } from "../utils/case-change-delta";
@@ -383,6 +384,7 @@ export default class CaseMindMapSvc {
       // Every document the map was built from is gone (deleted or archived): hide it rather than
       // keep showing points drawn from documents that are no longer in the case.
       if (existing && !existing.retiredAt) {
+        await assertCaseRefreshCurrent(caseId);
         await MindMapRepo.retireCaseMap(existing.id);
         return skip("retired");
       }
@@ -395,6 +397,7 @@ export default class CaseMindMapSvc {
     if (existing && !existing.retiredAt && reason !== "manual") {
       if (reason === "auto" && existing.readySetFingerprint === fingerprint) return skip("unchanged");
       if (await MindMapRepo.caseMapHasUserChanges(existing.id)) {
+        await assertCaseRefreshCurrent(caseId);
         const syncedPoints = await CaseMindMapSvc.syncRemovedDocuments(existing, current);
         return skip("userChanges", { syncedPoints });
       }
@@ -466,8 +469,10 @@ ${wrapExtractedText(
       return skipOrFail("noCitedPoints", "The AI's map didn't cite the case documents. Try again.", 502, { droppedSources: dropped, uncitedPoints });
     }
 
-    const save = (expectedVersion: number | null) =>
-      MindMapRepo.saveCaseBuild({ caseId, expectedVersion, data: tree, readySetFingerprint: fingerprint, documentIds: currentIds, userId });
+    const save = async (expectedVersion: number | null) => {
+      await assertCaseRefreshCurrent(caseId);
+      return MindMapRepo.saveCaseBuild({ caseId, expectedVersion, data: tree, readySetFingerprint: fingerprint, documentIds: currentIds, userId });
+    };
     try {
       let saved;
       try {

@@ -70,6 +70,8 @@ export interface QueuedAiGenerationJob {
   kind: QueuedAiGenerationKind;
   caseId: string;
   userId: string;
+  /** Associates a manual refresh delivery with the lock that queued it. */
+  caseRefreshStartedAt?: string;
   // theoryDiff only — which pair to diff. Every other kind ignores these.
   theoryAId?: string;
   theoryBId?: string;
@@ -94,7 +96,7 @@ export interface QueuedAiGenerationJob {
 // message is actually being processed, well after both modules have finished loading, so the
 // cycle never matters at module-init time.
 const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Promise<unknown>> = {
-  caseRefresh: (job) => CaseRefreshSvc.runQueued(job.caseId, job.userId),
+  caseRefresh: (job) => CaseRefreshSvc.runQueued(job.caseId, job.userId, "manual", job.caseRefreshStartedAt),
   redTeam: (job) => RedTeamSvc.runQueued(job.caseId, job.userId),
   caseReconstruction: (job) => CaseReconstructionSvc.runQueued(job.caseId, job.userId),
   caseTheoryPropose: (job) => CaseTheorySvc.runQueuedPropose(job.caseId, job.userId),
@@ -211,8 +213,12 @@ export default class AiGenerationQueue {
     const body = JSON.stringify(job);
     sendMessage(AI_GENERATION_QUEUE_URL, body, delaySeconds).catch((err) => {
       logger.error("Failed to enqueue AI generation job", { err, job });
-      this.memoryWait.push({ job, receiptHandle: null });
-      this.pump();
+      const fallback = () => {
+        this.memoryWait.push({ job, receiptHandle: null });
+        this.pump();
+      };
+      if (job.kind === "casePostExtraction" && delaySeconds) setTimeout(fallback, delaySeconds * 1000).unref();
+      else fallback();
     });
   }
 

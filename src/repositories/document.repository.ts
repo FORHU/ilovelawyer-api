@@ -3,6 +3,7 @@ import prisma from "../lib/prisma";
 import CaseAccess from "../utils/case-access";
 import { Prisma, RagStatus, DocumentStatus, DocumentFailureReason } from "@prisma/client";
 import CaseRepo from "./case.repository";
+import { randomUUID } from "node:crypto";
 import { scopeWhere, type WorkspaceScope } from "../utils/workspace";
 
 type DbClient = Prisma.TransactionClient | typeof prisma;
@@ -274,7 +275,10 @@ export default class DocumentRepo {
    * file being read again still shows it failed before (#192). */
   static async updateRagStatus(id: string, ragStatus: RagStatus, failureReason?: DocumentFailureReason) {
     const reason = ragStatus === "FAILED" ? (failureReason ?? "PROCESSING_FAILED") : ragStatus === "READY" ? null : undefined;
-    return prisma.document.update({ where: { id }, data: { ragStatus, failureReason: reason } });
+    return prisma.document.update({
+      where: { id },
+      data: { ragStatus, failureReason: reason, extractionRevision: ragStatus === "READY" ? randomUUID() : undefined },
+    });
   }
 
   static async updateExtractionMeta(

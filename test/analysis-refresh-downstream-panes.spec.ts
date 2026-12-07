@@ -40,6 +40,8 @@ import CaseChangeReads from "../src/services/case-change-reads";
 import CaseChangeRun from "../src/services/case-change-run.service";
 import * as chatWonder from "../src/utils/chatWonder";
 import HttpError from "../src/utils/http-error";
+import MissingEvidenceAiSvc from "../src/services/missing-evidence-ai.service";
+import { stubCaseRefreshPersistence } from "./support/case-refresh-test-double";
 
 type Patch = [object, string, unknown];
 const restores: Patch[] = [];
@@ -64,6 +66,7 @@ describe("Analysis refresh — waves of side-by-side steps", () => {
   let events: string[];
   let audits: any[];
   let summaries: any[];
+  let restorePersistence: () => void;
   // A step's stub: logs start, waits for `gate` (if any), logs end.
   const gates = new Map<string, Promise<void>>();
   function step(name: string, result: unknown = {}) {
@@ -74,11 +77,12 @@ describe("Analysis refresh — waves of side-by-side steps", () => {
       return result;
     };
   }
-  const WAVE_1 = ["contradictions", "strategy", "findings", "witnessExtract", "damagesExtract", "reconstruction", "reconstructionEvents"];
+  const WAVE_1 = ["contradictions", "strategy", "findings", "witnessExtract", "damagesExtract", "reconstruction", "reconstructionEvents", "missingEvidence"];
   const WAVE_2 = ["reconstructionScenes", "outlook", "damagesRerate", "witnessScore", "theory", "mindMap"];
   const started = () => events.filter((e) => e.startsWith("start:")).map((e) => e.slice(6));
 
   beforeEach(() => {
+    restorePersistence = stubCaseRefreshPersistence();
     events = [];
     audits = [];
     summaries = [];
@@ -87,7 +91,7 @@ describe("Analysis refresh — waves of side-by-side steps", () => {
       [CaseRepo, "exists", async () => true],
       [CaseRepo, "markRefreshed", async () => ({ count: 1 })],
       [CaseRepo, "setReadySetFingerprint", async () => undefined],
-      [DocumentRepo, "listAllByCase", async () => []],
+      [DocumentRepo, "listAllByCase", async () => [{ id: "d1", name: "Fixture", ragStatus: "READY" }]],
       [EvidenceIntelligenceSvc, "scanContradictions", step("contradictions", { rows: [], delta: noContradictionChanges })],
       [CaseStrategySvc, "generateFromDocuments", step("strategy")],
       [CaseFindingAiSvc, "generateFromDocuments", step("findings")],
@@ -95,6 +99,7 @@ describe("Analysis refresh — waves of side-by-side steps", () => {
       [DamagesExtractSvc, "extractAllPending", step("damagesExtract", { batches: 1 })],
       [CaseReconstructionSvc, "autoRegenerate", step("reconstruction", "regenerated")],
       [CaseReconstructionSvc, "generateEvents", step("reconstructionEvents", { events: [] })],
+      [MissingEvidenceAiSvc, "generateFromDocuments", step("missingEvidence", [])],
       [CaseReconstructionSvc, "autoGenerateScenes", step("reconstructionScenes", { skipped: false })],
       [CaseOutlookAiSvc, "generateFromDocuments", step("outlook", null)],
       [DamagesExtractSvc, "refreshStep", step("damagesRerate", { heads: 0 })],
@@ -124,14 +129,17 @@ describe("Analysis refresh — waves of side-by-side steps", () => {
     ]);
   });
 
-  afterEach(restoreAll);
+  afterEach(() => {
+    restoreAll();
+    restorePersistence();
+  });
 
   it("runs every step once, in three waves: document readers, then what reads them, then Red Team and the Audio Overview", async () => {
     await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction");
     const order = started();
-    expect(order.slice(0, 7)).to.have.members(WAVE_1);
-    expect(order.slice(7, 13)).to.have.members(WAVE_2);
-    expect(order.slice(13)).to.have.members(["redTeam", "audioOverview"]);
+    expect(order.slice(0, 8)).to.have.members(WAVE_1);
+    expect(order.slice(8, 14)).to.have.members(WAVE_2);
+    expect(order.slice(14)).to.have.members(["redTeam", "audioOverview"]);
   });
 
   it("starts a wave's steps together, and the next wave only once the slowest of them has finished", async () => {
@@ -162,6 +170,36 @@ describe("Analysis refresh — waves of side-by-side steps", () => {
     expect(audits.filter((a) => a.action === "case.refresh")).to.have.length(1);
   });
 
+  it("holds dependants when findings fail even though old findings remain readable", async () => {
+    patch([
+      [CaseFindingRepo, "list", async () => [{ category: "WEAKNESS", label: "Saved finding from an older run" }]],
+      [CaseFindingAiSvc, "generateFromDocuments", async () => { throw new HttpError("sensitive provider detail", 501); }],
+    ]);
+    await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction");
+    expect(started()).to.include("reconstructionEvents");
+    expect(started()).not.to.include.members(["outlook", "theory", "audioOverview"]);
+    const outcome = summaries[0].refreshOutcome;
+    expect(outcome.partial).to.equal(true);
+    expect(outcome.steps.findings).to.deep.equal({ status: "failed", reason: "unsupported", retryable: false });
+    expect(outcome.steps.theory).to.deep.equal({
+      status: "skipped", reason: "prerequisite_failed", prerequisites: ["findings"], retryable: false,
+    });
+    expect(JSON.stringify(outcome)).not.to.include("sensitive provider detail");
+  });
+
+  it("ends FAILED when every usable generation step fails", async () => {
+    const fail = async () => { throw new HttpError("provider failure", 501); };
+    patch([
+      [EvidenceIntelligenceSvc, "scanContradictions", fail], [CaseStrategySvc, "generateFromDocuments", fail],
+      [CaseFindingAiSvc, "generateFromDocuments", fail], [WitnessExtractSvc, "extractAllPending", fail],
+      [DamagesExtractSvc, "extractAllPending", fail], [CaseReconstructionSvc, "autoRegenerate", fail],
+      [CaseReconstructionSvc, "generateEvents", fail], [MissingEvidenceAiSvc, "generateFromDocuments", fail],
+    ]);
+    const failed = await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction").catch((err) => err);
+    expect(failed).to.have.property("code", "CASE_REFRESH_ALL_FAILED");
+    expect(summaries[0].refreshOutcome.partial).to.equal(false);
+  });
+
   it("marks the job's stage as each later wave starts, so the app stops showing the timeline and the map as updating once their wave is over", async () => {
     await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction");
     const wave2 = events.indexOf("stage:caseRefresh:wave2");
@@ -172,10 +210,13 @@ describe("Analysis refresh — waves of side-by-side steps", () => {
     expect(wave3).to.be.lessThan(events.indexOf("start:redTeam"));
   });
 
-  it("still scores the existing witnesses when witness extraction fails", async () => {
+  it("defers scoring instead of using stale saved witness output after extraction fails", async () => {
     patch([[WitnessExtractSvc, "extractAllPending", async () => Promise.reject(new Error("chat-wonder timeout"))]]);
     await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction");
-    expect(started()).to.include("witnessScore");
+    expect(started()).not.to.include("witnessScore");
+    expect(summaries[0].refreshOutcome.steps.witnessScoring).to.deep.equal({
+      status: "skipped", reason: "prerequisite_failed", prerequisites: ["witnessExtraction"], retryable: true,
+    });
   });
 
   it("skips a step whose own job holds its lock (409) and still runs the rest", async () => {
@@ -191,14 +232,13 @@ describe("Analysis refresh — waves of side-by-side steps", () => {
     expect(audits.filter((a) => a.action === "case.refresh")).to.have.length(1);
   });
 
-  it("queues one map retry when another map build holds the map's lock", async () => {
-    const scheduled: string[] = [];
+  it("records a deferred map and blocks its dependant when the map lock is held", async () => {
     patch([
       [CaseMindMapSvc, "generateFromDocuments", async () => Promise.reject(new HttpError("caseMindMap generation is already in progress", 409))],
-      [CaseMindMapSvc, "scheduleResync", async (caseId: string) => (scheduled.push(caseId), true)],
     ]);
     await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction");
-    expect(scheduled).to.deep.equal(["case-1"]);
+    expect(summaries[0].refreshOutcome.steps.mindMap).to.deep.equal({ status: "skipped", reason: "busy", retryable: true });
+    expect(summaries[0].refreshOutcome.steps.audioOverview.reason).to.equal("prerequisite_deferred");
   });
 
   // Each tracked pane is read before its step and after it; these hand out `before` then `after`.

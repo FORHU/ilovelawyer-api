@@ -34,6 +34,9 @@ import CaseOutlookRepo from "../src/repositories/case-outlook.repository";
 import RedTeamRepo from "../src/repositories/red-team.repository";
 import CaseChangeSummaryRepo from "../src/repositories/case-change-summary.repository";
 import CaseChangeReads from "../src/services/case-change-reads";
+import CaseTimelineSvc from "../src/services/case-timeline.service";
+import MissingEvidenceAiSvc from "../src/services/missing-evidence-ai.service";
+import { stubCaseRefreshPersistence } from "./support/case-refresh-test-double";
 
 describe("CaseRefreshSvc.runQueued — audit reason", () => {
   const originals = {
@@ -66,16 +69,26 @@ describe("CaseRefreshSvc.runQueued — audit reason", () => {
     summaryCreate: CaseChangeSummaryRepo.create,
     lastRefreshedAt: CaseRepo.getLastRefreshedAt,
     reads: { ...CaseChangeReads },
+    missingEvidence: MissingEvidenceAiSvc.generateFromDocuments,
+    removeChatCopiedEvents: CaseTimelineSvc.removeChatCopiedEvents,
+    scenes: CaseReconstructionSvc.autoGenerateScenes,
+    events: CaseReconstructionSvc.generateEvents,
   };
   let steps: string[];
   let mapReasons: (string | undefined)[];
 
   let audits: any[];
+  let restorePersistence: () => void;
 
   beforeEach(() => {
+    restorePersistence = stubCaseRefreshPersistence();
     audits = [];
     (CaseRepo as any).exists = async () => true;
-    (DocumentRepo as any).listAllByCase = async () => [];
+    (DocumentRepo as any).listAllByCase = async () => [{ id: "d1", name: "Fixture", ragStatus: "READY" }];
+    (MissingEvidenceAiSvc as any).generateFromDocuments = async () => [];
+    (CaseTimelineSvc as any).removeChatCopiedEvents = async () => 0;
+    (CaseReconstructionSvc as any).autoGenerateScenes = async () => ({ skipped: true });
+    (CaseReconstructionSvc as any).generateEvents = async () => ({ events: [] });
     (EvidenceIntelligenceSvc as any).scanContradictions = async () => ({ rows: [], delta: { status: "unchanged", addedCount: 0, droppedCount: 0 } });
     (CaseStrategySvc as any).generateFromDocuments = async () => ({});
     (CaseFindingAiSvc as any).generateFromDocuments = async () => ({});
@@ -126,6 +139,11 @@ describe("CaseRefreshSvc.runQueued — audit reason", () => {
   });
 
   afterEach(() => {
+    restorePersistence();
+    MissingEvidenceAiSvc.generateFromDocuments = originals.missingEvidence;
+    CaseTimelineSvc.removeChatCopiedEvents = originals.removeChatCopiedEvents;
+    CaseReconstructionSvc.autoGenerateScenes = originals.scenes;
+    CaseReconstructionSvc.generateEvents = originals.events;
     (CaseRepo as any).exists = originals.exists;
     (DocumentRepo as any).listAllByCase = originals.listAllByCase;
     (EvidenceIntelligenceSvc as any).scanContradictions = originals.scanContradictions;
@@ -176,13 +194,13 @@ describe("CaseRefreshSvc.runQueued — audit reason", () => {
     (DamagesExtractSvc as any).extractAllPending = async (_c: string, _u: string, o?: unknown) => (opts.push(o), { batches: 0 });
     await CaseRefreshSvc.runQueued("case-1", "user-1");
     await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction");
-    expect(opts).to.deep.equal([{ rereadAll: true }, { rereadAll: false }]);
+    expect(opts).to.deep.equal([{ rereadAll: true, continueInRefresh: true }, { rereadAll: false, continueInRefresh: true }]);
   });
 
-  it('"Refresh analysis" rebuilds the case mind map ("refresh"); the automatic run only when documents changed ("auto")', async () => {
+  it('rebuilds the map after a new corpus revision or a manual refresh', async () => {
     await CaseRefreshSvc.runQueued("case-1", "user-1");
     await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction");
-    expect(mapReasons).to.deep.equal(["refresh", "auto"]);
+    expect(mapReasons).to.deep.equal(["refresh", "refresh"]);
   });
 
   it("defaults to reason: manual when the caller doesn't specify one (the controller's queued path)", async () => {
@@ -207,7 +225,7 @@ describe("CaseRefreshSvc.runQueued — audit reason", () => {
     expect(audits[0]).to.include({ action: "case.refresh" });
   });
 
-  it("queues a map retry when another map build holds the lock, and still completes the refresh", async () => {
+  it("keeps a busy map in the refresh retry state and still completes the refresh", async () => {
     const scheduled: string[] = [];
     const originalSchedule = CaseMindMapSvc.scheduleResync;
     (CaseMindMapSvc as any).scheduleResync = async (caseId: string) => {
@@ -222,7 +240,7 @@ describe("CaseRefreshSvc.runQueued — audit reason", () => {
     } finally {
       (CaseMindMapSvc as any).scheduleResync = originalSchedule;
     }
-    expect(scheduled).to.deep.equal(["case-1"]);
+    expect(scheduled).to.deep.equal([]);
     expect(audits).to.have.length(1);
   });
 

@@ -113,9 +113,9 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CaseRefreshSvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueueLawyerAction({ kind: "caseRefresh", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "caseRefresh");
-    return res.status(202).json(status);
+    AiGenerationQueue.enqueueLawyerAction({ kind: "caseRefresh", caseId, userId, caseRefreshStartedAt: status?.startedAt.toISOString() });
+    return res.status(202).json(AiGenerationLockSvc.serializeStatus(status));
   }
 
   /** GET /api/my-cases/:caseId/ai-jobs/:kind — polled by every case-scoped Generate/Refresh/
@@ -128,7 +128,7 @@ export default class CaseTerminalCtrl {
       throw new HttpError(`Unknown AI generation kind: ${kind}`, 400);
     }
     const result = await AiGenerationLockSvc.getStatusForCase(req.params.caseId, req.user.userId, kind as AiGenerationKind);
-    return res.status(200).json(result);
+    return res.status(200).json(AiGenerationLockSvc.serializeStatus(result));
   }
 
   /** The case's change summaries, newest first — what each analysis refresh changed. */

@@ -1,3 +1,4 @@
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import CaseChangeReads from "./case-change-reads";
 import { diffStrategy } from "../utils/case-change-delta";
@@ -16,6 +17,7 @@ import OrganizationRepo from "../repositories/organization.repository";
 import { STRATEGY_GENERATED_ACTION } from "../utils/strategy-staleness";
 import { checkStrategyItems, isCaseStrategyJevEnabled } from "../utils/case-strategy-jev";
 import logger from "../utils/logger";
+import HttpError from "../utils/http-error";
 
 export default class CaseStrategySvc {
   /** Fast half of a lawyer-triggered refresh of the Case Strategy panel — access check + claiming
@@ -44,9 +46,9 @@ export default class CaseStrategySvc {
     );
   }
 
-  static async generateFromDocuments(caseId: string, userId?: string) {
+  static async generateFromDocuments(caseId: string, userId?: string, opts: { requireComplete?: boolean } = {}) {
     if (userId) await CaseAccess.assertCanEdit(caseId, userId);
-    return AiGenerationLockSvc.run(caseId, "caseStrategy", () => CaseStrategySvc.generateFromDocumentsInner(caseId, userId));
+    return AiGenerationLockSvc.run(caseId, "caseStrategy", () => CaseStrategySvc.generateFromDocumentsInner(caseId, userId, opts.requireComplete));
   }
 
   /** Judges the plan's recommended-approach items against the case data (case-strategy-jev.ts) and
@@ -68,7 +70,7 @@ export default class CaseStrategySvc {
     }
   }
 
-  private static async generateFromDocumentsInner(caseId: string, userId?: string) {
+  private static async generateFromDocumentsInner(caseId: string, userId?: string, requireComplete?: boolean) {
     const tStart = Date.now();
     const tenantCode = await CaseAccess.resolveTenantCode(caseId);
     const ukJurisdiction = tenantCode === "UK" ? await CaseAccess.resolveUkJurisdiction(caseId) : null;
@@ -148,8 +150,12 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       totalMsSoFar: Date.now() - tStart,
     });
 
+    if (requireComplete && parsed?.dates === undefined) {
+      throw new HttpError("Chat Wonder returned an incomplete case strategy", 502, "REFRESH_INVALID_OUTPUT");
+    }
     if (!parsed) return ProceduralDeadlineRepo.listProcedureItems(caseId);
 
+    await assertCaseRefreshCurrent(caseId);
     if (parsed.strategy.length > 0 || parsed.todos.length > 0) {
       const items = [
         ...parsed.strategy.map((item) => ({ kind: "STRATEGY", label: item.label, sourceLabel: item.sourceLabel })),
@@ -175,6 +181,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
         });
       }
       const tWriteStart = Date.now();
+      await assertCaseRefreshCurrent(caseId);
       await CaseTimelineSvc.replaceDocumentDates(caseId, ready.map((doc) => doc.id), dates, userId);
       logger.info("Chat Wonder case strategy: timeline write done", { caseId, durationMs: Date.now() - tWriteStart });
     }

@@ -1,3 +1,4 @@
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import { audioOverviewDelta } from "../utils/case-change-delta";
 import CaseAccess from "../utils/case-access";
@@ -143,6 +144,7 @@ export default class AudioOverviewSvc {
     if (!turns?.length) throw new HttpError("Chat Wonder returned no Audio Overview script", 502);
 
     const { hostA, hostB } = voicePairForCase(caseId);
+    await assertCaseRefreshCurrent(caseId);
     const row = await ChatRepo.saveCaseAudioOverview(caseId, turns, hostA, hostB);
     logger.info("Audio Overview: script written by the case analysis", { caseId, id: row.id, turns: turns.length });
 

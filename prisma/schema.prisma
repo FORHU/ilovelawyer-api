@@ -2197,6 +2197,7 @@ model Document {
   language             String    @default("en")
   pageCount            Int?
   extractionMethod     String?
+  extractionRevision   String?
   ocrAttempted         Boolean   @default(false)
   isExhibit            Boolean   @default(false)
   witnessesExtractedAt DateTime?
@@ -3820,6 +3821,7 @@ model CaseChangeSummary {
   firstAnalysis    Boolean   @default(false)
   // CaseChangeDeltas (types/case-change.ts), one entry per pane the refresh tracks.
   perPaneDeltas    Json
+  refreshOutcome   Json?
   // When the run began (createdAt is when it saved). Lawyers' edits between the previous run's
   // save and this start are "edits since the previous run". Null on rows from before it existed.
   startedAt        DateTime?
@@ -4817,6 +4819,10 @@ model AiGenerationJob {
   /// is treated as abandoned no matter how long legitimate runs of its kind take. Null until the
   /// work starts (a job still waiting in the queue), which falls back to an age check on startedAt.
   heartbeatAt DateTime?
+  /// Case refresh only. Survives job resets so automatic delivery can resume eligible steps.
+  refreshProgress Json?
+  refreshWorkerId String?
+  refreshOutcome  Json?
 
   @@unique([subjectId, kind])
   @@index([subjectId])
