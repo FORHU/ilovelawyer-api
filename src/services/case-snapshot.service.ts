@@ -5,6 +5,7 @@ import EvidenceRepo from "../repositories/evidence.repository";
 import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
 import CitationCheckRepo from "../repositories/citation-check.repository";
 import CaseAuthorityRepo from "../repositories/case-authority.repository";
+import { savedKrAuthority } from "../legal/law-source/kr/kr-authority";
 import ProceduralDeadlineRepo from "../repositories/procedural-deadline.repository";
 import OrganizationRepo from "../repositories/organization.repository";
 import DocumentRepo from "../repositories/document.repository";
@@ -144,10 +145,20 @@ export default class CaseSnapshotSvc {
       };
     });
 
-    const resolvedLawIds = [...citations, ...authorities].map((c) => c.resolvedLawId).filter((id): id is string => !!id);
+    const resolvedLawIds = tenantCode === "KR"
+      ? []
+      : [...citations, ...authorities].map((c) => c.resolvedLawId).filter((id): id is string => !!id);
     const resolvedLaws = await LawRepo.findManyByIds(resolvedLawIds);
     const lawById = new Map(resolvedLaws.map((law) => [law.id, law]));
-    const withResolvedAuthority = <T extends { resolvedLawId: string | null }>(row: T) => {
+    const withResolvedAuthority = <T extends { resolvedLawId: string | null; krAuthority: unknown }>(row: T) => {
+      if (tenantCode === "KR") {
+        const source = savedKrAuthority(row.krAuthority);
+        const verified = source && source.lawId === row.resolvedLawId ? source : null;
+        return {
+          ...row,
+          resolvedAuthority: verified ? { lawId: verified.lawId, title: verified.title, jurisUrl: verified.url } : null,
+        };
+      }
       const law = row.resolvedLawId ? lawById.get(row.resolvedLawId) : undefined;
       return { ...row, resolvedAuthority: law ? { lawId: law.id, title: law.title, jurisUrl: law.jurisUrl } : null };
     };

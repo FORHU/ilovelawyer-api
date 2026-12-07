@@ -18,11 +18,38 @@ import { checkCitationGroundWithJev, CitationGroundJevInput, isCitationGroundJev
 import { isUniqueConstraintError } from "../utils/ai-generation-lock.utils";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
+import ConsentSvc from "./consent.service";
+import { savedKrAuthority } from "../legal/law-source/kr/kr-authority";
+import { getRequestContext } from "../lib/request-context";
+import { TenantCode } from "../types/tenant-code";
 
 const asJson = (value: unknown) => value as Prisma.InputJsonValue;
 
 type Claim = Awaited<ReturnType<typeof CaseClaimRepo.list>>[number];
 type Check = Awaited<ReturnType<typeof CitationCheckRepo.list>>[number];
+
+function isVerifiedKrQuotation(check: Check): boolean {
+  const authority = savedKrAuthority(check.krAuthority);
+  return !!check.citedReference && !!authority && authority.lawId === check.resolvedLawId &&
+    check.status === "VALID" && check.propositionType === "QUOTED";
+}
+
+function koreanSourceContext(check: Check): string | undefined {
+  if (check.officialTextSource !== "KR_LIBRARY" || !check.officialText) return undefined;
+  const normalize = (text: string) => text.normalize("NFC").replace(/\s+/g, " ").trim();
+  const source = normalize(check.officialText);
+  const quote = normalize(check.quotedText);
+  const index = source.indexOf(quote);
+  if (index < 0) return undefined;
+  return source.slice(Math.max(0, index - 600), index + Math.min(quote.length, 800) + 600);
+}
+
+function assertKoreanWorkspace(tenant: TenantCode) {
+  const workspace = getRequestContext()?.tenantCode();
+  if (workspace && workspace !== tenant && (workspace === "KR" || tenant === "KR")) {
+    throw new HttpError("The workspace and case jurisdictions must match to map Korean authorities.", 403);
+  }
+}
 
 /** The Jev input for one authority → claim link. `titles` maps a resolved law id to its title.
  * Exported for scripts/jev-citation-grounds-benchmark.ts, so a harvest records the same input. */
@@ -91,38 +118,71 @@ export default class CitationGroundSvc {
   /** Fast half of the queued action. Refuses up front when there's nothing to map. */
   static async beginQueuedMap(caseId: string, userId: string): Promise<void> {
     await CaseAccess.assertCanEdit(caseId, userId);
-    const [claims, checks] = await Promise.all([CaseClaimRepo.list(caseId), CitationCheckRepo.list(caseId)]);
+    const [claims, checks, tenantCode] = await Promise.all([
+      CaseClaimRepo.list(caseId), CitationCheckRepo.list(caseId), CaseAccess.resolveTenantCode(caseId),
+    ]);
+    assertKoreanWorkspace(tenantCode);
     if (claims.length === 0) throw new HttpError("Add or find the case's claims before mapping authorities to them.", 409);
-    if (!checks.some((c) => c.citedReference)) throw new HttpError("The case has no cited authorities to map yet.", 409);
+    if (tenantCode === "KR") {
+      await ConsentSvc.assertMayRunAi(userId);
+      if (!checks.some(isVerifiedKrQuotation)) throw new HttpError("Verify a Korean source quotation before mapping authorities.", 409);
+    } else if (!checks.some((c) => c.citedReference)) {
+      throw new HttpError("The case has no cited authorities to map yet.", 409);
+    }
     await AiGenerationLockSvc.begin(caseId, "citationGrounds");
   }
 
   /** Run by AiGenerationQueue's worker after beginQueuedMap has claimed the job row. */
-  static async runQueuedMap(caseId: string, userId: string): Promise<void> {
-    await AiGenerationLockSvc.finishWith(caseId, "citationGrounds", () => CitationGroundSvc.map(caseId, userId));
+  static async runQueuedMap(caseId: string, userId: string, queuedTenant?: TenantCode, queuedStartedAt?: string): Promise<void> {
+    await CaseAccess.assertCanEdit(caseId, userId);
+    const tenantCode = await CaseAccess.resolveTenantCode(caseId);
+    assertKoreanWorkspace(tenantCode);
+    let krRunStartedAt: Date | undefined;
+    if (tenantCode === "KR") {
+      if (queuedTenant && queuedTenant !== tenantCode) throw new HttpError("The queued jurisdiction does not match the case.", 403);
+      const job = await AiGenerationLockSvc.getStatus(caseId, "citationGrounds");
+      if (!job || (queuedStartedAt && job.startedAt.toISOString() !== queuedStartedAt) ||
+          !await CitationGroundRepo.claimKoreanMapping(caseId, job.startedAt)) return;
+      krRunStartedAt = job.startedAt;
+    }
+    await AiGenerationLockSvc.finishWith(
+      caseId, "citationGrounds", () => CitationGroundSvc.map(caseId, userId, tenantCode, krRunStartedAt), krRunStartedAt,
+    );
   }
 
-  private static async map(caseId: string, userId: string) {
-    const [claims, allChecks, header, tenantCode] = await Promise.all([
+  private static async map(caseId: string, userId: string, tenantCode: TenantCode, krRunStartedAt?: Date) {
+    const kr = tenantCode === "KR";
+    if (kr) await ConsentSvc.assertMayRunAi(userId);
+    const [claims, allChecks, header] = await Promise.all([
       CaseClaimRepo.list(caseId),
       CitationCheckRepo.list(caseId),
       CaseRepo.findPromptHeader(caseId),
-      CaseAccess.resolveTenantCode(caseId),
     ]);
-    const checks = allChecks.filter((c) => c.citedReference);
+    const checks = allChecks.filter(kr ? isVerifiedKrQuotation : (c) => !!c.citedReference);
+    if (kr && (claims.length === 0 || checks.length === 0)) {
+      throw new HttpError("The case needs claims and a verified Korean source quotation.", 409);
+    }
     if (claims.length === 0 || checks.length === 0) return CitationGroundRepo.replaceAi(caseId, []);
-    const titles = await resolvedTitles(checks);
+    const titles = kr ? new Map<string, string>() : await resolvedTitles(checks);
 
     const prompt = buildCitationGroundsPrompt({
-      jurisdictionLabel: tenantCode === "UK" ? (header?.ukJurisdiction ?? "England and Wales") : "the Philippines",
+      jurisdictionLabel: kr ? "the Republic of Korea" : tenantCode === "UK" ? (header?.ukJurisdiction ?? "England and Wales") : "the Philippines",
+      useVerifiedSources: kr,
       caseName: header?.caseName ?? "Untitled case",
       claims: claims.map((c) => ({ id: c.id, title: c.title, causeOfAction: c.causeOfAction })),
-      authorities: checks.map((c) => ({
-        id: c.id,
-        reference: c.citedReference!,
-        title: c.resolvedLawId ? (titles.get(c.resolvedLawId) ?? null) : null,
-        quotedText: c.quotedText,
-      })),
+      authorities: checks.map((c) => {
+        const authority = kr ? savedKrAuthority(c.krAuthority) : null;
+        return {
+          id: c.id,
+          reference: c.citedReference!,
+          title: authority?.title ?? (c.resolvedLawId ? (titles.get(c.resolvedLawId) ?? null) : null),
+          quotedText: c.quotedText,
+          verifiedSource: authority
+            ? [authority.passageRef, authority.court, authority.decidedOn, authority.effectiveOn && `effective ${authority.effectiveOn}`].filter(Boolean).join(" · ")
+            : undefined,
+          sourceContext: authority ? koreanSourceContext(c) : undefined,
+        };
+      }),
     });
 
     // Streaming WS path, not the blocking REST call — same reason as RedTeamSvc (Cloudflare 524).
@@ -136,11 +196,15 @@ export default class CitationGroundSvc {
       sessionId = await getChatWonderSessionId();
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
     }
-    const proposed = extractCitationGrounds(result.content, new Set(checks.map((c) => c.id)), new Set(claims.map((c) => c.id)));
-    if (proposed === undefined) throw new HttpError("Chat Wonder returned no [GROUNDS] block", 502);
+    const proposed = extractCitationGrounds(result.content, new Set(checks.map((c) => c.id)), new Set(claims.map((c) => c.id)), kr);
+    if (proposed === undefined) throw new HttpError("Chat Wonder returned no usable [GROUNDS] block", 502);
 
-    const rows = await CitationGroundSvc.verify(proposed, checks, claims, titles);
-    const saved = await CitationGroundRepo.replaceAi(caseId, rows);
+    const rows = kr ? proposed : await CitationGroundSvc.verify(proposed, checks, claims, titles);
+    if (kr) {
+      await CaseAccess.assertCanEdit(caseId, userId);
+      await ConsentSvc.assertMayRunAi(userId);
+    }
+    const saved = await CitationGroundRepo.replaceAi(caseId, rows, krRunStartedAt ? { startedAt: krRunStartedAt, claims, citations: allChecks } : undefined);
     logger.info("Citation grounds: mapped", { caseId, proposed: proposed.length, saved: rows.length, jev: isCitationGroundJevEnabled() });
     await OrganizationRepo.writeAudit({ caseId, actorId: userId, action: "citationGrounds.map", payload: { count: rows.length } });
     return saved;
@@ -190,7 +254,7 @@ export default class CitationGroundSvc {
       if (isUniqueConstraintError(err)) throw new HttpError("That authority is already linked to that claim.", 409);
       throw err;
     }
-    if (isCitationGroundJevEnabled()) {
+    if (isCitationGroundJevEnabled() && await CaseAccess.resolveTenantCode(caseId) !== "KR") {
       try {
         const jev = await checkCitationGroundWithJev(jevInput(check, claim, data.role, await resolvedTitles([check])));
         row = await CitationGroundRepo.setJevCheck(row.id, asJson(jev));

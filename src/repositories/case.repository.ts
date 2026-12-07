@@ -325,7 +325,7 @@ export default class CaseRepo {
   static async findPromptHeader(id: string) {
     return prisma.case.findUnique({
       where: { id },
-      select: { caseName: true, actionType: true, jurisdiction: true, ukJurisdiction: true },
+      select: { caseName: true, actionType: true, jurisdiction: true, ukJurisdiction: true, language: true },
     });
   }
 

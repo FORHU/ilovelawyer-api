@@ -7,6 +7,7 @@ import { EMPTY_PLACEHOLDER } from "../constants";
 import { getSourceAnalysisPromptTemplate } from "../legal/prompt-registry";
 import { normalizeKeyword, cleanAiText, normalizeLetterSpacing, extractYearHint, extractRagSearchTerms } from "../utils/legalSourceCache.utils";
 import { TenantCode } from "../types/tenant-code";
+import { lookupKrAuthority } from "../legal/law-source/kr/kr-authority";
 
 interface RagMatch {
   id: bigint;
@@ -65,6 +66,16 @@ async function getSharedSessionId(): Promise<string> {
 export default class LegalSourceCacheSvc {
   static async analyze(rawKeyword: string, tenantCode: TenantCode) {
     if (!rawKeyword.trim()) throw new HttpError("keyword is required", 400);
+
+    if (tenantCode === "KR") {
+      const { verification, passage } = await lookupKrAuthority(rawKeyword);
+      if (verification.status === "UNAVAILABLE") throw new HttpError("The Korean Library is unavailable. Try again later.", 503, "KR_AUTHORITY_UNAVAILABLE");
+      if (verification.status !== "VERIFIED") throw new HttpError("No exact Korean authority match was verified.", 404, "KR_AUTHORITY_UNVERIFIED");
+      return {
+        item_id: verification.lawId, type: "keyword_analysis", title: verification.title, url: verification.url,
+        text_content: passage ?? "", formatted_markdown: passage ?? "", cached: false, krAuthority: verification,
+      };
+    }
 
     const normalizedKeyword = normalizeKeyword(rawKeyword);
     if (!normalizedKeyword) throw new HttpError("keyword is invalid after normalization", 400);

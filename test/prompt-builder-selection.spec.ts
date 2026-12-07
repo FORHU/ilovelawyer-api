@@ -4,12 +4,23 @@ import { describe, it } from "mocha";
 import {
   getRedTeamPromptBuilder,
   getCaseFindingPromptBuilder,
+  getCaseOutlookPromptBuilder,
   getCaseReconstructionPromptBuilder,
   getCaseStrategyPromptBuilder,
+  getClaimExtractPromptBuilder,
+  getCrossExaminationPromptBuilder,
+  getMindMapDocumentsPromptBuilder,
+  getMindMapExpandPromptBuilder,
+  getMissingEvidencePromptBuilder,
   getSourceAnalysisPromptTemplate,
   getChatTitlePromptBuilder,
   getDamagesExtractPromptBuilder,
+  getWitnessExtractPromptBuilder,
+  getWitnessScoringPromptBuilder,
 } from "../src/legal/prompt-registry";
+import { extractClaims } from "../src/utils/claim-extract-parse";
+import { extractWitnesses } from "../src/utils/witness-extract-parse";
+import { extractDamageHeads } from "../src/utils/damages-extract-parse";
 
 const emptyRedTeamData = {
   caseName: "Test Case",
@@ -101,5 +112,59 @@ describe("Prompt builder jurisdiction selection", () => {
   it("throws rather than silently falling back for an unmapped jurisdiction", () => {
     // @ts-expect-error deliberately unsupported
     expect(() => getRedTeamPromptBuilder("SG")).to.throw(/No red-team prompt builder configured/);
+  });
+});
+
+describe("Korean Terminal prompt contracts", () => {
+  const quote = "임대인은 보증금 1,000,000원을 받았다.";
+  const koreaDocs = [{ id: "D1", name: "합성 계약서.pdf", text: quote }];
+  const caseName = "합성 임대차";
+  const builds: [string, (language?: string) => string][] = [
+    ["LEGAL_ISSUES", (language) => getCaseFindingPromptBuilder("KR")(koreaDocs, null, null, language)],
+    ["CASE_OUTLOOK", (language) => getCaseOutlookPromptBuilder("KR")({ docs: koreaDocs, contradictions: [], deadlines: [], findings: [], openRisks: [], language: language ?? "" })],
+    ["NARRATIVE", (language) => getCaseReconstructionPromptBuilder("KR")(koreaDocs, null, language)],
+    ["STRATEGY", (language) => getCaseStrategyPromptBuilder("KR")(koreaDocs, null, language)],
+    ["MISSING_EVIDENCE", (language) => getMissingEvidencePromptBuilder("KR")(koreaDocs, [], null, language)],
+    ["MINDMAP", (language) => getMindMapDocumentsPromptBuilder("KR")({ docs: koreaDocs, findings: [], keyDates: [], strategy: [], language: language ?? "" })],
+    ["MINDMAP_CHILDREN", (language) => getMindMapExpandPromptBuilder("KR")({ node: { label: "보증금" }, path: [], siblings: [], existingChildren: [], count: 2, documents: koreaDocs }, language)],
+    ["ARGUMENTS", (language) => getRedTeamPromptBuilder("KR")(emptyRedTeamData, language)],
+    ["CLAIMS", (language) => getClaimExtractPromptBuilder("KR")({ caseName, documents: koreaDocs, existingClaims: [] }, language)],
+    ["DAMAGES", (language) => getDamagesExtractPromptBuilder("KR")({ caseName, documents: koreaDocs, existingHeads: [] }, language)],
+    ["WITNESSES", (language) => getWitnessExtractPromptBuilder("KR")({ caseName, documents: koreaDocs, existingWitnesses: [] }, language)],
+    ["SCORES", (language) => getWitnessScoringPromptBuilder("KR")({ caseName, witnesses: [], timeline: [] }, language)],
+    ["CROSS_EXAMINATION", (language) => getCrossExaminationPromptBuilder("KR")({
+      caseName, witness: { name: "김가람", role: null, summary: null },
+      documents: [{ handle: "D1", name: koreaDocs[0].name, text: quote }], contradictions: [], credibilityPoints: [],
+    }, null, language)],
+  ];
+  for (const [tag, build] of builds) {
+    it(`keeps the ${tag} contract in Korean and with an English override`, () => {
+      for (const [locale, language] of [[undefined, "Korean"], ["en-GB", "English"]] as const) {
+        expect(build(locale)).to.include("South Korean").and.to.include(`[${tag}]`).and.to.include(`[/${tag}]`)
+          .and.to.include(`Write generated prose in ${language}`).and.to.include("Copy source quotations verbatim");
+      }
+    });
+  }
+
+  it("keeps Korean quotes as written in English-language extraction and drops wrong quotes and foreign document IDs", () => {
+    const texts = new Map([["D1", quote]]);
+    const rows = [
+      { title: "Deposit recovery", name: "김가람", kind: "DAMAGE", amount: 1000000, documentId: "D1", quote },
+      { title: "Wrong quote", name: "Wrong quote", kind: "DAMAGE", amount: 1000000, documentId: "D1", quote: "The landlord returned the deposit." },
+      { title: "Wrong document", name: "Wrong document", kind: "DAMAGE", amount: 1000000, documentId: "D2", quote },
+    ];
+    const reply = (tag: string, data: unknown[]) => `[${tag}]${JSON.stringify(data)}[/${tag}]`;
+    const parsers = {
+      CLAIMS: (body: string) => extractClaims(body, texts),
+      WITNESSES: (body: string) => extractWitnesses(body, texts),
+      DAMAGES: (body: string) => extractDamageHeads(body, texts, koreaDocs),
+    };
+    for (const [tag, parse] of Object.entries(parsers)) {
+      const parsed = parse(reply(tag, rows));
+      expect(parsed).to.have.length(1);
+      expect(parsed?.[0]).to.include({ documentId: "D1", quote });
+      expect(parse(reply(tag, []))).to.deep.equal([]);
+      expect(parse("")).to.equal(undefined);
+    }
   });
 });

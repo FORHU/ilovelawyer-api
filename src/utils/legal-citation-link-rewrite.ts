@@ -195,9 +195,8 @@ export async function rewriteLegalCitationLinks(
   tenantCode: TenantCode,
 ): Promise<CitationRewriteResult> {
   try {
-    // A tenant with no Library (KR, for now) has nothing to rewrite into: never run another
-    // tenant's resolver over its links.
-    if (!hasLibrary(tenantCode)) return { content, rewrittenCount: 0, attemptedCount: 0, strippedCount: 0 };
+    // Korean authority resolution requires an exact identifier through the Korean Library.
+    if (tenantCode === "KR" || !hasLibrary(tenantCode)) return { content, rewrittenCount: 0, attemptedCount: 0, strippedCount: 0 };
     const mdMatches = [...content.matchAll(MD_LINK_RE)];
     const htmlMatches = [...content.matchAll(HTML_LINK_RE)];
     if (mdMatches.length === 0 && htmlMatches.length === 0) {
@@ -303,8 +302,8 @@ export async function resolveRelatedCaseLibraryLinks(
     url: null,
     title: hasOwnLabel(item) ? item.title : fallbackTitle(item.url!),
   });
-  // No Library to point into (KR, for now): keep the source's own links rather than strip them.
-  if (!hasLibrary(tenantCode)) return items;
+  // Keep the Korean chat source's own links. This rewriter only has PH and UK resolvers.
+  if (tenantCode === "KR" || !hasLibrary(tenantCode)) return items;
 
   return Promise.all(
     items.map(async (item) => {

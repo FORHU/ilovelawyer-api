@@ -136,6 +136,7 @@ export async function callChatWonderRest(
    * streamChatWonderMessage's opts.trace, and closes it with the reply's "why this answer". */
   opts?: {
     audience?: "clients" | "lawyers";
+    replyLanguage?: string;
     trace?: TraceRun;
     /** Who the usage row for this call is for (LlmUsage, epic #399). Defaults to `trace`'s source,
      * case and user, then "unknown". */
@@ -155,6 +156,7 @@ export async function callChatWonderRest(
     // Wire field name is `jurisdiction` — chat-wonder-v2-api's own contract (the_server.py::
     // process_persona), unrelated to our internal TenantCode rename.
     jurisdiction?: TenantCode;
+    reply_language?: string;
     trace_turn_id?: string;
   } = {
     client_app: opts?.audience === "clients",
@@ -162,6 +164,7 @@ export async function callChatWonderRest(
     user_input: prompt,
   };
   if (tenantCode) payload.jurisdiction = tenantCode;
+  if (opts?.replyLanguage) payload.reply_language = opts.replyLanguage;
   const caseId = opts?.usage?.caseId ?? opts?.trace?.caseId;
   if (caseId) payload.case_id = caseId;
   if (opts?.trace) payload.trace_turn_id = opts.trace.turnId;

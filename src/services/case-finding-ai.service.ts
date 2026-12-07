@@ -10,6 +10,7 @@ import HttpError from "../utils/http-error";
 import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { getCaseFindingPromptBuilder } from "../legal/prompt-registry";
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import { extractCaseFindings } from "../utils/case-finding-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
@@ -57,6 +58,8 @@ export default class CaseFindingAiSvc {
       const job = await AiGenerationJobRepo.findBySubjectAndKind(caseId, "caseFinding");
       if (job?.status === "FAILED" && job.finishedAt && Date.now() - job.finishedAt.getTime() < OUTDATED_RETRY_AFTER_MS) return;
       if (!(await DocumentRepo.listAllByCase(caseId)).some((d) => d.ragStatus === "READY")) return;
+      // Older KR cases can recover through the lawyer's explicit analysis refresh.
+      if (await CaseAccess.resolveTenantCode(caseId) === "KR") return;
       try {
         await AiGenerationLockSvc.begin(caseId, "caseFinding");
       } catch (err) {
@@ -138,7 +141,8 @@ export default class CaseFindingAiSvc {
 ## THIS RUN
 Only the ${CATEGORY_BLOCK[only]} block is needed this time. Fill it as above and reply with the other four blocks as empty arrays.`
       : "";
-    const prompt = `${buildCaseFindingPrompt(ready, ukJurisdiction, clientSide)}${focus}
+    const replyLanguage = await krCaseAnalysisLanguage(caseId, tenantCode);
+    const prompt = `${buildCaseFindingPrompt(ready, ukJurisdiction, clientSide, replyLanguage)}${focus}
 
 ${wrapExtractedText("Use only these excerpts and the attached case documents.", pack.text)}
 `;
@@ -153,10 +157,10 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     let sessionId = await getChatWonderSessionId();
     let result: { content: string };
     try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     } catch {
       sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }
 
     const text = String(result.content || "");

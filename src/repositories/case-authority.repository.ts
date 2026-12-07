@@ -1,5 +1,6 @@
-import { AuthorityKind, AuthoritySource, AuthorityStance } from "@prisma/client";
+import { AuthorityKind, AuthoritySource, AuthorityStance, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
+import HttpError from "../utils/http-error";
 
 export interface CaseAuthorityInput {
   kind: AuthorityKind;
@@ -10,6 +11,7 @@ export interface CaseAuthorityInput {
   rationale?: string | null;
   findingId?: string | null;
   resolvedLawId?: string | null;
+  krAuthority?: Prisma.InputJsonValue;
   source?: AuthoritySource;
   jevStance?: AuthorityStance | null;
   jevConfidence?: number | null;
@@ -31,8 +33,20 @@ export default class CaseAuthorityRepo {
   static async update(
     id: string,
     caseId: string,
-    data: Partial<Pick<CaseAuthorityInput, "stance" | "title" | "subtitle" | "citation" | "rationale" | "findingId" | "resolvedLawId">>,
+    data: Partial<Pick<CaseAuthorityInput, "stance" | "title" | "subtitle" | "citation" | "rationale" | "findingId" | "resolvedLawId" | "krAuthority">>,
+    expectedUpdatedAt?: Date,
   ) {
+    if (expectedUpdatedAt) {
+      return prisma.caseAuthority.update({
+        where: { id, caseId, updatedAt: expectedUpdatedAt },
+        data: { ...data, updatedAt: new Date(Math.max(Date.now(), expectedUpdatedAt.getTime() + 1)) },
+      }).catch((error: unknown) => {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+          throw new HttpError("The authority changed while it was being checked. Reload it and try again.", 409);
+        }
+        throw error;
+      });
+    }
     const existing = await prisma.caseAuthority.findFirst({ where: { id, caseId } });
     if (!existing) return null;
     return prisma.caseAuthority.update({ where: { id }, data });

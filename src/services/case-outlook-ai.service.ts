@@ -1,3 +1,4 @@
+import { krAnalysisLocale } from "../legal/kr/prompts/output-language";
 import CaseChangeRun from "./case-change-run.service";
 import { diffOutlook } from "../utils/case-change-delta";
 import CaseAccess from "../utils/case-access";
@@ -65,7 +66,8 @@ export default class CaseOutlookAiSvc {
       ProceduralDeadlineRepo.list(caseId),
     ]);
     const openRisks = risks.filter((r) => r.status === "OPEN");
-    const language = caseRecord?.language ?? "en";
+    const replyLanguage = tenantCode === "KR" ? krAnalysisLocale(caseRecord?.language) : undefined;
+    const language = replyLanguage ?? caseRecord?.language ?? "en";
 
     const inputFingerprint = computeCaseOutlookFingerprint({ docs: ready, findings, openRisks, deadlines, language, tenantCode, ukJurisdiction });
     const current = await CaseOutlookRepo.latest(caseId);
@@ -94,9 +96,9 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseOutlook", caseId);
     try {
-      payload = await callChatWonderRest(prompt, await getChatWonderSessionId(), grounding, tenantCode, { trace });
+      payload = await callChatWonderRest(prompt, await getChatWonderSessionId(), grounding, tenantCode, { trace, replyLanguage });
     } catch {
-      payload = await callChatWonderRest(prompt, await getChatWonderSessionId(), grounding, tenantCode, { trace });
+      payload = await callChatWonderRest(prompt, await getChatWonderSessionId(), grounding, tenantCode, { trace, replyLanguage });
     }
 
     const text = String(payload.response || payload.intermediate_response || "");

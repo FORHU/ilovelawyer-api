@@ -3228,6 +3228,7 @@ enum OfficialTextSource {
   PH_LAW
   UK_LEGISLATION
   UK_JUDGMENT
+  KR_LIBRARY
 }
 
 model CitationCheck {
@@ -3255,6 +3256,8 @@ model CitationCheck {
   // attempted or when no confident match exists; resolutionConfidence is null in both cases too.
   resolvedLawId        String?
   resolutionConfidence Float?
+  // Korean Library identity, version and lookup outcome. Independent of quote validity.
+  krAuthority          Json?
 
   // Pinpoint reference (e.g. "para. 4" or "p. 15") — lawyer-entered, or auto-detected for UK
   // via a live search of the resolved judgment's actual text (see grepJudgment); never a guess.
@@ -3459,6 +3462,7 @@ model CaseAuthority {
   rationale     String?          @db.Text
   findingId     String?
   resolvedLawId String?
+  krAuthority   Json?
   source        AuthoritySource  @default(MANUAL)
   // Jev's second opinion on `stance` (see authority-stance-jev.ts) — never overwrites it; the panel
   // only offers it when it disagrees. Null when the USE_JEV_AUTHORITY flag is off or Jev failed.
