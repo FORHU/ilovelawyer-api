@@ -3,7 +3,7 @@ import CaseAccess from "../utils/case-access";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import ClientIntakeSvc from "./client-intake.service";
 import CaseQuestionsRepo, { type CaseQuestionsRow } from "../repositories/case-questions.repository";
-import ClientCaseRepo, { type ClientCaseRow } from "../repositories/client-case.repository";
+import type { ClientCaseRow } from "../repositories/client-case.repository";
 import type { CaseIntake } from "../types/client-intake";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import { assertClientAiOpen } from "../constants/client-sites.constants";
@@ -23,6 +23,7 @@ import {
   townQuestion,
   ukPlaceQuestion,
   ukPlaceChipOf,
+  singleUkTown,
   defaultPrompt,
   type PlanLanguage,
   type PlannedQuestion,
@@ -86,6 +87,7 @@ export function stateOf(row: Pick<CaseQuestionsRow, "status" | "total" | "plan">
     if (turn.value && detail in correctedDetails) correctedDetails[detail] = turn.value;
     for (const edit of turn.edits ?? []) correctedDetails[edit.detail] = edit.value;
   }
+  for (const q of questions) if (q.storyAnswer) correctedDetails[q.detail] = q.storyAnswer.value;
   return {
     status: row.status === "DONE" || !next ? "DONE" : "OPEN",
     total: row.total,
@@ -113,7 +115,15 @@ function legacyHistory(questions: PlannedQuestion[]): QuestionTurn[] {
 
 function revisePending(plan: QuestionPlan, edits: FactEdit[], workspace: ClientWorkspace) {
   for (const edit of edits) {
+    const target = plan.questions.find((q) => q.detail === edit.detail);
+    if (target) delete target.storyAnswer;
     for (const q of plan.questions.filter((q) => q.status === "OPEN")) {
+      if (q.detail === edit.detail && edit.value && edit.answersQuestion) {
+        if (q.followUp?.status === "OPEN") Object.assign(q.followUp, { answer: edit.value, status: "ANSWERED" });
+        else q.answer = edit.value;
+        q.status = "ANSWERED";
+        continue;
+      }
       if (edit.replace) {
         const { before, after } = edit.replace;
         q.followUps = Object.fromEntries(Object.entries(q.followUps).map(([chip, prompt]) => [chip.split(before).join(after), prompt]));
@@ -173,6 +183,18 @@ function useKnownTown(plan: QuestionPlan, place: PlannedQuestion, town: string) 
   Object.assign(place, ukPlaceQuestion(), { question: `Which part of the UK is ${town} in?` });
 }
 
+function hasPlace(row: ClientCaseRow, tenant: string): boolean {
+  return tenant === "UK" ? row.outsideUk || !!(row.jurisdiction && row.ukJurisdiction) : !!row.jurisdiction;
+}
+
+function useKnownPlace(plan: QuestionPlan, place: PlannedQuestion, row: ClientCaseRow) {
+  if (row.jurisdiction && !row.ukJurisdiction) useKnownTown(plan, place, row.jurisdiction);
+  else if (row.ukJurisdiction && !row.jurisdiction && !place.followUp) {
+    const town = ukPlaceQuestion().followUps[row.ukJurisdiction];
+    if (town) place.followUp = { ...town, status: "OPEN", answer: null };
+  }
+}
+
 /**
  * The Questions step after a client's story (the new-client flow, step 3): the details the case still
  * needs, asked one at a time. The list is written once. Free-text replies can answer the current
@@ -190,21 +212,22 @@ export default class ClientQuestionsSvc {
     if (existing && existing.status !== "PLANNING") {
       resume(existing, workspace.tenantCode, caseRow);
       const plan = existing.plan;
-      const place = plan?.questions.find((q) => q.detail === "place" && q.status === "OPEN");
-      if (workspace.tenantCode !== "UK" || !place || !plan) return stateOf(existing);
-      const known = caseRow.outsideUk || !!(caseRow.jurisdiction && caseRow.ukJurisdiction);
-      const intake = known ? null : await ClientIntakeSvc.get(workspace, caseId);
-      if (intake?.status === "RUNNING") throw new HttpError("We're still reading your story.", 409, "INTAKE_RUNNING");
-      if (intake?.generatedAt && plan.storyPlaceCheckedAt === intake.generatedAt && plan.knownTown === (caseRow.jurisdiction ?? undefined)) return stateOf(existing);
-      const checked = await ClientQuestionsSvc.fillStoryPlace(workspace, userId, caseRow, intake);
-      if (caseRow.outsideUk || (caseRow.jurisdiction && caseRow.ukJurisdiction)) {
-        plan.turns ??= legacyHistory(plan.questions);
-        plan.questions = plan.questions.filter((q) => q !== place);
-      } else if (caseRow.jurisdiction && !caseRow.ukJurisdiction) {
-        useKnownTown(plan, place, caseRow.jurisdiction);
-      }
-      if (!checked && !known && !caseRow.jurisdiction) return stateOf(existing);
-      if (checked && intake?.generatedAt) plan.storyPlaceCheckedAt = intake.generatedAt;
+      if (!plan || !plan.questions.some((q) => q.status === "OPEN")) return stateOf(existing);
+      const place = plan.questions.find((q) => q.detail === "place" && q.status === "OPEN");
+      const known = hasPlace(caseRow, workspace.tenantCode);
+      const intake = await ClientIntakeSvc.get(workspace, caseId);
+      if (intake.status === "RUNNING" && place && !known) throw new HttpError("We're still reading your story.", 409, "INTAKE_RUNNING");
+      const reviewed = await ClientQuestionsSvc.reviewUpdatedAccount(workspace, userId, caseId, existing, intake);
+      const cached = intake.generatedAt && plan.storyPlaceCheckVersion === 2 && plan.storyPlaceCheckedAt === intake.generatedAt && plan.knownTown === (caseRow.jurisdiction ?? undefined);
+      if (place && (known || !cached)) {
+        const checked = await ClientQuestionsSvc.fillStoryPlace(workspace, userId, caseRow, intake);
+        if (hasPlace(caseRow, workspace.tenantCode)) {
+          plan.turns ??= legacyHistory(plan.questions);
+          plan.questions = plan.questions.filter((q) => q !== place);
+        } else if (workspace.tenantCode === "UK") useKnownPlace(plan, place, caseRow);
+        if (!reviewed && !checked && !known && !caseRow.jurisdiction && !caseRow.ukJurisdiction) return stateOf(existing);
+        if (checked && intake.generatedAt) Object.assign(plan, { storyPlaceCheckedAt: intake.generatedAt, storyPlaceCheckVersion: 2 });
+      } else if (!reviewed) return stateOf(existing);
       const status = plan.questions.some((q) => q.status === "OPEN") ? "OPEN" : "DONE";
       const change = { status, total: plan.questions.length, plan } as const;
       if (!await CaseQuestionsRepo.revise(caseId, existing.updatedAt, change)) throw planningChanged();
@@ -231,19 +254,20 @@ export default class ClientQuestionsSvc {
     }
 
     try {
-      const checked = workspace.tenantCode === "UK" && await ClientQuestionsSvc.fillStoryPlace(workspace, userId, caseRow, intake);
+      const checked = await ClientQuestionsSvc.fillStoryPlace(workspace, userId, caseRow, intake);
       const details = openDetails({
         tenantCode: workspace.tenantCode,
         place: { ukJurisdiction: caseRow.ukJurisdiction, outsideUk: caseRow.outsideUk, where: caseRow.jurisdiction },
         missing: intake.formFields.missing,
+        knownOpponent: !!intake.formFields.opponents?.length,
+        knownGoal: !!intake.formFields.clientGoals?.some((goal) => goal.sources.some((s) => s.kind === "CLIENT")),
         unmetReadiness: intake.completeness ? intake.completeness.criteria.filter((c) => !c.met).map((c) => c.key) : null,
       });
-      const plan = await ClientQuestionsSvc.write(workspace, userId, caseRow, details, intake.formFields.typeOfAction);
+      const plan = await ClientQuestionsSvc.write(workspace, userId, caseRow, details, intake);
+      if (intake.generatedAt) plan.accountCheckedAt = intake.generatedAt;
       const place = plan.questions.find((q) => q.detail === "place");
-      if (checked && intake.generatedAt) plan.storyPlaceCheckedAt = intake.generatedAt;
-      if (workspace.tenantCode === "UK" && place && caseRow.jurisdiction && !caseRow.ukJurisdiction) {
-        useKnownTown(plan, place, caseRow.jurisdiction);
-      }
+      if (checked && intake.generatedAt) Object.assign(plan, { storyPlaceCheckedAt: intake.generatedAt, storyPlaceCheckVersion: 2 });
+      if (workspace.tenantCode === "UK" && place) useKnownPlace(plan, place, caseRow);
       const total = plan.questions.length;
       await CaseQuestionsRepo.save(caseId, { status: total ? "OPEN" : "DONE", total, plan });
       logger.info("Client questions: list written", { caseId, details: plan.questions.map((q) => q.detail), dropped: plan.dropped.map((d) => d.detail) });
@@ -254,29 +278,56 @@ export default class ClientQuestionsSvc {
     }
   }
 
+  /** A newer story reading can answer questions on an already-open list, including a partial follow-up. */
+  private static async reviewUpdatedAccount(workspace: ClientWorkspace, userId: string, caseId: string, row: CaseQuestionsRow, intake: CaseIntake): Promise<boolean> {
+    const plan = row.plan!;
+    if (intake.status !== "READY" || !intake.generatedAt || intake.generatedAt === plan.accountCheckedAt) return false;
+    const pending = plan.questions.filter((q) => q.status === "OPEN" && q.detail !== "place");
+    if (!pending.length) return false;
+    const thread = await IntakeChatRepo.listByCase(caseId);
+    const messages = thread.filter((m) => m.role === "user" && m.content.trim());
+    if (!messages.length) return false;
+    const input = `The client updated their account. Which pending questions are fully answered by their own words? Use their most recent account, including corrections. For each completed question copy its id and a verbatim quote from one client message. Leave partial, ambiguous or superseded answers out. The assistant's questions provide context only. Return only {"covered":[{"id":"...","quote":"..."}]} or {"covered":[]}.\nPending questions: ${JSON.stringify(pending.map(currentOf))}\nConversation oldest first:\n${conversationLines(thread)}`;
+    try {
+      const reply = await callChatWonderRest(input, await getChatWonderSessionId(), undefined, workspace.tenantCode,
+        { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
+      const raw = String(reply.response ?? reply.intermediate_response ?? "");
+      const { covered } = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
+      if (!Array.isArray(covered)) return false;
+      plan.turns ??= legacyHistory(plan.questions);
+      for (const entry of covered) {
+        const q = pending.find((q) => currentOf(q).id === entry?.id && q.status === "OPEN");
+        if (!q || typeof entry.quote !== "string" || !entry.quote.trim() || entry.quote.length > 1500) continue;
+        const source = messages.find((m) => m.content.includes(entry.quote));
+        if (!source) continue;
+        if (q.followUp?.status === "OPEN") Object.assign(q.followUp, { status: "ANSWERED", answer: entry.quote });
+        else q.answer = entry.quote;
+        q.status = "ANSWERED";
+        q.storyAnswer = { messageId: source.id, value: entry.quote };
+      }
+      plan.accountCheckedAt = intake.generatedAt;
+      return true;
+    } catch {
+      logger.warn("Client questions: could not review pending questions against the updated account", { caseId });
+      return false;
+    }
+  }
+
   private static async fillStoryPlace(workspace: ClientWorkspace, userId: string, row: ClientCaseRow, intake: CaseIntake | null): Promise<boolean> {
-    if (row.outsideUk || (row.ukJurisdiction && row.jurisdiction) || !intake) return true;
+    const uk = workspace.tenantCode === "UK";
+    if (hasPlace(row, workspace.tenantCode) || !intake) return true;
     let incident = intake.formFields.incidentTown;
-    if (intake.generatedAt && (incident === undefined || (incident && incident.ukJurisdiction === undefined) || intake.status === "STALE")) {
+    if (intake.generatedAt && (!incident || (uk && incident.ukJurisdiction === undefined) || intake.status === "STALE")) {
       const reread = await ClientIntakeSvc.readStoryTown(workspace, userId, row.id);
       if (reread === undefined) return false;
       incident = reread;
     }
     if (!incident?.sources.some((s) => s.kind === "CLIENT" && s.messageId)) return !!intake.generatedAt && incident !== undefined;
-    const town = incident.text;
-    if (row.jurisdiction && row.jurisdiction.toLowerCase() !== town.toLowerCase()) return true;
-    const region = incident.ukJurisdiction ?? null;
-    if (region && row.ukJurisdiction && row.ukJurisdiction !== region) return true;
-    const ukJurisdiction = row.ukJurisdiction || region;
-    if (row.jurisdiction && row.ukJurisdiction === ukJurisdiction) return true;
-    await CaseAccess.assertCanEdit(row.id, userId);
-    await ClientCaseSvc.prepareChanges(workspace, row.id, { where: town, ...(ukJurisdiction && { ukJurisdiction }) });
-    if (!await ClientCaseRepo.fillStoryPlace(row, workspace.id, town, ukJurisdiction)) throw planningChanged();
-    row.jurisdiction = town;
-    row.ukJurisdiction = ukJurisdiction;
+    const stored = await ClientIntakeSvc.storeStoryPlace(workspace, userId, row, incident);
+    if (stored === "changed") throw planningChanged();
     // An older reading also lacks classified participants. Refresh it through the usual
     // budgeted intake job after the location change has made its fingerprint stale.
-    if (intake.formFields.opponents === undefined) await ClientIntakeSvc.scheduleAuto(row.id, userId, "case-details");
+    if (stored === "saved" && intake.formFields.opponents === undefined) await ClientIntakeSvc.scheduleAuto(row.id, userId, "case-details");
     return true;
   }
 
@@ -299,9 +350,22 @@ export default class ClientQuestionsSvc {
     const chip = clarifying ? undefined : asked.chips.find((candidate) => candidate.toLowerCase() === text.toLowerCase());
     const result: InterpretedAnswer = chip ? { answer: chip, edits: [] } :
       await ClientQuestionsSvc.checkAnswer(workspace, userId, caseId, plan, asked, text);
+    const uk = workspace.tenantCode === "UK";
+    const locationReply = question.detail === "place" && result.answer || result.edits.find((e) => e.detail === "place")?.value;
+    if (!chip && locationReply && !result.town) {
+      const region = uk && ukPlaceChipOf(locationReply);
+      if (uk && region && region !== "Outside the UK") result.town = singleUkTown(result.answer ?? text);
+      if (!result.town && (!region || !locationReply.toLowerCase().includes(region.toLowerCase()))) {
+        const reading = await ClientIntakeSvc.readStoryTown(workspace, userId, caseId, { question: asked.question, text });
+        if (reading) {
+          result.town = reading.text;
+          if (uk && reading.ukJurisdiction) result.ukJurisdiction = reading.ukJurisdiction;
+        }
+      }
+    }
     const place: Pick<ClientCaseChanges, "ukJurisdiction" | "outsideUk" | "where"> = {};
     let value = result.answer;
-    let follow = value && !onFollowUp ? plannedFollowUp(question, value, workspace.tenantCode).followUp ?? result.followUp : undefined;
+    let follow = value && !onFollowUp ? (chip ? plannedFollowUp(question, chip, workspace.tenantCode).followUp : result.followUp) : undefined;
     if (value && question.detail === "place") {
       if (onFollowUp || workspace.tenantCode !== "UK") {
         value = chip ?? result.town ?? null;
@@ -309,8 +373,8 @@ export default class ClientQuestionsSvc {
       } else {
         const proposed = plan.proposedTown;
         const confirmed = proposed && /^yes$/i.test(value);
-        const town = confirmed ? proposed : result.town ?? plan.knownTown;
-        const region = ukPlaceChipOf(confirmed ? proposed : value);
+        const town = confirmed ? proposed : result.town ?? singleUkTown(value) ?? plan.knownTown;
+        const region = confirmed ? ukPlaceChipOf(proposed) : result.ukJurisdiction ?? ukPlaceChipOf(value) ?? (result.town && ukPlaceChipOf(result.town));
         if (region) {
           if (region === "Outside the UK") Object.assign(place, { ukJurisdiction: null, outsideUk: true, where: "" });
           else {
@@ -321,6 +385,11 @@ export default class ClientQuestionsSvc {
           follow = place.where ? undefined : ukPlaceQuestion().followUps[region];
           delete plan.proposedTown;
           delete plan.knownTown;
+        } else if (result.town && !plan.knownTown) {
+          place.where = result.town;
+          useKnownTown(plan, question, result.town);
+          value = null;
+          result.reply ??= plan.language === "ko" ? `${result.town} 지역으로 기록했어요.` : `I've recorded ${result.town}.`;
         } else {
           value = null;
           if (proposed && /^(?:no|somewhere else)$/i.test(result.answer!)) {
@@ -333,18 +402,32 @@ export default class ClientQuestionsSvc {
     }
     for (const edit of result.edits) {
       if (edit.detail !== "place") continue;
-      const region = ukPlaceChipOf(edit.value);
+      const region = result.ukJurisdiction ?? ukPlaceChipOf(edit.value);
       if (workspace.tenantCode === "UK" && region) {
         Object.assign(place, { ukJurisdiction: region === "Outside the UK" ? null : region, outsideUk: region === "Outside the UK", where: region === "Outside the UK" ? "" : result.town ?? "" });
         edit.value = place.where ? `${place.where}, ${region}` : region;
+        edit.answersQuestion = !!place.where || !!place.outsideUk;
         if (plan.proposedTown || plan.knownTown) {
           const proposedQuestion = plan.questions.find((q) => q.detail === "place" && q.status === "OPEN");
           if (proposedQuestion) Object.assign(proposedQuestion, ukPlaceQuestion());
           delete plan.proposedTown;
           delete plan.knownTown;
         }
-      } else if (result.town && workspace.tenantCode !== "UK") edit.value = place.where = result.town;
-      else throw new HttpError("Please tell us the location you want to correct.", 422, "QUESTION_PLACE_UNCLEAR");
+      } else if (result.town) {
+        edit.value = place.where = result.town;
+        edit.answersQuestion = !uk;
+        if (uk) Object.assign(place, { ukJurisdiction: null, outsideUk: false });
+      } else throw new HttpError("Please tell us the location you want to correct.", 422, "QUESTION_PLACE_UNCLEAR");
+      if (uk && !edit.answersQuestion) {
+        let pending = plan.questions.find((q) => q.detail === "place");
+        if (!pending) {
+          pending = ukPlaceQuestion();
+          plan.questions.push(pending);
+        }
+        Object.assign(pending, ukPlaceQuestion(), { followUp: null });
+        if (place.where) useKnownTown(plan, pending, place.where);
+        else if (region) pending.followUp = { ...pending.followUps[region]!, status: "OPEN", answer: null };
+      }
     }
     if (value) {
       if (onFollowUp) Object.assign(question.followUp!, { status: "ANSWERED", answer: value });
@@ -355,7 +438,7 @@ export default class ClientQuestionsSvc {
     revisePending(plan, result.edits, workspace);
     return ClientQuestionsSvc.record(workspace, userId, caseId, row,
       { id: asked.id, question: asked.question, why: asked.why, answer: text, skipped: false, value, ...(result.reply && { reply: result.reply }),
-        ...(result.edits.length && { edits: result.edits }), ...(!value && !result.edits.length && result.reply && { clarification: true }) }, text, place);
+        ...(result.edits.length && { edits: result.edits }), ...(!value && !result.edits.length && !place.where && result.reply && { clarification: true }) }, text, place);
   }
 
   /** "I don't know, skip": the question is left for the lawyer to ask. A skipped follow-up leaves its
@@ -421,7 +504,7 @@ export default class ClientQuestionsSvc {
       const { ukJurisdiction, outsideUk, jurisdiction } = await ClientCaseSvc.prepareChanges(workspace, caseId, changes);
       place = { ukJurisdiction, outsideUk, jurisdiction };
     }
-    if (!(await CaseQuestionsRepo.saveIfUnchanged(caseId, row.updatedAt, { status, plan }, {
+    if (!(await CaseQuestionsRepo.saveIfUnchanged(caseId, row.updatedAt, { status, total: plan.questions.length, plan }, {
       organizationId: workspace.id, userId, asked: turn.question, said, reply: turn.reply, messageId, place, refresh,
     }))) {
       throw new HttpError("That question has already been answered.", 409, "QUESTION_NOT_CURRENT");
@@ -429,7 +512,7 @@ export default class ClientQuestionsSvc {
 
     await IntakeChatSvc.forgetSession(caseId).catch((err) => logger.warn("Client questions: couldn't refresh chat session", { err, caseId }));
     if (refresh) await ClientIntakeSvc.scheduleAuto(caseId, userId, "questions").catch((err) => logger.warn("Client questions: couldn't schedule intake refresh", { err, caseId }));
-    return stateOf({ status, total: row.total, plan });
+    return stateOf({ status, total: plan.questions.length, plan });
   }
 
   private static async checkAnswer(
@@ -448,20 +531,19 @@ export default class ClientQuestionsSvc {
       venue: fields.venue, incidentTown: fields.incidentTown?.text,
       terms: fields.roleAndTerms?.map((i) => i.text), reason: fields.reasonGiven?.map((i) => i.text),
       relationship: fields.relationship?.map((i) => i.text), goals: fields.clientGoals?.map((i) => i.text),
-      questions: plan.questions.map((q) => q.question),
+      site: workspace.tenantCode,
+      pendingQuestions: plan.questions.filter((q) => q.status === "OPEN").map((q) => ({ detail: q.detail, question: currentOf(q).question })),
       corrected: stateOf({ status: "OPEN", total: plan.questions.length, plan }).correctedDetails,
     })].join("\n");
     try {
-      const reply = await callChatWonderRest(
-        answerPrompt(question.question, answer, language, context),
-        await getChatWonderSessionId(),
-        undefined,
-        workspace.tenantCode,
-        { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } },
-      );
+      const prompt = answerPrompt(question.question, answer, language, context);
       const knownPeople = [...intake.people.map((p) => p.name), ...messages.filter((m) => m.role === "user").map((m) => m.content)].join("\n");
-      const result = parseTurn(String(reply.response ?? reply.intermediate_response ?? ""), answer, language, context, knownPeople);
-      if (result) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const instructions = attempt === 0 ? prompt : `${prompt}\nRead the client message again. Include answersQuestion for each edited pending detail and quote its supporting evidence if complete.`;
+        const reply = await callChatWonderRest(instructions, await getChatWonderSessionId(), undefined, workspace.tenantCode,
+          { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
+        const result = parseTurn(String(reply.response ?? reply.intermediate_response ?? ""), answer, language, context, knownPeople);
+        if (!result || result.edits.some((e) => e.answersQuestion === undefined && plan.questions.some((q) => q.detail === e.detail && q.status === "OPEN"))) continue;
         for (const edit of result.edits) {
           if (!edit.people) continue;
           const wanted = edit.detail === "otherSide" ? "opponent" : "witness";
@@ -487,7 +569,7 @@ export default class ClientQuestionsSvc {
     userId: string,
     caseRow: Awaited<ReturnType<typeof ClientCaseSvc.load>>,
     details: QuestionDetail[],
-    caseAreaNames: string[],
+    intake: CaseIntake,
   ): Promise<QuestionPlan> {
     const ukPlace = workspace.tenantCode === "UK" && details.includes("place");
     const forAi = details.filter((d) => !(ukPlace && d === "place"));
@@ -504,7 +586,7 @@ export default class ClientQuestionsSvc {
         caseDetails: caseDetailsBlock(
           {
             title: caseRow.caseName,
-            caseAreas: caseAreaNames,
+            caseAreas: intake.formFields.typeOfAction,
             ukJurisdiction: caseRow.ukJurisdiction,
             outsideUk: caseRow.outsideUk,
             where: caseRow.jurisdiction,
@@ -514,7 +596,14 @@ export default class ClientQuestionsSvc {
           caseRow.parties.map((p) => ({ name: p.name, designation: p.designation })),
           workspace.tenantCode === "UK",
         ),
-        conversation: conversationLines(messages),
+        conversation: [conversationLines(messages), `Known case facts (use the client's latest correction): ${JSON.stringify({
+          opponents: intake.formFields.opponents?.map((p) => p.name),
+          witnesses: intake.formFields.witnesses?.map((p) => p.name),
+          relationship: intake.formFields.relationship?.map((i) => i.text),
+          terms: intake.formFields.roleAndTerms?.map((i) => i.text),
+          reasonGiven: intake.formFields.reasonGiven?.map((i) => i.text),
+          goals: intake.formFields.clientGoals?.map((i) => i.text),
+        })}`].join("\n"),
         today: ukDay(new Date()),
         language,
       });

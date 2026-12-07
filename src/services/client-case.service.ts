@@ -339,7 +339,7 @@ export default class ClientCaseSvc {
     // The site's own list: a KR case takes KR's areas.
     const caseAreas = await CaseAreaSvc.forCase(input.areas, [], workspace.tenantCode);
     const { credits } = (await ClientBillingSvc.pricing(userId)).case;
-    const region = regionOf(input)!;
+    const region = (workspace.tenantCode === "UK" ? regionOf(input) : undefined) ?? { ukJurisdiction: null, outsideUk: false };
     const created = await CaseSvc.create(firmScope(workspace.id), userId, workspace.role, {
       caseName: input.title,
       caseAreas,
@@ -388,8 +388,8 @@ export default class ClientCaseSvc {
     const picked = CaseAreaSvc.clientPicks(row);
     const caseAreas = input.areas === undefined ? undefined : await CaseAreaSvc.forCase(input.areas, picked, workspace.tenantCode);
     // `outsideUk: false` on its own only clears "outside the UK"; on a case in the UK it changes nothing.
-    let region = regionOf(input);
-    if (!region && input.outsideUk === false && row.outsideUk) region = { ukJurisdiction: null, outsideUk: false };
+    let region = workspace.tenantCode === "UK" ? regionOf(input) : undefined;
+    if (workspace.tenantCode === "UK" && !region && input.outsideUk === false && row.outsideUk) region = { ukJurisdiction: null, outsideUk: false };
     const live = await ClientRequestRepo.findLiveForCase(caseId);
     if (live) {
       const held = isHeld(live);

@@ -26,6 +26,20 @@ function reply(obj: unknown): string {
 
 describe("Client intake extraction", () => {
   describe("parseIntakeReply", () => {
+    it("grounds Korean place names with particles and excludes the speaker and the assistant's suggestions from the other side", () => {
+      const account = [
+        { ...messages[0]!, text: "저는 김민지입니다. 대전에서 차가 고장났어요. 서울대병원으로 갔어요." },
+        { ...messages[1]!, text: "이정수가 목격했나요?" },
+      ];
+      const people = [
+        { name: "김민지", role: "opposing party", sources: ["M1"] },
+        { name: "이정수", kind: "opponent", sources: ["M2"] },
+      ];
+      const extract = (town: string) => parseIntakeReply(reply({ people, incidentTown: [{ text: town, sources: ["M1"] }] }), [], account)!;
+      expect(extract("대전").incidentTown?.text).to.equal("대전");
+      expect(extract("서울").incidentTown).to.equal(null);
+      expect(extract("대전").people.map((p) => [p.name, p.kind])).to.deep.equal([["김민지", "unknown"]]);
+    });
     it("grounds the incident town in the client's message and guards an explicit self-introduction", () => {
       const account = [{ ...messages[0]!, text: "I'm Priya. My landlord, Mr Whitfield, kept £1,120 of my £1,450 deposit in Leeds. He gave no invoices." }];
       const people = [{ name: "Priya", role: "tenant", kind: "opponent", sources: ["M1"] }, { name: "Mr Whitfield", role: "landlord", kind: "opponent", sources: ["M1"] }];

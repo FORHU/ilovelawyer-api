@@ -7,6 +7,8 @@ export interface FactEdit {
   detail: QuestionDetail;
   /** The complete corrected display value for this detail, including other still-valid amounts or names. */
   value: string;
+  /** The new fact fully answers this detail's outstanding question. */
+  answersQuestion?: boolean;
   people?: { name: string; kind: NonNullable<IntakePerson["kind"]> }[];
   /** A literal correction to a detail quoted in a pending question. */
   replace?: { before: string; after: string };
@@ -33,6 +35,7 @@ export interface QuestionTurn {
 export interface InterpretedAnswer {
   answer: string | null;
   town?: string;
+  ukJurisdiction?: string;
   followUp?: QuestionPrompt;
   edits: FactEdit[];
   reply?: string;
@@ -46,9 +49,10 @@ Current question: ${question}
 The client's answer: ${text}
 
 Return only JSON: {"answer":null,"town":null,"edits":[],"reply":null,"followUp":null}.
-- answer: the exact words from the latest message that actually answer the current question, excluding any separate correction. Use null for an interruption, uncertainty, a request for help or ambiguity. Do not borrow an answer from an earlier message. For a location require an affirmative statement about where the events took place. For a town return the town alone in town, quoted from the message.
-- edits: only explicit corrections to the client's own case facts. Each is {"detail":"${QUESTION_DETAILS.join("|")}","value":"complete corrected value"}. Preserve unrelated facts within a detail. For otherSide or witnesses give a people array of {"name":"exact name","kind":"client|opponent|witness|other|unknown"} including everyone still on that side and anyone reclassified. Reuse established names from the story. A self-identification must never add the speaker to the other side. When the speaker clarifies their own role, retain any other participant whose opposing role the account establishes. If changing quoted wording such as an amount, add "replace":{"before":"exact old wording","after":"exact new wording"}. Keep amounts with their meaning.
-- reply: acknowledge the specific change briefly. If a detail or correction is unclear, ask one focused clarifying question and leave its value alone. For a correction-only turn the current question remains open.
+- answer: quote the part of the latest message that answers the current question. Use null for an interruption, uncertainty, a request for help or ambiguity. For a location require an affirmative statement of where the events took place. For either a direct answer or a place correction, put the city or local area alone in town, exactly as named. On a UK case only, if the client names a town that unambiguously establishes the region in context, also give ukJurisdiction.
+- edits: record explicit corrections and facts volunteered about another detail in this turn. Each is {"detail":"${QUESTION_DETAILS.join("|")}","value":"complete updated value","answersQuestion":true or false}. Compare with the actual pending question and its follow-up. Set answersQuestion true only if the new information fully answers what was asked. An amount correction alone cannot answer a question about a reason. Preserve unrelated facts within a detail. For otherSide or witnesses give a people array of {"name":"exact name","kind":"client|opponent|witness|other|unknown"} including everyone still on that side and anyone reclassified. Reuse established names from the story. A self-identification must never add the speaker to the other side. When the speaker clarifies their own role, retain any other participant whose opposing role the account establishes. If changing quoted wording such as an amount, add "replace":{"before":"exact old wording","after":"exact new wording"}. Keep amounts with their meaning.
+- For every answersQuestion:true include "evidence", a verbatim quote from the latest client message supporting the completed detail. An assistant's question or a possible answer offered in a chip is never evidence.
+- reply: acknowledge the specific change briefly. If a detail or correction is unclear, ask one focused clarifying question and leave its value alone. For a correction-only turn the current question remains open unless the correction itself fully answered it.
 - followUp: for a partial direct answer, one short {"question":"","why":"","chips":[]} about the missing part. For a reply clarifying a previous correction, resolve that correction first. Never count clarification as an answer to an unrelated question.`;
 }
 
@@ -67,7 +71,9 @@ export function parseTurn(raw: string, text: string, language: PlanLanguage, con
     const edits: FactEdit[] = [];
     for (const e of p.edits) {
       if (!e || !QUESTION_DETAILS.includes(e.detail) || typeof e.value !== "string" || e.value.length > 1500) return null;
-      const edit: FactEdit = { detail: e.detail, value: e.value.trim() };
+      if (e.answersQuestion !== undefined && typeof e.answersQuestion !== "boolean") return null;
+      if (e.answersQuestion === true && !(short(e.evidence, 1500) && contains(text, e.evidence))) return null;
+      const edit: FactEdit = { detail: e.detail, value: e.value.trim(), ...(e.answersQuestion !== undefined && { answersQuestion: e.answersQuestion }) };
       if (e.detail === "otherSide" || e.detail === "witnesses") {
         if (!Array.isArray(e.people) || !e.people.length || e.people.length > 40) return null;
         edit.people = [];
@@ -94,7 +100,8 @@ export function parseTurn(raw: string, text: string, language: PlanLanguage, con
         chips: Array.isArray(f.chips) ? f.chips.filter((s: unknown) => short(s, 40) && fitsLanguage(s, language, "chip")).slice(0, 4) : [] };
     }
     const town = short(p.town, 100) && /^[\p{L}\p{M}\d .'’()-]+$/u.test(p.town) && contains(text, p.town) ? p.town.trim() : undefined;
-    return { answer: p.answer?.trim() || null, town, edits, reply: p.reply?.trim(), followUp };
+    const ukJurisdiction = town && ["England and Wales", "Scotland", "Northern Ireland"].includes(p.ukJurisdiction) ? p.ukJurisdiction as string : undefined;
+    return { answer: p.answer?.trim() || null, town, ukJurisdiction, edits, reply: p.reply?.trim(), followUp };
   } catch {
     return null;
   }

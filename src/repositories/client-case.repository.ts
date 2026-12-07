@@ -50,8 +50,8 @@ export default class ClientCaseRepo {
   static async fillStoryPlace(row: ClientCaseRow, organizationId: string, town: string, region: string | null): Promise<boolean> {
     const result = await prisma.case.updateMany({
       where: { id: row.id, organizationId, status: "ACTIVE", clientPurgeAt: null, updatedAt: row.updatedAt,
-        jurisdiction: row.jurisdiction, ukJurisdiction: row.ukJurisdiction, outsideUk: false },
-      data: { jurisdiction: town, ukJurisdiction: region, lawyerReadiness: Prisma.DbNull },
+        jurisdiction: row.jurisdiction, ukJurisdiction: row.ukJurisdiction, outsideUk: row.outsideUk },
+      data: { jurisdiction: town, ukJurisdiction: region, outsideUk: false, lawyerReadiness: Prisma.DbNull },
     });
     return result.count === 1;
   }

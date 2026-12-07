@@ -98,7 +98,9 @@ export default class ClientStorySvc {
   static async facts(workspace: ClientWorkspace, userId: string, caseId: string): Promise<{ facts: StoryFact[] }> {
     assertClientAiOpen(workspace.tenantCode);
     await ClientCaseSvc.load(workspace, caseId);
-    const story = (await IntakeChatRepo.listByCase(caseId)).find((m) => m.role === "user")?.content ?? "";
+    const accounts = (await IntakeChatRepo.listByCase(caseId)).filter((m) => m.role === "user" && m.content.trim());
+    // These temporary chips describe a first reading. A later account already has the full intake review.
+    const story = accounts.length === 1 ? accounts[0]!.content : "";
     if (!story.trim()) return { facts: [] };
     const language = languageOf(story);
     const prompt = buildStoryFactsPrompt({ story, language, today: new Date().toISOString().slice(0, 10) });

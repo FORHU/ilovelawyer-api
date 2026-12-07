@@ -56,10 +56,28 @@ export interface PlannedQuestion extends QuestionPrompt {
   answer: string | null;
   /** The follow-up actually asked, if any (absent on a list written before follow-ups were kept). */
   followUp?: AskedFollowUp | null;
+  /** A client message outside Questions later answered this outstanding question. */
+  storyAnswer?: { messageId: string; value: string };
 }
 
 /** A follow-up's id on the screen: its detail's, marked. */
 export const followUpId = (detail: QuestionDetail) => `${detail}.followUp`;
+
+const UK_TOWNS = {
+  "Northern Ireland": ["Belfast", "Derry", "Londonderry", "Lisburn", "Newry"],
+  Scotland: ["Edinburgh", "Glasgow", "Aberdeen", "Dundee", "Inverness"],
+  "England and Wales": ["London", "Manchester", "Birmingham", "Leeds", "Liverpool", "Bristol", "Sheffield", "Cardiff", "Swansea"],
+} as const;
+
+function ukTownMatches(text: string) {
+  return Object.entries(UK_TOWNS).flatMap(([region, towns]) =>
+    towns.filter((town) => new RegExp(`\\b${town}\\b`, "i").test(text)).map((town) => ({ town, region })));
+}
+
+export function singleUkTown(answer: string): string | undefined {
+  const matches = ukTownMatches(answer);
+  return matches.length === 1 ? matches[0]!.town : undefined;
+}
 
 /** The UK place chip a typed or spoken answer names, or null when it names none, or more than one
  * ("moved from Glasgow to London"): only a strong signal counts, as the client app's own
@@ -70,9 +88,10 @@ export function ukPlaceChipOf(answer: string): (typeof UK_PLACE_CHIPS)[number] |
   if (exact) return exact;
   const named = new Set<(typeof UK_PLACE_CHIPS)[number]>();
   if (/\b(?:outside the uk|abroad|overseas|not in the uk)\b/.test(text)) named.add("Outside the UK");
-  if (/\b(?:northern ireland|belfast|derry|londonderry)\b/.test(text)) named.add("Northern Ireland");
-  if (/\b(?:scotland|edinburgh|glasgow|aberdeen|dundee|inverness)\b/.test(text)) named.add("Scotland");
-  if (/(?<!\bnew )\bengland\b|(?<!\bnew south )\bwales\b|\b(?:london|manchester|birmingham|leeds|liverpool|bristol|sheffield|cardiff|swansea)\b/.test(text)) {
+  if (/\bnorthern ireland\b/.test(text)) named.add("Northern Ireland");
+  if (/\bscotland\b/.test(text)) named.add("Scotland");
+  for (const match of ukTownMatches(text)) named.add(match.region as keyof typeof UK_TOWNS);
+  if (/(?<!\bnew )\bengland\b|(?<!\bnew south )\bwales\b/.test(text)) {
     named.add("England and Wales");
   }
   return named.size === 1 ? [...named][0]! : null;
@@ -97,6 +116,10 @@ export interface QuestionPlan {
   knownTown?: string;
   /** The intake reading already checked for a location while this question was open. */
   storyPlaceCheckedAt?: string;
+  /** Earlier plans skipped the focused reading for a missing town. */
+  storyPlaceCheckVersion?: number;
+  /** The story reading used when assessing the remaining questions. */
+  accountCheckedAt?: string;
   questions: PlannedQuestion[];
   /** Details the AI found already answered, with its reason: logged, never asked. */
   dropped: { detail: QuestionDetail; because: string }[];
@@ -110,25 +133,27 @@ export interface OpenDetailsInput {
   place: { ukJurisdiction: string | null; outsideUk: boolean; where: string | null };
   /** formFields.missing. */
   missing: string[];
+  knownOpponent?: boolean;
+  knownGoal?: boolean;
   /** The readiness points the check found unmet; null when it hasn't run (or is switched off). */
   unmetReadiness: string[] | null;
 }
 
 /** The details still open for this case, in the fixed order. */
-export function openDetails({ tenantCode, place, missing, unmetReadiness }: OpenDetailsInput): QuestionDetail[] {
+export function openDetails({ tenantCode, place, missing, unmetReadiness, knownOpponent, knownGoal }: OpenDetailsInput): QuestionDetail[] {
   const lacks = (field: string) => missing.includes(field);
   const unmet = (key: string) => unmetReadiness?.includes(key) ?? false;
   const placeOpen = tenantCode === "UK" ? !place.outsideUk && (!place.ukJurisdiction || (!place.where?.trim() && unmet("place"))) : !place.where?.trim();
   const open: Record<QuestionDetail, boolean> = {
     place: placeOpen,
-    otherSide: lacks("parties") || unmet("otherSide"),
+    otherSide: !knownOpponent && (lacks("parties") || unmet("otherSide")),
     relationship: lacks("relationship"),
     terms: lacks("roleAndTerms"),
     reasonGiven: lacks("reasonGiven"),
     // Not yet checked counts as open: the AI drops it if the story already says where things stand.
     status: unmetReadiness === null || unmet("status"),
     witnesses: lacks("witnesses"),
-    goal: lacks("clientGoals") || unmet("goal"),
+    goal: !knownGoal && (lacks("clientGoals") || unmet("goal")),
   };
   return QUESTION_DETAILS.filter((detail) => open[detail]);
 }
@@ -266,7 +291,7 @@ function inLanguage(prompt: QuestionPrompt, language: PlanLanguage, fallback: Qu
 /** What each detail means, for the AI writing its question. */
 const DETAIL_GUIDE: Record<QuestionDetail, string> = {
   place:
-    "where it happened: the town or city. Only when the conversation doesn't already name one: if it does, drop this detail. The app words this question itself; give it 2 to 4 chips that are place names only (a city, province or district), starting with any the conversation mentions, then the most likely others. No follow-ups.",
+    "where it happened: the town, city or local area of the incident. Check whether the client's account identifies the site of the dispute: if it does, drop this detail. A home address, travel destination or assistant suggestion alone does not locate the incident. The app words the question itself; offer city, province or district names. No follow-ups.",
   otherSide: "who the problem is with: the person, business or organisation on the other side.",
   relationship: "how the client is connected to the other side, and since when (for example employed there since a date, renting from them since a date, a customer under a contract made on a date).",
   terms: "the client's role or position and the money or contract terms involved (job and pay; rent and how long the tenancy is; the price or contract value). Amount chips use {currency}.",

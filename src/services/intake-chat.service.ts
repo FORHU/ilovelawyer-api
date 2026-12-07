@@ -56,9 +56,11 @@ export function earlierConversationBlock(rows: { id: string; role: string; conte
   // The client's first message is where they told what happened (a whole story, on the story-first
   // way in): repeated in full, where later messages are cut.
   const firstId = rows.find((m) => m.role === "user" && m.content.trim())?.id;
-  const before = (end < 0 ? rows : rows.slice(0, end))
-    .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim())
-    .slice(-EARLIER_CONVERSATION_MAX_MESSAGES);
+  const history = (end < 0 ? rows : rows.slice(0, end))
+    .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim());
+  const before = history.slice(-EARLIER_CONVERSATION_MAX_MESSAGES);
+  const first = history.find((m) => m.id === firstId);
+  if (first && !before.includes(first)) before[0] = first;
   if (!before.length) return "";
   const lines = before.map(
     (m) => `${m.role === "user" ? "Client" : "You"}: ${m.content.trim().slice(0, m.id === firstId ? CLIENT_STORY_MAX_LENGTH : EARLIER_CONVERSATION_MAX_CHARS_PER_MESSAGE)}`,

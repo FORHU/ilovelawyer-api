@@ -21,7 +21,9 @@ export interface IntakeMessageInput {
   at: Date;
 }
 
-export const INCIDENT_TOWN_INSTRUCTION = `incidentTown: return [] if the location of the dispute is uncertain, negated or more than one place is plausible. Otherwise return one {"text":"town or city exactly as named","sources":["M1"],"ukJurisdiction":null}. Cite the client's own account of the event or the property, workplace or transaction in dispute. A home address, mailing address or travel destination alone does not establish this. For a UK case, set ukJurisdiction to "England and Wales", "Scotland" or "Northern Ireland" only when the identified place and its context establish that region. Otherwise leave it null.`;
+export function incidentTownInstruction(uk: boolean): string {
+  return `incidentTown: return [] if the location of the dispute is uncertain, negated or more than one place is plausible. Otherwise return one {"text":"town, city or local area exactly as named","sources":["M1"]${uk ? ',"ukJurisdiction":null' : ''}}. Cite the client's own account of the event or the property, workplace or transaction in dispute. A home address, mailing address or travel destination alone does not establish this. If their latest message explicitly corrects the incident location, include correctionQuote containing their exact statement of that correction.${uk ? ' Set ukJurisdiction to "England and Wales", "Scotland" or "Northern Ireland" only when that location in context establishes the region.' : ''}`;
+}
 
 export interface IntakeDocumentInput {
   id: string;
@@ -115,7 +117,7 @@ export function participantKind(person: Pick<IntakePerson, "kind" | "role">): No
  * A helper can also introduce themselves, so this alone doesn't assign the client's role. */
 export function introducesSelf(text: string, name: string): boolean {
   const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|[.!?]\\s+)\\s*(?:I['’]m|I am|my name is)\\s+${literal}(?=$|[\\s.,!?])`, "iu").test(text);
+  return new RegExp(`(?:^|[.!?]\\s*)\\s*(?:(?:I['’]m|I am|my name is|ako si)\\s+${literal}(?=$|[\\s.,!?])|(?:저는|나는|제 이름은|내 이름은)\\s*${literal}(?:입니다|이에요|예요)(?=$|[\\s.,!?]))`, "iu").test(text);
 }
 
 /** #157: the ticket's named field groups, derived from data ClientIntakeSvc already has — not a
@@ -255,7 +257,7 @@ suggestedTitle and suggestedAreas need no sources.`
 
 Today's date is ${input.today}.
 
-${caseDetailsBlock(input.caseDetails, input.parties)}
+${caseDetailsBlock(input.caseDetails, input.parties, (input.tenantCode ?? "UK") === "UK")}
 
 Documents on this case (cite by their handle, e.g. D1):
 ${docList}
@@ -265,7 +267,7 @@ ${chatLines || "(no conversation yet)"}
 
 From the conversation and the documents only — never invent or infer anything not stated — extract:
 - For every person add "kind": "client", "opponent", "witness", "other" or "unknown". Read relationships from the client's account. Use first-person identification for the speaker and the stated relationship for the other side. A helper speaking for someone is distinct from the person whose case it is. Keep all names for redaction even when their role is unknown.
-- ${INCIDENT_TOWN_INSTRUCTION}
+- ${incidentTownInstruction((input.tenantCode ?? "UK") === "UK")}
 - Apply the client's latest explicit correction to their own account across all fields, including the summary and storySoFar. An assistant question repeating an earlier amount, name or assumption is not evidence. Keep genuinely conflicting documentary accounts attributed to their sources. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
 - people: every actual name you see anywhere above — in the conversation or in a document excerpt — of a person, company or organisation, whoever they are: the client themselves if a document uses their name, the other side, a witness, an insurer, a solicitor on a letter, anyone. This list drives redaction before a lawyer sees any of this, so completeness matters more than relevance — include a name even if their role is unclear or they otherwise wouldn't be worth mentioning. Give each their name exactly as written, their role if known (or "unclear" if not), and the message or document handle(s) it came from. If this person saw or can speak to what happened but is not themselves bringing or defending the claim, their role MUST contain the word "witness" (e.g. "witness", "witness — coworker who was present", "witness to the dismissal") — that exact word, not just the idea of it, is what tells the intake form to list them as a witness rather than a party, so never describe one only as "coworker", "bystander", or "passerby" without it.
 - timeline: dated events, each with a date (YYYY-MM-DD if a full date is given, or null if not), datePrecision ("DAY"/"MONTH"/"YEAR"/"UNKNOWN"), and its source handle(s). Never work out a date yourself — only use one that is actually stated or computable from a stated relative date ("last Tuesday") against today's date.
@@ -313,7 +315,7 @@ function parseSourceHandle(raw: unknown, docs: CaseDoc[], messages: IntakeMessag
     return { kind: "DOCUMENT", messageId: null, documentId: docId, documentName: doc.name, page: Number.isInteger(page) && page! > 0 ? page : null };
   }
   const msgId = resolveMessageRef(ref, messages);
-  if (msgId) return { kind: "CLIENT", messageId: msgId, documentId: null, documentName: null, page: null };
+  if (msgId && messages.some((m) => m.id === msgId && m.role === "user")) return { kind: "CLIENT", messageId: msgId, documentId: null, documentName: null, page: null };
   return null;
 }
 
@@ -344,11 +346,16 @@ export function parseIncidentTown(value: unknown, messages: IntakeMessageInput[]
   const town = str(raw?.text);
   if (!raw || !town || town.length > 100 || !/^[\p{L}\p{M}][\p{L}\p{M} .’'-]*$/u.test(town)) return null;
   const literal = town.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const named = new RegExp(`(?<![\\p{L}\\p{M}])${literal}(?![\\p{L}\\p{M}])`, "iu");
+  // Korean place names in ordinary sentences take attached case particles.
+  const suffix = /[가-힣]$/u.test(town) ? "(?:(?:특별자치시|광역시|특별시|시|도|군|구)?(?:에서는|에서|에는|으로|까지|에|의|은|는|이|가|로)?)" : "";
+  const named = new RegExp(`(?<![\\p{L}\\p{M}])${literal}${suffix}(?![\\p{L}\\p{M}])`, "iu");
   const sources = parseSources(raw, [], messages).filter((s) =>
     messages.some((m) => m.id === s.messageId && m.role === "user" && named.test(m.text)));
   if (!sources.length) return null;
-  const item = { id: stableId("town", town), text: town, sources };
+  const last = messages.filter((m) => m.role === "user").at(-1);
+  const quote = str(raw.correctionQuote);
+  const correctionMessageId = last && quote && named.test(quote) && last.text.includes(quote) && sources.some((s) => s.messageId === last.id) ? last.id : undefined;
+  const item = { id: stableId("town", town), text: town, sources, ...(correctionMessageId && { correctionMessageId }) };
   return "ukJurisdiction" in raw
     ? { ...item, ukJurisdiction: UK_JURISDICTIONS.find((region) => region === raw.ukJurisdiction) ?? null }
     : item;
@@ -445,7 +452,8 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
       const sources = parseSources(raw, docs, messages);
       if (!sources.length) return null;
       const role = str(raw.role) || "involved";
-      const kind = raw.kind === "opponent" && messages.some((m) => m.role === "user" && introducesSelf(m.text, name)) ? "unknown" : raw.kind;
+      const opposing = raw.kind === "opponent" || (raw.kind == null && participantKind({ role }) === "opponent");
+      const kind = opposing && messages.some((m) => m.role === "user" && introducesSelf(m.text, name)) ? "unknown" : raw.kind;
       const person = { id: stableId("person", name), name, role, text: role, sources };
       return kind === "client" || kind === "opponent" || kind === "other" || kind === "unknown" || kind === "witness" ? { ...person, kind } : person;
     })

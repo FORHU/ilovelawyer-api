@@ -70,7 +70,7 @@ export default class CaseQuestionsRepo {
 
   /** Saves an answer's change to the list only if nothing else saved one since `seen` (when it was
    * read): two quick answers never overwrite each other. False when another got there first. */
-  static async saveIfUnchanged(caseId: string, seen: Date, data: { status: CaseQuestionsStatus; plan: QuestionPlan }, exchange: {
+  static async saveIfUnchanged(caseId: string, seen: Date, data: { status: CaseQuestionsStatus; total: number; plan: QuestionPlan }, exchange: {
     userId: string; organizationId: string; asked: string; said: string; messageId: string; reply?: string;
     place?: { ukJurisdiction?: string | null; outsideUk?: boolean; jurisdiction?: string | null };
     refresh: boolean;
@@ -78,7 +78,7 @@ export default class CaseQuestionsRepo {
     return prisma.$transaction(async (tx) => {
       const { count } = await tx.caseQuestions.updateMany({
         where: { caseId, updatedAt: seen },
-        data: { status: data.status, plan: sealIntakeField(JSON.stringify(data.plan), CASE_QUESTIONS_PLAN, true), updatedAt: new Date(Math.max(Date.now(), seen.getTime() + 1)) },
+        data: { ...data, plan: sealIntakeField(JSON.stringify(data.plan), CASE_QUESTIONS_PLAN, true), updatedAt: new Date(Math.max(Date.now(), seen.getTime() + 1)) },
       });
       if (!count) return false;
       await IntakeChatRepo.createExchange(tx, caseId, exchange.userId, exchange.asked, exchange.said, exchange.messageId, exchange.reply);
