@@ -145,7 +145,9 @@ export default class CitationGroundSvc {
           !await CitationGroundRepo.claimKoreanMapping(caseId, job.startedAt)) return;
       krRunStartedAt = job.startedAt;
     }
-    await AiGenerationLockSvc.finishWith(caseId, "citationGrounds", () => CitationGroundSvc.map(caseId, userId, tenantCode, krRunStartedAt));
+    await AiGenerationLockSvc.finishWith(
+      caseId, "citationGrounds", () => CitationGroundSvc.map(caseId, userId, tenantCode, krRunStartedAt), krRunStartedAt,
+    );
   }
 
   private static async map(caseId: string, userId: string, tenantCode: TenantCode, krRunStartedAt?: Date) {

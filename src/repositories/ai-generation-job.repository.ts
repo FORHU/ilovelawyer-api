@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { AiGenerationKind } from "../constants";
 
@@ -23,10 +24,13 @@ export default class AiGenerationJobRepo {
     });
   }
 
-  static async updateStatus(subjectId: string, kind: AiGenerationKind, status: "DONE" | "FAILED", error?: string) {
+  static async updateStatus(subjectId: string, kind: AiGenerationKind, status: "DONE" | "FAILED", error?: string, startedAt?: Date) {
     return prisma.aiGenerationJob.update({
-      where: { subjectId_kind: { subjectId, kind } },
+      where: { subjectId_kind: { subjectId, kind }, ...(startedAt && { startedAt, status: "IN_PROGRESS" }) },
       data: { status, finishedAt: new Date(), error: error ?? null },
+    }).catch((err: unknown) => {
+      if (startedAt && err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") return null;
+      throw err;
     });
   }
 
@@ -43,9 +47,9 @@ export default class AiGenerationJobRepo {
 
   /** Stamps a running job's heartbeat. Filtered on IN_PROGRESS, like updateStage, so a late tick
    * can't touch a finished row. */
-  static async touchHeartbeat(subjectId: string, kind: AiGenerationKind): Promise<void> {
+  static async touchHeartbeat(subjectId: string, kind: AiGenerationKind, startedAt?: Date): Promise<void> {
     await prisma.aiGenerationJob.updateMany({
-      where: { subjectId, kind, status: "IN_PROGRESS" },
+      where: { subjectId, kind, status: "IN_PROGRESS", startedAt },
       data: { heartbeatAt: new Date() },
     });
   }

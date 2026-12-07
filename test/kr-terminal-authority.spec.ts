@@ -273,4 +273,32 @@ describe("Korean Terminal authority and grounds", () => {
     }
     expect(prompts).to.be.empty;
   });
+
+  it("leaves a replacement mapping job in progress when a superseded worker returns", async () => {
+    const checked = await check({ citedReference: reference, quotedText: quote });
+    expect(checked.body.status).to.equal("VALID");
+    const claim = await prisma.caseClaim.create({ data: { caseId, title: "Replacement mapping fixture claim" } });
+    const where = { subjectId_kind: { subjectId: caseId, kind: "citationGrounds" } };
+    await CitationGroundSvc.beginQueuedMap(caseId, krUser);
+    const original = await prisma.aiGenerationJob.findUniqueOrThrow({ where });
+    const replacementStartedAt = new Date(original.startedAt.getTime() + 1000);
+    output = `[GROUNDS]\n${JSON.stringify([{ citationId: checked.body.id, claimId: claim.id, role: "PROCEDURAL", reason: "The rule requires notice." }])}\n[/GROUNDS]`;
+    duringMapping = async () => {
+      await prisma.aiGenerationJob.update({
+        where,
+        data: { startedAt: replacementStartedAt, stage: null, heartbeatAt: null },
+      });
+    };
+
+    try {
+      await CitationGroundSvc.runQueuedMap(caseId, krUser, "KR", original.startedAt.toISOString());
+      expect.fail("A superseded mapping must fail");
+    } catch (error) {
+      expect(error).to.have.property("statusCode", 409);
+    }
+    const replacement = await prisma.aiGenerationJob.findUniqueOrThrow({ where });
+    expect(replacement).to.include({ status: "IN_PROGRESS", error: null, finishedAt: null });
+    expect(replacement.startedAt).to.deep.equal(replacementStartedAt);
+    expect(await prisma.citationGround.count({ where: { citationCheckId: checked.body.id } })).to.equal(0);
+  });
 });
