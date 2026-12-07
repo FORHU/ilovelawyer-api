@@ -504,11 +504,12 @@ export default class ClientCaseSvc {
     await ClientCaseSvc.load(workspace, caseId);
     const ids = [...new Set(documentIds)];
     if (ids.length) await ClientCaseSvc.assertAttachable(workspace, caseId, ids);
-    await ClientBillingSvc.spendCredit(caseId);
+    const charged = ClientBillingSvc.chargesChatCredits(workspace.tenantCode);
+    if (charged) await ClientBillingSvc.spendCredit(caseId);
     try {
       return await IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, text, ids.length ? ids : undefined);
     } catch (err) {
-      await ClientBillingSvc.refundCredit(caseId);
+      if (charged) await ClientBillingSvc.refundCredit(caseId);
       throw err;
     }
   }
@@ -625,11 +626,12 @@ export default class ClientCaseSvc {
   static async sendVoiceMessage(workspace: ClientWorkspace, userId: string, caseId: string, audioKey: string) {
     assertClientAiOpen(workspace.tenantCode);
     await ClientCaseSvc.load(workspace, caseId);
-    await ClientBillingSvc.spendCredit(caseId);
+    const charged = ClientBillingSvc.chargesChatCredits(workspace.tenantCode);
+    if (charged) await ClientBillingSvc.spendCredit(caseId);
     try {
       return await IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, "[Voice message — transcribing…]", undefined, audioKey);
     } catch (err) {
-      await ClientBillingSvc.refundCredit(caseId);
+      if (charged) await ClientBillingSvc.refundCredit(caseId);
       throw err;
     }
   }

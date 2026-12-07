@@ -9,6 +9,7 @@ import quotationsRemoved from "../middleware/quotations-removed.middleware";
 import requireClientAccount from "../middleware/require-client-account.middleware";
 import requireConsent from "../middleware/require-consent.middleware";
 import { requireClientAi, requireClientRequests } from "../middleware/require-client-site-feature.middleware";
+import { clientAiUnlimited } from "../constants/client-sites.constants";
 import clientTimeline from "./client-timeline.route";
 import ClientCaseCtrl from "../controllers/client-case.controller";
 import ClientRequestCtrl from "../controllers/client-request.controller";
@@ -83,6 +84,17 @@ const gmailSuggestLimiter = rateLimit({
   max: 10,
   keyGenerator: (req) => req.user.userId,
   message: { message: "You've asked the AI for email suggestions a lot just now. Try again in a few minutes, or search yourself." },
+});
+
+// A KR client's chat takes no credits (clientAiUnlimited), so this is what bounds it: messages to
+// the AI per account, text and voice together. Other sites are bounded by their credits instead.
+// Must run after requireClientAccount, which sets the workspace it reads.
+export const krChatLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 30,
+  keyGenerator: (req) => req.user.userId,
+  skip: (req) => !clientAiUnlimited(clientWorkspaceOf(req).tenantCode),
+  message: { message: "You've sent a lot of messages just now. Wait a few minutes and try again.", code: "CHAT_RATE_LIMITED" },
 });
 
 /** The client app (ilovelawyer-client): a client's own cases, their AI chat and their documents.
@@ -177,13 +189,13 @@ router.delete("/cases/:caseId", asyncHandler(ClientCaseCtrl.remove));
 router.post("/cases/:caseId/archive", asyncHandler(ClientCaseCtrl.archive));
 router.post("/cases/:caseId/unarchive", asyncHandler(ClientCaseCtrl.unarchive));
 router.get("/cases/:caseId/messages", asyncHandler(ClientCaseCtrl.listMessages));
-router.post("/cases/:caseId/messages", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendMessage));
+router.post("/cases/:caseId/messages", requireClientAi, krChatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendMessage));
 // Stop an answer (its credit comes back) and delete a message (#568). Neither asks the AI anything,
 // so neither needs AI-processing consent.
 router.post("/cases/:caseId/messages/:messageId/cancel", asyncHandler(ClientCaseCtrl.cancelMessage));
 router.delete("/cases/:caseId/messages/:messageId", asyncHandler(ClientCaseCtrl.deleteMessage));
 router.post("/cases/:caseId/voice-messages/presign", requireClientAi, asyncHandler(ClientCaseCtrl.presignVoiceMessage));
-router.post("/cases/:caseId/voice-messages", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendVoiceMessage));
+router.post("/cases/:caseId/voice-messages", requireClientAi, krChatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendVoiceMessage));
 router.post("/cases/:caseId/documents/presign", asyncHandler(ClientCaseCtrl.presignDocument));
 router.post("/cases/:caseId/documents", asyncHandler(ClientCaseCtrl.addDocument));
 // The Documents tab's row actions (#574). Retry reads the file again like an upload does, so like

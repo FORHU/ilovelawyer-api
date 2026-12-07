@@ -48,6 +48,7 @@ type Row = {
  * where-clauses the way Postgres would for the handful of shapes IntakeChatRepo uses. */
 let rows: Row[];
 let credits: number;
+let caseTenant: string;
 let emitted: [string, string, any][];
 
 function matches(row: Row, where: any): boolean {
@@ -78,10 +79,12 @@ const tx = {
     },
   },
   case: {
-    update: async ({ where, data }: any) => {
-      expect(where).to.deep.equal({ id: CASE_ID });
+    // A KR case's turn cost nothing, so the refund skips it (#291).
+    updateMany: async ({ where, data }: any) => {
+      expect(where).to.deep.equal({ id: CASE_ID, NOT: { organization: { is: { tenant: { is: { code: "KR" } } } } } });
+      if (caseTenant === "KR") return { count: 0 };
       credits += data.clientCredits.increment;
-      return { clientCredits: credits };
+      return { count: 1 };
     },
   },
 };
@@ -103,6 +106,7 @@ describe("Client chat: Stop, delete and refunds (#568)", () => {
   beforeEach(() => {
     rows = [];
     credits = 10;
+    caseTenant = "UK";
     emitted = [];
     stash(prisma as any, ["$transaction"]);
     (prisma as any).$transaction = async (fn: (t: typeof tx) => unknown) => fn(tx);
@@ -120,6 +124,14 @@ describe("Client chat: Stop, delete and refunds (#568)", () => {
       expect(await IntakeChatRepo.endPendingTurn("m1", CASE_ID, "FAILED")).to.equal(true);
       expect(rows[0].replyStatus).to.equal("FAILED");
       expect(credits).to.equal(11);
+    });
+
+    it("ends a KR case's PENDING turn without adding a credit (#291)", async () => {
+      caseTenant = "KR";
+      rows = [userTurn("m1", "PENDING")];
+      expect(await IntakeChatRepo.endPendingTurn("m1", CASE_ID, "CANCELLED")).to.equal(true);
+      expect(rows[0].replyStatus).to.equal("CANCELLED");
+      expect(credits).to.equal(10);
     });
 
     for (const status of ["DONE", "FAILED", "CANCELLED"] as const) {
