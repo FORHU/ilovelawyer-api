@@ -58,6 +58,10 @@ describe("case refresh persistence (local Postgres)", () => {
     expect(attempts.filter((result) => result.status === "fulfilled")).to.have.length(1);
     const reclaimed = (await AiGenerationLockSvc.getStatus(caseId, "caseRefresh"))!;
     expect(reclaimed.refreshProgress).to.deep.include({ steps: progress.steps });
+    await AiGenerationJobRepo.touchHeartbeat(caseId, "caseRefresh", "expired");
+    const staleFinish = await AiGenerationLockSvc.finish(caseId, "caseRefresh", "DONE", undefined, "expired")
+      .catch((err) => err);
+    expect(staleFinish).to.have.property("code", "P2025");
     expect(await AiGenerationJobRepo.claimRefresh(caseId, "current", { startedAt: reclaimed.startedAt, heartbeatAt: null })).to.equal(true);
     expect(await AiGenerationJobRepo.saveRefreshProgress(caseId, "expired", progress)).to.equal(false);
     expect(await AiGenerationJobRepo.completeRefresh(caseId, "expired", { partial: false, steps: {} }, corpus, progress, true)).to.equal(false);

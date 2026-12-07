@@ -8,6 +8,7 @@ import AiGenerationJobRepo from "../src/repositories/ai-generation-job.repositor
 import DocumentRepo from "../src/repositories/document.repository";
 import AiGenerationLockSvc from "../src/services/ai-generation-lock.service";
 import AiGenerationQueue from "../src/queues/ai-generation.queue";
+import CaseAccess from "../src/utils/case-access";
 import HttpError from "../src/utils/http-error";
 import { FINDINGS_FORMAT_VERSION } from "../src/constants";
 import CaseAccess from "../src/utils/case-access";
@@ -17,6 +18,7 @@ describe("CaseFindingAiSvc.scheduleIfOutdated", () => {
   const originals = {
     findJob: AiGenerationJobRepo.findBySubjectAndKind,
     listDocs: DocumentRepo.listAllByCase,
+    tenant: CaseAccess.resolveTenantCode,
     begin: AiGenerationLockSvc.begin,
     enqueue: AiGenerationQueue.enqueue,
     assertCanEdit: CaseAccess.assertCanEdit,
@@ -37,6 +39,7 @@ describe("CaseFindingAiSvc.scheduleIfOutdated", () => {
     beginError = null;
     (AiGenerationJobRepo as any).findBySubjectAndKind = async () => job;
     (DocumentRepo as any).listAllByCase = async () => docs;
+    CaseAccess.resolveTenantCode = async () => "UK";
     (AiGenerationLockSvc as any).begin = async (caseId: string, kind: string) => {
       if (beginError) throw beginError;
       begun.push(`${caseId}:${kind}`);
@@ -49,6 +52,7 @@ describe("CaseFindingAiSvc.scheduleIfOutdated", () => {
   afterEach(() => {
     (AiGenerationJobRepo as any).findBySubjectAndKind = originals.findJob;
     (DocumentRepo as any).listAllByCase = originals.listDocs;
+    CaseAccess.resolveTenantCode = originals.tenant;
     (AiGenerationLockSvc as any).begin = originals.begin;
     (AiGenerationQueue as any).enqueue = originals.enqueue;
     CaseAccess.assertCanEdit = originals.assertCanEdit;
@@ -64,11 +68,14 @@ describe("CaseFindingAiSvc.scheduleIfOutdated", () => {
     expect(enqueued).to.deep.equal([]);
   });
 
-  it("claims the lock and queues one regeneration for an unstamped or older case", async () => {
-    await CaseFindingAiSvc.scheduleIfOutdated(caseRow(null));
-    expect(begun).to.deep.equal(["case-1:caseFinding"]);
-    expect(enqueued).to.deep.equal([{ kind: "caseFinding", caseId: "case-1", userId: "owner-1" }]);
-  });
+  for (const tenant of ["UK", "PH"] as const) {
+    it(`claims the lock and queues one regeneration for an older ${tenant} case`, async () => {
+      CaseAccess.resolveTenantCode = async () => tenant;
+      await CaseFindingAiSvc.scheduleIfOutdated(caseRow(null));
+      expect(begun).to.deep.equal(["case-1:caseFinding"]);
+      expect(enqueued).to.deep.equal([{ kind: "caseFinding", caseId: "case-1", userId: "owner-1" }]);
+    });
+  }
 
   it("reopening a case with unsupported findings does not queue repeated repairs", async () => {
     (CaseAccess as any).resolveTenantCode = async () => "KR";

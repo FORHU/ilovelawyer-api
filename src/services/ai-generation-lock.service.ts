@@ -170,11 +170,11 @@ export default class AiGenerationLockSvc {
     kind: AiGenerationKind,
     status: "DONE" | "FAILED",
     error?: string,
-    workerId?: string,
+    owner?: string | Date,
     interrupted?: { startedAt: Date; heartbeatAt?: Date | null },
   ): Promise<void> {
-    const row = await AiGenerationJobRepo.updateStatus(subjectId, kind, status, error, workerId, interrupted);
-    this.emit(subjectId, status === "DONE" ? "ai-job:done" : "ai-job:failed", kind, row);
+    const row = await AiGenerationJobRepo.updateStatus(subjectId, kind, status, error, owner, interrupted);
+    if (row) this.emit(subjectId, status === "DONE" ? "ai-job:done" : "ai-job:failed", kind, row);
   }
 
   /**
@@ -192,25 +192,26 @@ export default class AiGenerationLockSvc {
    * job whose IN_PROGRESS row was already created synchronously (e.g. by a controller, before
    * handing off to AiGenerationQueue) and just needs the actual work run and the lock closed
    * out. Calling `run` here instead would throw 409 against the row `begin()` just created.
+   * Refresh workers supply their lease ID. KR citation mapping supplies the generation start time.
    */
-  static async finishWith<T>(subjectId: string, kind: AiGenerationKind, fn: () => Promise<T>, workerId?: string): Promise<T> {
-    const stopHeartbeat = this.startHeartbeat(subjectId, kind, workerId);
+  static async finishWith<T>(subjectId: string, kind: AiGenerationKind, fn: () => Promise<T>, owner?: string | Date): Promise<T> {
+    const stopHeartbeat = this.startHeartbeat(subjectId, kind, owner);
     try {
       // Every LLM call the work makes (Chat Wonder, Jev, embeddings) is attributed to the case's
       // user and organization in the usage ledger.
       const result = await LlmUsageSvc.runInCaseScope(subjectId, fn);
       stopHeartbeat();
-      await this.finish(subjectId, kind, "DONE", undefined, workerId);
+      await this.finish(subjectId, kind, "DONE", undefined, owner);
       return result;
     } catch (err) {
       stopHeartbeat();
-      const message = workerId && (!(err instanceof HttpError) || !err.code?.startsWith("CASE_REFRESH_"))
+      const message = typeof owner === "string" && (!(err instanceof HttpError) || !err.code?.startsWith("CASE_REFRESH_"))
         ? "The case refresh could not finish."
         : err instanceof Error ? err.message : String(err);
       try {
-        await this.finish(subjectId, kind, "FAILED", message, workerId);
+        await this.finish(subjectId, kind, "FAILED", message, owner);
       } catch (finishError) {
-        if (!workerId || !wasReplaced(finishError)) throw finishError;
+        if (typeof owner !== "string" || !wasReplaced(finishError)) throw finishError;
       }
       throw err;
     }
@@ -220,9 +221,9 @@ export default class AiGenerationLockSvc {
    * called, so a run lost to a restart is recognised by its silence (isJobStale) instead of
    * looking busy for as long as the slowest legitimate run could take. Best-effort: a failed
    * stamp is logged, never thrown. */
-  private static startHeartbeat(subjectId: string, kind: AiGenerationKind, workerId?: string): () => void {
+  private static startHeartbeat(subjectId: string, kind: AiGenerationKind, owner?: string | Date): () => void {
     const beat = () =>
-      AiGenerationJobRepo.touchHeartbeat(subjectId, kind, workerId).catch((err) =>
+      AiGenerationJobRepo.touchHeartbeat(subjectId, kind, owner).catch((err) =>
         logger.warn("AiGenerationLockSvc: heartbeat failed", { err, subjectId, kind }),
       );
     void beat();

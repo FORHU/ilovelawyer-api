@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { workspaceOf } from "../utils/workspace";
 import { approvedHandoff } from "../markets/kr/approved-handoff";
 import CaseSnapshotSvc from "../services/case-snapshot.service";
 import CaseTimelineSvc from "../services/case-timeline.service";
@@ -44,6 +45,7 @@ import { AI_GENERATION_KINDS, AiGenerationKind } from "../constants";
 import HttpError from "../utils/http-error";
 import { FindingCategory } from "@prisma/client";
 import { getTenantContext } from "../utils/tenant-context";
+import CaseAccess from "../utils/case-access";
 import logger from "../utils/logger";
 import {
   createTimelineSchema,
@@ -83,6 +85,7 @@ import {
   exportBriefSchema,
   exportBriefHistorySchema,
   audioOverviewHistorySchema,
+  setAudioOverviewLanguageSchema,
   listDecisionsSchema,
   disputeDecisionSchema,
   createTheorySchema,
@@ -357,20 +360,16 @@ export default class CaseTerminalCtrl {
     return res.status(200).json(result);
   }
 
-  /** Citation Map covers PH (juris.ph) and UK (UK Legal MCP) — every other tenantCode gets a
-   * 501, same defense-in-depth pattern as LawCtrl.search; the frontend gates the panel the same
-   * way via config/tenant-codes. */
   static async citationMap(req: Request, res: Response) {
-    const { tenantCode } = getTenantContext(req);
-    if (tenantCode !== "PH" && tenantCode !== "UK") {
-      throw new HttpError("Citation Map is not available for this jurisdiction — coming soon", 501);
-    }
+    const { caseId } = req.params;
+    const userId = req.user.userId;
+    await CaseAccess.loadAccessibleCase(caseId, userId);
+    const tenantCode = await CaseAccess.resolveTenantCode(caseId);
     const seed =
-      tenantCode === "UK"
-        ? await UkCitationMapSvc.getSeed(req.params.caseId, req.user.userId)
-        : await CitationMapSvc.getSeed(req.params.caseId, req.user.userId);
-    // getSeed has already checked case access. Claims and their authority links feed the list view.
-    const grounds = await CitationGroundSvc.forSeed(req.params.caseId);
+      tenantCode === "KR" ? await CitationMapSvc.getKrSeed(caseId, userId)
+        : tenantCode === "UK" ? await UkCitationMapSvc.getSeed(caseId, userId)
+          : await CitationMapSvc.getSeed(caseId, userId);
+    const grounds = await CitationGroundSvc.forSeed(caseId);
     return res.status(200).json({ ...seed, ...grounds });
   }
 
@@ -389,8 +388,8 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CitationGroundSvc.beginQueuedMap(caseId, userId);
-    AiGenerationQueue.enqueueLawyerAction({ kind: "citationGrounds", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "citationGrounds");
+    AiGenerationQueue.enqueueLawyerAction({ kind: "citationGrounds", caseId, userId, citationGroundsStartedAt: status?.startedAt.toISOString() });
     return res.status(202).json(status);
   }
 
@@ -836,7 +835,14 @@ export default class CaseTerminalCtrl {
    * case analysis's, or one asked for in chat/Studio), or null. The Terminal's Audio Overview pane
    * reads this instead of following the newest consultation. */
   static async latestAudioOverview(req: Request, res: Response) {
-    const result = await AudioOverviewSvc.latest(req.params.caseId, req.user.userId);
+    const result = await AudioOverviewSvc.latest(req.params.caseId, req.user.userId, workspaceOf(req).tenantCode);
+    return res.status(200).json(result);
+  }
+
+  static async setAudioOverviewLanguage(req: Request, res: Response) {
+    const { error, value } = setAudioOverviewLanguageSchema.validate(req.body);
+    if (error) throw new HttpError(error.message, 400);
+    const result = await AudioOverviewSvc.setLanguage(req.params.caseId, req.user.userId, value.audioOverviewLanguage);
     return res.status(200).json(result);
   }
 

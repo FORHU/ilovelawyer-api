@@ -41,7 +41,7 @@ describe("POST /:caseId/refresh (manual Refresh analysis)", () => {
       row = { subjectId, kind, status: "IN_PROGRESS", startedAt: new Date(), finishedAt: null, error: null, heartbeatAt: null };
       return row;
     });
-    patch(AiGenerationQueue, "enqueue", (job: unknown) => void queued.push(job));
+    patch(AiGenerationQueue, "enqueueLawyerAction", (job: unknown) => void queued.push(job));
     patch(AiGenerationJobRepo, "listInProgress", async () => []);
     patch(AiGenerationLockSvc as any, "emit", () => {});
   });

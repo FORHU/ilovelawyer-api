@@ -10,8 +10,8 @@ import DamageClaimRepo from "../repositories/damage-claim.repository";
 import OrganizationRepo from "../repositories/organization.repository";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import CaseGraphSvc from "./case-graph.service";
-import { krAnalysisLocale, krAnalysisOutputLanguage } from "../legal/kr/prompts/output-language";
 import { getDamagesExtractPromptBuilder } from "../legal/prompt-registry";
+import { krAnalysisLocale, krAnalysisOutputLanguage } from "../legal/kr/prompts/output-language";
 import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun, TraceRun } from "./trace-collector.service";
 import { damageHeadKey, extractDamageHeads, isExcludedOnUkCriminalCase, parseDamageEstimates } from "../utils/damages-extract-parse";
@@ -181,9 +181,9 @@ export default class DamagesExtractSvc {
 
     const tenantCode = await CaseAccess.resolveTenantCode(caseId);
     const header = await CaseRepo.findPromptHeader(caseId);
-    const replyLanguage = tenantCode === "KR" ? krAnalysisLocale(header?.language) : undefined;
     const perDocChars = Math.max(1000, Math.min(MAX_DOC_CHARS, Math.floor(MAX_TOTAL_DOC_CHARS / batch.length)));
     const fullTexts = await DocumentChunkRepo.findFullTextsByDocuments(batch.map((d) => d.id), { maxCharsPerDocument: perDocChars });
+    const replyLanguage = tenantCode === "KR" ? krAnalysisLocale(header?.language) : undefined;
     const criminal = isCriminalCase(header ?? {});
     const ukCriminal = tenantCode === "UK" && criminal;
     // Suggestions still waiting for the lawyer that a UK criminal case can't carry — proposed before
@@ -398,12 +398,12 @@ export default class DamagesExtractSvc {
     proposed: ExtractedDamageHead[],
     ctx: {
       tenantCode: TenantCode;
-      language?: string;
       fullTexts: Map<string, string>;
       /** The batch's documents by real id, in handle order. */
       docs: CaseDoc[];
       /** The same documents as the prompt shows them: handle, name, clipped text. */
       promptDocs: { id: string; name: string; text: string }[];
+      language?: string;
       /** The batch's trace run, so vetting adds to the same entry as the extraction. */
       trace?: TraceRun;
     },

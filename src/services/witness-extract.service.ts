@@ -100,8 +100,8 @@ export default class WitnessExtractSvc {
 
     const tenantCode = await CaseAccess.resolveTenantCode(caseId);
     const header = await CaseRepo.findPromptHeader(caseId);
-    const replyLanguage = tenantCode === "KR" ? krAnalysisLocale(header?.language) : undefined;
     const perDocChars = Math.max(1000, Math.min(MAX_DOC_CHARS, Math.floor(MAX_TOTAL_DOC_CHARS / batch.length)));
+    const replyLanguage = tenantCode === "KR" ? krAnalysisLocale(header?.language) : undefined;
     const fullTexts = await DocumentChunkRepo.findFullTextsByDocuments(batch.map((d) => d.id), { maxCharsPerDocument: perDocChars });
     const existing = await WitnessRepo.list(caseId);
 

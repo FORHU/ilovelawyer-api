@@ -13,8 +13,8 @@ import CaseReconstructionRepo from "../repositories/case-reconstruction.reposito
 import CaseReconstructionEventsRepo from "../repositories/case-reconstruction-events.repository";
 import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
-import { krAnalysisOutputLanguage } from "../legal/kr/prompts/output-language";
 import { getCaseReconstructionPromptBuilder } from "../legal/prompt-registry";
+import { krAnalysisOutputLanguage } from "../legal/kr/prompts/output-language";
 import { extractRegisterNarratives, extractReconstructionGaps } from "../utils/case-reconstruction-parse";
 import { extractReconstructionClaims } from "../utils/case-reconstruction-claims-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";

@@ -1,4 +1,3 @@
-import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import { RefreshProgress } from "../types/case-refresh";
 import { refreshCorpus } from "../utils/case-refresh-progress";
@@ -16,6 +15,7 @@ import HttpError from "../utils/http-error";
 import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { getCaseFindingPromptBuilder } from "../legal/prompt-registry";
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import { extractCaseFindings } from "../utils/case-finding-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import AiGenerationLockSvc from "./ai-generation-lock.service";

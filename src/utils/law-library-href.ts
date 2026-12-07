@@ -2,9 +2,9 @@ import { LawCategory } from "@prisma/client";
 import { TenantCode } from "../types/tenant-code";
 import HttpError from "./http-error";
 
-/** The Library detail route's `?category=` value for each tenant and Law category. A tenant with
- * no Library yet (KR, until its law source ships) has no entry, never another tenant's. */
+/** The Library detail route's `?category=` value for each tenant and Law category. */
 export const WIRE_CATEGORY: Partial<Record<TenantCode, Record<LawCategory, string>>> = {
+  KR: { JURISPRUDENCE: "kr-case-law", REPUBLIC_ACT: "kr-legislation" },
   UK: { JURISPRUDENCE: "uk-case-law", REPUBLIC_ACT: "uk-legislation" },
   PH: { JURISPRUDENCE: "jurisprudence", REPUBLIC_ACT: "republic-acts" },
 };
