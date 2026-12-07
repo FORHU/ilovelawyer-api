@@ -27,7 +27,7 @@ export const MIND_MAP_CHILDREN_TAG = "MINDMAP_CHILDREN";
 
 /** Everything below the ROLE line — shared by the PH and UK builders so the output block the
  * parser depends on can't drift between them. */
-export function mindMapExpandPromptBody(d: MindMapExpandPromptData): string {
+export function mindMapExpandPromptBody(d: MindMapExpandPromptData, languageRule = "Write in the same language as the node labels above."): string {
   const list = (items: string[]) => (items.length ? items.map((s) => `- ${s}`).join("\n") : "(none)");
   const caseLine = [d.caseName, d.actionType].filter(Boolean).join(" — ");
 
@@ -62,7 +62,7 @@ ${d.documents?.length ? `## DOCUMENTS\n${d.documents.map((doc) => `- \`${doc.id}
 - "description": 1-3 sentences of the actual reasoning or evidence, citing the document or authority
   it comes from where there is one. Markdown allowed.
 - Do not invent parties, amounts, dates, or authorities that are not in the documents.
-- Write in the same language as the node labels above.
+- ${languageRule}
 - Leaves only: no nested "children".${
     d.documents?.length
       ? `\n- "sources": the documents each point comes from, as [{"documentId": "<handle from DOCUMENTS, e.g. D1>", "page": <number or null>}].\n  REQUIRED: use only the handles in the DOCUMENTS list, copied exactly. A point no document supports is not added, so leave it out instead.`

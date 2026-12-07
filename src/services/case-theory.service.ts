@@ -1,4 +1,6 @@
 import ManualEditLog from "./manual-edit-log.service";
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
+import { krAnalysisOutputLanguage } from "../legal/kr/prompts/output-language";
 import { fieldChanges } from "../utils/manual-edit-changes";
 import CaseChangeRun from "./case-change-run.service";
 import CaseChangeReads from "./case-change-reads";
@@ -368,7 +370,8 @@ export default class CaseTheorySvc {
       .map(([category, labels]) => `${category}:\n${labels.map((l) => `- ${l}`).join("\n")}`)
       .join("\n\n");
 
-    const prompt = `You are helping a litigation team consider one coherent theory of this case, built strictly from the findings below — every finding already came from this case's own documents, so use them as given rather than re-deriving anything new.
+    const replyLanguage = await krCaseAnalysisLanguage(caseId, tenantCode);
+    const prompt = `You are helping a litigation team consider one coherent theory of this case, built strictly from the findings below — every finding already came from this case's own documents, so use them as given rather than re-deriving anything new.${replyLanguage ? `\n${krAnalysisOutputLanguage(replyLanguage)}` : ""}
 
 [FINDINGS]
 ${findingsBlock}
@@ -386,10 +389,10 @@ Respond with exactly this fenced block and nothing else:
     let sessionId = await getChatWonderSessionId();
     let result: { content: string };
     try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     } catch {
       sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }
 
     const proposal = parseTheoryProposal(result.content);

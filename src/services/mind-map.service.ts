@@ -1,3 +1,4 @@
+import { krAnalysisLocale } from "../legal/kr/prompts/output-language";
 import ChatRepo from "../repositories/chat.repository";
 import MindMapRepo, { MindMapKind, MindMapVersionConflictError } from "../repositories/mind-map.repository";
 import OrganizationRepo from "../repositories/organization.repository";
@@ -207,6 +208,7 @@ export default class MindMapSvc {
       const tenantCode = await CaseAccess.resolveTenantCode(caseId);
       const ukJurisdiction = tenantCode === "UK" ? await CaseAccess.resolveUkJurisdiction(caseId) : null;
       const caseRecord = await CaseAccess.loadAccessibleCase(caseId, userId);
+      const replyLanguage = tenantCode === "KR" ? krAnalysisLocale(caseRecord.language) : undefined;
 
       const siblings = (found.parent?.children ?? []).filter((c) => c.id !== nodeId).map((c) => c.label);
       const existingChildren = found.node.children.map((c) => c.label);
@@ -241,7 +243,7 @@ export default class MindMapSvc {
         // Listed by handle (D1, D2, …); citations are resolved back to ids below.
         documents: docsForPrompt(documents),
         excerpts,
-      });
+      }, replyLanguage);
 
       // One trace run for both attempts, so a retry on a fresh session adds to the same entry.
       const trace = newTraceRun("mindMap", ref.caseId, userId);
@@ -256,7 +258,7 @@ export default class MindMapSvc {
           tenantCode,
           undefined,
           undefined,
-          undefined,
+          replyLanguage,
           { resolveOnAnswerEnd: true, skipLegalVerify: true, trace },
         );
       let result;
