@@ -10,6 +10,7 @@ import HttpError from "../utils/http-error";
 import { isJobStale } from "../utils/ai-generation-lock.utils";
 import { CLIENT_INTAKE_AI_BUDGET_USD, CLIENT_INTAKE_DAILY_CAP } from "../config";
 import { CLIENT_STORY_MAX_LENGTH } from "../constants/client-case.constants";
+import { clientAiUnlimited } from "../constants/client-sites.constants";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
 import CaseAccess from "../utils/case-access";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
@@ -54,16 +55,19 @@ export default class ClientIntakeSvc {
       return ClientIntakeSvc.get(workspace, caseId);
     }
 
-    const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
-    if (spentUsd >= CLIENT_INTAKE_AI_BUDGET_USD) {
-      throw new HttpError("This case has reached its AI usage limit for the intake summary.", 402, "INTAKE_BUDGET_REACHED");
-    }
+    // A KR case has no AI budget or daily cap (clientAiUnlimited).
+    if (!clientAiUnlimited(workspace.tenantCode)) {
+      const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
+      if (spentUsd >= CLIENT_INTAKE_AI_BUDGET_USD) {
+        throw new HttpError("This case has reached its AI usage limit for the intake summary.", 402, "INTAKE_BUDGET_REACHED");
+      }
 
-    const claim = await ClientIntakeRepo.claimDailyRun(caseId, new Date(), CLIENT_INTAKE_DAILY_CAP);
-    if (!claim) {
-      throw new HttpError("You've reached today's limit for updating this case's intake summary.", 429, "INTAKE_DAILY_LIMIT", {
-        nextUpdateAt: nextUtcMidnight().toISOString(),
-      });
+      const claim = await ClientIntakeRepo.claimDailyRun(caseId, new Date(), CLIENT_INTAKE_DAILY_CAP);
+      if (!claim) {
+        throw new HttpError("You've reached today's limit for updating this case's intake summary.", 429, "INTAKE_DAILY_LIMIT", {
+          nextUpdateAt: nextUtcMidnight().toISOString(),
+        });
+      }
     }
 
     if (!await ClientIntakeSvc.claimLock(caseId)) return ClientIntakeSvc.get(workspace, caseId);
@@ -89,10 +93,12 @@ export default class ClientIntakeSvc {
       const stored = await ClientIntakeRepo.find(caseId);
       if (stored?.fingerprint === fp) return;
 
-      const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
-      if (spentUsd >= CLIENT_INTAKE_AI_BUDGET_USD) {
-        logger.info("Client intake: automatic run skipped, case AI budget reached", { caseId, reason });
-        return;
+      if (!clientAiUnlimited(source.organization?.tenant.code)) {
+        const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
+        if (spentUsd >= CLIENT_INTAKE_AI_BUDGET_USD) {
+          logger.info("Client intake: automatic run skipped, case AI budget reached", { caseId, reason });
+          return;
+        }
       }
       if (!(await ClientIntakeSvc.claimLock(caseId))) return;
 
@@ -305,6 +311,8 @@ export default class ClientIntakeSvc {
     const currentFp = await fingerprintOf(source, latestMessageId);
     const stale = !!data && stored?.fingerprint !== currentFp;
     const lastRunFailed = !liveJob && !!job && (job.status === "FAILED" || job.status === "IN_PROGRESS");
+    // A KR case is never capped, so it always has the full day's count left.
+    const leftToday = clientAiUnlimited(workspace.tenantCode) ? CLIENT_INTAKE_DAILY_CAP : Math.max(0, CLIENT_INTAKE_DAILY_CAP - ClientIntakeRepo.usedToday(stored));
 
     const status: CaseIntake["status"] = liveJob ? "RUNNING" : data ? (stale ? "STALE" : "READY") : lastRunFailed ? "FAILED" : "EMPTY";
 
@@ -315,7 +323,7 @@ export default class ClientIntakeSvc {
       return {
         generatedAt: null,
         status,
-        updates: { allowed: !liveJob, leftToday: Math.max(0, CLIENT_INTAKE_DAILY_CAP - ClientIntakeRepo.usedToday(stored)) },
+        updates: { allowed: !liveJob, leftToday },
         summary: null,
         people: [],
         timeline: [],
@@ -354,7 +362,7 @@ export default class ClientIntakeSvc {
           ? data.formFields
           : deriveFormFields({ people: data.people, timeline: data.timeline, goals: data.goals, relationship: [], roleAndTerms: [], reasonGiven: [], typeOfAction: [], venue: null }),
       status,
-      updates: { allowed: !liveJob, leftToday: Math.max(0, CLIENT_INTAKE_DAILY_CAP - ClientIntakeRepo.usedToday(stored)) },
+      updates: { allowed: !liveJob, leftToday },
       completeness: completenessOf(source.lawyerReadiness),
     };
   }

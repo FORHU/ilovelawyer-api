@@ -158,6 +158,23 @@ describe("ClientIntakeSvc", () => {
       expect(err?.code).to.equal("INTAKE_DAILY_LIMIT");
     });
 
+    it("on KR, runs with the budget spent and today's cap used, and counts nothing (#291)", async () => {
+      (LlmUsageRepo as any).sumCostUsd = async () => 1000;
+      let claims = 0;
+      (ClientIntakeRepo as any).claimDailyRun = async () => (claims++, null);
+      let enqueued = false;
+      (AiGenerationQueue as any).enqueue = () => (enqueued = true);
+      await ClientIntakeSvc.beginQueued({ ...workspace, tenantCode: "KR" }, "user-1", CASE_ID);
+      expect(enqueued).to.equal(true);
+      expect(claims).to.equal(0);
+    });
+
+    it("on KR, get() always reports the full day's updates left (#291)", async () => {
+      (ClientIntakeRepo as any).find = async () => ({ data: null, runDay: new Date(), runsOnDay: 99 });
+      const result = await ClientIntakeSvc.get({ ...workspace, tenantCode: "KR" }, CASE_ID);
+      expect(result.updates.leftToday).to.be.greaterThan(0);
+    });
+
     it("enqueues a run and returns the current (still EMPTY) DTO", async () => {
       let enqueued: unknown;
       (AiGenerationQueue as any).enqueue = (job: unknown) => (enqueued = job);
@@ -203,6 +220,15 @@ describe("ClientIntakeSvc", () => {
       (AiGenerationQueue as any).enqueue = () => (enqueued = true);
       await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "document");
       expect(enqueued).to.equal(false);
+    });
+
+    it("on KR, still runs once the case's AI budget is used up (#291)", async () => {
+      intakeSource = { ...intakeSource, organization: { tenant: { code: "KR" } } };
+      (LlmUsageRepo as any).sumCostUsd = async () => 1000;
+      let enqueued = false;
+      (AiGenerationQueue as any).enqueue = () => (enqueued = true);
+      await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "document");
+      expect(enqueued).to.equal(true);
     });
 
     it("does not count against the daily cap", async () => {

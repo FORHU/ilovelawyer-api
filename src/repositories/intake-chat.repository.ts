@@ -146,7 +146,8 @@ export default class IntakeChatRepo {
    * credit it cost — PENDING -> CANCELLED/FAILED and the refund in ONE transaction, the status
    * flip conditional on the turn still being PENDING. Whoever ends the turn first (Stop, the
    * worker, the stale sweep) wins; everyone after gets false and refunds nothing, so a turn is
-   * refunded at most once. */
+   * refunded at most once. A KR case's turn cost nothing (ClientBillingSvc.chargesChatCredits), so
+   * nothing goes back. */
   static async endPendingTurn(messageId: string, caseId: string, status: "FAILED" | "CANCELLED"): Promise<boolean> {
     return prisma.$transaction(async (tx) => {
       const { count } = await tx.intakeMessage.updateMany({
@@ -154,7 +155,10 @@ export default class IntakeChatRepo {
         data: { replyStatus: status, pendingReplyContent: null },
       });
       if (count !== 1) return false;
-      await tx.case.update({ where: { id: caseId }, data: { clientCredits: { increment: 1 } } });
+      await tx.case.updateMany({
+        where: { id: caseId, NOT: { organization: { is: { tenant: { is: { code: "KR" } } } } } },
+        data: { clientCredits: { increment: 1 } },
+      });
       return true;
     });
   }
