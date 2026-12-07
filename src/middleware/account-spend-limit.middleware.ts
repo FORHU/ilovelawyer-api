@@ -20,6 +20,7 @@ export function startsAiWork(method: string, rest: string): boolean {
   const m = method.toUpperCase();
   // Retry delivers only the previously approved original from a fixed snapshot.
   if (m === "POST" && rest === "/approved-handoff/retry") return false;
+  if (m === "PATCH" && /^\/audio-overview\/language\/?$/i.test(rest)) return false;
   if (m === "DELETE" || m === "OPTIONS") return false;
   if (m === "GET" || m === "HEAD") return AI_READ.test(rest);
   if (rest === "" || rest === "/") return false; // editing the case's own details

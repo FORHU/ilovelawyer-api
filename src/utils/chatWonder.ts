@@ -1,3 +1,4 @@
+import type { AudioOverviewLanguage } from "@prisma/client";
 import { maskResidentNumbers } from "./kr-resident-number";
 import type { CaseDamagesChatContext } from "../services/damage-claim.service";
 import axios from "axios";
@@ -726,6 +727,8 @@ function streamChatWonderMessageOnce(
    * rewrite round. */
   opts?: {
     resolveOnAnswerEnd?: boolean;
+    /** Separate script generator locale. Earlier Chat Wonder builds ignore unknown fields. */
+    audioOverviewLanguage?: AudioOverviewLanguage;
     mindMapRequested?: boolean;
     mindMapContext?: string;
     skipLegalVerify?: boolean;
@@ -912,6 +915,7 @@ function streamChatWonderMessageOnce(
             case_document_manifest?: { id: string; name: string; category: string | null }[];
             case_document_texts?: { id: string; name: string; text: string }[];
             reply_language?: string;
+            audio_overview_language?: AudioOverviewLanguage;
             jurisdiction?: TenantCode;
             mind_map_requested?: boolean;
             case_mind_map_context?: string;
@@ -930,6 +934,9 @@ function streamChatWonderMessageOnce(
           }
           if (replyLanguage) {
             payload.reply_language = replyLanguage;
+          }
+          if (opts?.audioOverviewLanguage) {
+            payload.audio_overview_language = opts.audioOverviewLanguage;
           }
           // chat-wonder-v2-api#145 (CW-6): the only thing that tells chat-wonder which tenant's
           // allowed-language set to clamp the reply to — mirrors callChatWonderRest's existing

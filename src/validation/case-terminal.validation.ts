@@ -389,6 +389,10 @@ export const exportBriefHistorySchema = Joi.object({
 
 export const audioOverviewHistorySchema = exportBriefHistorySchema;
 
+export const setAudioOverviewLanguageSchema = Joi.object({
+  audioOverviewLanguage: Joi.string().valid("Korean", "English").allow(null).required(),
+}).required();
+
 export const listDecisionsSchema = Joi.object({
   status: Joi.string()
     .valid(...DECISION_STATUSES)

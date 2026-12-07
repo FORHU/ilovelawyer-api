@@ -166,6 +166,7 @@ router.get("/:caseId/export", asyncHandler(CaseTerminalCtrl.exportBrief));
 router.get("/:caseId/export/history", asyncHandler(CaseTerminalCtrl.exportBriefHistory));
 router.get("/:caseId/audio-overview/history", asyncHandler(CaseTerminalCtrl.audioOverviewHistory));
 router.get("/:caseId/audio-overview/latest", asyncHandler(CaseTerminalCtrl.latestAudioOverview));
+router.patch("/:caseId/audio-overview/language", asyncHandler(CaseTerminalCtrl.setAudioOverviewLanguage));
 router.post("/:caseId/audio-overview/generate", requireConsent("AI_PROCESSING"), asyncHandler(CaseTerminalCtrl.generateAudioOverview));
 router.post("/:caseId/audio-overview/:overviewId/recording", asyncHandler(CaseTerminalCtrl.retryAudioOverviewRecording));
 router.get("/:caseId/decisions", asyncHandler(CaseTerminalCtrl.listDecisions));

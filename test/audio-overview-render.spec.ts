@@ -5,7 +5,10 @@
  */
 import { expect } from "chai";
 import { describe, it } from "mocha";
-import { headerFrameSeconds, markTimingsForTurn, parseSpeechMarks, turnStartTimes } from "../src/utils/audio-overview-render";
+import type { SynthesizeSpeechCommandInput } from "@aws-sdk/client-polly";
+import { headerFrameSeconds, markTimingsForTurn, parseSpeechMarks, synthesizeTurnWithMarks, turnStartTimes } from "../src/utils/audio-overview-render";
+import { recordingVoiceFor } from "../src/utils/audio-overview-voices";
+import * as polly from "../src/utils/polly";
 
 /** An MP3 frame header followed by zeroed side info and, optionally, a tag where Xing/Info goes. */
 function frame(header: number[], sideInfoBytes: number, tag?: string): Buffer {
@@ -87,6 +90,51 @@ describe("markTimingsForTurn", () => {
       { time: 2.38, start: 5, end: 8 },
     ]);
     expect(markTimingsForTurn("Mary had.", marks, "sentence", 2)).to.deep.equal([{ time: 2, start: 0, end: 9 }]);
+  });
+});
+
+describe("Korean Audio Overview synthesis", () => {
+  it("requests matching neural MP3 and speech marks for both voices and maps Hangul byte offsets to seek timings", async () => {
+    const text = "통지 📄 확인. 다음 기록.";
+    const raw = [
+      { time: 0, type: "sentence", start: 0, end: 19, value: "통지 📄 확인." },
+      { time: 550, type: "word", start: 12, end: 18, value: "확인" },
+      { time: 820, type: "sentence", start: 20, end: 34, value: "다음 기록." },
+    ].map((mark) => JSON.stringify(mark)).join("\n");
+    const calls: SynthesizeSpeechCommandInput[] = [];
+    const original = polly.getPollyClient;
+    Object.assign(polly, {
+      getPollyClient: () => ({
+        send: async ({ input }: { input: SynthesizeSpeechCommandInput }) => {
+          calls.push(input);
+          return { AudioStream: [Buffer.from(input.OutputFormat === "json" ? raw : "mp3")] };
+        },
+      }),
+    });
+    try {
+      for (const voiceId of ["Seoyeon", "Jihye"]) {
+        const { marks } = await synthesizeTurnWithMarks(text, voiceId);
+        for (const type of ["word", "sentence"] as const) {
+          const spans = markTimingsForTurn(text, marks, type, 3);
+          expect(spans.map(({ start, end }) => text.slice(start, end))).to.deep.equal(marks.filter((mark) => mark.type === type).map((mark) => mark.value));
+          expect(spans.map(({ time }) => time)).to.deep.equal(type === "word" ? [3.55] : [3, 3.82]);
+        }
+      }
+    } finally {
+      Object.assign(polly, { getPollyClient: original });
+    }
+    expect(calls).to.deep.equal(["Seoyeon", "Jihye"].flatMap((VoiceId) => {
+      const voice = { VoiceId, Engine: "neural", LanguageCode: "ko-KR", Text: text };
+      return [
+        { ...voice, OutputFormat: "mp3" },
+        { ...voice, OutputFormat: "json", SpeechMarkTypes: ["sentence", "word"] },
+      ];
+    }));
+  });
+
+  it("keeps historical English recording requests compatible, including the retired Tiffany alias", () => {
+    expect(recordingVoiceFor("Joanna")).to.deep.equal({ VoiceId: "Joanna", Engine: "neural" });
+    expect(recordingVoiceFor("Tiffany")).to.deep.equal({ VoiceId: "Kendra", Engine: "neural" });
   });
 });
 

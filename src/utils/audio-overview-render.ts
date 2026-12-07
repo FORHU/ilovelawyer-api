@@ -1,4 +1,4 @@
-import { SynthesizeSpeechCommand, VoiceId } from "@aws-sdk/client-polly";
+import { SynthesizeSpeechCommand } from "@aws-sdk/client-polly";
 import { spawn } from "child_process";
 import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
@@ -7,7 +7,8 @@ import logger from "./logger";
 import { FFMPEG_PATH } from "../config";
 import { AudioOverviewTurn } from "./response-parser";
 import { getPollyClient } from "./polly";
-import { AUDIO_OVERVIEW_ENGINE, MAX_TURN_CHARS, TURN_SYNTHESIS_CONCURRENCY } from "../constants";
+import { MAX_TURN_CHARS, TURN_SYNTHESIS_CONCURRENCY } from "../constants";
+import { recordingVoiceFor } from "./audio-overview-voices";
 
 // Reads MPEG frame headers directly out of the buffer — pure computation, no external binary,
 // so it behaves identically on every OS/architecture. The first attempt at this (ffprobe, with
@@ -59,12 +60,9 @@ export function headerFrameSeconds(buffer: Buffer): number {
   return (isMpeg1 ? 1152 : 576) / sampleRate;
 }
 
-type PollyEngine = "generative" | "neural";
-
 async function synthesize(
   text: string,
-  voiceId: string,
-  engine: PollyEngine,
+  voice: ReturnType<typeof recordingVoiceFor>,
   output: { OutputFormat: "mp3" } | { OutputFormat: "json"; SpeechMarkTypes: ["sentence", "word"] },
 ): Promise<Buffer> {
   const client = getPollyClient();
@@ -72,10 +70,7 @@ async function synthesize(
     new SynthesizeSpeechCommand({
       Text: text.slice(0, MAX_TURN_CHARS),
       ...output,
-      // The DB column is a plain string (Prisma has no enum matching Polly's VoiceId union),
-      // but it only ever holds a value this service itself wrote from a voice pool — safe cast.
-      VoiceId: voiceId as VoiceId,
-      Engine: engine,
+      ...voice,
     }),
   );
   const stream = result.AudioStream;
@@ -134,12 +129,13 @@ export function markTimingsForTurn(
 /** Audio Overview turn — the audio, plus Polly's sentence and word speech marks for that same
  * text and voice. Speech marks are a separate request that returns only the marks, no audio;
  * both mark types come back from the one request, billed by the same characters. */
-async function synthesizeTurnWithMarks(
+export async function synthesizeTurnWithMarks(
   text: string,
   voiceId: string,
 ): Promise<{ audio: Buffer; marks: PollySpeechMark[] }> {
-  const audio = await synthesize(text, voiceId, AUDIO_OVERVIEW_ENGINE, { OutputFormat: "mp3" });
-  const raw = await synthesize(text, voiceId, AUDIO_OVERVIEW_ENGINE, {
+  const voice = recordingVoiceFor(voiceId);
+  const audio = await synthesize(text, voice, { OutputFormat: "mp3" });
+  const raw = await synthesize(text, voice, {
     OutputFormat: "json",
     SpeechMarkTypes: ["sentence", "word"],
   });
