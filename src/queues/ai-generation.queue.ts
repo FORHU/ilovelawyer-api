@@ -205,6 +205,9 @@ export default class AiGenerationQueue {
    * one rather than dropping it, and casePostExtraction's own pending/fingerprint checks
    * (case-post-extraction.ts) still guard against that being wasteful. */
   static enqueue(job: QueuedAiGenerationJob, delaySeconds?: number): void {
+    if (job.kind === "clientIntake" && !AI_GENERATION_QUEUE_URL) {
+      throw new Error("The intake worker has no generation queue configured.");
+    }
     const body = JSON.stringify(job);
     sendMessage(AI_GENERATION_QUEUE_URL, body, delaySeconds).catch((err) => {
       logger.error("Failed to enqueue AI generation job", { err, job });

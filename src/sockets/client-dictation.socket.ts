@@ -1,3 +1,4 @@
+import { localSpeechLanguage, localStreamTranscriber } from "../utils/local-dictation";
 import type { LanguageCode } from "@aws-sdk/client-transcribe-streaming";
 import LiveDictationSvc, {
   LiveDictationLimiter,
@@ -44,7 +45,7 @@ type StartAck = (
 ) => void;
 
 export interface DictationSocketDeps {
-  authorize: (userId: string) => Promise<LanguageCode>;
+  authorize: (userId: string, language?: unknown) => Promise<LanguageCode>;
   transcribe: StreamTranscriber;
   limiter: LiveDictationLimiter;
   /** The stream each person has open, across all their sockets in this process: one at a time. */
@@ -55,9 +56,13 @@ export interface DictationSocketDeps {
 // LiveDictationSvc import lib/socket.ts back, so at import time they may not be loaded yet.
 let defaults: DictationSocketDeps | null = null;
 function defaultDeps(): DictationSocketDeps {
+  const local = process.env.NODE_ENV !== "production" && process.env.LOCAL_WINDOWS_DICTATION === "1";
   defaults ??= {
-    authorize: (userId) => LiveDictationSvc.authorize(userId),
-    transcribe: awsStreamTranscriber,
+    authorize: async (userId, requested) => {
+      const language = await LiveDictationSvc.authorize(userId, requested);
+      return local ? localSpeechLanguage(language) : language;
+    },
+    transcribe: local ? localStreamTranscriber : awsStreamTranscriber,
     limiter: new LiveDictationLimiter(),
     active: new Map(),
   };
@@ -88,7 +93,7 @@ export function registerDictationHandlers(socket: DictationSocket, userId: strin
     starting = true;
     try {
       const sampleRate = liveSampleRate((payload as { sampleRate?: unknown } | null)?.sampleRate);
-      const languageCode = await deps.authorize(userId);
+      const languageCode = await deps.authorize(userId, (payload as { language?: unknown } | null)?.language);
       // Another socket of the same person may have started while this one was being checked.
       if (deps.active.get(userId)?.open) {
         return reply({ ok: false, message: "Voice input is already on. Stop it first.", code: "DICTATION_ALREADY_ON" });

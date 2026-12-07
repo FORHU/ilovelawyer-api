@@ -1,6 +1,7 @@
-import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION, approvalPermissions } from "../markets/kr/consultation";
+import { approvalPermissions, isKrConsultationVersion, krSharingVersion } from "../markets/kr/consultation";
 import logger from "../utils/logger";
 import KrApprovalEmail from "../markets/kr/approval-alert";
+import { readDisclosure } from "./consultation-disclosure.service";
 import { handoffPackageDocuments } from "../markets/kr/approved-handoff";
 import approveKrConsultation from "../markets/kr/approve-consultation";
 import type { ClientRequestStatus, LawyerExit, PassReason, Quotation, QuoteType, ReleaseReason } from "@prisma/client";
@@ -170,7 +171,7 @@ function toDto(r: LawyerRequest, lawyerId: string, terms: LawyerTerms, brief: un
   const mine = r.claims.find((c) => c.lawyerId === lawyerId);
   return {
     id: r.id,
-    approvalConsented: approvalPermissions.every(({ purpose }) => r.sharingConsents?.some((receipt) => receipt.lawyerId === lawyerId && receipt.version === KR_SHARING_VERSION && receipt.purpose === purpose)),
+    approvalConsented: approvalPermissions.every(({ purpose }) => r.sharingConsents?.some((receipt) => receipt.lawyerId === lawyerId && receipt.version === krSharingVersion(!!r.disclosure) && receipt.purpose === purpose)),
     workflow: requestWorkflow(r.client.tenant?.code, r),
     status: statusFor(r, mine),
     brief,
@@ -217,7 +218,7 @@ function toDto(r: LawyerRequest, lawyerId: string, terms: LawyerTerms, brief: un
             // (CaseShareRepo's workspaceId: the case's organization, else the owner's own). Only
             // meaningful for a legacy engagement that still holds CaseAccess.
             workspaceId: r.case.organizationId ?? `user:${r.client.id}`,
-            clientName: r.client.name || r.client.username,
+            clientName: r.disclosure ? "" : r.client.name || r.client.username,
             engagedAt: r.engagedAt!,
             closedAt: r.closedAt,
             closedBy: r.closedBy,
@@ -384,7 +385,7 @@ export default class ClientRequestLawyerSvc {
     if (noConflict !== true) throw new HttpError("이해충돌 확인이 필요합니다.", 400, "CONFLICT_CHECK_REQUIRED");
     await ClientRequestLawyerSvc.assertVerifiedLawyer(lawyer);
     const request = await ClientRequestRepo.findForLawyer(id);
-    if (!request || request.consentVersion !== KR_CONSULTATION_VERSION || request.requestedLawyerId !== lawyer.userId) throw NOT_FOUND();
+    if (!request || !isKrConsultationVersion(request.consentVersion) || request.requestedLawyerId !== lawyer.userId) throw NOT_FOUND();
     const claim = request.claims.find((held) => held.lawyerId === lawyer.userId);
     if (!claim || (claim.outcome !== null && claim.outcome !== "ENGAGED")) throw new HttpError("상담 요청 상태를 다시 확인하세요.", 409, "INVALID_REQUEST_STATUS");
     if (!claim.outcome && claim.expiresAt <= new Date()) throw ClientRequestLawyerSvc.claimExpired();
@@ -424,7 +425,7 @@ export default class ClientRequestLawyerSvc {
       caseId: request.caseId,
       action: "client_request.approved",
       payload,
-    });
+    }, request.disclosure ? tx => EngagementStartSvc.captureSelectedCase(tx, id, request.caseId, claim.id, lawyer.userId, claim.organizationId, request.disclosure!) : undefined);
     if ("refused" in approved) {
       if (approved.refused === "HAS_OPEN_QUOTE") {
         throw new HttpError("A quote from before is still open on this request. It has to end before you can approve.", 409, "HAS_OPEN_QUOTE");
@@ -464,11 +465,17 @@ export default class ClientRequestLawyerSvc {
    */
   static async parties(lawyer: LawyerContext, id: string) {
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
-    if (request.consentVersion === KR_CONSULTATION_VERSION) {
-      const granted = await ClientRequestRepo.consentedConflictNames(id, lawyer.userId, KR_SHARING_VERSION);
+    if (isKrConsultationVersion(request.consentVersion)) {
+      const granted = await ClientRequestRepo.consentedConflictNames(id, lawyer.userId, krSharingVersion(!!request.disclosure));
       if (!granted) throw new HttpError("이름 제공 동의가 필요합니다.", 403, "CONSENT_REQUIRED");
       await SecurityAuditSvc.record({ action: "client_request.parties_viewed", actorId: lawyer.userId, organizationId: lawyer.organizationId, targetType: "case", targetId: request.caseId, caseId: request.caseId, payload: { requestId: id, claimId: claim.id, parties: granted.conflictNames.length } });
       return { parties: granted.conflictNames.map((name) => ({ name })) };
+    }
+    if (request.disclosure) {
+      const disclosure = readDisclosure(request.disclosure);
+      if (disclosure.lawyerId !== lawyer.userId) throw NOT_FOUND();
+      await SecurityAuditSvc.record({action:"client_request.parties_viewed",actorId:lawyer.userId,organizationId:lawyer.organizationId,targetType:"case",targetId:request.caseId,caseId:request.caseId,payload:{requestId:id,claimId:claim.id,parties:disclosure.conflictNames.length}});
+      return {parties:disclosure.conflictNames.map(name => ({name}))};
     }
     const found = await ClientRequestRepo.findParties(id);
     if (!found) throw NOT_FOUND();
@@ -497,6 +504,16 @@ export default class ClientRequestLawyerSvc {
    */
   static async intakePackage(lawyer: LawyerContext, id: string): Promise<IntakePackageForLawyer> {
     const request = await ClientRequestLawyerSvc.engagedRequest(lawyer, id, "This request isn't engaged.");
+    if (request.disclosure) {
+      const disclosure = readDisclosure(request.disclosure);
+      if (disclosure.lawyerId !== lawyer.userId) throw NOT_FOUND();
+      const lawyerCaseId = request.claims.find(c => c.lawyerId === lawyer.userId && c.outcome === "ENGAGED")?.lawyerCaseId ?? null;
+      const approved = await handoffPackageDocuments(lawyerCaseId,lawyer.userId,request.caseId);
+      const selected = new Set(disclosure.documentIds.map(id => approved.mapping.get(id)));
+      const documents = approved.documents.filter(doc => selected.has(doc.id));
+      await SecurityAuditSvc.record({action:"client_request.intake_package_viewed",actorId:lawyer.userId,organizationId:lawyer.organizationId,targetType:"case",targetId:request.caseId,caseId:request.caseId,payload:{requestId:id}});
+      return {requestId:id,caseId:request.caseId,caseDetails:{title:lawyer.tenantCode === "KR" ? "상담 요청" : "Consultation request",caseAreas:[],ukJurisdiction:null,town:null,side:null,otherParties:[],clientNote:disclosure.clientNote ?? ""},intake:{...EMPTY_INTAKE,summary:disclosure.summary,status:"READY"},transcript:disclosure.transcript,documents,evidence:[]};
+    }
     const found = await ClientRequestRepo.findForIntakePackage(id, lawyer.tenantCode !== "KR");
     if (!found) throw NOT_FOUND();
 
@@ -620,7 +637,7 @@ export default class ClientRequestLawyerSvc {
     const now = new Date();
     const draft = ClientRequestLawyerSvc.draftOf(input, now, lawyer.tenantCode);
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
-    if (request.consentVersion === KR_CONSULTATION_VERSION) throw new HttpError("이 요청에서는 견적을 사용할 수 없습니다.", 410, "QUOTATIONS_REMOVED");
+    if (isKrConsultationVersion(request.consentVersion)) throw new HttpError("이 요청에서는 견적을 사용할 수 없습니다.", 410, "QUOTATIONS_REMOVED");
     const terms = await PayoutSettingsSvc.forTenantCode(lawyer.tenantCode);
     const saved = await QuotationRepo.saveDraft({ id: claim.id, requestId: id, lawyerId: lawyer.userId }, draft, terms, now);
     if ("refused" in saved) throw await ClientRequestLawyerSvc.quotationRefused(saved.refused, id, request.status, claim.expiresAt, now);
@@ -663,7 +680,7 @@ export default class ClientRequestLawyerSvc {
   static async sendQuotation(lawyer: LawyerContext, id: string) {
     if (lawyer.tenantCode === "PH") throw new HttpError("Lawyer quotes are unavailable in the Philippines.", 410, "QUOTATIONS_REMOVED");
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
-    if (request.consentVersion === KR_CONSULTATION_VERSION) throw new HttpError("이 요청에서는 견적을 사용할 수 없습니다.", 410, "QUOTATIONS_REMOVED");
+    if (isKrConsultationVersion(request.consentVersion)) throw new HttpError("이 요청에서는 견적을 사용할 수 없습니다.", 410, "QUOTATIONS_REMOVED");
     const now = new Date();
     const sent = await QuotationRepo.send({ id: claim.id, requestId: id }, await PayoutSettingsSvc.forTenantCode(lawyer.tenantCode), now);
     if ("refused" in sent) throw await ClientRequestLawyerSvc.quotationRefused(sent.refused, id, request.status, claim.expiresAt, now);
@@ -681,7 +698,7 @@ export default class ClientRequestLawyerSvc {
     const now = new Date();
     const draft = ClientRequestLawyerSvc.draftOf({ ...input, expiresAt: input.expiresAt ?? new Date(now.getTime() + QUOTATION_DEFAULT_VALIDITY_DAYS * DAY_MS) }, now, lawyer.tenantCode);
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
-    if (request.consentVersion === KR_CONSULTATION_VERSION) throw new HttpError("이 요청에서는 견적을 사용할 수 없습니다.", 410, "QUOTATIONS_REMOVED");
+    if (isKrConsultationVersion(request.consentVersion)) throw new HttpError("이 요청에서는 견적을 사용할 수 없습니다.", 410, "QUOTATIONS_REMOVED");
     const sent = await QuotationRepo.saveAndSend({ id: claim.id, requestId: id, lawyerId: lawyer.userId }, draft, await PayoutSettingsSvc.forTenantCode(lawyer.tenantCode), now);
     if ("refused" in sent) throw await ClientRequestLawyerSvc.quotationRefused(sent.refused, id, request.status, claim.expiresAt, now);
     await ClientRequestLawyerSvc.quoted(lawyer, request, claim.id, sent, now);
@@ -950,7 +967,7 @@ export default class ClientRequestLawyerSvc {
     const said = { reason: input.reason ?? null, note: input.note?.trim() || null };
     await ClientRequestRepo.exclude(id, lawyer.userId, said.reason || said.note ? said : undefined);
     if (request.requestedOnly && request.requestedLawyerId === lawyer.userId) {
-      if (request.consentVersion === KR_CONSULTATION_VERSION) {
+      if (isKrConsultationVersion(request.consentVersion)) {
         await ClientRequestRepo.endKrDirect(id, lawyer.userId);
       } else {
         await ClientRequestNotifySvc.endDirect(id);

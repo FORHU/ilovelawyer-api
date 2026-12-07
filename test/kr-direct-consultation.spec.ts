@@ -544,10 +544,12 @@ describe("Korean selected-lawyer consultation", () => {
     await KrApprovalEmail.retryDue(due);
     expect((await queued()).sentAt).to.be.instanceOf(Date);
     expect((await queued()).attempts).to.equal(2);
-    expect(approvalEmails).to.have.length(1);
-    expect(approvalEmails[0]).to.include({ to: recipient.email, subject: bell.title, messageId: `<kr-approval-${bell.id}@ilovelawyer.com>` });
-    expect(approvalEmails[0].text).to.contain(bell.message).and.to.contain(`https://kr-client.ilovelawyer.com${bell.link}`);
-    expect(approvalEmails[0].text).not.to.contain(note);
+    // The worker can deliver another fixture's due emails on a shared development database.
+    const recipientEmails = approvalEmails.filter(mail => mail.to === recipient.email);
+    expect(recipientEmails).to.have.length(1);
+    expect(recipientEmails[0]).to.include({ to: recipient.email, subject: bell.title, messageId: `<kr-approval-${bell.id}@ilovelawyer.com>` });
+    expect(recipientEmails[0].text).to.contain(bell.message).and.to.contain(`https://kr-client.ilovelawyer.com${bell.link}`);
+    expect(recipientEmails[0].text).not.to.contain(note);
   });
   it("ends a held named review once, preserving its selected recipient and closing access to the inbox", async () => {
     const request = await submit(await createCase());

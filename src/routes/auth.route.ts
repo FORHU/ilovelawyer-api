@@ -3,9 +3,11 @@ import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
 import { streamApprovedOriginal } from "../markets/kr/approved-original";
 import AuthCtrl from "../controllers/auth.controller";
+import nativeAuth from "./native-auth.route";
 
 const router = express.Router();
 
+router.use("/native", nativeAuth);
 router.get("/approved-original/:caseId/:documentId", asyncHandler(streamApprovedOriginal));
 router.post("/signup", asyncHandler(AuthCtrl.signup));
 router.post("/send-otp", asyncHandler(AuthCtrl.sendOtp));

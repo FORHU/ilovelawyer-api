@@ -1,4 +1,4 @@
-import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
+import { isKrConsultationVersion } from "../markets/kr/consultation";
 import { UK_WORDING } from "./request-wording/uk";
 import { PH_WORDING } from "./request-wording/ph";
 import { KR_WORDING } from "./request-wording/kr";
@@ -109,7 +109,7 @@ export function requestWorkflow(site: string | null | undefined, row: {
   consentVersion: string; requestedOnly: boolean;
   claims: { quotedAt: Date | null; quotation: { status: string } | null }[];
 }) {
-  if (row.consentVersion === KR_CONSULTATION_VERSION) return "KR_DIRECT";
+  if (isKrConsultationVersion(row.consentVersion)) return "KR_DIRECT";
   if (site !== "UK" || !row.requestedOnly) return "LEGACY";
   const movedToApproval = row.claims.some(c => c.quotation?.status === "WITHDRAWN" && c.quotedAt === null);
   return row.consentVersion === CLIENT_REQUEST_DIRECT_CONSENT_VERSION || movedToApproval ? "DIRECT" : "LEGACY";

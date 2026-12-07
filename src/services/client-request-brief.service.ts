@@ -1,4 +1,4 @@
-import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
+import { isKrConsultationVersion } from "../markets/kr/consultation";
 import crypto from "crypto";
 import type { ClientRequestStatus, Prisma } from "@prisma/client";
 import ClientRequestRepo from "../repositories/client-request.repository";
@@ -230,7 +230,8 @@ export default class ClientRequestBriefSvc {
   static async generate(requestId: string): Promise<CaseBrief | null> {
     const source = await ClientRequestRepo.findForBrief(requestId);
     if (!source) return null;
-    if (source.consentVersion === KR_CONSULTATION_VERSION) return source.brief as unknown as CaseBrief;
+    if (source.disclosure) return source.brief as unknown as CaseBrief;
+    if (isKrConsultationVersion(source.consentVersion)) return source.brief as unknown as CaseBrief;
     try {
       const { conversation, latestMessageId } = await ClientRequestBriefSvc.conversationOf(source);
       const session = await getChatWonderSessionId();
@@ -287,8 +288,9 @@ export default class ClientRequestBriefSvc {
   static async current(requestId: string): Promise<CaseBrief | null> {
     const source = await ClientRequestRepo.findForBrief(requestId);
     if (!source) return null;
+    if (source.disclosure) return source.brief as unknown as CaseBrief;
     const stored = source.brief as unknown as CaseBrief | null;
-    if (source.consentVersion === KR_CONSULTATION_VERSION) return stored;
+    if (isKrConsultationVersion(source.consentVersion)) return stored;
     if (!BRIEF_REFRESH_STATUSES.includes(source.status) || source.claims.length > 0) return stored;
     const { latestMessageId } = await ClientRequestBriefSvc.conversationOf(source);
     const intakeFingerprint = (await ClientIntakeRepo.find(source.caseId))?.fingerprint;
@@ -302,7 +304,8 @@ export default class ClientRequestBriefSvc {
    * a lawyer opening the request has the AI try again first (current). */
   static async writeFallback(requestId: string): Promise<CaseBrief | null> {
     const source = await ClientRequestRepo.findForBrief(requestId);
-    if (!source || source.consentVersion === KR_CONSULTATION_VERSION) return null;
+    if (!source || isKrConsultationVersion(source.consentVersion)) return null;
+    if (source.disclosure) return source.brief as unknown as CaseBrief;
     const site = siteOfBrief(source);
     const caseAreas = (await CaseAreaSvc.refsOf(CaseAreaSvc.clientPicks(source.case), site)).map((a) => a.name);
     const intakeData = ((await ClientIntakeRepo.find(source.caseId))?.data as unknown as CaseIntake | null) ?? null;

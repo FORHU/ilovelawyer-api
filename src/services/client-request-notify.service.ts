@@ -1,4 +1,4 @@
-import { KR_CONSULTATION_VERSION } from "../markets/kr/consultation";
+import { isKrConsultationVersion } from "../markets/kr/consultation";
 import ClientRequestRepo from "../repositories/client-request.repository";
 import ClientRequestClaimRepo from "../repositories/client-request-claim.repository";
 import LawyerProfileRepo from "../repositories/lawyer-profile.repository";
@@ -140,7 +140,7 @@ export default class ClientRequestNotifySvc {
     lawyerIds: string[],
   ): Promise<number> {
     const urgency = (request.brief as { urgency?: RequestUrgency } | null)?.urgency ?? "ROUTINE";
-    const direct = request.consentVersion === KR_CONSULTATION_VERSION;
+    const direct = isKrConsultationVersion(request.consentVersion);
     const caseAreas = direct ? (request.brief as { caseAreas: string[] }).caseAreas : (await CaseAreaSvc.refsOf(request.case.caseAreas, "KR")).map((a) => a.name);
     const event: ClientRequestNewEvent = {
       requestId: request.id,

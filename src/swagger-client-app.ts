@@ -167,6 +167,49 @@ const clientCase = {
   },
 };
 
+/** A case in GET /client/cases: the case, plus its preparation progress for the case card. */
+const clientCaseListItem = {
+  allOf: [
+    clientCase,
+    {
+      type: "object",
+      properties: {
+        progress: {
+          type: "object",
+          description:
+            "The case card's preparation progress, worked out from what the case holds (no AI call). Steps, in order: story (notes given), area (an issue type picked), place (a town or part of the UK given), proof (a document added), questions (the Questions list written and nothing left to answer).",
+          properties: {
+            done: { type: "integer" },
+            total: { type: "integer", example: 5 },
+            steps: {
+              type: "object",
+              properties: {
+                story: { type: "boolean" },
+                area: { type: "boolean" },
+                place: { type: "boolean" },
+                proof: { type: "boolean" },
+                questions: { type: "boolean" },
+              },
+            },
+            next: {
+              nullable: true,
+              description:
+                "What to do next: the most useful missing proof by name (kind evidence, label as stored, usually in the story's language), else the first unfinished step (kind step; the app words it). Null when everything is done.",
+              oneOf: [
+                { type: "object", properties: { kind: { type: "string", enum: ["evidence"] }, label: { type: "string" } } },
+                { type: "object", properties: { kind: { type: "string", enum: ["step"] }, step: { type: "string", enum: ["story", "area", "place", "proof", "questions"] } } },
+              ],
+            },
+            events: { type: "integer", description: "Events on the case timeline" },
+            documents: { type: "integer" },
+            questionsLeft: { type: "integer", description: "Questions still to answer on the Questions list (follow-ups not counted)" },
+          },
+        },
+      },
+    },
+  ],
+};
+
 const overviewPoint = {
   type: "object",
   properties: { id: { type: "string" }, title: { type: "string" }, detail: { type: "string", nullable: true } },
@@ -485,7 +528,7 @@ export const clientAppPaths: Paths = {
       summary: "The client's cases, most recently changed first",
       security,
       parameters: [{ name: "archived", in: "query", schema: { type: "boolean", default: false }, description: "true: the archived cases instead" }],
-      responses: { 200: { description: "Cases", content: json({ type: "array", items: clientCase }) }, 403: err("Not a client account") },
+      responses: { 200: { description: "Cases", content: json({ type: "array", items: clientCaseListItem }) }, 403: err("Not a client account") },
     },
     post: {
       tags: [TAG],

@@ -242,6 +242,8 @@ model Session {
 
 model DocumentUploadGrant {
   // Stored with Document.clientNote encryption so confirmation can move the ciphertext atomically.
+  pendingDateSuggestion String? @db.Text
+  dateReviewStartedAt DateTime?
   pendingClientNote String? @db.Text
   evidenceDraftId String? @unique
   evidenceSource String?
@@ -1530,6 +1532,7 @@ model KrRequestConsent {
 }
 
 model ClientRequest {
+  disclosure    String? @db.Text
   sharingConsents KrRequestConsent[]
   conflictNames String[] @default([])
   tenantId String?

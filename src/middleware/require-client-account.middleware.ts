@@ -25,6 +25,9 @@ export default async function requireClientAccount(req: Request, _res: Response,
   // A client's personal workspace is an organization (clients keep theirs; only lawyers work
   // without one), so it's a firm-shaped workspace here.
   const ws = await ClientCaseSvc.workspaceFor(req.user.userId, user.name || user.username);
+  if (req.user.nativeTenant && req.user.nativeTenant !== ws.tenantCode) {
+    throw new HttpError("The session no longer belongs to this workspace", 403);
+  }
   req.workspace = { organizationId: ws.id, ownerId: null, userId: req.user.userId, role: ws.role, tenantCode: ws.tenantCode };
   next();
 }

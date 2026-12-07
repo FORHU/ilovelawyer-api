@@ -297,11 +297,12 @@ export default class AuthSvc {
     remember = false,
     requestTenantCode: TenantCode | null = null,
     caseInviteToken?: string,
+    nativeTenant?: TenantCode,
   ) {
     return AuthSvc.auditSignIn(
       "password",
       email,
-      () => AuthSvc.passwordLogin(email, password, remember, requestTenantCode, caseInviteToken),
+      () => AuthSvc.passwordLogin(email, password, remember, requestTenantCode, caseInviteToken, nativeTenant),
       (result) => result.user?.id,
     );
   }
@@ -312,6 +313,7 @@ export default class AuthSvc {
     remember: boolean,
     requestTenantCode: TenantCode | null,
     caseInviteToken?: string,
+    nativeTenant?: TenantCode,
   ) {
     const user = await AuthRepo.findByEmail(email);
     // A Google SSO account gets the same generic 401 as a wrong password, so this endpoint
@@ -345,12 +347,17 @@ export default class AuthSvc {
       throw new HttpError("Password update required", 428);
     }
 
+    if (nativeTenant) {
+      if (user.role !== "USER") throw new HttpError("A client account is required", 409, "WRONG_APP");
+      const accountTenant = (await AuthRepo.findSiteCode(user.id)) ?? DEFAULT_CLIENT_TENANT_CODE;
+      if (accountTenant !== nativeTenant) throw new HttpError("Sign in to the tenant for this account", 409, "WRONG_SITE");
+    }
     AuthSvc.assertClientApp(user);
-    await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
+    if (!nativeTenant) await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
     const deletionCancelled = await AuthSvc.restoreIfScheduled(user);
     const caseLawyerInvite = await AuthSvc.redeemCaseInvite(user, caseInviteToken);
 
-    const { accessToken, refreshToken } = loginToken(user.id, remember);
+    const { accessToken, refreshToken } = loginToken(user.id, remember, nativeTenant);
 
     const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
     await AuthRepo.createSession(user.id, refreshToken, expiresAt);
@@ -519,15 +526,20 @@ export default class AuthSvc {
     };
   }
 
-  /** Validates the current browser session without rotating it during a media request. */
-  static async currentBrowserSession(refreshToken: string, requestTenantCode: TenantCode | null = null) {
-    let payload: { userId: string; remember?: boolean };
+  /** Media requests validate the browser cookie without consuming its one-time refresh. */
+  static currentBrowserSession(refreshToken: string, requestTenantCode: TenantCode | null = null) {
+    return AuthSvc.validateSession(refreshToken, requestTenantCode);
+  }
+
+  private static async validateSession(refreshToken: string, requestTenantCode: TenantCode | null, nativeTenant?: TenantCode) {
+    let payload: { userId: string; remember?: boolean; nativeTenant?: TenantCode };
     try {
-      payload = jwt.verify(refreshToken, REFRESH_TOKEN_SECRET) as { userId: string; remember?: boolean };
+      payload = jwt.verify(refreshToken, REFRESH_TOKEN_SECRET) as typeof payload;
     } catch {
       throw new HttpError("Invalid or expired refresh token", 401);
     }
 
+    if (payload.nativeTenant !== nativeTenant) throw new HttpError("Invalid or expired refresh token", 401);
     const session = await AuthRepo.findByRefreshToken(refreshToken);
     if (!session || session.userId !== payload.userId || session.expiresAt <= new Date()) {
       throw new HttpError("Invalid or expired refresh token", 401);
@@ -546,7 +558,7 @@ export default class AuthSvc {
     // a normal rotation below) — it's still good for a refresh from its actual tenant.
     if (requestTenantCode) {
       const site = await AuthRepo.findSiteCode(payload.userId);
-      if (site && site !== requestTenantCode) {
+      if (nativeTenant ? (site ?? DEFAULT_CLIENT_TENANT_CODE) !== nativeTenant : site && site !== requestTenantCode) {
         throw new HttpError("Invalid or expired refresh token", 401);
       }
     }
@@ -555,11 +567,30 @@ export default class AuthSvc {
     // lawyer's session would quietly resume inside the client app (and the reverse). Same quiet
     // 401 as the cross-tenant case above, and the token is kept for a refresh from its own app.
     const owner = await AuthRepo.findById(payload.userId);
+    if (nativeTenant && owner?.role !== "USER") throw new HttpError("Invalid or expired refresh token", 401);
     if (owner && owner.role !== "ADMIN" && owner.role !== roleForClientApp(currentClientApp())) {
       throw new HttpError("Invalid or expired refresh token", 401);
     }
 
     return payload;
+  }
+
+  /** Rotate by matching the previous token in the same database write. Only one parallel refresh wins. */
+  static async refreshNative(refreshToken: string, tenant: TenantCode) {
+    const payload = await AuthSvc.validateSession(refreshToken, tenant, tenant);
+    const remember = !!payload.remember;
+    const trial = await AuthRepo.findTrialState(payload.userId);
+    const expiresAt = trial?.expiresAt ?? new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 86400000);
+    const tokens = loginToken(payload.userId, remember, tenant);
+    if (expiresAt <= new Date() || !(await AuthRepo.rotateNativeSession(refreshToken, tokens.refreshToken, expiresAt))) {
+      throw new HttpError("Invalid or expired refresh token", 401);
+    }
+    return { ...tokens, remember, tenantCode: tenant, user: { id: payload.userId, role: "USER" } };
+  }
+
+  static async logoutNative(refreshToken: string, tenant: TenantCode) {
+    await AuthSvc.validateSession(refreshToken, tenant, tenant);
+    await AuthSvc.logout(refreshToken);
   }
 
   static async refresh(refreshToken: string, requestTenantCode: TenantCode | null = null) {

@@ -1,5 +1,5 @@
 import ClientRequestNotifySvc from "./client-request-notify.service";
-import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION, requestPermissions, approvalPermissions, krConsultationConsent } from "../markets/kr/consultation";
+import { requestPermissions, approvalPermissions, krConsultationConsent, krSharingVersion, KR_SELECTIVE_CONSULTATION_VERSION } from "../markets/kr/consultation";
 import CaseAreaSvc from "./case-area.service";
 import type { ClientRequestStatus, LawyerExit, QuotationPayment, QuotationRefund } from "@prisma/client";
 import { needsUkRegion } from "../constants/client-sites.constants";
@@ -7,6 +7,7 @@ import { FEE_CURRENCY_BY_COUNTRY } from "../constants/lawyer-application.constan
 import ClientRequestRepo, { type ClientRequestForClient } from "../repositories/client-request.repository";
 import { toPracticeAreaRefs } from "../repositories/practice-area.repository";
 import ClientCaseRepo from "../repositories/client-case.repository";
+import { freezeDisclosure, type DisclosureInput } from "./consultation-disclosure.service";
 import ClientRequestBriefSvc from "./client-request-brief.service";
 import ClientRequestMatchingSvc from "./client-request-matching.service";
 import EngagementAccessSvc from "./engagement-access.service";
@@ -66,7 +67,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** A client can withdraw until they've confirmed a lawyer. */
 const WITHDRAWABLE: ClientRequestStatus[] = ["REQUESTED", "ROUTED", "CLAIMED", "QUOTED"];
 
-export interface NewClientRequest {
+export interface NewClientRequest extends DisclosureInput {
   caseId: string;
   note?: string;
   consentVersion: string;
@@ -178,10 +179,11 @@ function toDto(r: ClientRequestForClient, refund: ClientRefundSummary | null = n
   return {
     id: r.id,
     workflow: requestWorkflow(site, r),
-    approvalConsented: approvalPermissions.every(({purpose}) => r.sharingConsents?.some((receipt) => receipt.lawyerId === r.requestedLawyer?.id && receipt.purpose === purpose && receipt.version === KR_SHARING_VERSION)),
+    approvalConsented: approvalPermissions.every(({purpose}) => r.sharingConsents?.some((receipt) => receipt.lawyerId === r.requestedLawyer?.id && receipt.purpose === purpose && receipt.version === krSharingVersion(!!r.disclosure))),
     caseId: r.caseId,
     status: statusForClient(r),
     note: r.note,
+    selectiveSharing: !!r.disclosure,
     consentVersion: r.consentVersion,
     consentAcceptedAt: r.consentAcceptedAt,
     createdAt: r.createdAt,
@@ -227,11 +229,14 @@ function toDto(r: ClientRequestForClient, refund: ClientRefundSummary | null = n
 export default class ClientRequestSvc {
   /** What the client agrees to: asking every matching lawyer, or (`direct`) one lawyer by name first.
    * In their site's words (`site`): a KR client agrees to the Korean, with its own version. */
-  static consent(direct = false, site: string = "UK") {
+  static consent(direct = false, site: string = "UK", selective = false) {
+    if (selective && site === "KR") return { ...krConsultationConsent, version: KR_SELECTIVE_CONSULTATION_VERSION, sharingVersion: krSharingVersion(true),
+      approvalPermissions: krConsultationConsent.approvalPermissions.map(p => p.purpose === "APPROVAL_CASE" ? { ...p, text: "승인 후 표시된 요약과 선택한 파일을 제공하며, 대화는 직접 선택했을 때만 제공합니다." } : p),
+      consentText: "선택한 변호사에게 상담 분야를 제공하며, 이해충돌 확인 때 입력한 이름만 제공합니다. 승인 후에는 표시된 요약과 선택한 파일을 제공하고, 대화는 직접 선택했을 때만 제공합니다. 승인 전에 철회할 수 있으며, 승인 후 제공된 사본은 변호사에게 남습니다." };
     if (site === "KR") return krConsultationConsent;
     const wording = requestWordingFor(site);
     const chosen = direct ? wording.directConsent : wording.consent;
-    return { version: chosen.version, consentText: chosen.consentText, referralDisclosure: wording.referralDisclosure };
+    return { version: selective ? `${chosen.version}-selective-v2` : chosen.version, consentText: selective ? "Your chosen lawyer receives the displayed summary and the names you enter for the conflict check. After approval they receive the files you select and any personal note you enter. Your conversation is included only if you choose to share it. You may withdraw before approval." : chosen.consentText, referralDisclosure: wording.referralDisclosure };
   }
 
   /** Whether the app should offer "Get a lawyer" on this case, and if not, why. */
@@ -257,14 +262,16 @@ export default class ClientRequestSvc {
   static async create(workspace: ClientWorkspace, clientId: string, input: NewClientRequest) {
     if (!input.consentAccepted) throw new HttpError("Agree to the consent to ask for a lawyer.", 400, "CONSENT_REQUIRED");
     const korean = workspace.tenantCode === "KR";
+    const selective = [input.sharedDocumentIds, input.summaryVersion, input.shareConversation, input.conflictNames].some(v => v !== undefined);
+    if (selective && (!Array.isArray(input.sharedDocumentIds) || !input.summaryVersion || !["UK", "KR"].includes(workspace.tenantCode))) throw new HttpError("Review your summary and select the files to share.", 400, "SHARING_SELECTION_REQUIRED");
     // A request goes to one lawyer, the one the client chooses: there is no quote to pick between lawyers.
     // Checked before the consent version, so a missing lawyer isn't reported as a stale consent.
     if (!input.lawyerId) throw new HttpError("Choose the lawyer you want to ask.", 400, "LAWYER_REQUIRED");
-    const consent = ClientRequestSvc.consent(!!input.lawyerId, workspace.tenantCode);
+    const consent = ClientRequestSvc.consent(!!input.lawyerId, workspace.tenantCode, selective);
     if (input.consentVersion !== consent.version) {
       throw new HttpError("The consent text has changed. Read it again before sending.", 409, "CONSENT_VERSION_STALE", { version: consent.version });
     }
-    if (korean && (input.sharing?.version !== KR_SHARING_VERSION || !requestPermissions.every(({ purpose }) => input.sharing!.purposes.includes(purpose)))) {
+    if (korean && (input.sharing?.version !== krSharingVersion(selective) || !requestPermissions.every(({ purpose }) => input.sharing!.purposes.includes(purpose)))) {
       throw new HttpError("각 항목을 확인하고 동의해 주세요.", 409, "CONSENT_VERSION_STALE");
     }
     const check = await ClientRequestSvc.eligibility(workspace, input.caseId);
@@ -297,7 +304,7 @@ export default class ClientRequestSvc {
       ...manual,
       ...(korean && requestedLawyer && input.sharing ? {
         conflictNames: input.sharing.names.filter(Boolean),
-        sharingConsents: { create: requestPermissions.map(({ purpose }) => ({ purpose, version: KR_SHARING_VERSION, lawyerId: requestedLawyer.id })) },
+        sharingConsents: { create: requestPermissions.map(({ purpose }) => ({ purpose, version: krSharingVersion(selective), lawyerId: requestedLawyer.id })) },
       } : {}),
       caseId: input.caseId,
       clientId,
@@ -306,9 +313,9 @@ export default class ClientRequestSvc {
       consentAcceptedAt: new Date(),
       requestedLawyerId: requestedLawyer?.id ?? null,
       excludedLawyerIds: leftCase,
-    });
+    }, selective ? tx => freezeDisclosure(tx, workspace, input.caseId, input.lawyerId!, input, korean ? input.sharing!.names.filter(Boolean) : input.conflictNames ?? []) : undefined);
     // The anonymised brief lawyers will see (#508). Written in the background: the AI takes a while.
-    if (!korean) ClientRequestBriefSvc.generateInBackground(created.id);
+    if (!korean && !selective) ClientRequestBriefSvc.generateInBackground(created.id);
     // Routed (#509) straight away, even with zero current matches — the client just sees "Finding
     // a lawyer" either way; EXPIRED (#510) is what ends that wait. Asked by name: only that lawyer,
     // for their 24h, then every matching lawyer (ClientRequestNotifySvc.openDirectDue).
@@ -346,7 +353,7 @@ export default class ClientRequestSvc {
   }
 
   static async approvalConsents(clientId: string, id: string, body: { lawyerId: string; version: string; purposes: string[] }) {
-    if (body.version !== KR_SHARING_VERSION || !approvalPermissions.every(({purpose}) => body.purposes.includes(purpose))) throw new HttpError("승인 단계의 동의가 필요합니다.", 409, "CONSENT_REQUIRED");
+    if (!approvalPermissions.every(({purpose}) => body.purposes.includes(purpose))) throw new HttpError("승인 단계의 동의가 필요합니다.", 409, "CONSENT_REQUIRED");
     await ClientRequestRepo.recordApprovalConsents(clientId, id, body.lawyerId, approvalPermissions.map(({purpose}) => ({ purpose, version: body.version })));
     const updated: ClientRequestUpdatedEvent = { requestId: id, status: "CLAIMED", updatedAt: new Date().toISOString() };
     emitToUser(body.lawyerId, "client-request:updated", updated);
