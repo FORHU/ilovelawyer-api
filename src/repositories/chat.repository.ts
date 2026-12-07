@@ -630,6 +630,15 @@ export default class ChatRepo {
     });
   }
 
+  /** Claims an unrecorded script or failed recording without touching its saved voices. */
+  static async beginAudioOverviewRecording(id: string): Promise<boolean> {
+    const result = await prisma.messageAudioOverview.updateMany({
+      where: { id, OR: [{ audioStatus: null }, { audioStatus: "FAILED" }] },
+      data: { audioStatus: "IN_PROGRESS" },
+    });
+    return result.count === 1;
+  }
+
   /** Re-queued on server start by AudioOverviewQueue — rows a prior process left stuck
    * mid-render (crash/redeploy) rather than ever reaching COMPLETED/FAILED. */
   static async listInProgressAudioOverviews() {

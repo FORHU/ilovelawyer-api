@@ -1089,6 +1089,7 @@ model Case {
   caseAreas             String[]                 @default([])
   clientCaseAreas       String[]                 @default([])
   language              String                   @default("en")
+  audioOverviewLanguage AudioOverviewLanguage?
   notes                 String?                  @db.Text
   lastRefreshedAt       DateTime?
   status                CaseStatus               @default(ACTIVE)
@@ -1162,6 +1163,11 @@ model Case {
   @@index([organizationId])
   @@index([organizationId, status])
   @@index([copiedFromCaseId])
+}
+
+enum AudioOverviewLanguage {
+  Korean
+  English
 }
 
 enum ClientPaymentKind {

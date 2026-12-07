@@ -11,10 +11,12 @@ import AudioOverviewQueue from "../queues/audio-overview.queue";
 import { audioOverviewView } from "./audio-overview-history.service";
 import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
-import { voicePairForCase } from "../utils/audio-overview-voices";
+import { resolveAudioOverviewLanguage, voicePairForCase } from "../utils/audio-overview-voices";
 import { checkAudioOverviewTurns, isAudioOverviewJevEnabled } from "../utils/audio-overview-jev";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
+import type { AudioOverviewLanguage } from "@prisma/client";
+import type { TenantCode } from "../types/tenant-code";
 
 /** What the case analysis asks Chat Wonder for. The same words as the app's AUTO_AUDIO_OVERVIEW_PROMPT
  * (lib/chat/auto-prompts.ts): Chat Wonder writes a two-host script whenever a turn mentions an
@@ -36,7 +38,7 @@ export default class AudioOverviewSvc {
     if ((await CaseFindingRepo.list(caseId)).length === 0) return { skipped: true };
     const id = await AiGenerationLockSvc.run(caseId, "audioOverviewScript", () => AudioOverviewSvc.writeScript(caseId, userId));
     if (!id) return { skipped: true };
-    await AudioOverviewSvc.startRecording(id);
+    await AudioOverviewQueue.enqueueRecording(id);
     return { skipped: false, id };
   }
 
@@ -66,14 +68,30 @@ export default class AudioOverviewSvc {
         (_before, _after, written) => audioOverviewDelta(written),
       ),
     );
-    if (id) await AudioOverviewSvc.startRecording(id);
+    if (id) await AudioOverviewQueue.enqueueRecording(id);
   }
 
   /** The case's newest overview, from either owner, or null when it has none. */
-  static async latest(caseId: string, userId: string) {
+  static async latest(caseId: string, userId: string, tenantCode?: TenantCode) {
     await CaseAccess.loadAccessibleCase(caseId, userId);
     const row = await ChatRepo.findLatestAudioOverviewForCase(caseId);
-    return row ? audioOverviewView(row) : null;
+    if (!row) return null;
+    return {
+      ...audioOverviewView(row),
+      ...(tenantCode === "KR" && {
+        scriptStatus: "READY" as const,
+        recordingStatus: row.audioStatus ?? ("NOT_REQUESTED" as const),
+        ...(row.audioStatus === "FAILED" && { recordingErrorCode: "AUDIO_OVERVIEW_RECORDING_FAILED" as const }),
+      }),
+    };
+  }
+
+  static async setLanguage(caseId: string, userId: string, preference: AudioOverviewLanguage | null) {
+    await CaseAccess.assertCanEdit(caseId, userId);
+    if (await CaseAccess.resolveTenantCode(caseId) !== "KR") {
+      throw new HttpError("Audio Overview language preferences are available for Korean cases", 404);
+    }
+    return CaseRepo.updateAudioOverviewLanguage(caseId, preference);
   }
 
   /** The Terminal pane's "Retry recording", offered only after a recording failed — the one
@@ -84,13 +102,10 @@ export default class AudioOverviewSvc {
     if (!row) throw new HttpError("Audio Overview not found", 404);
     if (row.audioStatus === "IN_PROGRESS") throw new HttpError("This Audio Overview is already being recorded", 409);
     if (row.audioStatus === "COMPLETED") throw new HttpError("This Audio Overview is already recorded", 409);
-    await AudioOverviewSvc.startRecording(row.id);
+    if (!(await AudioOverviewQueue.enqueueRecording(row.id))) {
+      throw new HttpError("This Audio Overview is already being recorded or has completed", 409);
+    }
     return { status: "IN_PROGRESS" as const };
-  }
-
-  private static async startRecording(id: string): Promise<void> {
-    await ChatRepo.updateAudioOverviewAudio(id, { audioStatus: "IN_PROGRESS" });
-    AudioOverviewQueue.enqueue(id);
   }
 
   /** Asks Chat Wonder for the script with the case's ranked document excerpts and its current
@@ -102,7 +117,7 @@ export default class AudioOverviewSvc {
     const grounding = await DocumentChunkSvc.relevantChunksForCase(caseId, AUDIO_OVERVIEW_PROMPT);
     if (!grounding.caseDocumentIds.length) return null;
 
-    const [excerpts, analysis, caseLanguage] = await Promise.all([
+    const [excerpts, analysis, caseLanguage, preference] = await Promise.all([
       DocumentChunkSvc.formatGroundingContext(grounding, 12_000, { caseId }),
       // Best-effort, like chat's map context: without it the script is still written, from the
       // documents alone.
@@ -111,7 +126,9 @@ export default class AudioOverviewSvc {
         return "";
       }),
       CaseRepo.findLanguage(caseId),
+      tenantCode === "KR" ? CaseRepo.findAudioOverviewLanguage(caseId) : undefined,
     ]);
+    const scriptLanguage = resolveAudioOverviewLanguage(tenantCode, preference?.audioOverviewLanguage);
     const documentContext = [excerpts, analysis ? `## CASE ANALYSIS (this case's current findings, timeline and to-dos)\n${analysis}` : ""]
       .filter(Boolean)
       .join("\n\n");
@@ -130,19 +147,25 @@ export default class AudioOverviewSvc {
         undefined,
         undefined,
         caseLanguage?.language ?? undefined,
-        { trace },
+        { trace, audioOverviewLanguage: scriptLanguage },
       );
     let result: Awaited<ReturnType<typeof streamChatWonderMessage>>;
     try {
       result = await call(await getChatWonderSessionId());
     } catch {
-      result = await call(await getChatWonderSessionId());
+      try {
+        result = await call(await getChatWonderSessionId());
+      } catch (err) {
+        if (tenantCode !== "KR") throw err;
+        logger.error("Audio Overview: script generation failed", { err, caseId });
+        throw new HttpError("Could not generate the Audio Overview script", 502, "AUDIO_OVERVIEW_SCRIPT_FAILED");
+      }
     }
 
     const turns = result.audioOverview;
-    if (!turns?.length) throw new HttpError("Chat Wonder returned no Audio Overview script", 502);
+    if (!turns?.length) throw new HttpError("Chat Wonder returned no Audio Overview script", 502, "AUDIO_OVERVIEW_SCRIPT_FAILED");
 
-    const { hostA, hostB } = voicePairForCase(caseId);
+    const { hostA, hostB } = voicePairForCase(caseId, scriptLanguage);
     const row = await ChatRepo.saveCaseAudioOverview(caseId, turns, hostA, hostB);
     logger.info("Audio Overview: script written by the case analysis", { caseId, id: row.id, turns: turns.length });
 

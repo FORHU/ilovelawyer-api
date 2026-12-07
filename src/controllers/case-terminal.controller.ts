@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { workspaceOf } from "../utils/workspace";
 import { approvedHandoff } from "../markets/kr/approved-handoff";
 import CaseSnapshotSvc from "../services/case-snapshot.service";
 import CaseTimelineSvc from "../services/case-timeline.service";
@@ -84,6 +85,7 @@ import {
   exportBriefSchema,
   exportBriefHistorySchema,
   audioOverviewHistorySchema,
+  setAudioOverviewLanguageSchema,
   listDecisionsSchema,
   disputeDecisionSchema,
   createTheorySchema,
@@ -833,7 +835,14 @@ export default class CaseTerminalCtrl {
    * case analysis's, or one asked for in chat/Studio), or null. The Terminal's Audio Overview pane
    * reads this instead of following the newest consultation. */
   static async latestAudioOverview(req: Request, res: Response) {
-    const result = await AudioOverviewSvc.latest(req.params.caseId, req.user.userId);
+    const result = await AudioOverviewSvc.latest(req.params.caseId, req.user.userId, workspaceOf(req).tenantCode);
+    return res.status(200).json(result);
+  }
+
+  static async setAudioOverviewLanguage(req: Request, res: Response) {
+    const { error, value } = setAudioOverviewLanguageSchema.validate(req.body);
+    if (error) throw new HttpError(error.message, 400);
+    const result = await AudioOverviewSvc.setLanguage(req.params.caseId, req.user.userId, value.audioOverviewLanguage);
     return res.status(200).json(result);
   }
 

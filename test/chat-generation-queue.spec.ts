@@ -35,6 +35,10 @@ import ChatGenerationQueue, {
   sweepStalePendingChats,
 } from "../src/queues/chat-generation.queue";
 import CaseGraphPromotionQueue from "../src/queues/case-graph-promotion.queue";
+import AiGenerationLockSvc from "../src/services/ai-generation-lock.service";
+import DamageClaimSvc from "../src/services/damage-claim.service";
+import ConsentSvc from "../src/services/consent.service";
+import { AUDIO_OVERVIEW_PROMPT } from "../src/services/audio-overview.service";
 
 function flush(ms = 20) {
   return new Promise((r) => setTimeout(r, ms));
@@ -311,6 +315,7 @@ describe("sweepStalePendingChats", () => {
 describe("ChatSvc.processChatGenerationJob", () => {
   let server: WebSocketServer;
   let script: string[] = [];
+  let requests: Record<string, unknown>[];
   let originalWsUrl: string;
 
   const originals = {
@@ -343,13 +348,16 @@ describe("ChatSvc.processChatGenerationJob", () => {
   // here, and the original value is put back afterwards.
   const originalTriageFlag = process.env.USE_JEV_MESSAGE_TRIAGE;
   const originalOpen = TierModelBudgetSvc.open;
+  const originalMayRunAi = ConsentSvc.mayRunAi;
 
   before(async () => {
     TierModelBudgetSvc.open = async () => null;
+    ConsentSvc.mayRunAi = async () => true;
     delete process.env.USE_JEV_MESSAGE_TRIAGE;
     server = new WebSocketServer({ port: 0 });
     server.on("connection", (socket: WebSocket) => {
-      socket.on("message", () => {
+      socket.on("message", (data) => {
+        requests.push(JSON.parse(String(data)));
         for (const frame of script) socket.send(frame);
       });
     });
@@ -360,6 +368,7 @@ describe("ChatSvc.processChatGenerationJob", () => {
 
   after(() => {
     TierModelBudgetSvc.open = originalOpen;
+    ConsentSvc.mayRunAi = originalMayRunAi;
     if (originalTriageFlag === undefined) delete process.env.USE_JEV_MESSAGE_TRIAGE;
     else process.env.USE_JEV_MESSAGE_TRIAGE = originalTriageFlag;
     (config as any).CHAT_WONDER_WS_URL = originalWsUrl;
@@ -370,6 +379,7 @@ describe("ChatSvc.processChatGenerationJob", () => {
 
   beforeEach(() => {
     script = ["The full answer.__END__", "[DONE]"];
+    requests = [];
     emitted = [];
 
     ChatRepo.findConsultationWithCase = async () =>
@@ -463,6 +473,44 @@ describe("ChatSvc.processChatGenerationJob", () => {
     for (const e of emitted) {
       expect(e.payload.messageId).to.equal(baseJob.jobId);
       expect(e.payload.consultationId).to.equal(baseJob.consultationId);
+    }
+  });
+
+  it("keeps the Terminal script locale off ordinary KR chat and the Studio message-audio route", async () => {
+    const originalRun = AiGenerationLockSvc.run;
+    const originalDamagesContext = DamageClaimSvc.chatContext;
+    const originalSave = ChatRepo.saveAudioOverview;
+    const originalJevFlag = process.env.USE_JEV_AUDIO_OVERVIEW;
+    AiGenerationLockSvc.run = async (_caseId, _kind, fn) => fn();
+    DamageClaimSvc.chatContext = async () => undefined;
+    delete process.env.USE_JEV_AUDIO_OVERVIEW;
+    CaseSvc.getById = async () => ({ id: "case-1", caseName: "Synthetic case", audioOverviewLanguage: "Korean" }) as any;
+    const savedVoices: string[] = [];
+    ChatRepo.saveAudioOverview = async (_messageId, _turns, hostA, hostB) => {
+      savedVoices.push(hostA, hostB);
+      return { id: "ao-studio" } as Awaited<ReturnType<typeof ChatRepo.saveAudioOverview>>;
+    };
+    try {
+      const job: ChatGenerationJob = { ...baseJob, effectiveCaseId: "case-1", tenantCode: "KR" };
+      await ChatSvc.processChatGenerationJob(job);
+      script = [
+        "Here is the script.__END__",
+        '[AUDIO_OVERVIEW_DATA]{"turns":[{"speaker":"HOST_A","text":"A synthetic Studio script."}]}[DONE]',
+      ];
+      await ChatSvc.processChatGenerationJob({ ...job, userInput: AUDIO_OVERVIEW_PROMPT });
+      expect(requests).to.have.length(2);
+      for (const request of requests) {
+        expect(request).to.include({ jurisdiction: "KR" }).and.not.to.have.property("audio_overview_language");
+      }
+      expect(requests[1]?.user_input).to.include(AUDIO_OVERVIEW_PROMPT);
+      expect(savedVoices).to.have.length(2);
+      expect(savedVoices).not.to.include.members(["Seoyeon", "Jihye"]);
+    } finally {
+      AiGenerationLockSvc.run = originalRun;
+      DamageClaimSvc.chatContext = originalDamagesContext;
+      ChatRepo.saveAudioOverview = originalSave;
+      if (originalJevFlag === undefined) delete process.env.USE_JEV_AUDIO_OVERVIEW;
+      else process.env.USE_JEV_AUDIO_OVERVIEW = originalJevFlag;
     }
   });
 
