@@ -16,6 +16,7 @@ import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 import { CLIENT_URL, USER_APP_URL } from "../config";
 import ClientPricingSvc from "./client-pricing.service";
+import { clientAiUnlimited } from "../constants/client-sites.constants";
 
 const money = (amountMinor: number, currency: string) => ({ amountMinor, currency });
 
@@ -204,6 +205,11 @@ export default class ClientBillingSvc {
       default:
         break;
     }
+  }
+
+  /** Whether a message to the AI costs a chat credit on this site: not on KR (clientAiUnlimited). */
+  static chargesChatCredits(tenantCode: string) {
+    return !clientAiUnlimited(tenantCode);
   }
 
   /** Takes one credit for a message to the AI. 402 OUT_OF_CREDITS when there are none. */

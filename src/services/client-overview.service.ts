@@ -16,6 +16,7 @@ import HttpError from "../utils/http-error";
 import { computeReadySetFingerprint } from "../utils/ready-set-fingerprint";
 import { isJobStale } from "../utils/ai-generation-lock.utils";
 import { CLIENT_OVERVIEW_AI_BUDGET_USD, CLIENT_OVERVIEW_DAILY_CAP } from "../config";
+import { clientAiUnlimited } from "../constants/client-sites.constants";
 import type { CaseOverview, OverviewPane } from "../types/client-overview";
 import logger from "../utils/logger";
 
@@ -45,16 +46,19 @@ export default class ClientOverviewSvc {
       return ClientCaseOverviewSvc.get(workspace, caseId);
     }
 
-    const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
-    if (spentUsd >= CLIENT_OVERVIEW_AI_BUDGET_USD) {
-      throw new HttpError("This case has reached its AI usage limit for the overview.", 402, "OVERVIEW_BUDGET_REACHED");
-    }
+    // A KR case has no AI budget or daily cap (clientAiUnlimited).
+    if (!clientAiUnlimited(workspace.tenantCode)) {
+      const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
+      if (spentUsd >= CLIENT_OVERVIEW_AI_BUDGET_USD) {
+        throw new HttpError("This case has reached its AI usage limit for the overview.", 402, "OVERVIEW_BUDGET_REACHED");
+      }
 
-    const claim = await ClientOverviewRepo.claimDailyRun(caseId, new Date(), CLIENT_OVERVIEW_DAILY_CAP);
-    if (!claim) {
-      throw new HttpError("You've reached today's limit for updating this case's overview.", 429, "OVERVIEW_DAILY_LIMIT", {
-        nextUpdateAt: nextUtcMidnight().toISOString(),
-      });
+      const claim = await ClientOverviewRepo.claimDailyRun(caseId, new Date(), CLIENT_OVERVIEW_DAILY_CAP);
+      if (!claim) {
+        throw new HttpError("You've reached today's limit for updating this case's overview.", 429, "OVERVIEW_DAILY_LIMIT", {
+          nextUpdateAt: nextUtcMidnight().toISOString(),
+        });
+      }
     }
 
     try {
@@ -82,15 +86,17 @@ export default class ClientOverviewSvc {
     const stored = await ClientOverviewRepo.find(caseId);
     if (stored?.generatedAt) return false;
 
-    const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
-    if (spentUsd >= CLIENT_OVERVIEW_AI_BUDGET_USD) {
-      logger.info("Client overview: automatic run skipped, case AI budget reached", { caseId });
-      return false;
-    }
-    const claim = await ClientOverviewRepo.claimDailyRun(caseId, new Date(), CLIENT_OVERVIEW_DAILY_CAP);
-    if (!claim) {
-      logger.info("Client overview: automatic run skipped, today's cap already used", { caseId });
-      return false;
+    if (!clientAiUnlimited(await ClientOverviewRepo.tenantCodeOf(caseId))) {
+      const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
+      if (spentUsd >= CLIENT_OVERVIEW_AI_BUDGET_USD) {
+        logger.info("Client overview: automatic run skipped, case AI budget reached", { caseId });
+        return false;
+      }
+      const claim = await ClientOverviewRepo.claimDailyRun(caseId, new Date(), CLIENT_OVERVIEW_DAILY_CAP);
+      if (!claim) {
+        logger.info("Client overview: automatic run skipped, today's cap already used", { caseId });
+        return false;
+      }
     }
     try {
       await AiGenerationLockSvc.begin(caseId, "clientOverview");

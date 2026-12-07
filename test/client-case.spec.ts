@@ -370,6 +370,38 @@ describe("Client app cases", () => {
       expect(calls.findManyForCase).to.equal(undefined);
     });
 
+    describe("KR has no chat credit limit (#291)", () => {
+      const kr: ClientWorkspace = { ...workspace, tenantCode: "KR" };
+
+      it("sends a message without spending a credit, even with none left", async () => {
+        (ClientPaymentRepo as any).spendCredit = async () => false;
+        await ClientCaseSvc.sendMessage(kr, "u1", "case-1", "What are my rights?");
+        expect(calls.enqueue).to.deep.equal([kr, "u1", "case-1", "What are my rights?", undefined]);
+      });
+
+      it("sends a voice message without spending a credit", async () => {
+        (ClientPaymentRepo as any).spendCredit = async () => false;
+        await ClientCaseSvc.sendVoiceMessage(kr, "u1", "case-1", "voice-messages/case-1/a.webm");
+        expect(calls.enqueue).to.not.equal(undefined);
+      });
+
+      it("refunds nothing when the message can't be queued", async () => {
+        let refunded = 0;
+        (ClientPaymentRepo as any).addCredits = async () => ++refunded;
+        (IntakeChatSvc as any).enqueueIntakeGeneration = async () => {
+          throw new Error("queue down");
+        };
+        await ClientCaseSvc.sendMessage(kr, "u1", "case-1", "Hi").catch(() => {});
+        expect(creditsSpent).to.equal(0);
+        expect(refunded).to.equal(0);
+      });
+
+      it("still refuses a UK message with no credits left", async () => {
+        (ClientPaymentRepo as any).spendCredit = async () => false;
+        expect(await errorOf(ClientCaseSvc.sendMessage(workspace, "u1", "case-1", "Hi"))).to.deep.include({ status: 402, code: "OUT_OF_CREDITS" });
+      });
+    });
+
     describe("sending documents with a message", () => {
       it("attaches the case's READY documents to the message", async () => {
         caseDocs = [{ id: "d1", name: "Contract.pdf", ragStatus: "READY" }];

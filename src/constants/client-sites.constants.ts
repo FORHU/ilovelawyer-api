@@ -33,6 +33,12 @@ export function needsUkRegion(tenantCode: string): boolean {
   return tenantCode === "UK";
 }
 
+/** Sites whose clients' AI has no limits: KR clients don't pay for anything, so their chat takes no
+ * credits and their Overview and Intake summary have no per-case AI budget or daily cap (#291). */
+export function clientAiUnlimited(tenantCode: string | null | undefined): boolean {
+  return tenantCode === "KR";
+}
+
 export function assertClientAiOpen(tenantCode: TenantCode): void {
   if (!CLIENT_AI_OPEN_TENANTS.has(tenantCode)) {
     throw new HttpError("The AI chat isn't available on this site yet.", 403, "CLIENT_AI_NOT_OPEN");
