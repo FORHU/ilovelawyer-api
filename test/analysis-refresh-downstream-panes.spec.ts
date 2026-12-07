@@ -1,7 +1,6 @@
 /** The analysis refresh's waves of side-by-side steps, and the rules the later-added steps
  * (witnesses, damages extraction, Red Team, the AI draft theory, Case Reconstruction) follow:
- * skip on a 409 (the same piece's own job holds its lock), never fail the refresh, and never
- * overwrite what a lawyer wrote.
+ * defer on a 409, retain usable partial results, and preserve what a lawyer wrote.
  *
  * No live Postgres/Chat Wonder: every repository / service / util is monkeypatched on its
  * CommonJS module object, same idiom as test/case-refresh-audit-reason.spec.ts.
@@ -42,6 +41,8 @@ import * as chatWonder from "../src/utils/chatWonder";
 import HttpError from "../src/utils/http-error";
 import MissingEvidenceAiSvc from "../src/services/missing-evidence-ai.service";
 import { stubCaseRefreshPersistence } from "./support/case-refresh-test-double";
+import AiGenerationJobRepo from "../src/repositories/ai-generation-job.repository";
+import { RefreshProgress } from "../src/types/case-refresh";
 
 type Patch = [object, string, unknown];
 const restores: Patch[] = [];
@@ -198,6 +199,31 @@ describe("Analysis refresh — waves of side-by-side steps", () => {
     const failed = await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction").catch((err) => err);
     expect(failed).to.have.property("code", "CASE_REFRESH_ALL_FAILED");
     expect(summaries[0].refreshOutcome.partial).to.equal(false);
+  });
+
+  it("repairs a transient step and its dependants without repeating successful paid work", async () => {
+    let progress: RefreshProgress | null = null;
+    patch([[AiGenerationJobRepo, "saveRefreshProgress", async (_caseId: string, _worker: string, state: RefreshProgress) => {
+      progress = structuredClone(state);
+      return true;
+    }]]);
+    patch([[CaseFindingAiSvc, "generateFromDocuments", async () => { throw new HttpError("temporary provider failure", 503); }]]);
+    await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction");
+    const saved = progress as unknown as RefreshProgress;
+    expect(saved.steps.findings?.outcome).to.include({ status: "failed", retryable: true });
+    saved.steps.findings!.retryAt = 0;
+    patch([
+      [AiGenerationLockSvc, "getStatus", async () => ({ status: "IN_PROGRESS", startedAt: new Date(Date.now() + 1000), heartbeatAt: null, refreshProgress: saved })],
+      [CaseFindingAiSvc, "generateFromDocuments", step("findings")],
+    ]);
+    events = [];
+
+    await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction");
+
+    expect(started()).to.include.members(["findings", "theory", "outlook"]);
+    expect(started()).not.to.include.members(["strategy", "reconstructionEvents", "contradictions"]);
+    expect(summaries[1].refreshOutcome.steps.strategy).to.deep.equal({ status: "skipped", reason: "already_succeeded" });
+    expect(summaries[1].refreshOutcome.partial).to.equal(false);
   });
 
   it("marks the job's stage as each later wave starts, so the app stops showing the timeline and the map as updating once their wave is over", async () => {

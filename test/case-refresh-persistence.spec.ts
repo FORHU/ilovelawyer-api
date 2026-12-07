@@ -6,6 +6,7 @@ import DocumentRepo from "../src/repositories/document.repository";
 import AiGenerationLockSvc from "../src/services/ai-generation-lock.service";
 import { prepareRefreshProgress, recordRefreshStep, refreshCorpus } from "../src/utils/case-refresh-progress";
 import { RefreshOutcome } from "../src/types/case-refresh";
+import { assertCaseRefreshCurrent, caseRefreshInputs } from "../src/services/case-refresh-write";
 
 describe("case refresh persistence (local Postgres)", () => {
   let caseId: string;
@@ -60,10 +61,16 @@ describe("case refresh persistence (local Postgres)", () => {
     expect(await AiGenerationJobRepo.claimRefresh(caseId, "current", { startedAt: reclaimed.startedAt, heartbeatAt: null })).to.equal(true);
     expect(await AiGenerationJobRepo.saveRefreshProgress(caseId, "expired", progress)).to.equal(false);
     expect(await AiGenerationJobRepo.completeRefresh(caseId, "expired", { partial: false, steps: {} }, corpus, progress, true)).to.equal(false);
+    const rejected = await caseRefreshInputs.run({ caseId, workerId: "expired", corpus }, () =>
+      assertCaseRefreshCurrent(caseId).catch((err) => err),
+    );
+    expect(rejected).to.have.property("code", "CASE_REFRESH_SUPERSEDED");
   });
 
   it("persists partial outcomes without advancing stamps and rejects a re-extracted or changed corpus", async () => {
-    const document = await prisma.document.create({ data: { caseId, userId, name: "Legal fixture", ragStatus: "READY" } });
+    const document = await prisma.document.create({
+      data: { caseId, userId, name: "Legal fixture", ragStatus: "READY", witnessesExtractedAt: new Date(), damagesExtractedAt: new Date() },
+    });
     const row = await AiGenerationJobRepo.create(caseId, "caseRefresh");
     await AiGenerationJobRepo.claimRefresh(caseId, "worker", { startedAt: row.startedAt, heartbeatAt: null });
     const corpus = refreshCorpus(await DocumentRepo.listAllByCase(caseId));
@@ -75,7 +82,8 @@ describe("case refresh persistence (local Postgres)", () => {
     expect(AiGenerationLockSvc.serializeStatus(await AiGenerationLockSvc.getStatus(caseId, "caseRefresh"))).to.deep.include({ refreshOutcome: outcome });
     expect(await prisma.case.findUnique({ where: { id: caseId } })).to.include({ lastRefreshedAt: null, readySetFingerprint: null });
 
-    await DocumentRepo.updateRagStatus(document.id, "READY");
+    const reextracted = await DocumentRepo.updateRagStatus(document.id, "READY");
+    expect(reextracted).to.include({ witnessesExtractedAt: null, damagesExtractedAt: null });
     expect(await AiGenerationJobRepo.completeRefresh(caseId, "worker", outcome, corpus, progress, true)).to.equal(false);
     const revised = refreshCorpus(await DocumentRepo.listAllByCase(caseId));
     expect(revised.key).not.to.equal(corpus.key);
@@ -83,5 +91,21 @@ describe("case refresh persistence (local Postgres)", () => {
     await prisma.document.create({ data: { caseId, userId, name: "Added during generation", ragStatus: "READY" } });
     expect(await AiGenerationJobRepo.completeRefresh(caseId, "worker", outcome, revised, progress, true)).to.equal(false);
     expect(await prisma.case.findUnique({ where: { id: caseId } })).to.include({ lastRefreshedAt: null, readySetFingerprint: null });
+  });
+
+  it("advances both successful stamps only for the current corpus", async () => {
+    const document = await prisma.document.create({ data: { caseId, userId, name: "Legal fixture", ragStatus: "PENDING" } });
+    await DocumentRepo.updateRagStatus(document.id, "READY");
+    const row = await AiGenerationJobRepo.create(caseId, "caseRefresh");
+    await AiGenerationJobRepo.claimRefresh(caseId, "worker", { startedAt: row.startedAt, heartbeatAt: null });
+    const corpus = refreshCorpus(await DocumentRepo.listAllByCase(caseId));
+    const progress = prepareRefreshProgress(null, corpus, null);
+
+    expect(await AiGenerationJobRepo.completeRefresh(caseId, "worker", { partial: false, steps: {} }, corpus, progress, true)).to.equal(true);
+    const subject = await prisma.case.findUnique({ where: { id: caseId } });
+    expect(subject?.readySetFingerprint).to.equal(corpus.fingerprint);
+    expect(subject?.lastRefreshedAt).to.be.instanceOf(Date);
+    const job = await AiGenerationLockSvc.getStatus(caseId, "caseRefresh");
+    expect(job?.refreshProgress).to.include({ successfulKey: corpus.key, settled: true });
   });
 });

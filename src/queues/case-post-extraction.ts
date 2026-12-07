@@ -35,17 +35,33 @@ const QUIET_SECONDS = 20;
  * synthetic "system" actor, so every call site threads through whoever actually caused the
  * corpus change (the uploader for an extraction finishing, the deleter for a removed document).
  */
-export function scheduleCasePostExtraction(caseId: string, userId: string, delaySeconds = QUIET_SECONDS): void {
+export function scheduleCasePostExtraction(caseId: string, userId: string): void {
   void (async () => {
     try {
-      // Dynamic import to avoid a circular top-level import — see ai-generation.queue.ts's
-      // RUNNERS comment for the other half of this.
-      const AiGenerationQueue = (await import("./ai-generation.queue")).default;
-      AiGenerationQueue.enqueue({ kind: "casePostExtraction", caseId, userId }, delaySeconds);
+      if (!(await CaseRepo.exists(caseId))) return;
+      if (await DocumentRepo.countPendingExtractionByCase(caseId) || await CaseRepo.isClientWorkspaceCase(caseId)) {
+        await enqueueTrigger(caseId, userId, QUIET_SECONDS);
+        return;
+      }
+      const [docs, previousFingerprint] = await Promise.all([
+        DocumentRepo.listAllByCase(caseId), CaseRepo.getReadySetFingerprint(caseId),
+      ]);
+      const CaseRefreshSvc = (await import("../services/case-refresh.service")).default;
+      const { nextAt } = await CaseRefreshSvc.automaticEligibility(caseId, docs, previousFingerprint);
+      if (Number.isFinite(nextAt)) await enqueueTrigger(caseId, userId, retryDelay(nextAt));
     } catch (err) {
       logger.error("Case post-extraction: failed to schedule via AiGenerationQueue", { err, caseId, userId });
     }
   })();
+}
+
+async function enqueueTrigger(caseId: string, userId: string, delaySeconds: number) {
+  const AiGenerationQueue = (await import("./ai-generation.queue")).default;
+  AiGenerationQueue.enqueue({ kind: "casePostExtraction", caseId, userId }, delaySeconds);
+}
+
+function retryDelay(nextAt: number) {
+  return Math.max(QUIET_SECONDS, Math.ceil((nextAt - Date.now()) / 1000));
 }
 
 /** Run by AiGenerationQueue's worker once a "casePostExtraction" message's SQS delay elapses.
@@ -69,7 +85,7 @@ export async function runCasePostExtraction(caseId: string, userId: string): Pro
 
     const pending = await DocumentRepo.countPendingExtractionByCase(caseId);
     if (pending > 0) {
-      scheduleCasePostExtraction(caseId, userId);
+      await enqueueTrigger(caseId, userId, QUIET_SECONDS);
       return;
     }
 
@@ -117,14 +133,14 @@ export async function runCasePostExtraction(caseId: string, userId: string): Pro
     if (eligible.nextAt > Date.now()) return;
 
     if (await AiGenerationLockSvc.runningPaneJob(caseId)) {
-      scheduleCasePostExtraction(caseId, userId);
+      await enqueueTrigger(caseId, userId, QUIET_SECONDS);
       return;
     }
     try {
       await AiGenerationLockSvc.begin(caseId, "caseRefresh", eligible.row);
     } catch (err) {
       if (!(err instanceof HttpError && err.statusCode === 409)) throw err;
-      scheduleCasePostExtraction(caseId, userId);
+      await enqueueTrigger(caseId, userId, QUIET_SECONDS);
       return;
     }
 
@@ -138,7 +154,7 @@ export async function runCasePostExtraction(caseId: string, userId: string): Pro
       ]);
       const { nextAt } = await CaseRefreshSvc.automaticEligibility(caseId, liveDocs, lastFingerprint);
       if (Number.isFinite(nextAt)) {
-        scheduleCasePostExtraction(caseId, userId, Math.max(QUIET_SECONDS, Math.ceil((nextAt - Date.now()) / 1000)));
+        await enqueueTrigger(caseId, userId, retryDelay(nextAt));
       }
     }
   } catch (err) {

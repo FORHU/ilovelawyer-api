@@ -185,14 +185,14 @@ export default class CaseRefreshSvc {
                 const result = await changes.track("witnesses", () => WitnessScoringSvc.scoreFromDocuments(caseId, userId));
                 if (result.skipped) return missingInput;
             }],
-            ["theory", async () => {
+            ["theory", withDocuments(async () => {
                 const result = await changes.compare(
                     "theory", () => CaseChangeReads.theory(caseId),
                     () => CaseTheorySvc.refreshAiDraft(caseId, userId),
                     (before, after, { skipped }) => skipped ? { status: "skipped" } : diffTheory(before, after),
                 );
                 if (result.skipped) return missingInput;
-            }],
+            })],
             ["mindMap", async () => {
                 const result = await changes.compare(
                     "mindMap", () => CaseChangeReads.mindMap(caseId),
@@ -217,22 +217,22 @@ export default class CaseRefreshSvc {
 
         void AiGenerationLockSvc.setStage(caseId, "caseRefresh", CASE_REFRESH_STAGE.wave3, workerId);
         await attempt.wave([
-            ["redTeam", async () => {
+            ["redTeam", withDocuments(async () => {
                 const result = await changes.compare(
                     "redTeam", () => RedTeamRepo.get(caseId),
                     () => RedTeamSvc.generateFromDocuments(caseId, userId),
                     (before, after, { skipped }) => skipped ? { status: "skipped" } : diffRedTeam(before, after),
                 );
                 if (result.skipped) return missingInput;
-            }],
-            ["audioOverview", async () => {
+            })],
+            ["audioOverview", withDocuments(async () => {
                 const result = await changes.track("audioOverview", async () => {
                     const result = await AudioOverviewSvc.generateForCase(caseId, userId);
                     changes.record("audioOverview", audioOverviewDelta(result.skipped ? null : result.id));
                     return result;
                 });
                 if (result.skipped) return missingInput;
-            }],
+            })],
         ]);
 
         const result = attempt.result();

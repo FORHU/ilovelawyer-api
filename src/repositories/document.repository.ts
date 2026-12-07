@@ -277,7 +277,10 @@ export default class DocumentRepo {
     const reason = ragStatus === "FAILED" ? (failureReason ?? "PROCESSING_FAILED") : ragStatus === "READY" ? null : undefined;
     return prisma.document.update({
       where: { id },
-      data: { ragStatus, failureReason: reason, extractionRevision: ragStatus === "READY" ? randomUUID() : undefined },
+      data: {
+        ragStatus, failureReason: reason,
+        ...(ragStatus === "READY" ? { extractionRevision: randomUUID(), witnessesExtractedAt: null, damagesExtractedAt: null } : {}),
+      },
     });
   }
 

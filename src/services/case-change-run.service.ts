@@ -110,9 +110,8 @@ export default class CaseChangeRun {
   }
 
   /** Saves a refresh's summary. Never throws — a lost summary must not fail the refresh it
-   * describes. `documents` is the case's document list as the run read it. Call before
-   * CaseRepo.markRefreshed: a case never refreshed before, with no earlier refresh summary, is on
-   * its first analysis. */
+   * describes. `documents` is the list that the run read and `lastRefreshedAt` is the stamp
+   * observed before completion. Either an earlier summary or stamp establishes a baseline. */
   async save(input: {
     reason: Exclude<CaseChangeReason, "regenerate">;
     actorId: string | null;

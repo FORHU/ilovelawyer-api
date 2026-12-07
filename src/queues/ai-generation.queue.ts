@@ -200,12 +200,8 @@ export default class AiGenerationQueue {
   private static active = 0;
   private static memoryWait: WaitItem[] = [];
 
-  /** `delaySeconds` is only meaningful on the real SQS path — the in-memory fallback below (used
-   * when sendMessage itself fails, e.g. the queue is misconfigured/unreachable) runs the job
-   * immediately regardless, same as it always has for the other kinds. That's an accepted
-   * degraded-mode trade-off: an infra outage turns a delayed/debounced trigger into an immediate
-   * one rather than dropping it, and casePostExtraction's own pending/fingerprint checks
-   * (case-post-extraction.ts) still guard against that being wasteful. */
+  /** Delayed post-extraction retries also wait in the in-memory fallback, where an immediate
+   * delivery would arrive before the persisted backoff has expired. */
   static enqueue(job: QueuedAiGenerationJob, delaySeconds?: number): void {
     if (job.kind === "clientIntake" && !AI_GENERATION_QUEUE_URL) {
       throw new Error("The intake worker has no generation queue configured.");

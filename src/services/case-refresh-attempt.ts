@@ -88,9 +88,7 @@ export default class CaseRefreshAttempt {
     return {
       outcome: { partial: !complete && usable, steps: this.steps } satisfies RefreshOutcome,
       complete,
-      failed: !usable && outcomes.some((outcome) =>
-        outcome.status === "failed" || (outcome.status === "skipped" && outcome.reason === "prerequisite_failed"),
-      ),
+      failed: !complete && !usable,
     };
   }
 }

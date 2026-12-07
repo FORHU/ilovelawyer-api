@@ -13,7 +13,9 @@ type RefreshDocument = { id: string; ragStatus: string; extractionRevision?: str
 
 export function refreshCorpus(docs: RefreshDocument[]) {
   const identities = (rows: RefreshDocument[]) =>
-    rows.map((d) => [d.id, d.ragStatus, d.extractionRevision ?? null]).sort(([a], [b]) => a!.localeCompare(b!));
+    rows
+      .map((d): [string, string, string | null] => [d.id, d.ragStatus, d.extractionRevision ?? null])
+      .sort(([a], [b]) => a.localeCompare(b));
   const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
   const ready = docs.filter((d) => d.ragStatus === "READY");
   const inputKey = hash(identities(docs));
@@ -37,7 +39,7 @@ export function prepareRefreshProgress(
     return { ...saved, mapKey: corpus.mapKey, steps };
   }
   const sameInput = !!saved && saved.inputKey === corpus.inputKey;
-  const mode = sameInput ? saved.mode : !saved && !corpus.hasRevision && previousFingerprint === corpus.fingerprint ? "maintenance" : "full";
+  const legacyUnchanged = !saved && !corpus.hasRevision && previousFingerprint === corpus.fingerprint;
   // New generator versions reopen failed work on the same documents. Completed operations
   // stay reusable, with a separate corpus check for the map's archive scope.
   const steps: RefreshProgress["steps"] = sameInput
@@ -45,7 +47,14 @@ export function prepareRefreshProgress(
         !incomplete(state.outcome) && (step !== "mindMap" || saved.mapKey === corpus.mapKey),
       ))
     : {};
-  return { mode, key: corpus.key, inputKey: corpus.inputKey, mapKey: corpus.mapKey, successfulKey: saved?.successfulKey, steps };
+  return {
+    mode: sameInput ? saved.mode : legacyUnchanged ? "maintenance" : "full",
+    key: corpus.key,
+    inputKey: corpus.inputKey,
+    mapKey: corpus.mapKey,
+    successfulKey: saved?.successfulKey,
+    steps,
+  };
 }
 
 const maintenanceSteps: RefreshStep[] = ["witnessExtraction", "damagesExtraction", "mindMap"];

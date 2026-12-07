@@ -143,6 +143,15 @@ describe("case-post-extraction: automatic refresh scheduling and execution", () 
     expect(body).to.include({ kind: "casePostExtraction", caseId: "case-1", userId: "user-1" });
   });
 
+  it("does not enqueue an unchanged, settled corpus whose only failure was unsupported", async () => {
+    (DocumentRepo as any).listAllByCase = async () => readyDocs(["d1"]);
+    await complete("case-1");
+    recordRefreshStep(persisted!, "missingEvidence", { status: "failed", reason: "unsupported", retryable: false }, 1);
+    scheduleCasePostExtraction("case-1", "user-1");
+    await flush();
+    expect(sent).to.have.length(0);
+  });
+
   // ── Phase 2: coalescing on pending docs / unchanged READY set ────────────────────────────
 
   it("reschedules (does not refresh) while documents are still extracting", async () => {

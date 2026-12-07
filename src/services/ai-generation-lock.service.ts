@@ -110,9 +110,8 @@ export default class AiGenerationLockSvc {
    * Marks a job IN_PROGRESS, or throws HttpError(409) if one is already running and not stale.
    * The common case (no prior row for this subject+kind) is a plain INSERT, so the database's
    * own unique constraint — not an application-level check-then-write — is what actually
-   * prevents two concurrent callers from both starting a fresh job; only the rarer "reclaim a
-   * finished/stale row" path does a check-then-update, which carries a narrow, low-stakes race
-   * (worst case: two generations run concurrently, no worse than today's status quo).
+   * prevents two concurrent callers from both starting a fresh job. Reclaiming an existing row
+   * compares the observed status, start time and heartbeat before changing it.
    */
   static async begin(
     subjectId: string, kind: AiGenerationKind, expected?: { startedAt: Date; status: string } | null,
@@ -196,12 +195,15 @@ export default class AiGenerationLockSvc {
    */
   static async finishWith<T>(subjectId: string, kind: AiGenerationKind, fn: () => Promise<T>, workerId?: string): Promise<T> {
     const stopHeartbeat = this.startHeartbeat(subjectId, kind, workerId);
-    let result: T;
     try {
       // Every LLM call the work makes (Chat Wonder, Jev, embeddings) is attributed to the case's
       // user and organization in the usage ledger.
-      result = await LlmUsageSvc.runInCaseScope(subjectId, fn);
+      const result = await LlmUsageSvc.runInCaseScope(subjectId, fn);
+      stopHeartbeat();
+      await this.finish(subjectId, kind, "DONE", undefined, workerId);
+      return result;
     } catch (err) {
+      stopHeartbeat();
       const message = workerId && (!(err instanceof HttpError) || !err.code?.startsWith("CASE_REFRESH_"))
         ? "The case refresh could not finish."
         : err instanceof Error ? err.message : String(err);
@@ -211,11 +213,7 @@ export default class AiGenerationLockSvc {
         if (!workerId || !wasReplaced(finishError)) throw finishError;
       }
       throw err;
-    } finally {
-      stopHeartbeat();
     }
-    await this.finish(subjectId, kind, "DONE", undefined, workerId);
-    return result;
   }
 
   /** Stamps the job's heartbeat now and every HEARTBEAT_INTERVAL_MS until the returned stop is
