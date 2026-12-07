@@ -741,13 +741,13 @@ export const clientAppPaths: Paths = {
     delete: {
       tags: [TAG],
       summary: "Delete the case, its chat and documents",
-      description: "Withdraws an open lawyer request first. Payments stay on record and credits are not refunded.",
+      description: "Withdraws an open lawyer request first. Payments stay on record and credits are not refunded. On KR (#1087) the case must be archived first, nothing is withdrawn, and it is deleted for good at once (no 30-day hold, with or without ?now); a 503 CASE_ERASURE_UNAVAILABLE leaves it archived to try again.",
       security,
       parameters: [caseId],
       responses: {
         204: { description: "Deleted" },
         404: err("Not one of this client's cases"),
-        409: err("CASE_HAS_ACTIVE_ENGAGEMENT: a lawyer is confirmed or engaged; end the engagement first"),
+        409: err("CASE_HAS_ACTIVE_ENGAGEMENT: a lawyer is confirmed or engaged; end the engagement first. KR only: CASE_NOT_ARCHIVED (archive it first), CASE_HAS_OPEN_REQUEST"),
       },
     },
   },
@@ -757,7 +757,7 @@ export const clientAppPaths: Paths = {
       summary: "Set the case aside (out of the list, restorable)",
       security,
       parameters: [caseId],
-      responses: { 204: { description: "Archived" }, 404: err("Not one of this client's cases"), 409: err("CASE_HAS_ACTIVE_ENGAGEMENT") },
+      responses: { 204: { description: "Archived" }, 404: err("Not one of this client's cases"), 409: err("CASE_HAS_ACTIVE_ENGAGEMENT; KR only: CASE_HAS_OPEN_REQUEST (a request is still up, withdraw it first; KR never withdraws it for you)") },
     },
   },
   "/client/cases/{caseId}/unarchive": {

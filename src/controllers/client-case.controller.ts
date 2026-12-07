@@ -208,7 +208,7 @@ export default class ClientCaseCtrl {
     const workspace = clientWorkspaceOf(req);
     if (req.query.now !== undefined) {
       if (req.query.now !== "true" || req.body?.confirm !== true) throw new HttpError("Confirm immediate deletion", 400);
-      await ClientCaseDeletionSvc.deleteNow(workspace.id, req.user.userId, req.params.caseId);
+      await ClientCaseSvc.remove(workspace, req.user.userId, req.params.caseId, true);
     } else {
       await ClientCaseSvc.remove(workspace, req.user.userId, req.params.caseId);
     }

@@ -111,6 +111,11 @@ const LAWYER_HELD: ClientRequestStatus[] = ["CLAIMED", "QUOTED", "CONFIRMED", "E
 const isHeld = (live: { status: ClientRequestStatus; lawyersOn?: number }) => LAWYER_HELD.includes(live.status) || (live.lawyersOn ?? 0) > 0;
 const LAWYER_COMMITTED: ClientRequestStatus[] = ["CONFIRMED", "ENGAGED"];
 
+/** KR (#1087): a case is archived before it's deleted, and a case with an open lawyer request (still
+ * up for request, or accepted by a lawyer) can't be archived: nothing is withdrawn on the client's
+ * behalf. UK and PH keep withdrawing an uncommitted request when the case is set aside. */
+const archiveFirst = (workspace: ClientWorkspace) => workspace.tenantCode === "KR";
+
 /** A document as the client app lists it. A Document has no upload time of its own: it's made when
  * the upload is confirmed, so createdAt is when it was uploaded. createdAt stays for older apps. */
 function toDocumentDto(d: {
@@ -431,7 +436,8 @@ export default class ClientCaseSvc {
   /** Sets the case aside. Out of the client's list, restorable. */
   static async archive(workspace: ClientWorkspace, userId: string, caseId: string) {
     await ClientCaseSvc.load(workspace, caseId);
-    await ClientCaseSvc.stepAsideRequest(userId, caseId);
+    if (archiveFirst(workspace)) await ClientCaseSvc.assertNoOpenRequest(caseId);
+    else await ClientCaseSvc.stepAsideRequest(userId, caseId);
     await CaseSvc.archive(caseId, firmScope(workspace.id), userId);
   }
 
@@ -442,8 +448,29 @@ export default class ClientCaseSvc {
     return ClientCaseSvc.get(workspace, caseId);
   }
 
-  static async remove(workspace: ClientWorkspace, userId: string, caseId: string) {
-    return ClientCaseDeletionSvc.schedule(workspace.id, userId, caseId);
+  /** Deletes the case: in 30 days, or `now`. On KR the case must be archived first (a case left
+   * pending deletion from before #1087 counts too), and it is always deleted for good at once: KR has
+   * no 30-day hold. */
+  static async remove(workspace: ClientWorkspace, userId: string, caseId: string, now = false) {
+    if (archiveFirst(workspace)) {
+      const state = await ClientCaseRepo.removalState(caseId, workspace.id, userId);
+      if (!state) throw new HttpError("Case not found", 404);
+      if (!state.clientPurgeAt && state.status !== "ARCHIVED") throw new HttpError("사건을 먼저 보관한 뒤 삭제할 수 있습니다.", 409, "CASE_NOT_ARCHIVED");
+      // An archived case can't take a new request, so this only catches one left over from before #1087.
+      await ClientCaseSvc.assertNoOpenRequest(caseId);
+      return ClientCaseDeletionSvc.deleteImmediately(workspace.id, userId, caseId);
+    }
+    return now ? ClientCaseDeletionSvc.deleteNow(workspace.id, userId, caseId) : ClientCaseDeletionSvc.schedule(workspace.id, userId, caseId);
+  }
+
+  /** KR: refuses (409) while the case has an open lawyer request, rather than withdrawing it. */
+  private static async assertNoOpenRequest(caseId: string) {
+    const live = await ClientRequestRepo.findLiveForCase(caseId);
+    if (!live) return;
+    if (LAWYER_COMMITTED.includes(live.status)) {
+      throw new HttpError("변호사가 이 사건을 수락했습니다. 변호사 탭에서 의뢰를 종료한 뒤 다시 시도해 주세요.", 409, "CASE_HAS_ACTIVE_ENGAGEMENT", { requestId: live.id, status: live.status });
+    }
+    throw new HttpError("이 사건에 진행 중인 변호사 요청이 있습니다. 변호사 탭에서 요청을 철회한 뒤 다시 시도해 주세요.", 409, "CASE_HAS_OPEN_REQUEST", { requestId: live.id, status: live.status });
   }
 
   /** Undo a failed creation before the client has been given the case. */
