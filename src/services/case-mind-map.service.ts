@@ -1,3 +1,4 @@
+import { krAnalysisLocale } from "../legal/kr/prompts/output-language";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import CaseChangeReads from "./case-change-reads";
@@ -411,7 +412,8 @@ export default class CaseMindMapSvc {
       CaseTimelineRepo.list(caseId),
       ProceduralDeadlineRepo.listProcedureItems(caseId),
     ]);
-    const language = caseRecord?.language ?? "en";
+    const replyLanguage = tenantCode === "KR" ? krAnalysisLocale(caseRecord?.language) : undefined;
+    const language = replyLanguage ?? caseRecord?.language ?? "en";
 
     const pack = await buildFactExcerptPack(ready);
     // Documents are listed, and their excerpts headed, by a short handle (D1, D2, …) the model can
@@ -441,7 +443,7 @@ ${wrapExtractedText(
     // One trace run for both attempts, so a retry on a fresh session adds to the same entry.
     const trace = newTraceRun("caseMindMap", caseId, userId);
     const call = (sessionId: string) =>
-      streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, {
+      streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, {
         resolveOnAnswerEnd: true,
         skipLegalVerify: true,
         trace,

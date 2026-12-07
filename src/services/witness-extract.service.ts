@@ -1,3 +1,4 @@
+import { krAnalysisLocale } from "../legal/kr/prompts/output-language";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseAccess from "../utils/case-access";
 import CaseRepo from "../repositories/case.repository";
@@ -99,6 +100,7 @@ export default class WitnessExtractSvc {
 
     const tenantCode = await CaseAccess.resolveTenantCode(caseId);
     const header = await CaseRepo.findPromptHeader(caseId);
+    const replyLanguage = tenantCode === "KR" ? krAnalysisLocale(header?.language) : undefined;
     const perDocChars = Math.max(1000, Math.min(MAX_DOC_CHARS, Math.floor(MAX_TOTAL_DOC_CHARS / batch.length)));
     const fullTexts = await DocumentChunkRepo.findFullTextsByDocuments(batch.map((d) => d.id), { maxCharsPerDocument: perDocChars });
     const existing = await WitnessRepo.list(caseId);
@@ -110,7 +112,7 @@ export default class WitnessExtractSvc {
       ukJurisdiction: header?.ukJurisdiction,
       existingWitnesses: existing.map((w) => w.name),
       documents: batch.map((d) => ({ id: d.id, name: d.name, text: (fullTexts.get(d.id) ?? "").slice(0, perDocChars) })),
-    });
+    }, replyLanguage);
 
     // Streaming WS path, not the blocking REST call — same reason as RedTeamSvc (Cloudflare 524).
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
@@ -118,10 +120,10 @@ export default class WitnessExtractSvc {
     let sessionId = await getChatWonderSessionId();
     let result: { content: string };
     try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     } catch {
       sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }
 
     // Quotes are checked against the full text, not the clipped prompt copy — a quote the model

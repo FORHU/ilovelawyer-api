@@ -5,7 +5,7 @@ import { computeReadySetFingerprint } from "./ready-set-fingerprint";
 
 // Bump when a deployment changes what refresh can generate. Legacy cases with an unchanged
 // corpus still use the maintenance path until a document changes or a lawyer explicitly refreshes.
-const GENERATION_VERSION = 1;
+const GENERATION_VERSION = 2;
 const MAX_ATTEMPTS = 3;
 export const REFRESH_RETRY_SECONDS = 30;
 

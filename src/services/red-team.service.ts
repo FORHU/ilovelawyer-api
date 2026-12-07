@@ -1,3 +1,4 @@
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import { diffRedTeam } from "../utils/case-change-delta";
@@ -179,7 +180,8 @@ export default class RedTeamSvc {
     const tenantCode = await CaseAccess.resolveTenantCode(caseId);
     const buildRedTeamPrompt = getRedTeamPromptBuilder(tenantCode);
     const promptData = await RedTeamSvc.promptDataFor(caseId, userId);
-    const prompt = buildRedTeamPrompt(promptData);
+    const replyLanguage = await krCaseAnalysisLanguage(caseId, tenantCode);
+    const prompt = buildRedTeamPrompt(promptData, replyLanguage);
 
     // A single blocking REST call (callChatWonderRest) waits for the entire response before
     // returning — a real 4-section threat assessment routinely takes long enough to generate
@@ -192,10 +194,10 @@ export default class RedTeamSvc {
     let sessionId = await getChatWonderSessionId();
     let result: { content: string };
     try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { trace });
     } catch {
       sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { trace });
     }
 
     // Extracted from the raw reply before cleanContent strips the [CLAIMS] block out of it.

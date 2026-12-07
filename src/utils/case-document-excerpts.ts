@@ -39,8 +39,8 @@ const OTHER_AMOUNT_RE = /[£$€]\s?\d/;
  * rest of that SAME document's passages; a document with none still gets sampled from all of its
  * own. Banners and running headers are dropped first (dropBoilerplate), so they can't fill a
  * document's share. */
-export async function buildFactExcerptPack(ready: ReadyDoc[]): Promise<{ chunkIds: string[]; text: string; factCount: number }> {
-  if (ready.length === 0) return { chunkIds: [], text: "", factCount: 0 };
+export async function buildFactExcerptPack(ready: ReadyDoc[]): Promise<{ chunkIds: string[]; text: string; factCount: number; passages: Passage[] }> {
+  if (ready.length === 0) return { chunkIds: [], text: "", factCount: 0, passages: [] };
 
   const rowsByDoc: ChunkRow[][] = [];
   for (const doc of ready) {
@@ -70,7 +70,7 @@ export async function buildFactExcerptPack(ready: ReadyDoc[]): Promise<{ chunkId
     .join("\n\n")
     .slice(0, TEXT_CAP_CHARS);
 
-  return { chunkIds: chosen.flatMap((p) => p.chunkIds), text, factCount };
+  return { chunkIds: chosen.flatMap((p) => p.chunkIds), text, factCount, passages: chosen };
 }
 
 function boilerplateKey(text: string): string {

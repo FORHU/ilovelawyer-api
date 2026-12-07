@@ -1,3 +1,4 @@
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import ManualEditLog from "./manual-edit-log.service";
 import CaseAccess from "../utils/case-access";
 import CaseSnapshotSvc from "./case-snapshot.service";
@@ -150,6 +151,7 @@ export default class CrossExaminationSvc {
     const credibilityPoints = rationale.map((r) => (typeof r?.text === "string" ? r.text : "")).filter(Boolean);
 
     const buildPrompt = getCrossExaminationPromptBuilder(tenantCode);
+    const replyLanguage = await krCaseAnalysisLanguage(caseId, tenantCode);
     const prompt = buildPrompt(
       {
         caseName: snapshot.case.caseName,
@@ -159,6 +161,7 @@ export default class CrossExaminationSvc {
         credibilityPoints,
       },
       ukJurisdiction,
+      replyLanguage,
     );
 
     // Streaming WS path, not the blocking REST call — same reason as WitnessScoringSvc (Cloudflare 524).
@@ -167,10 +170,10 @@ export default class CrossExaminationSvc {
     let sessionId = await getChatWonderSessionId();
     let result: { content: string };
     try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     } catch {
       sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }
 
     const parsed = extractCrossExamination(String(result.content || ""));
