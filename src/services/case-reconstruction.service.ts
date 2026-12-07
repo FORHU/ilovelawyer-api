@@ -1,3 +1,4 @@
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import ManualEditLog from "./manual-edit-log.service";
 import { fieldChanges } from "../utils/manual-edit-changes";
 import CaseChangeRun from "./case-change-run.service";
@@ -12,6 +13,7 @@ import CaseReconstructionEventsRepo from "../repositories/case-reconstruction-ev
 import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { getCaseReconstructionPromptBuilder } from "../legal/prompt-registry";
+import { krAnalysisOutputLanguage } from "../legal/kr/prompts/output-language";
 import { extractRegisterNarratives, extractReconstructionGaps } from "../utils/case-reconstruction-parse";
 import { extractReconstructionClaims } from "../utils/case-reconstruction-claims-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
@@ -123,7 +125,8 @@ export default class CaseReconstructionSvc {
 
     const buildCaseReconstructionPrompt = getCaseReconstructionPromptBuilder(tenantCode);
     const pack = await buildFactExcerptPack(ready);
-    const prompt = `${buildCaseReconstructionPrompt(ready, ukJurisdiction)}
+    const replyLanguage = await krCaseAnalysisLanguage(caseId, tenantCode);
+    const prompt = `${buildCaseReconstructionPrompt(ready, ukJurisdiction, replyLanguage)}
 
 ${wrapExtractedText("Use only these excerpts and the attached case documents.", pack.text)}
 `;
@@ -139,10 +142,10 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     let sessionId = await getChatWonderSessionId();
     let result: { content: string };
     try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     } catch {
       sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }
 
     const registers = extractRegisterNarratives(result.content);
@@ -249,6 +252,8 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     const docsBlock = ready.map((d) => `- \`${d.id}\` — ${d.name}`).join("\n");
     const pack = await buildFactExcerptPack(ready);
 
+    const tenantCode = await CaseAccess.resolveTenantCode(caseId);
+    const replyLanguage = await krCaseAnalysisLanguage(caseId, tenantCode);
     const prompt = `[legal ai]
 
 ## ROLE
@@ -272,32 +277,39 @@ Reply with exactly this block and nothing else:
 [{"index": 0, "time": "...", "location": "...", "actors": ["..."], "action": "...", "dialogue": [{"actor": "...", "line": "..."}], "sourceRefs": [{"docId": "...", "page": 12, "quote": "a verbatim substring copied character-for-character from the EXTRACTED TEXT above"}], "confidence": "high|medium|low", "unresolved": ["..."]}]
 [/SCENES]
 
-Cap at 20 scenes. Every sourceRef's "quote" must be copied verbatim from EXTRACTED TEXT — never paraphrase. Omit "quote" (or "dialogue") rather than inventing one you can't source. Order scenes chronologically starting at index 0.`;
-
-    const tenantCode = await CaseAccess.resolveTenantCode(caseId);
+Cap at 20 scenes. Every sourceRef's "quote" must be copied verbatim from EXTRACTED TEXT — never paraphrase. Omit "quote" (or "dialogue") rather than inventing one you can't source. Order scenes chronologically starting at index 0.${tenantCode === "KR" ? `\n${krAnalysisOutputLanguage(replyLanguage)} Copy dialogue lines verbatim from the excerpts as well.` : ""}`;
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseScenes", caseId, userId);
     let sessionId = await getChatWonderSessionId();
     let result: { content: string };
     try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     } catch {
       sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }
 
-    const raw = parseRawScenes(result.content);
+    const raw = parseRawScenes(result.content, replyLanguage !== undefined);
     if (!raw) throw new HttpError("Chat Wonder returned no usable scene script", 502);
 
     const readyDocIds = new Set(ready.map((d) => d.id));
     const corpusByDocId = new Map<string, string>();
-    for (const doc of ready) {
-      // Only the chunks covering the 20,000 characters kept here.
-      const chunkIds = await DocumentChunkRepo.findIdsByDocument(doc.id, { maxChars: 20000 });
-      const rows = await DocumentChunkRepo.findTextsByIds(chunkIds);
-      corpusByDocId.set(doc.id, rows.map((r) => r.chunkText).join(" ").slice(0, 20000));
+    const byDocument = new Map<string, { page: number | null; text: string }[]>();
+    if (replyLanguage) {
+      for (const passage of pack.passages) {
+        const entries = byDocument.get(passage.caseDocumentId) ?? [];
+        entries.push({ page: passage.pageNumber, text: passage.text });
+        byDocument.set(passage.caseDocumentId, entries);
+      }
+    } else {
+      for (const doc of ready) {
+        // Only the chunks covering the 20,000 characters kept here.
+        const chunkIds = await DocumentChunkRepo.findIdsByDocument(doc.id, { maxChars: 20000 });
+        const rows = await DocumentChunkRepo.findTextsByIds(chunkIds);
+        corpusByDocId.set(doc.id, rows.map((r) => r.chunkText).join(" ").slice(0, 20000));
+      }
     }
-    const scenes = auditScenes(raw, readyDocIds, corpusByDocId);
+    const scenes = auditScenes(raw, readyDocIds, corpusByDocId, replyLanguage ? { byDocument, language: replyLanguage } : undefined);
 
     // Each unresolved item is investigation work, so it becomes a Case Strategy to-do linked to
     // its scene — not a Weakness: many are gaps in the other side's case. Deduped against every

@@ -55,11 +55,16 @@ function stringArray(value: unknown, maxLen: number, maxItems: number): string[]
 
 export type RawScene = Omit<Scene, "sourceRefs"> & { rawSourceRefs: unknown };
 
+function verbatimText(value: unknown, limit: number): string | undefined {
+  if (typeof value !== "string" || !value.trim() || value.length > limit) return undefined;
+  return value;
+}
+
 /** Extracts and shape-validates the [SCENES] block into raw, unverified scenes — no docId/quote
  * checking here (see auditScenes for that). `undefined` = the tag is missing/unparseable, which
  * CaseReconstructionSvc.generateScenes treats as "chat-wonder returned nothing usable" rather
  * than persisting an empty script. */
-export function parseRawScenes(text: string): RawScene[] | undefined {
+export function parseRawScenes(text: string, preserveDialogue = false): RawScene[] | undefined {
   const cleaned = stripChatWonderNoise(text);
   const closedRe = /\[SCENES\]([\s\S]*?)\[\/SCENES\]/i;
   const closed = cleaned.match(closedRe);
@@ -89,7 +94,7 @@ export function parseRawScenes(text: string): RawScene[] | undefined {
         if (!d || typeof d !== "object") continue;
         const dr = d as Record<string, unknown>;
         const actor = trimmedString(dr.actor, 80);
-        const line = trimmedString(dr.line, MAX_TEXT_CHARS);
+        const line = (preserveDialogue ? verbatimText : trimmedString)(dr.line, MAX_TEXT_CHARS);
         if (!actor || !line) continue;
         dialogue.push({ actor, line });
         if (dialogue.length >= MAX_DIALOGUE_LINES) break;
@@ -128,6 +133,7 @@ export function auditScenes(
   rawScenes: (Omit<Scene, "sourceRefs"> & { rawSourceRefs: unknown })[],
   readyDocIds: Set<string>,
   corpusByDocId: Map<string, string>,
+  excerpts?: { byDocument: ReadonlyMap<string, { page: number | null; text: string }[]>; language: "ko" | "en" },
 ): Scene[] {
   return rawScenes.map((raw) => {
     const { rawSourceRefs, ...rest } = raw;
@@ -139,9 +145,12 @@ export function auditScenes(
         const docId = trimmedString(r.docId, 100);
         if (!docId || !readyDocIds.has(docId)) continue;
         const page = typeof r.page === "number" ? r.page : null;
-        const quote = trimmedString(r.quote, MAX_QUOTE_CHARS) ?? null;
+        const quote = (excerpts ? verbatimText : trimmedString)(r.quote, MAX_QUOTE_CHARS) ?? null;
         const corpus = corpusByDocId.get(docId) ?? "";
-        const verified = !quote || corpus.includes(quote);
+        const verified = excerpts
+          ? (r.quote == null || quote !== null) && (excerpts.byDocument.get(docId) ?? [])
+              .some((source) => (page === null || page === source.page) && (!quote || source.text.includes(quote)))
+          : !quote || corpus.includes(quote);
         if (!verified) continue;
         sourceRefs.push({ docId, page, quote, verified: true });
         if (sourceRefs.length >= MAX_SOURCE_REFS) break;
@@ -150,9 +159,14 @@ export function auditScenes(
 
     const unresolved = [...rest.unresolved];
     if (sourceRefs.length === 0 && !unresolved.some((u) => u.toLowerCase().includes("no verified source"))) {
-      unresolved.push("No verified source for this scene — treat as unconfirmed.");
+      unresolved.push(excerpts?.language === "ko" ? "이 장면은 확인된 출처가 없어 미확인 상태입니다." : "No verified source for this scene — treat as unconfirmed.");
     }
 
-    return { ...rest, sourceRefs, unresolved };
+    const dialogue = excerpts
+      ? rest.dialogue.filter(({ line }) => sourceRefs.some(({ docId, page }) =>
+          excerpts.byDocument.get(docId)?.some((source) => (page === null || page === source.page) && source.text.includes(line)),
+        ))
+      : rest.dialogue;
+    return { ...rest, dialogue, sourceRefs, unresolved };
   });
 }

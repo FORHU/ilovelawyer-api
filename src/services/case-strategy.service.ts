@@ -1,3 +1,4 @@
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import CaseChangeRun from "./case-change-run.service";
 import CaseChangeReads from "./case-change-reads";
 import { diffStrategy } from "../utils/case-change-delta";
@@ -83,7 +84,8 @@ export default class CaseStrategySvc {
     // Documents are listed, and excerpts headed, by a short handle (D1, D2, …): a key date's
     // documentId is copied back far more reliably than a 36-character id, which the model garbles
     // often enough that most dates lost their source. resolveDocumentRef maps it back below.
-    const prompt = `${buildCaseStrategyPrompt(docsForPrompt(ready), ukJurisdiction)}
+    const replyLanguage = await krCaseAnalysisLanguage(caseId, tenantCode);
+    const prompt = `${buildCaseStrategyPrompt(docsForPrompt(ready), ukJurisdiction, replyLanguage)}
 
 ${wrapExtractedText("Use only these excerpts and the attached case documents.", excerptsWithHandles(pack.text, ready))}
 `;
@@ -96,7 +98,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     const tCallStart = Date.now();
     let usedSessionRetry = false;
     try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     } catch (err) {
       logger.warn("Chat Wonder case strategy: first call failed, retrying with a new session", {
         err,
@@ -105,7 +107,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       });
       usedSessionRetry = true;
       sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }
     const callMs = Date.now() - tCallStart;
     logger.info("Chat Wonder case strategy: main call done", { caseId, durationMs: callMs, usedSessionRetry, packMs });
@@ -124,7 +126,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       const tRetryStart = Date.now();
       try {
         const retrySessionId = await getChatWonderSessionId();
-        const retryResult = await streamChatWonderMessage(retrySessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+        const retryResult = await streamChatWonderMessage(retrySessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
         const retryParsed = extractCaseStrategy(retryResult.content);
         if (retryParsed?.dates !== undefined) parsed = { ...parsed, dates: retryParsed.dates };
       } catch (err) {
