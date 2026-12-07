@@ -139,9 +139,10 @@ export default class AiGenerationLockSvc {
     kind: AiGenerationKind,
     status: "DONE" | "FAILED",
     error?: string,
+    startedAt?: Date,
   ): Promise<void> {
-    const row = await AiGenerationJobRepo.updateStatus(subjectId, kind, status, error);
-    this.emit(subjectId, status === "DONE" ? "ai-job:done" : "ai-job:failed", kind, row);
+    const row = await AiGenerationJobRepo.updateStatus(subjectId, kind, status, error, startedAt);
+    if (row) this.emit(subjectId, status === "DONE" ? "ai-job:done" : "ai-job:failed", kind, row);
   }
 
   /**
@@ -160,18 +161,18 @@ export default class AiGenerationLockSvc {
    * handing off to AiGenerationQueue) and just needs the actual work run and the lock closed
    * out. Calling `run` here instead would throw 409 against the row `begin()` just created.
    */
-  static async finishWith<T>(subjectId: string, kind: AiGenerationKind, fn: () => Promise<T>): Promise<T> {
-    const stopHeartbeat = this.startHeartbeat(subjectId, kind);
+  static async finishWith<T>(subjectId: string, kind: AiGenerationKind, fn: () => Promise<T>, startedAt?: Date): Promise<T> {
+    const stopHeartbeat = this.startHeartbeat(subjectId, kind, startedAt);
     try {
       // Every LLM call the work makes (Chat Wonder, Jev, embeddings) is attributed to the case's
       // user and organization in the usage ledger.
       const result = await LlmUsageSvc.runInCaseScope(subjectId, fn);
       stopHeartbeat();
-      await this.finish(subjectId, kind, "DONE");
+      await this.finish(subjectId, kind, "DONE", undefined, startedAt);
       return result;
     } catch (err) {
       stopHeartbeat();
-      await this.finish(subjectId, kind, "FAILED", err instanceof Error ? err.message : String(err));
+      await this.finish(subjectId, kind, "FAILED", err instanceof Error ? err.message : String(err), startedAt);
       throw err;
     }
   }
@@ -180,9 +181,9 @@ export default class AiGenerationLockSvc {
    * called, so a run lost to a restart is recognised by its silence (isJobStale) instead of
    * looking busy for as long as the slowest legitimate run could take. Best-effort: a failed
    * stamp is logged, never thrown. */
-  private static startHeartbeat(subjectId: string, kind: AiGenerationKind): () => void {
+  private static startHeartbeat(subjectId: string, kind: AiGenerationKind, startedAt?: Date): () => void {
     const beat = () =>
-      AiGenerationJobRepo.touchHeartbeat(subjectId, kind).catch((err) =>
+      AiGenerationJobRepo.touchHeartbeat(subjectId, kind, startedAt).catch((err) =>
         logger.warn("AiGenerationLockSvc: heartbeat failed", { err, subjectId, kind }),
       );
     void beat();

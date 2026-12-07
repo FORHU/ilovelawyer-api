@@ -67,6 +67,7 @@ export interface QueuedAiGenerationJob {
   /** Only set by lawyer-facing Generate actions. Old messages and automatic jobs inherit routing. */
   lawyerActionId?: string;
   tenantCode?: TenantCode;
+  citationGroundsStartedAt?: string;
   kind: QueuedAiGenerationKind;
   caseId: string;
   userId: string;
@@ -117,7 +118,7 @@ const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Pr
   // The damages panel's "Propose from documents": DamagesExtractSvc.propose already claimed the lock.
   damagesExtractPropose: (job) => DamagesExtractSvc.runQueuedPropose(job.caseId, job.userId),
   claimExtract: (job) => ClaimExtractSvc.runQueued(job.caseId, job.userId),
-  citationGrounds: (job) => CitationGroundSvc.runQueuedMap(job.caseId, job.userId),
+  citationGrounds: (job) => CitationGroundSvc.runQueuedMap(job.caseId, job.userId, job.tenantCode, job.citationGroundsStartedAt),
   // The Missing Evidence pane's own Regenerate: the controller already claimed the lock
   // (MissingEvidenceAiSvc.beginQueued).
   missingEvidence: (job) => MissingEvidenceAiSvc.runQueued(job.caseId),

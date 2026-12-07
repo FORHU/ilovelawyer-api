@@ -27,6 +27,11 @@ function normalize(text: string): string {
     .trim();
 }
 
+export function hasExactQuote(official: string, quote: string): boolean {
+  const needle = normalize(quote.normalize("NFC"));
+  return !!needle && normalize(official.normalize("NFC")).includes(needle);
+}
+
 /** Words, lowercased, without punctuation. Apostrophes are already gone (normalize), so
  * "don't" arrives as "dont". Shared with citation-source-text.ts so both read a quote the same way. */
 export function tokens(text: string): string[] {
