@@ -41,6 +41,7 @@ describe("KR Terminal refresh of a synthetic older case (local Postgres)", () =>
       await prisma.case.update({ where: { id: caseId }, data: { readySetFingerprint: fingerprint } });
       const edited = await prisma.caseReconstruction.create({ data: { caseId, narrative: "변호사가 수정한 사실관계.", narrativeEditedAt: new Date("2026-10-02") } });
       const manual = await prisma.caseFinding.create({ data: { caseId, category: "LEGAL_ISSUE", label: "변호사가 추가한 쟁점" } });
+      const timeline = await prisma.caseTimelineEvent.create({ data: { caseId, title: "변호사가 기록한 일정", createdBy: lawyer.id } });
       const aiDraft = await prisma.caseTheory.create({ data: { caseId, title: "이전 초안", thesis: "이전 진술" } });
       const lawyerTheory = await prisma.caseTheory.create({ data: { caseId, authorUserId: lawyer.id, title: "내 소송 이론", thesis: "변호사 진술" } });
 
@@ -69,6 +70,7 @@ describe("KR Terminal refresh of a synthetic older case (local Postgres)", () =>
         } else if (prompt.includes("[SCENES]")) {
           content = block("SCENES", [{
             action: "보증금을 받았다.",
+            dialogue: [{ actor: "임대인", line: quote }, { actor: "임대인", line: "The landlord kept the money." }],
             sourceRefs: [
               { docId: doc.id, page: 2, quote },
               { docId: doc.id, page: 7, quote },
@@ -116,6 +118,8 @@ describe("KR Terminal refresh of a synthetic older case (local Postgres)", () =>
       patch(AiGenerationQueue, "enqueue", (job: typeof jobs[number]) => jobs.push(job));
       const req = { params: { caseId }, user: { userId: lawyer.id } } as unknown as Request;
       const res = { status: (code: number) => { expect(code).to.equal(202); return { json: () => {} }; } } as unknown as Response;
+      await CaseFindingAiSvc.scheduleIfOutdated({ id: caseId, userId: lawyer.id, findingsFormatVersion: 1 });
+      expect(jobs).to.have.length(0);
       await CaseTerminalCtrl.refresh(req, res);
       expect(jobs.map(({ kind }) => kind)).to.deep.equal(["caseRefresh"]);
       await CaseRefreshSvc.runQueued(caseId, lawyer.id, "manual", jobs[0].caseRefreshStartedAt);
@@ -125,15 +129,22 @@ describe("KR Terminal refresh of a synthetic older case (local Postgres)", () =>
       expect(result?.refreshOutcome, JSON.stringify(result?.refreshOutcome)).to.include({ partial: false });
       expect(await prisma.caseFinding.findUnique({ where: { id: manual.id } })).to.include({ label: manual.label });
       expect(await prisma.caseFinding.findFirst({ where: { caseId, label: "보증금 반환" } })).not.to.equal(null);
+      expect(await prisma.caseOutlook.findFirst({ where: { caseId } })).to.include({ rationale: "계약서만 있습니다." });
+      expect(await prisma.caseMissingEvidence.findFirst({ where: { caseId } })).to.include({ label: "반환 내역" });
       expect(await prisma.caseTheory.findUnique({ where: { id: aiDraft.id } })).to.include({ title: "보증금 이론" });
       expect(await prisma.caseTheory.findUnique({ where: { id: lawyerTheory.id } })).to.include({ title: lawyerTheory.title });
+      expect(await prisma.caseTimelineEvent.findUnique({ where: { id: timeline.id } })).to.include({ title: timeline.title });
+      expect(await prisma.caseTimelineEvent.findFirst({ where: { caseId, title: "보증금 지급" } })).to.include({ documentId: doc.id, pageNumber: 2 });
       const reconstruction = await prisma.caseReconstruction.findUniqueOrThrow({ where: { caseId } });
       expect(reconstruction).to.include({ id: edited.id, narrative: edited.narrative });
       expect(reconstruction.scenes).to.deep.include({
-        index: 0, time: "", location: "", actors: [], action: "보증금을 받았다.", confidence: "medium", dialogue: [], unresolved: [],
+        index: 0, time: "", location: "", actors: [], action: "보증금을 받았다.", confidence: "medium",
+        dialogue: [{ actor: "임대인", line: quote }], unresolved: [],
         sourceRefs: [{ docId: doc.id, page: 2, quote, verified: true }],
       });
-      expect(await prisma.caseReconstructionEvents.count({ where: { caseId } })).to.equal(1);
+      const events = await prisma.caseReconstructionEvents.findUniqueOrThrow({ where: { caseId } });
+      expect(events.events).to.have.length(1);
+      expect((events.events as { sourceRef?: unknown }[])[0].sourceRef).to.include({ docId: doc.id, page: 2 });
       expect(await prisma.caseMindMap.count({ where: { caseId } })).to.equal(1);
       expect(await prisma.case.findUnique({ where: { id: caseId } })).to.include({ readySetFingerprint: fingerprint });
       expect(await prisma.document.count({ where: { caseId, ragStatus: "READY" } })).to.equal(1);
