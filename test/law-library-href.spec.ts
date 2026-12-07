@@ -35,8 +35,7 @@ describe("legislationSection", () => {
   });
 });
 
-describe("libraryHref for a tenant with no Library (KR)", () => {
-  it("refuses with 501 instead of building another tenant's link", () => {
-    expect(() => libraryHref("KR", "law-uuid-1", "JURISPRUDENCE")).to.throw(/not available/);
-  });
+it("keys a Korean law on its Library id with the Korean category", () => {
+  expect(lawLibraryHref("KR", law)).to.equal("/homepage/library/laws/law-uuid-1?category=kr-case-law");
+  expect(lawLibraryHref("KR", { ...law, category: "REPUBLIC_ACT" })).to.equal("/homepage/library/laws/law-uuid-1?category=kr-legislation");
 });

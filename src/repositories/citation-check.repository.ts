@@ -1,5 +1,6 @@
 import prisma from "../lib/prisma";
-import { CitationValidityStatus, CitationPropositionType, CitationSourceWarning, OfficialTextSource } from "@prisma/client";
+import { CitationValidityStatus, CitationPropositionType, CitationSourceWarning, OfficialTextSource, Prisma } from "@prisma/client";
+import HttpError from "../utils/http-error";
 
 export default class CitationCheckRepo {
   static async list(caseId: string) {
@@ -19,6 +20,7 @@ export default class CitationCheckRepo {
       notes: string;
       resolvedLawId?: string | null;
       resolutionConfidence?: number | null;
+      krAuthority?: Prisma.InputJsonValue;
       pinpoint?: string | null;
       propositionType?: CitationPropositionType | null;
       sourceWarnings?: CitationSourceWarning[];
@@ -46,11 +48,24 @@ export default class CitationCheckRepo {
       notes: string;
       resolvedLawId: string | null;
       resolutionConfidence: number | null;
+      krAuthority?: Prisma.InputJsonValue;
       pinpoint: string | null;
       propositionType: CitationPropositionType | null;
       sourceWarnings: CitationSourceWarning[];
     },
+    expectedCheckedAt?: Date,
   ) {
+    if (expectedCheckedAt) {
+      return prisma.citationCheck.update({
+        where: { id, caseId, checkedAt: expectedCheckedAt },
+        data: { ...data, checkedAt: new Date(Math.max(Date.now(), expectedCheckedAt.getTime() + 1)) },
+      }).catch((error: unknown) => {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+          throw new HttpError("The citation changed while it was being checked. Reload it and try again.", 409);
+        }
+        throw error;
+      });
+    }
     const existing = await prisma.citationCheck.findFirst({ where: { id, caseId }, select: { id: true } });
     if (!existing) return null;
     return prisma.citationCheck.update({ where: { id }, data });

@@ -112,6 +112,7 @@ export function parseLawSearch(text: string): KrLawHit[] {
 }
 
 export function parseDecisionSearch(text: string): KrDecisionSearch {
+  text = text.replace(/\r\n/g, "\n");
   const total = Number(text.match(/총\s*([\d,]+)\s*건/)?.[1]?.replace(/,/g, "") ?? 0);
   const hits: KrDecisionHit[] = [];
   // "[616245] 부당해고구제재심판정취소\n  사건번호: …\n  법원: …\n  선고일: …\n  판결유형: …"

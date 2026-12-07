@@ -2,7 +2,8 @@ import CaseAccess from "../utils/case-access";
 import CitationCheckRepo from "../repositories/citation-check.repository";
 import LawRepo from "../repositories/law.repository";
 import { resolveCitationToLaw } from "../utils/citation-resolution";
-import { lawLibraryHref } from "../utils/law-library-href";
+import { lawLibraryHref, libraryHref } from "../utils/law-library-href";
+import { KrAuthorityVerification, savedKrAuthority } from "../legal/law-source/kr/kr-authority";
 
 // Loose guess at whether a free-text citedReference reads as a case number (vs. a case title) —
 // used only to decide which field to lead the resolution search with; resolveCitationToLaw
@@ -32,6 +33,7 @@ export interface CitationMapSeedItem {
     libraryHref: string;
   } | null;
   confidence: number | null;
+  krAuthority?: KrAuthorityVerification | null;
 }
 
 export default class CitationMapSvc {
@@ -84,6 +86,33 @@ export default class CitationMapSvc {
       };
     });
 
+    return { caseId, citations };
+  }
+
+  static async getKrSeed(caseId: string, userId: string): Promise<{ caseId: string; citations: CitationMapSeedItem[] }> {
+    await CaseAccess.loadAccessibleCase(caseId, userId);
+    const checks = await CitationCheckRepo.list(caseId);
+    const citations = checks.filter((check) => check.citedReference).map((check) => {
+      const authority = savedKrAuthority(check.krAuthority);
+      const verified = authority && authority.lawId === check.resolvedLawId ? authority : null;
+      return {
+        id: check.id,
+        quotedText: check.quotedText,
+        citedReference: check.citedReference,
+        status: check.status,
+        confidence: verified ? check.resolutionConfidence : null,
+        krAuthority: verified ?? { status: check.krAuthority && (check.krAuthority as KrAuthorityVerification).status === "UNAVAILABLE" ? "UNAVAILABLE" as const : "UNVERIFIED" as const },
+        resolved: verified ? {
+          lawId: verified.lawId,
+          title: verified.title,
+          caseNumber: verified.kind === "CASE" ? verified.passageRef : null,
+          jurisUrl: verified.url,
+          pdfUrl: null,
+          citationsExtractedAt: null,
+          libraryHref: libraryHref("KR", verified.lawId, verified.kind === "CASE" ? "JURISPRUDENCE" : "REPUBLIC_ACT"),
+        } : null,
+      };
+    });
     return { caseId, citations };
   }
 }
