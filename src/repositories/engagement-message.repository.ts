@@ -4,6 +4,7 @@ import prisma from "../lib/prisma";
 const WITH_PEOPLE = {
   author: { select: { id: true, name: true, username: true } },
   document: { select: { id: true, name: true, userId: true, createdAt: true, user: { select: { name: true, username: true } } } },
+  evidenceShare: true,
 } as const;
 
 const PERSON = { select: { id: true, name: true, username: true } } as const;
@@ -32,6 +33,10 @@ async function threadOf(requestId: string, claims: Prisma.ClientRequestClaimFind
 /** The thread between a client and one lawyer on their request (#517; one per lawyer's claim since
  * phase 5b). `body` is stored sealed: EngagementMessageSvc seals and opens it. */
 export default class EngagementMessageRepo {
+  static async byId(id: string) {
+    return prisma.engagementMessage.findUniqueOrThrow({ where: { id }, include: WITH_PEOPLE });
+  }
+
   /** The request, with the lawyer's latest claim on it (null when they never joined it). */
   static async findForLawyer(requestId: string, lawyerId: string) {
     return threadOf(requestId, { lawyerId }, { claimedAt: "desc" });

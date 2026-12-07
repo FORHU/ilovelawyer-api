@@ -1,0 +1,138 @@
+import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
+import { expect } from "chai";
+import request from "supertest";
+import app from "../src/app";
+import prisma from "../src/lib/prisma";
+import * as socket from "../src/lib/socket";
+import * as s3 from "../src/utils/s3";
+import loginToken from "../src/utils/loginToken";
+import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION } from "../src/markets/kr/consultation";
+import ClientCaseSvc from "../src/services/client-case.service";
+
+describe("versioned engagement evidence", function () {
+  this.timeout(25000);
+  const clientId = randomUUID();
+  const lawyerId = randomUUID();
+  const otherLawyerId = randomUUID();
+  const caseId = randomUUID();
+  const matterId = randomUUID();
+  const documentId = randomUUID();
+  const storageKey = "synthetic-evidence.png";
+  const original = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]);
+  const originalEnv = process.env.ENGAGEMENT_EVIDENCE_TENANTS;
+  const originalHead = s3.headOriginal;
+  const originalStream = s3.getOriginalStream;
+  const originalEmit = socket.emitToUser;
+  let version: string | undefined = "immutable-v1";
+  let fileId: string;
+  let requestId: string;
+  let reads: Array<{ key: string; range?: string; versionId?: string }> = [];
+  let notifications: string[] = [];
+  const client = () => `/api/client/lawyer-requests/${requestId}`;
+  const lawyer = () => `/api/client-requests/${requestId}`;
+  const clientHeaders = {
+    Authorization: `Bearer ${loginToken(clientId, false, "KR").accessToken}`,
+    "X-Client-App": "user",
+    "X-Client-Tenant": "KR",
+  };
+  const lawyerAuth = (id: string) => ({ Authorization: `Bearer ${loginToken(id).accessToken}` });
+
+  before(async () => {
+    process.env.ENGAGEMENT_EVIDENCE_TENANTS = "KR";
+    Object.assign(socket, { emitToUser: (_id: string, event: string) => notifications.push(event) });
+    Object.assign(s3, {
+      headOriginal: async () => ({ versionId: version, length: original.length }),
+      getOriginalStream: async (key: string, range?: string, versionId?: string) => {
+        reads.push({ key, range, versionId });
+        return { body: Readable.from([range ? original.subarray(1, 3) : original]),
+          length: range ? 2 : original.length, range: range ? "bytes 1-2/5" : undefined };
+      },
+    });
+    const tenant = await prisma.tenant.upsert({
+      where: { code: "KR" }, update: {}, create: { code: "KR", name: "Korea" },
+    });
+    await prisma.user.createMany({
+      data: [
+        { id: clientId, username: clientId, email: `${clientId}@example.test`, role: "USER", tenantId: tenant.id },
+        { id: lawyerId, username: lawyerId, email: `${lawyerId}@example.test`, role: "LAWYER", tenantId: tenant.id },
+        { id: otherLawyerId, username: otherLawyerId, email: `${otherLawyerId}@example.test`, role: "LAWYER", tenantId: tenant.id },
+      ],
+    });
+    const workspace = await ClientCaseSvc.workspaceFor(clientId, "Synthetic client");
+    await prisma.case.createMany({
+      data: [
+        { id: caseId, caseName: "Private original", userId: clientId, organizationId: workspace.id, caseAreas: [] },
+        { id: matterId, caseName: "Lawyer matter", userId: lawyerId, copiedFromCaseId: caseId, caseAreas: [] },
+      ],
+    });
+    const file = await prisma.file.create({ data: { filename: "증거.png", s3Key: storageKey, fileUrl: "https://example.test/object" } });
+    fileId = file.id;
+    await prisma.document.create({
+      data: { id: documentId, name: "증거.png", userId: clientId, caseId, organizationId: workspace.id,
+        mimeType: "image/png", fileId, ragStatus: "READY" },
+    });
+    const row = await prisma.clientRequest.create({
+      data: { caseId, clientId, requestedLawyerId: lawyerId, requestedOnly: true, consentVersion: KR_CONSULTATION_VERSION,
+        consentAcceptedAt: new Date(), status: "ENGAGED",
+        sharingConsents: { create: [
+          { lawyerId, purpose: "APPROVAL_CASE", version: KR_SHARING_VERSION },
+          { lawyerId, purpose: "APPROVAL_SENSITIVE", version: KR_SHARING_VERSION },
+        ] },
+        claims: { create: { lawyerId, lawyerCaseId: matterId, outcome: "ENGAGED", expiresAt: new Date() } },
+      },
+    });
+    requestId = row.id;
+  });
+
+  after(async () => {
+    if (originalEnv === undefined) delete process.env.ENGAGEMENT_EVIDENCE_TENANTS;
+    else process.env.ENGAGEMENT_EVIDENCE_TENANTS = originalEnv;
+    Object.assign(s3, { headOriginal: originalHead, getOriginalStream: originalStream });
+    Object.assign(socket, { emitToUser: originalEmit });
+    await prisma.clientRequest.deleteMany({ where: { caseId } });
+    await prisma.document.deleteMany({ where: { id: documentId } });
+    if (fileId) await prisma.file.deleteMany({ where: { id: fileId } });
+    await prisma.case.deleteMany({ where: { id: { in: [caseId, matterId] } } });
+    await prisma.organization.deleteMany({ where: { createdById: clientId } });
+    await prisma.user.deleteMany({ where: { id: { in: [clientId, lawyerId, otherLawyerId] } } });
+  });
+
+  it("pins the selected version across retries and role routes, and denies wrong or stale access", async () => {
+    const thread = await request(app).get(`${client()}/messages`).set(clientHeaders).expect(200);
+    expect(thread.body.evidenceSharing).to.equal(true);
+    const picker = await request(app).get(`${client()}/evidence/eligible`).set(clientHeaders).expect(200);
+    const { revisionId } = picker.body.items[0];
+    expect(picker.body.items[0]).to.include({ documentId, filename: "증거.png" });
+    await request(app).post(`${client()}/messages`).set(clientHeaders).send({ documentId, expectedRevisionId: revisionId }).expect(400);
+    const send = (key: string, expectedRevisionId = revisionId, body?: string) => request(app).post(`${client()}/messages`)
+      .set(clientHeaders).set("Idempotency-Key", key).send({ documentId, expectedRevisionId, body });
+    await send("stale", "0".repeat(64)).expect(409);
+    const sent = (await send("retry").expect(201)).body;
+    expect((await send("retry").expect(201)).body).to.deep.equal(sent);
+    await send("retry", revisionId, "different").expect(409);
+    expect(notifications.filter(event => event === "engagement:message")).to.have.length(1);
+    const shareId = sent.attachment.shareId;
+    const path = `/evidence/${shareId}/file`;
+    const left = await request(app).get(`${client()}/evidence`).set(clientHeaders).expect(200);
+    const right = await request(app).get(`${lawyer()}/evidence`).set(lawyerAuth(lawyerId)).expect(200);
+    expect(left.body.items).to.deep.equal(right.body.items);
+    expect((await request(app).get(`${lawyer()}/messages`).set(lawyerAuth(lawyerId)).expect(200)).body.data[0].attachment).to.deep.equal(sent.attachment);
+    await request(app).head(`${client()}${path}`).set(clientHeaders).expect(200).expect("Content-Length", String(original.length));
+    const downloaded = await request(app).get(`${lawyer()}${path}?download=1`).set(lawyerAuth(lawyerId)).expect(200);
+    expect(downloaded.body).to.deep.equal(original);
+    await request(app).get(`${lawyer()}${path}`).set(lawyerAuth(lawyerId)).set("Range", "bytes=1-2").expect(206);
+    expect(reads).to.deep.equal([
+      { key: storageKey, range: undefined, versionId: "immutable-v1" },
+      { key: storageKey, range: "bytes=1-2", versionId: "immutable-v1" },
+    ]);
+    await request(app).get(`${lawyer()}${path}`).set(lawyerAuth(otherLawyerId)).expect(404);
+    await request(app).get(`${client()}${path}`).set({ ...clientHeaders, "X-Client-Tenant": "PH" }).expect(401);
+    version = "new-unshared-v2";
+    await request(app).get(`${lawyer()}${path}`).set(lawyerAuth(lawyerId)).expect(404);
+    expect((await send("retry").expect(201)).body.attachment).to.include({ availability: "unavailable", filename: null });
+    expect(reads).to.have.length(2);
+    await prisma.clientRequest.update({ where: { id: requestId }, data: { status: "CLOSED" } });
+    await request(app).get(`${lawyer()}${path}`).set(lawyerAuth(lawyerId)).expect(404);
+  });
+});

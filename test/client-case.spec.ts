@@ -720,6 +720,20 @@ describe("Client app cases", () => {
 
         expect(emitted).to.deep.equal([]);
       });
+
+      it("keeps ordinary and confirmed staged uploads private in named KR consultations", async () => {
+        (ClientRequestRepo as any).findEngagedLawyerForCase = async () => ({
+          requestId: "req-1", lawyerId: "lawyer-1", requestedLawyerId: "lawyer-1",
+          client: { id: "u1", name: "Jamie Lee" }, consentVersion: "kr-2026-12-06-consultation-v2",
+          selectiveDisclosure: true,
+        });
+        const emitted: unknown[] = [];
+        (socket as any).emitToUser = (...args: unknown[]) => emitted.push(args);
+        const koreanWorkspace = { ...workspace, tenantCode: "KR" as const };
+        await ClientCaseSvc.addDocument(koreanWorkspace, "u1", "case-1", file);
+        await ClientCaseSvc.addDocument(koreanWorkspace, "u1", "case-1", file, { evidenceDraftId: "draft-1", evidenceSource: "FILE" });
+        expect(emitted).to.deep.equal([]);
+      });
     });
   });
 
@@ -901,6 +915,9 @@ describe("Client app cases", () => {
       "GET /lawyer-requests/:id/messages",
       "POST /lawyer-requests/:id/messages",
       "POST /lawyer-requests/:id/messages/read",
+      "GET /lawyer-requests/:id/evidence/eligible",
+      "GET /lawyer-requests/:id/evidence",
+      "GET /lawyer-requests/:id/evidence/:shareId/file",
       "GET /lawyer-invites/",
       "POST /lawyer-invites/link",
       "POST /lawyer-invites/email",

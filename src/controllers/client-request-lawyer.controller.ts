@@ -2,6 +2,8 @@ import { Request, Response } from "express";
 import type { ObjectSchema } from "joi";
 import ClientRequestLawyerSvc, { type LawyerContext } from "../services/client-request-lawyer.service";
 import EngagementMessageSvc from "../services/engagement-message.service";
+import EngagementEvidenceSvc from "../services/engagement-evidence.service";
+import { engagementEvidencePageSchema } from "../validation/client-request.validation";
 import HttpError from "../utils/http-error";
 import { getTenantContext } from "../utils/tenant-context";
 import { aiTopUpSchema, approveClientRequestSchema, closeClientRequestSchema, listEngagementMessagesSchema, postEngagementMessageSchema, legacyQuoteClientRequestSchema, listLawyerClientRequestsSchema, passClientRequestSchema, quoteClientRequestSchema, releaseClientRequestSchema } from "../validation/client-request.validation";
@@ -102,7 +104,7 @@ export default class ClientRequestLawyerCtrl {
   static async messages(req: Request, res: Response) {
     const query = validate(listEngagementMessagesSchema, req.query);
     const thread = await EngagementMessageSvc.forLawyer(lawyerOf(req).userId, req.params.id);
-    res.status(200).json(await EngagementMessageSvc.list(thread, "LAWYER", query));
+    res.set("Cache-Control", "private, no-store").status(200).json(await EngagementMessageSvc.list(thread, "LAWYER", query, { ...lawyerOf(req), side: "LAWYER" }));
   }
 
   static async postMessage(req: Request, res: Response) {
@@ -114,6 +116,15 @@ export default class ClientRequestLawyerCtrl {
   static async readMessages(req: Request, res: Response) {
     await EngagementMessageSvc.markRead(await EngagementMessageSvc.forLawyer(lawyerOf(req).userId, req.params.id), "LAWYER");
     res.status(204).end();
+  }
+
+  static async evidence(req: Request, res: Response) {
+    const { cursor, limit } = validate(engagementEvidencePageSchema, req.query);
+    res.set("Cache-Control", "private, no-store").json(await EngagementEvidenceSvc.list({ ...lawyerOf(req), side: "LAWYER" }, req.params.id, limit, cursor));
+  }
+
+  static async evidenceFile(req: Request, res: Response) {
+    await EngagementEvidenceSvc.stream({ ...lawyerOf(req), side: "LAWYER" }, req, res);
   }
 
   static async close(req: Request, res: Response) {

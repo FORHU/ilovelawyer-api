@@ -1655,10 +1655,29 @@ model EngagementMessage {
   claim    ClientRequestClaim? @relation(fields: [claimId], references: [id], onDelete: SetNull)
   author   User?               @relation(fields: [authorId], references: [id], onDelete: SetNull)
   document Document?           @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  evidenceShare EngagementEvidenceShare?
 
   @@index([requestId, createdAt])
   @@index([claimId, createdAt])
   @@index([authorId])
+}
+
+model EngagementEvidenceShare {
+  id               String   @id @default(uuid())
+  messageId        String   @unique
+  requestId        String
+  senderId         String
+  recipientId      String
+  consentVersion   String
+  revisionId       String
+  evidenceDate     String?
+  idempotencyKey   String
+  inputDigest      String
+  createdAt        DateTime @default(now())
+  message          EngagementMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([requestId, senderId, idempotencyKey])
+  @@index([requestId, createdAt, id])
 }
 
 // The client's rating of the lawyer after an engagement closes (#519), once per request.

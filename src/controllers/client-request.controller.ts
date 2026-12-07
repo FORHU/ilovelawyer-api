@@ -4,9 +4,11 @@ import { consultationPreview } from "../services/consultation-disclosure.service
 import ClientRequestSvc from "../services/client-request.service";
 import QuotationPaymentSvc from "../services/quotation-payment.service";
 import EngagementMessageSvc from "../services/engagement-message.service";
+import EngagementEvidenceSvc, { type EvidenceActor } from "../services/engagement-evidence.service";
 import HttpError from "../utils/http-error";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import {
+  engagementEvidencePageSchema,
   approvalConsentSchema,
   clientRequestConsentSchema,
   clientRequestEligibilitySchema,
@@ -23,6 +25,11 @@ import {
   engagementThreadSchema,
   postEngagementMessageSchema,
 } from "../validation/client-request.validation";
+
+function evidenceActor(req: Request): EvidenceActor {
+  const workspace = clientWorkspaceOf(req);
+  return { side: "CLIENT", userId: req.user.userId, organizationId: workspace.id, tenantCode: workspace.tenantCode };
+}
 
 function validate<T>(schema: ObjectSchema<T>, input: unknown): T {
   const { error, value } = schema.validate(input, { stripUnknown: true, convert: true });
@@ -126,14 +133,32 @@ export default class ClientRequestCtrl {
   static async messages(req: Request, res: Response) {
     const { claimId, ...query } = validate(listEngagementMessagesSchema, req.query);
     const thread = await EngagementMessageSvc.forClient(req.user.userId, req.params.id, claimId);
-    res.status(200).json(await EngagementMessageSvc.list(thread, "CLIENT", query));
+    res.set("Cache-Control", "private, no-store").status(200).json(await EngagementMessageSvc.list(thread, "CLIENT", query, evidenceActor(req)));
   }
 
   static async postMessage(req: Request, res: Response) {
     const { claimId } = validate(engagementThreadSchema, req.query);
     const body = validate(postEngagementMessageSchema, req.body ?? {});
     const thread = await EngagementMessageSvc.forClient(req.user.userId, req.params.id, claimId);
-    res.status(201).json(await EngagementMessageSvc.post(thread, "CLIENT", req.user.userId, body));
+    const key = req.get("Idempotency-Key");
+    const message = body.expectedRevisionId !== undefined || key !== undefined
+      ? await EngagementMessageSvc.postEvidence(thread, evidenceActor(req), body, key)
+      : await EngagementMessageSvc.post(thread, "CLIENT", req.user.userId, body);
+    res.set("Cache-Control", "private, no-store").status(201).json(message);
+  }
+
+  static async eligibleEvidence(req: Request, res: Response) {
+    const { cursor, limit } = validate(engagementEvidencePageSchema, req.query);
+    res.set("Cache-Control", "private, no-store").json(await EngagementEvidenceSvc.picker(evidenceActor(req), req.params.id, limit, cursor));
+  }
+
+  static async evidence(req: Request, res: Response) {
+    const { cursor, limit } = validate(engagementEvidencePageSchema, req.query);
+    res.set("Cache-Control", "private, no-store").json(await EngagementEvidenceSvc.list(evidenceActor(req), req.params.id, limit, cursor));
+  }
+
+  static async evidenceFile(req: Request, res: Response) {
+    await EngagementEvidenceSvc.stream(evidenceActor(req), req, res);
   }
 
   static async readMessages(req: Request, res: Response) {
