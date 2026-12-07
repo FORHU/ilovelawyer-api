@@ -4,7 +4,6 @@ import prisma from "../lib/prisma";
 import { openDocumentNote, sealDocumentNote } from "../repositories/document-note.repository";
 import HttpError from "../utils/http-error";
 import { getObjectHead, getProxyFileUrl } from "../utils/s3";
-import { assertBatchWithinLimit } from "../utils/upload-batch-limit";
 import { firmScope } from "../utils/workspace";
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
 import SecurityAuditSvc from "./security-audit.service";
@@ -18,7 +17,6 @@ export default class ClientEvidenceDraftSvc {
   static async start(workspace: ClientWorkspace, userId: string, caseId: string, file: FileMetadata, source: Source, suggestionId?: string) {
     await ClientCaseSvc.load(workspace, caseId);
     if (suggestionId && !await prisma.caseMissingEvidence.findFirst({ where: { id: suggestionId, caseId }, select: { id: true } })) throw unavailable();
-    assertBatchWithinLimit([file.fileSize]);
     const id = randomUUID();
     const upload = await DocumentSvc.presign(firmScope(workspace.id), userId, file.filename, file.contentType, caseId, undefined, file.fileSize,
       { evidenceDraftId: id, evidenceSource: source, evidenceSuggestionId: suggestionId });

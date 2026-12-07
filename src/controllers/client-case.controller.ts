@@ -19,7 +19,7 @@ import ClientEvidenceSvc from "../services/client-evidence.service";
 import HttpError from "../utils/http-error";
 import ClientCaseDeletionSvc from "../services/client-case-deletion.service";
 import { contentDisposition } from "../utils/content-disposition";
-import { ALLOWED_DOCUMENT_EXTENSIONS, DOCUMENT_UPLOAD_BATCH_MAX_BYTES } from "../constants";
+import { ALLOWED_DOCUMENT_EXTENSIONS } from "../constants";
 import {
   createEvidenceReferenceSchema,
   patchEvidenceReferenceSchema,
@@ -60,9 +60,10 @@ export default class ClientCaseCtrl {
     res.status(200).json(await ClientCaseSvc.list(clientWorkspaceOf(req), req.query.archived === "true"));
   }
 
-  /** What the app tells the client before they upload: the file types and size the API accepts. */
+  /** What the app tells the client before they upload: the file types the API accepts. There's no
+   * size limit (decided 2026-12-07), so there's no `maxBytes`. */
   static async limits(_req: Request, res: Response) {
-    res.status(200).json({ upload: { extensions: ALLOWED_DOCUMENT_EXTENSIONS, maxBytes: DOCUMENT_UPLOAD_BATCH_MAX_BYTES } });
+    res.status(200).json({ upload: { extensions: ALLOWED_DOCUMENT_EXTENSIONS } });
   }
 
   static async get(req: Request, res: Response) {
@@ -136,12 +137,12 @@ export default class ClientCaseCtrl {
 
   static async createDocumentFolder(req: Request, res: Response) {
     const { name } = validate<{ name: string }>(clientDocumentFolderSchema, req.body);
-    res.status(201).json(await ClientFolders.create(clientWorkspaceOf(req), req.params.caseId, name));
+    res.status(201).json(await ClientFolders.create(clientWorkspaceOf(req), req.user.userId, req.params.caseId, name));
   }
 
   static async categorizeDocuments(req: Request, res: Response) {
     const { documentIds, category } = validate<{ documentIds: string[]; category: string | null }>(bulkDocumentCategorySchema, req.body);
-    res.json(await ClientEvidenceSvc.categorizeDocuments(clientWorkspaceOf(req), req.params.caseId, documentIds, category));
+    res.json(await ClientEvidenceSvc.categorizeDocuments(clientWorkspaceOf(req), req.user.userId, req.params.caseId, documentIds, category));
   }
 
   static async reviewNote(req: Request, res: Response) {

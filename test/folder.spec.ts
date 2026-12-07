@@ -8,7 +8,7 @@ import DocumentRepo from "../src/repositories/document.repository";
 import DocumentExtractionQueue from "../src/queues/document-extraction.queue";
 import CaseAccess from "../src/utils/case-access";
 import ChatSvc from "../src/services/chat.service";
-import LawyerUploadSvc from "../src/services/lawyer-upload.service";
+import UploadSvc from "../src/services/upload.service";
 import HttpError from "../src/utils/http-error";
 import { FOLDER_MAX_DEPTH } from "../src/constants";
 import { createFolderSchema, createFolderTreeSchema, listFoldersSchema } from "../src/validation/folder.validation";
@@ -381,8 +381,8 @@ describe("consultation folders (phase 4)", () => {
 
   it("lets a consultation upload name only that consultation's folders", async () => {
     (prisma.folder as any).findMany = async () => [{ id: "f1", caseId: null, consultationId: "k1" }];
-    await LawyerUploadSvc.assertFoldersFit(["f1"], undefined, "k1");
-    const error = await errorOf(() => LawyerUploadSvc.assertFoldersFit(["f1"], undefined, "k2"));
+    await UploadSvc.assertFoldersFit(["f1"], undefined, "k1");
+    const error = await errorOf(() => UploadSvc.assertFoldersFit(["f1"], undefined, "k2"));
     expect(error.statusCode).to.equal(404);
   });
 });

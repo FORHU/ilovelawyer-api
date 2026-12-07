@@ -1,5 +1,5 @@
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
-import { clientFolderCase } from "./client-document-folder.service";
+import { clientFolderCase, lockClientFolderCase, topLevelFolderFor } from "./client-document-folder.service";
 import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import CaseAreaSvc from "./case-area.service";
@@ -40,15 +40,21 @@ function ukDay(at: Date): string {
  * No chat credit is spent: the call counts toward the case's AI usage like the intake reading.
  */
 export default class ClientEvidenceSvc {
-  static async categorizeDocuments(workspace: ClientWorkspace, caseId: string, ids: string[], value: string | null) {
+  /** The old flat-folder move (PATCH documents/category), kept for the mobile app: puts the
+   * documents in the case's top-level folder of that name (made for them if missing), or at the top
+   * level for null. The category is set too, as the client's choice. The web app moves with
+   * POST documents/move instead. */
+  static async categorizeDocuments(workspace: ClientWorkspace, userId: string, caseId: string, ids: string[], value: string | null) {
     const category = value === null ? null : maskResidentNumbers(value.trim(), workspace.tenantCode);
     await prisma.$transaction(async (tx) => {
+      await lockClientFolderCase(tx, workspace, caseId);
+      const folderId = category ? await topLevelFolderFor(tx, caseId, category, userId) : null;
       // One transaction also covers selections larger than a page or the driver's bind limit.
       for (let offset = 0; offset < ids.length; offset += 1000) {
         const batch = ids.slice(offset, offset + 1000);
         const changed = await tx.document.updateMany({
           where: { id: { in: batch }, caseId, organizationId: workspace.id, status: "ACTIVE", case: clientFolderCase(workspace, caseId) },
-          data: { category, clientCategorySet: true },
+          data: { category, clientCategorySet: true, folderId },
         });
         if (changed.count !== batch.length) throw new HttpError("Document not found", 404);
       }

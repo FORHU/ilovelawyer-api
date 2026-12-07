@@ -25,24 +25,46 @@ export async function lockClientFolderCase(tx: Prisma.TransactionClient, workspa
   if (!owned.length) throw new HttpError("Case not found", 404);
 }
 
+/** The case's top-level, active folder for `name` (matched without regard to case), the client's
+ * own first; created as the client's (origin USER) when there's none. How the old flat-folder
+ * endpoints, which only know names, map onto Folder. Call inside a transaction that holds
+ * lockClientFolderCase, so two requests can't both create it. */
+export async function topLevelFolderFor(tx: Prisma.TransactionClient, caseId: string, name: string, createdById: string): Promise<string> {
+  const existing = await tx.folder.findMany({
+    where: { caseId, parentId: null, status: "ACTIVE", name: { equals: name, mode: "insensitive" } },
+    select: { id: true, origin: true },
+    orderBy: { createdAt: "asc" },
+  });
+  const found = existing.find((f) => f.origin === "USER") ?? existing[0];
+  if (found) return found.id;
+  return (await tx.folder.create({ data: { caseId, name, origin: "USER", createdById } })).id;
+}
+
+/**
+ * The old flat-folder endpoints (GET/POST /api/client/cases/:caseId/documents/folders), kept for
+ * the mobile app, which only knows top-level folder names. Since client upload parity phase 2 they
+ * read and write Folder: the names are the case's top-level active folders. The client web app uses
+ * the nested /folders endpoints instead (ClientUploadSvc).
+ */
 export default class ClientFolders {
   static async list(workspace: ClientWorkspace, caseId: string) {
     const result = await prisma.case.findFirst({ where: clientFolderCase(workspace, caseId), select: {
-      clientDocumentFolders: { orderBy: { name: "asc" }, select: { name: true } },
+      folders: { where: { parentId: null, status: "ACTIVE" }, orderBy: [{ name: "asc" }, { createdAt: "asc" }], select: { name: true } },
     } });
     if (!result) throw new HttpError("Case not found", 404);
-    return { folders: result.clientDocumentFolders.map(folder => folder.name) };
+    // Duplicate names are allowed in Folder; a flat list shows each name once.
+    const seen = new Set<string>();
+    const folders = result.folders.map((f) => f.name).filter((name) => !seen.has(name.toLowerCase()) && !!seen.add(name.toLowerCase()));
+    return { folders };
   }
 
-  static async create(workspace: ClientWorkspace, caseId: string, value: string) {
+  static async create(workspace: ClientWorkspace, userId: string, caseId: string, value: string) {
     const name = maskResidentNumbers(value.trim(), workspace.tenantCode);
     return prisma.$transaction(async tx => {
       await lockClientFolderCase(tx, workspace, caseId);
-      const matching = await tx.$queryRaw<Array<{ name: string }>>`SELECT name FROM "ClientDocumentFolder"
-        WHERE "caseId" = ${caseId} AND lower(name) = lower(${name}) LIMIT 1`;
-      if (matching.length) throw new HttpError("A folder with that name already exists", 409, "FOLDER_EXISTS");
-      const created = await tx.clientDocumentFolder.createMany({ data: [{ caseId, name }], skipDuplicates: true });
-      if (!created.count) throw new HttpError("A folder with that name already exists", 409, "FOLDER_EXISTS");
+      const matching = await tx.folder.count({ where: { caseId, parentId: null, status: "ACTIVE", name: { equals: name, mode: "insensitive" } } });
+      if (matching) throw new HttpError("A folder with that name already exists", 409, "FOLDER_EXISTS");
+      await tx.folder.create({ data: { caseId, name, origin: "USER", createdById: userId } });
       return { name };
     });
   }

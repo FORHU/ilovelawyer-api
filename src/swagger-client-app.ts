@@ -572,8 +572,8 @@ export const clientAppPaths: Paths = {
       security,
       responses: {
         200: {
-          description: "Upload limits",
-          content: json({ type: "object", properties: { upload: { type: "object", properties: { extensions: { type: "array", items: { type: "string" } }, maxBytes: { type: "integer" } } } } }),
+          description: "The file types uploads accept (no size limit)",
+          content: json({ type: "object", properties: { upload: { type: "object", properties: { extensions: { type: "array", items: { type: "string" } } } } } }),
         },
       },
     },
@@ -923,7 +923,7 @@ export const clientAppPaths: Paths = {
       tags: [TAG],
       summary: "Step 1 of an upload: a URL to PUT the file to S3",
       description:
-        "#159: evidence images and PDFs use this same upload path as any other document — there is no separate evidence-only endpoint. Supported extensions: pdf, doc, docx, xlsx, xlsm, xlam, txt, jpg, jpeg, png, webp, heic, mp3, mp4, m4a, wav (document-upload.constants.ts's ALLOWED_DOCUMENT_EXTENSIONS, enforced server-side regardless of what the client already filters to). Size limit: 1 GB total per presign/confirm request (DOCUMENT_UPLOAD_BATCH_MAX_BYTES) — also the effective largest single file, since there's no separate per-file cap.",
+        "#159: evidence images and PDFs use this same upload path as any other document — there is no separate evidence-only endpoint. Supported extensions: pdf, doc, docx, xlsx, xlsm, xlam, txt, jpg, jpeg, png, webp, heic, mp3, mp4, m4a, wav (document-upload.constants.ts's ALLOWED_DOCUMENT_EXTENSIONS, enforced server-side regardless of what the client already filters to). No size limit (decided 2026-12-07).",
       security,
       parameters: [caseId],
       requestBody: {

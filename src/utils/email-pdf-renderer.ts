@@ -1,7 +1,7 @@
 import * as cheerio from "cheerio";
 import PDFDocument from "pdfkit";
 import { toWinAnsi } from "./data-export-report";
-import { formatBytes } from "./upload-batch-limit";
+import { formatBytes } from "./format-bytes";
 
 // An email from the client's Gmail as a PDF for their case (EPIC #982, #986): the header block
 // (From, To, Cc, Bcc, Date, Subject), the full body as text, and the list of attachments. Made

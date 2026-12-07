@@ -417,9 +417,6 @@ export default class DocumentExtractionSvc {
         return;
       }
 
-      await DocumentRepo.updateRagStatus(documentId, "READY");
-      logger.info("Document extraction: ready", { documentId, name: doc.name, chunks: chunks.length });
-
       const category = await categoryPromise;
       let savedCategory: string | null = doc.category ?? null;
       if (category) {
@@ -445,9 +442,11 @@ export default class DocumentExtractionSvc {
           });
       }
 
-      // After the category and folder writes (not right after READY) so a client that refetches
-      // on this event already sees them. The DB row has been READY since a moment ago, so a
-      // client that polls instead loses nothing.
+      // READY only after the category and folder writes: a client that polls stops once nothing is
+      // pending, so a READY seen before the AI filed the document would leave it shown at the top
+      // level until a reload. The event follows for the same reason.
+      await DocumentRepo.updateRagStatus(documentId, "READY");
+      logger.info("Document extraction: ready", { documentId, name: doc.name, chunks: chunks.length });
       DocumentExtractionSvc.emit(doc, "document:ready", "READY", { pageCount: pages.length, category: savedCategory, folderId });
 
       if (doc.caseId) {

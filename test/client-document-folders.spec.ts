@@ -29,7 +29,7 @@ for (const code of TENANT_CODES) {
       const owner = await fixture(code);
       const other = await fixture(code);
       const foreign = await fixture(otherCode);
-      const results = await Promise.allSettled(["Receipts", "receipts"].map(name => Folders.create(owner.workspace, owner.caseId, name)));
+      const results = await Promise.allSettled(["Receipts", "receipts"].map(name => Folders.create(owner.workspace, owner.userId, owner.caseId, name)));
       assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
       const rejected = results.find(r => r.status === "rejected");
       assert(rejected?.status === "rejected" && rejected.reason.statusCode === 409);
@@ -37,34 +37,35 @@ for (const code of TENANT_CODES) {
       assert.deepEqual(await Folders.list(other.workspace, other.caseId), { folders: [] });
       for (const [workspace, caseId] of [[other.workspace, owner.caseId], [foreign.workspace, owner.caseId], [{ ...owner.workspace, tenantCode: otherCode }, owner.caseId]] as const) {
         await assert.rejects(Folders.list(workspace, caseId), { statusCode: 404 });
-        await assert.rejects(Folders.create(workspace, caseId, "Private"), { statusCode: 404 });
+        await assert.rejects(Folders.create(workspace, owner.userId, caseId, "Private"), { statusCode: 404 });
       }
       const sample = "ID 900101-1234567";
-      assert.deepEqual(await Folders.create(owner.workspace, owner.caseId, sample), { name: code === "KR" ? "ID 900101-*******" : sample });
+      assert.deepEqual(await Folders.create(owner.workspace, owner.userId, owner.caseId, sample), { name: code === "KR" ? "ID 900101-*******" : sample });
       for (const data of [{ status: "ARCHIVED" as const }, { status: "ACTIVE" as const, clientPurgeAt: new Date() }]) {
         await prisma.case.update({ where: { id: owner.caseId }, data });
         await assert.rejects(Folders.list(owner.workspace, owner.caseId), { statusCode: 404 });
-        await assert.rejects(Folders.create(owner.workspace, owner.caseId, "Late folder"), { statusCode: 404 });
+        await assert.rejects(Folders.create(owner.workspace, owner.userId, owner.caseId, "Late folder"), { statusCode: 404 });
       }
       await prisma.case.delete({ where: { id: owner.caseId } });
-      assert.equal(await prisma.clientDocumentFolder.count({ where: { caseId: owner.caseId } }), 0);
+      assert.equal(await prisma.folder.count({ where: { caseId: owner.caseId } }), 0);
     });
 
-    it("remembers automatic and manual folders after their last document moves or is removed", async () => {
+    it("keeps the client's folders after their last document moves or is removed (Folder, since phase 2)", async () => {
       const { workspace, caseId, userId, organizationId } = await fixture(code);
       const doc = await prisma.document.create({ data: { name: "receipt.pdf", caseId, userId, organizationId } });
       const wrongTenant = { ...workspace, tenantCode: otherCode };
-      await assert.rejects(Evidence.categorizeDocuments(wrongTenant, caseId, [doc.id], "wrong"), { statusCode: 404 });
+      await assert.rejects(Evidence.categorizeDocuments(wrongTenant, userId, caseId, [doc.id], "wrong"), { statusCode: 404 });
       assert.equal(await DocumentRepo.updateCategory(doc.id, "Automatic"), "Automatic");
-      await Evidence.categorizeDocuments(workspace, caseId, [doc.id], "Client selection");
-      assert.deepEqual(await Evidence.categorizeDocuments(workspace, caseId, [doc.id], null), { count: 1, category: null });
+      await Evidence.categorizeDocuments(workspace, userId, caseId, [doc.id], "Client selection");
+      assert.deepEqual(await Evidence.categorizeDocuments(workspace, userId, caseId, [doc.id], null), { count: 1, category: null });
       assert.equal(await DocumentRepo.updateCategory(doc.id, "Late classifier"), null);
-      assert.equal((await prisma.document.findUniqueOrThrow({ where: { id: doc.id } })).category, null);
+      const after = await prisma.document.findUniqueOrThrow({ where: { id: doc.id } });
+      assert.equal(after.category, null);
+      assert.equal(after.folderId, null);
       await prisma.document.delete({ where: { id: doc.id } });
-      const archived = await prisma.document.create({ data: { name: "old.pdf", caseId, userId, organizationId, status: "ARCHIVED", category: "Restored" } });
-      await prisma.document.update({ where: { id: archived.id }, data: { status: "ACTIVE" } });
-      await Evidence.categorizeDocuments(workspace, caseId, [archived.id], null);
-      assert.deepEqual(await Folders.list(workspace, caseId), { folders: ["Automatic", "Client selection", "Restored"] });
+      // A category the AI wrote straight to the row makes no folder by itself any more: extraction
+      // files it into an AI folder (FolderSvc.fileByCategory). The client's own choice stays.
+      assert.deepEqual(await Folders.list(workspace, caseId), { folders: ["Client selection"] });
     });
 
     it("confirms a granted upload with its selected folder and rejects a replay", async () => {
@@ -84,6 +85,8 @@ for (const code of TENANT_CODES) {
         assert.equal(doc.category, data.category);
         assert.equal((await prisma.document.findUniqueOrThrow({ where: { id: doc.id } })).clientCategorySet, true);
         assert.deepEqual(await Folders.list(workspace, caseId), { folders: [data.category] });
+        const folder = await prisma.folder.findFirstOrThrow({ where: { caseId, parentId: null, name: data.category } });
+        assert.equal((await prisma.document.findUniqueOrThrow({ where: { id: doc.id } })).folderId, folder.id);
         await assert.rejects(confirm(), { statusCode: 400 });
         assert.equal(await prisma.document.count({ where: { caseId } }), 1);
       } finally {

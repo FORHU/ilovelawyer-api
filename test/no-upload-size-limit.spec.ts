@@ -1,7 +1,6 @@
-/** One upload request may total at most 1 GB (DOCUMENT_UPLOAD_BATCH_MAX_BYTES), with no separate
- * per-file cap. Checked at presign (before any URL is minted), at confirm (before any row is
- * written) and on the create-case-with-documents path; when presign is told a file's size, that
- * size is signed into the URL.
+/** No upload size limit (decided 2026-12-04 for lawyers, 2026-12-07 for clients): presign, confirm
+ * and the create-case-with-documents path all take uploads well over the old 1 GB cap. When presign
+ * is told a file's size, that size is still signed into the URL.
  *
  * No live Postgres or S3: CaseAccess, the repos, the queue and the S3 helpers are monkeypatched.
  */
@@ -16,12 +15,11 @@ import DocumentExtractionQueue from "../src/queues/document-extraction.queue";
 import CaseAccess from "../src/utils/case-access";
 import prisma from "../src/lib/prisma";
 import * as s3 from "../src/utils/s3";
-import { DOCUMENT_UPLOAD_BATCH_MAX_BYTES } from "../src/constants";
-import { assertBatchWithinLimit, formatBytes } from "../src/utils/upload-batch-limit";
+import { formatBytes } from "../src/utils/format-bytes";
 import { presignDocumentSchema, createDocumentSchema } from "../src/validation/document.validation";
 import { createCaseWithDocumentSchema } from "../src/validation/case.validation";
 
-const GB = DOCUMENT_UPLOAD_BATCH_MAX_BYTES;
+const GB = 1024 ** 3;
 const MB = 1024 * 1024;
 
 const restore: (() => void)[] = [];
@@ -42,68 +40,32 @@ async function rejection(promise: Promise<unknown>): Promise<any> {
   throw new Error("expected the upload to be refused");
 }
 
-describe("upload batch limit (1 GB per request)", () => {
-  describe("assertBatchWithinLimit", () => {
-    it("accepts a batch of exactly 1 GB", () => {
-      expect(() => assertBatchWithinLimit([GB / 2, GB / 2])).not.to.throw();
-    });
-
-    it("refuses 1 byte over with a 413 naming the total", () => {
-      const err = (() => {
-        try {
-          assertBatchWithinLimit([GB / 2, GB / 2 + 1]);
-        } catch (e) {
-          return e as any;
-        }
-      })();
-      expect(err.statusCode).to.equal(413);
-      expect(err.code).to.equal("UPLOAD_BATCH_TOO_LARGE");
-      expect(err.message).to.equal("Upload is 1 GB — the limit is 1 GB per upload.");
-      expect(err.details).to.deep.equal({ totalBytes: GB + 1, maxBytes: GB });
-    });
-
-    it("has no per-file cap: one 1 GB file is fine", () => {
-      expect(() => assertBatchWithinLimit([GB])).not.to.throw();
-    });
-
-    it("counts sizes an older client didn't send as 0", () => {
-      expect(() => assertBatchWithinLimit([undefined, undefined])).not.to.throw();
-    });
-  });
-
+describe("no upload size limit", () => {
   it("formatBytes uses binary units", () => {
     expect(formatBytes(0)).to.equal("0 B");
     expect(formatBytes(1536)).to.equal("1.5 KB");
     expect(formatBytes(350 * MB)).to.equal("350 MB");
     expect(formatBytes(1.4 * GB)).to.equal("1.4 GB");
+    expect(formatBytes(1024 * GB)).to.equal("1 TB");
   });
 
   describe("schemas", () => {
-    it("presign accepts fileSize from 0 up to 1 GB, and refuses a missing size", () => {
+    it("presign takes any size, and still refuses a missing size", () => {
       expect(presignDocumentSchema.validate({ filename: "a.txt", contentType: "text/plain", fileSize: 0 }).error).to.equal(undefined);
-      expect(presignDocumentSchema.validate({ filename: "a.pdf", contentType: "application/pdf", fileSize: GB }).error).to.equal(undefined);
-      expect(presignDocumentSchema.validate({ filename: "a.pdf", contentType: "application/pdf" }).error).not.to.equal(undefined);
+      expect(presignDocumentSchema.validate({ filename: "a.mp4", contentType: "video/mp4", fileSize: 40 * GB }).error).to.equal(undefined);
       expect(
-        presignDocumentSchema.validate({ files: [{ filename: "a.pdf", contentType: "application/pdf", fileSize: 900 * MB }] }).error,
+        presignDocumentSchema.validate({ files: [{ filename: "a.mp4", contentType: "video/mp4", fileSize: 40 * GB }] }).error,
       ).to.equal(undefined);
+      expect(presignDocumentSchema.validate({ filename: "a.pdf", contentType: "application/pdf" }).error).not.to.equal(undefined);
     });
 
-    it("presign refuses a single file over 1 GB", () => {
-      expect(presignDocumentSchema.validate({ filename: "a.pdf", contentType: "application/pdf", fileSize: GB + 1 }).error).not.to.equal(undefined);
-      expect(
-        presignDocumentSchema.validate({ files: [{ filename: "a.pdf", contentType: "application/pdf", fileSize: GB + 1 }] }).error,
-      ).not.to.equal(undefined);
-    });
-
-    it("confirm schemas refuse a file over 1 GB", () => {
-      expect(createDocumentSchema.validate({ key: "k", name: "a.pdf", fileSize: GB + 1 }).error).not.to.equal(undefined);
-      expect(createDocumentSchema.validate({ key: "k", name: "a.pdf", fileSize: 300 * MB }).error).to.equal(undefined);
+    it("confirm schemas take a file over 1 GB", () => {
+      expect(createDocumentSchema.validate({ key: "k", name: "a.pdf", fileSize: 3 * GB }).error).to.equal(undefined);
       const caseDoc = (fileSize: number) => ({
         caseId: "c1",
         documentData: [{ filename: "a.pdf", s3Key: "k", metaData: { fileSize, mimeType: "application/pdf" } }],
       });
-      expect(createCaseWithDocumentSchema.validate(caseDoc(GB + 1)).error).not.to.equal(undefined);
-      expect(createCaseWithDocumentSchema.validate(caseDoc(0)).error).to.equal(undefined);
+      expect(createCaseWithDocumentSchema.validate(caseDoc(3 * GB)).error).to.equal(undefined);
     });
   });
 
@@ -150,11 +112,10 @@ describe("upload batch limit (1 GB per request)", () => {
       expect(presigned.map((p) => p.contentLength)).to.deep.equal([100 * MB, 0]);
     });
 
-    it("presignMany mints no URL for a batch over 1 GB", async () => {
+    it("presignMany signs a batch over 1 GB", async () => {
       const files = Array.from({ length: 11 }, (_, i) => ({ filename: `f${i}.pdf`, contentType: "application/pdf", fileSize: 100 * MB }));
-      const err = await rejection(DocumentSvc.presignMany(firmScope("org-1"), "user-1", files, "case-1"));
-      expect(err.statusCode).to.equal(413);
-      expect(presigned).to.have.length(0);
+      const items = await DocumentSvc.presignMany(firmScope("org-1"), "user-1", files, "case-1");
+      expect(items).to.have.length(11);
     });
 
     it("single presign signs the size and rejects missing sizes", async () => {
@@ -163,36 +124,23 @@ describe("upload batch limit (1 GB per request)", () => {
       expect(presigned.map((p) => p.contentLength)).to.deep.equal([42]);
     });
 
-    it("createMany writes no rows for a batch over 1 GB", async () => {
+    it("createMany records a batch over 1 GB", async () => {
       const items = [
         { key: "k1", name: "a.pdf", fileSize: 600 * MB },
-        { key: "k2", name: "b.pdf", fileSize: 600 * MB },
-      ];
-      const err = await rejection(DocumentSvc.createMany(firmScope("org-1"), "user-1", items, "case-1"));
-      expect(err.statusCode).to.equal(413);
-      expect(writes).to.deep.equal([]);
-    });
-
-    it("createMany still records a batch of exactly 1 GB", async () => {
-      const items = [
-        { key: "k1", name: "a.pdf", fileSize: GB / 2 },
-        { key: "k2", name: "b.pdf", fileSize: GB / 2 },
+        { key: "k2", name: "b.pdf", fileSize: 3 * GB },
       ];
       await DocumentSvc.createMany(firmScope("org-1"), "user-1", items, "case-1");
       expect(writes).to.include("doc:createMany");
     });
 
-    it("create-case-with-documents writes no rows for a batch over 1 GB", async () => {
+    it("create-case-with-documents records a batch over 1 GB", async () => {
       stub(CaseSvc, "getById", async () => ({ id: "case-1" }));
       const documentData = [
         { filename: "a.pdf", s3Key: "k1", metaData: { fileSize: 700 * MB, mimeType: "application/pdf" } },
         { filename: "b.pdf", s3Key: "k2", metaData: { fileSize: 700 * MB, mimeType: "application/pdf" } },
       ];
-      const err = await rejection(
-        CaseSvc.handleCreateCaseWithDocument({ caseId: "case-1", scope: firmScope("org-1"), userId: "user-1" }, documentData),
-      );
-      expect(err.statusCode).to.equal(413);
-      expect(writes).to.deep.equal([]);
+      await CaseSvc.handleCreateCaseWithDocument({ caseId: "case-1", scope: firmScope("org-1"), userId: "user-1" }, documentData);
+      expect(writes).to.include("doc:createMany");
     });
   });
 });
