@@ -36,10 +36,11 @@ import { summarizeAuthorities } from "../utils/authority-summary";
 import { computeDamagesSummary } from "../utils/damages-compute";
 import { CASE_TREND_WEEKS, OUTLOOK_DISCLAIMER, OUTLOOK_HISTORY_LIMIT } from "../constants";
 import type { EvidenceActor } from "./engagement-evidence.service";
+import { studioOutlookEnabled } from "../utils/engagement-evidence-policy";
 
 export default class CaseSnapshotSvc {
   private static async selectOutlook(caseId: string, actor?: EvidenceActor) {
-    if (!actor) {
+    if (!actor || !studioOutlookEnabled(actor.tenantCode)) {
       const [outlook, history] = await Promise.all([
         CaseOutlookRepo.latest(caseId), CaseOutlookRepo.history(caseId, OUTLOOK_HISTORY_LIMIT),
       ]);

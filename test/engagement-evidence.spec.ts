@@ -238,6 +238,7 @@ describe("versioned engagement evidence", function () {
     const enqueue = AiGenerationQueue.enqueueLawyerAction;
     const assertMayRunAi = ConsentSvc.assertMayRunAi;
     const sourceFact = "Dock M accepted 731 units at 04:17.";
+    const unrelatedFact = "Dock F accepted 20 units at 05:39.";
     let queued: QueuedAiGenerationJob | undefined;
     const actor = { side: "LAWYER" as const, tenantCode: "KR", userId: lawyerId, organizationId: null };
     try {
@@ -250,8 +251,9 @@ describe("versioned engagement evidence", function () {
       storage.set(version, Buffer.from(sourceFact));
       const picker = await request(app).get(`${client()}/evidence/eligible`).set(clientHeaders).expect(200);
       const expectedRevisionId = picker.body.items[0].revisionId;
-      const send = (key: string) => request(app).post(`${client()}/messages`).set(clientHeaders).set("Idempotency-Key", key)
-        .send({ documentId, expectedRevisionId }).expect(201);
+      const send = (key: string, revision = expectedRevisionId) =>
+        request(app).post(`${client()}/messages`).set(clientHeaders).set("Idempotency-Key", key)
+          .send({ documentId, expectedRevisionId: revision }).expect(201);
       const { body: { attachment: shared } } = await send("outlook-source");
       expect(shared.canWithdraw).to.equal(true);
       expect((await send("outlook-source")).body.attachment.shareId).to.equal(shared.shareId);
@@ -266,20 +268,29 @@ describe("versioned engagement evidence", function () {
       });
       await EngagementEvidenceSvc.processNext();
       expect((await prisma.engagementEvidenceGrant.findUniqueOrThrow({ where: { id: shared.grantId } })).processingState).to.equal("READY");
+      version = "unrelated-outlook-input";
+      storage.set(version, Buffer.from(unrelatedFact));
+      const secondPicker = await request(app).get(`${client()}/evidence/eligible`).set(clientHeaders).expect(200);
+      const { body: { attachment: independent } } = await send("independent-source", secondPicker.body.items[0].revisionId);
+      await EngagementEvidenceSvc.processNext();
+      expect((await prisma.engagementEvidenceGrant.findUniqueOrThrow({ where: { id: independent.grantId } })).processingState).to.equal("READY");
       const unrelated = await CaseOutlookRepo.insert(matterId, {
         band: "UNCERTAIN", confidence: "LOW", rationale: "Unrelated synthetic result", drivers: [],
       });
       const withdraw = () => request(app)
         .post(`${client()}/evidence/${shared.shareId}/withdraw`).set(clientHeaders).send({ expectedGrantId: shared.grantId }).expect(204);
       let withdrawDuringDispatch = false;
+      let sharedSourceWithdrawn = false;
       Object.assign(chatWonder, {
         getChatWonderSessionId: async () => "synthetic-session",
         callChatWonderRest: async (prompt: string) => {
-          expect(prompt).to.include(sourceFact).and.not.include("Dock Z");
+          expect(prompt).to.include(unrelatedFact).and.not.include("Dock Z");
+          if (sharedSourceWithdrawn) expect(prompt).not.to.include(sourceFact);
+          else expect(prompt).to.include(sourceFact);
           if (withdrawDuringDispatch) await withdraw();
           return { response: JSON.stringify({
-            band: "UNCERTAIN", confidence: "LOW", rationale: sourceFact,
-            drivers: [{ label: sourceFact, direction: "HELPS", sourceDocId: shared.grantId }],
+            band: "UNCERTAIN", confidence: "LOW", rationale: sharedSourceWithdrawn ? unrelatedFact : sourceFact,
+            drivers: [{ label: unrelatedFact, direction: "HELPS", sourceDocId: independent.grantId }],
           }) };
         },
       });
@@ -291,11 +302,15 @@ describe("versioned engagement evidence", function () {
       await CaseOutlookAiSvc.runQueued(matterId, lawyerId, actor);
       const visible = await CaseOutlookRepo.visible(matterId, actor, 5);
       expect(visible[0].rationale).to.equal(sourceFact);
-      expect(visible[0].evidenceGrants.map(edge => edge.grantId)).to.deep.equal([shared.grantId]);
+      expect(visible[0].evidenceGrants.map(edge => edge.grantId)).to.have.members([shared.grantId, independent.grantId]);
       const snapshot = () => request(app).get(`/api/my-cases/${matterId}/snapshot`).set(lawyerAuth(lawyerId)).expect(200);
       const priorSnapshot = await snapshot();
       expect(priorSnapshot.body.outlook.id).to.equal(visible[0].id);
-      expect(priorSnapshot.body.outlook.sharedEvidence[0]).to.include({ sourceId: shared.grantId });
+      expect(priorSnapshot.body.outlook.sharedEvidence.map((source: { sourceId: string }) => source.sourceId))
+        .to.have.members([shared.grantId, independent.grantId]);
+      process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "";
+      expect((await snapshot()).body.outlook.id).to.equal(unrelated.id);
+      process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "KR";
       expect((await CaseOutlookRepo.visible(matterId, { ...actor, userId: otherLawyerId }, 5)).map(row => row.id))
         .to.deep.equal([unrelated.id]);
       await prisma.caseOutlook.update({ where: { id: visible[0].id }, data: { inputFingerprint: null } });
@@ -315,6 +330,19 @@ describe("versioned engagement evidence", function () {
       expect(await prisma.caseOutlook.count({ where: { caseId: matterId, sharedSourceTracked: true } })).to.equal(1);
       await request(app).get(`${lawyer()}/evidence/${shared.shareId}/file`).set(lawyerAuth(lawyerId)).expect(404);
       expect((await request(app).get(studio).set(lawyerAuth(lawyerId)).expect(200)).body.items.filter((row: { revisionId: string }) => row.revisionId === expectedRevisionId)).to.have.length(0);
+      sharedSourceWithdrawn = true;
+      withdrawDuringDispatch = false;
+      await request(app).post(regenerate).set(lawyerAuth(lawyerId)).expect(202);
+      await CaseOutlookAiSvc.runQueued(matterId, lawyerId, actor);
+      const independentSnapshot = await snapshot();
+      expect(independentSnapshot.body.outlook.rationale).to.equal(unrelatedFact);
+      expect(independentSnapshot.body.outlook.sharedEvidence.map((source: { sourceId: string }) => source.sourceId))
+        .to.deep.equal([independent.grantId]);
+      expect(independentSnapshot.body.outlookHistory.map((row: { id: string }) => row.id)).not.to.include(visible[0].id);
+      process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "";
+      expect((await snapshot()).body.outlook.id).to.equal(unrelated.id);
+      process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "KR";
+      expect((await snapshot()).body.outlookHistory.map((row: { id: string }) => row.id)).not.to.include(visible[0].id);
       expect(await prisma.document.count({ where: { caseId } })).to.equal(1);
     } finally {
       Object.assign(chatWonder, { callChatWonderRest: call, getChatWonderSessionId: session });
