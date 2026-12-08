@@ -43,8 +43,8 @@ function isUniqueViolation(err: unknown) {
  */
 export default class CaseAreaSvc {
   /** The client app's picker: the site's switched-on areas, in order. */
-  static async listActive(country: LawyerCountry = CLIENT_CASE_COUNTRY): Promise<CaseAreaRef[]> {
-    return (await CaseAreaRepo.list(country)).filter((a) => a.isActive).map(({ code, name }) => ({ code, name }));
+  static async listActive(country: LawyerCountry = CLIENT_CASE_COUNTRY, db?: Prisma.TransactionClient): Promise<CaseAreaRef[]> {
+    return (await CaseAreaRepo.list(country, db)).filter((a) => a.isActive).map(({ code, name }) => ({ code, name }));
   }
 
   /** What Jev chooses from: the site's switched-on areas with their descriptions. */

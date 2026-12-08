@@ -262,6 +262,7 @@ router.get("/lawyers", requireClientRequests, asyncHandler(ClientLawyerCtrl.list
 router.get("/lawyers/:id", requireClientRequests, asyncHandler(ClientLawyerCtrl.get));
 
 // Asking for a lawyer on one of the client's cases (the UK client-to-lawyer hand-off).
+router.post("/cases/:caseId/consultation-consent-scope", requireClientRequests, asyncHandler(ClientRequestCtrl.scope));
 router.get("/cases/:caseId/consultation-preview", asyncHandler(ClientRequestCtrl.preview));
 router.get("/lawyer-requests/consent", asyncHandler(ClientRequestCtrl.consent));
 router.get("/lawyer-requests/eligibility", requireClientRequests, asyncHandler(ClientRequestCtrl.eligibility));

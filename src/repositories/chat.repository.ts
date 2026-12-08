@@ -198,8 +198,8 @@ export default class ChatRepo {
     });
   }
 
-  static async listMessagesByConsultation(consultationId: string) {
-    const rows = await prisma.message.findMany({
+  static async listMessagesByConsultation(consultationId: string, db: import("@prisma/client").Prisma.TransactionClient = prisma) {
+    const rows = await db.message.findMany({
       where: { consultationId },
       orderBy: { createdAt: "asc" },
       include: {

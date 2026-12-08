@@ -1,3 +1,5 @@
+import { KR_SCOPED_CONSENT, KR_SCOPED_SHARING, scopedIssuance } from "../markets/kr/consultation";
+import { scopedState, sendScoped, type ApprovalConsent } from "../markets/kr/scoped-consent";
 import ClientRequestNotifySvc from "./client-request-notify.service";
 import { requestPermissions, approvalPermissions, krConsultationConsent, krSharingVersion, KR_SELECTIVE_CONSULTATION_VERSION } from "../markets/kr/consultation";
 import CaseAreaSvc from "./case-area.service";
@@ -72,6 +74,7 @@ export interface NewClientRequest extends DisclosureInput {
   note?: string;
   consentVersion: string;
   consentAccepted: boolean;
+  approvalConsent?: ApprovalConsent;
   sharing?: { version: string; purposes: string[]; names: string[] };
   /** The lawyer the client asked for by name, from the marketplace: only they are offered it at first. */
   lawyerId?: string;
@@ -170,7 +173,7 @@ async function refundsFor(requests: ClientRequestForClient[]): Promise<Map<strin
  * lawyer (the one hired, or the only quote). The disclosure is what the client acknowledges to
  * accept. `awaitingPayment`: the client accepted a quotation and hasn't paid it yet.
  * `paysLawyerDirectly`: on this site the client pays the lawyer directly, never through ilovelawyer. */
-function toDto(r: ClientRequestForClient, refund: ClientRefundSummary | null = null, site: string = "UK") {
+async function toDto(r: ClientRequestForClient, refund: ClientRefundSummary | null = null, site: string = "UK") {
   const wording = requestWordingFor(site);
   const one = oneLawyer(r);
   const lawyers = r.claims.map((c) => ({ claimId: c.id, joinedAt: c.claimedAt, lawyer: lawyerDto(c), quote: quoteDto(c), quotation: quotationFor(c) }));
@@ -180,6 +183,7 @@ function toDto(r: ClientRequestForClient, refund: ClientRefundSummary | null = n
     id: r.id,
     workflow: requestWorkflow(site, r),
     approvalConsented: approvalPermissions.every(({purpose}) => r.sharingConsents?.some((receipt) => receipt.lawyerId === r.requestedLawyer?.id && receipt.purpose === purpose && receipt.version === krSharingVersion(!!r.disclosure))),
+    ...(await scopedState(r,true)),
     caseId: r.caseId,
     status: statusForClient(r),
     note: r.note,
@@ -229,10 +233,13 @@ function toDto(r: ClientRequestForClient, refund: ClientRefundSummary | null = n
 export default class ClientRequestSvc {
   /** What the client agrees to: asking every matching lawyer, or (`direct`) one lawyer by name first.
    * In their site's words (`site`): a KR client agrees to the Korean, with its own version. */
-  static consent(direct = false, site: string = "UK", selective = false) {
-    if (selective && site === "KR") return { ...krConsultationConsent, version: KR_SELECTIVE_CONSULTATION_VERSION, sharingVersion: krSharingVersion(true),
+  static consent(direct = false, site: string = "UK", selective = false, renewal = false) {
+    if (selective && site === "KR") { const legacy = { ...krConsultationConsent, version: KR_SELECTIVE_CONSULTATION_VERSION, sharingVersion: krSharingVersion(true),
       approvalPermissions: krConsultationConsent.approvalPermissions.map(p => p.purpose === "APPROVAL_CASE" ? { ...p, text: "승인 후 표시된 요약과 선택한 파일을 제공하며, 대화는 직접 선택했을 때만 제공합니다." } : p),
       consentText: "선택한 변호사에게 상담 분야를 제공하며, 이해충돌 확인 때 입력한 이름만 제공합니다. 승인 후에는 표시된 요약과 선택한 파일을 제공하고, 대화는 직접 선택했을 때만 제공합니다. 승인 전에 철회할 수 있으며, 승인 후 제공된 사본은 변호사에게 남습니다." };
+      if (!direct || (!renewal && !scopedIssuance())) return legacy;
+      return {...legacy,sharing:{version:legacy.sharingVersion},upfrontApproval:{mode:"SCOPED_V1",consentVersion:KR_SCOPED_CONSENT,sharingVersion:KR_SCOPED_SHARING,approvalPermissions:legacy.approvalPermissions}};
+    }
     if (site === "KR") return krConsultationConsent;
     const wording = requestWordingFor(site);
     const chosen = direct ? wording.directConsent : wording.consent;
@@ -259,7 +266,12 @@ export default class ClientRequestSvc {
     return { eligible: true, reason: null, openRequestId: null };
   }
 
-  static async create(workspace: ClientWorkspace, clientId: string, input: NewClientRequest) {
+  static async create(workspace: ClientWorkspace, clientId: string, input: NewClientRequest, idempotencyKey?:string) {
+    if (input.approvalConsent !== undefined || input.consentVersion === KR_SCOPED_CONSENT) {
+      const result = await sendScoped(workspace,clientId,input,idempotencyKey);
+      if (result.created) ClientRequestNotifySvc.announceInBackground(result.id);
+      return ClientRequestSvc.view(clientId,result.id);
+    }
     if (!input.consentAccepted) throw new HttpError("Agree to the consent to ask for a lawyer.", 400, "CONSENT_REQUIRED");
     const korean = workspace.tenantCode === "KR";
     const selective = [input.sharedDocumentIds, input.summaryVersion, input.shareConversation, input.conflictNames].some(v => v !== undefined);
@@ -349,7 +361,7 @@ export default class ClientRequestSvc {
     const { total, data } = await ClientRequestRepo.listForClient(clientId, query.caseId, query.page, query.limit);
     const refunds = await refundsFor(data);
     const site = await siteOfClient(clientId);
-    return { total, data: data.map((r) => toDto(r, refunds.get(r.id) ?? null, site)) };
+    return { total, data: await Promise.all(data.map((r) => toDto(r, refunds.get(r.id) ?? null, site))) };
   }
 
   static async approvalConsents(clientId: string, id: string, body: { lawyerId: string; version: string; purposes: string[] }) {

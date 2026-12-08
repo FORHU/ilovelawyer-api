@@ -79,7 +79,7 @@ export async function listS3Objects(prefix: string): Promise<{ key: string; last
 }
 
 /** Server-side copy within the bucket — the bytes never pass through the API. */
-export async function copyS3Object(sourceKey: string, destinationKey: string): Promise<void> {
+export async function copyS3Object(sourceKey: string, destinationKey: string, versionId?: string): Promise<void> {
   if (!AWS_S3_BUCKET) {
     throw new Error("AWS_S3_BUCKET is not configured");
   }
@@ -88,7 +88,7 @@ export async function copyS3Object(sourceKey: string, destinationKey: string): P
       Bucket: AWS_S3_BUCKET,
       Key: destinationKey,
       // CopySource is "<bucket>/<key>", URL-encoded per path segment.
-      CopySource: `${AWS_S3_BUCKET}/${sourceKey.split("/").map(encodeURIComponent).join("/")}`,
+      CopySource: `${AWS_S3_BUCKET}/${sourceKey.split("/").map(encodeURIComponent).join("/")}${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`,
     }),
   );
 }

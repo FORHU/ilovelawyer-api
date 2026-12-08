@@ -18,8 +18,8 @@ function lockKeyFor(caseId: string): number {
  * checkpoint, cancellation) as its own, separate code — see intake-field-crypto.ts's doc comment
  * for why duplication here is deliberate, not an oversight. */
 export default class IntakeChatRepo {
-  static async listByCase(caseId: string) {
-    const rows = await prisma.intakeMessage.findMany({
+  static async listByCase(caseId: string, db: import("@prisma/client").Prisma.TransactionClient = prisma) {
+    const rows = await db.intakeMessage.findMany({
       where: { caseId },
       orderBy: { createdAt: "asc" },
     });

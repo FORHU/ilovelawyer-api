@@ -97,7 +97,7 @@ export async function consultationPreview(
         d.file.fileStatus !== "FOR_DELETION",
     )
     .map(({ id, name }) => ({ id, name }));
-  const caseAreas = (await CaseAreaSvc.listActive(workspace.tenantCode))
+  const caseAreas = (await CaseAreaSvc.listActive(workspace.tenantCode, db))
     .filter((area) => source.caseAreas.includes(area.code))
     .map((area) => area.name);
   const requestSummary = workspace.tenantCode === "KR" ? fallback : summary;
@@ -116,8 +116,9 @@ export async function freezeDisclosure(
   lawyerId: string,
   input: DisclosureInput,
   names: string[],
+  reviewedPreview?: Awaited<ReturnType<typeof consultationPreview>>,
 ) {
-  const preview = await consultationPreview(workspace, caseId, db);
+  const preview = reviewedPreview ?? await consultationPreview(workspace, caseId, db);
   if (input.summaryVersion !== preview.summaryVersion)
     throw new HttpError(
       "Review the updated consultation summary before sending.",
@@ -139,7 +140,7 @@ export async function freezeDisclosure(
       role: string;
       content: string;
       createdAt: Date;
-    }[] = await IntakeChatRepo.listByCase(caseId);
+    }[] = await IntakeChatRepo.listByCase(caseId, db);
     if (!messages.length) {
       const legacy = await db.consultation.findFirst({
         where: { caseId },
@@ -147,7 +148,7 @@ export async function freezeDisclosure(
         select: { id: true },
       });
       if (legacy)
-        messages = await ChatRepo.listMessagesByConsultation(legacy.id);
+        messages = await ChatRepo.listMessagesByConsultation(legacy.id, db);
     }
     transcript = messages
       .filter((m) => m.role === "user" || m.role === "assistant")

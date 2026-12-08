@@ -222,12 +222,12 @@ export default class LawyerProfileRepo {
 
   /** One verified lawyer, on any site, as matching reads them (findVerified), or null: who a client
    * asks for by name from the marketplace. Matching then checks they're on the client's site. */
-  static async findVerifiedById(userId: string) {
-    return (await LawyerProfileRepo.findVerifiedWhere({ userId }))[0] ?? null;
+  static async findVerifiedById(userId: string, db: Prisma.TransactionClient = prisma) {
+    return (await LawyerProfileRepo.findVerifiedWhere({ userId }, db))[0] ?? null;
   }
 
-  private static async findVerifiedWhere(where: Prisma.LawyerClientProfileWhereInput) {
-    const rows = await prisma.lawyerClientProfile.findMany({
+  private static async findVerifiedWhere(where: Prisma.LawyerClientProfileWhereInput, db: Prisma.TransactionClient = prisma) {
+    const rows = await db.lawyerClientProfile.findMany({
       where: { ...where, verificationStatus: "VERIFIED" },
       select: {
         userId: true,
@@ -241,7 +241,7 @@ export default class LawyerProfileRepo {
         ukRegistration: { select: { qualifiedJurisdictions: true } },
       },
     });
-    const openCounts = await LawyerProfileRepo.countOpenForLawyers(rows.map((r) => r.userId));
+    const openCounts = await LawyerProfileRepo.countOpenForLawyers(rows.map((r) => r.userId), db);
     return rows.map(({ ukRegistration, practiceAreas, ...r }) => ({
       ...r,
       practiceAreas: practiceAreas.map((a) => a.practiceArea),
@@ -306,9 +306,9 @@ export default class LawyerProfileRepo {
    * one they're engaged on (ENGAGED; CLOSED doesn't count, even though the claim's outcome stays
    * ENGAGED). A claim that ended any other way isn't counted. Used by ClientRequestMatchingSvc.matches
    * for the capacity rule. */
-  static async countOpenForLawyers(lawyerIds: string[]): Promise<Map<string, number>> {
+  static async countOpenForLawyers(lawyerIds: string[], db: Prisma.TransactionClient = prisma): Promise<Map<string, number>> {
     if (lawyerIds.length === 0) return new Map();
-    const rows = await prisma.clientRequestClaim.groupBy({
+    const rows = await db.clientRequestClaim.groupBy({
       by: ["lawyerId"],
       where: {
         lawyerId: { in: lawyerIds },

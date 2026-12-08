@@ -10,10 +10,15 @@ import {
 } from "../constants/client-request.constants";
 import { CLOSE_OUTCOMES, PASS_REASONS, QUOTE_TYPES, RELEASE_REASONS } from "../types/client-handoff";
 
+const approvalEnvelope = Joi.object({sharingVersion:Joi.string().required(), purposes:Joi.array().items(Joi.string().max(40)).max(5).unique().required(), scopeToken:Joi.string().max(4096).required()});
+const selection = { lawyerId:Joi.string().uuid().required(), sharedDocumentIds:Joi.array().items(Joi.string().uuid()).unique().required(), shareConversation:Joi.boolean().strict().required(), summaryVersion:Joi.string().hex().length(64).required() };
+export const scopeSchema = Joi.object({...selection, requestId:Joi.string().uuid(), consentVersion:Joi.string().required(), sharingVersion:Joi.string().required()});
+export const renewalSchema = Joi.object({...selection,expectedGenerationId:Joi.string().uuid().required(),approvalConsent:approvalEnvelope.required()});
 export const createClientRequestSchema = Joi.object({
   caseId: Joi.string().uuid().required(),
   note: Joi.string().trim().allow("").max(CLIENT_REQUEST_NOTE_MAX_LENGTH).optional(),
   consentVersion: Joi.string().required(),
+  approvalConsent: approvalEnvelope,
   // Not `valid(true)`: false gets its own CONSENT_REQUIRED answer from the service.
   consentAccepted: Joi.boolean().required(),
   sharedDocumentIds: Joi.array().items(Joi.string().uuid()).unique(),
@@ -32,6 +37,7 @@ export const createClientRequestSchema = Joi.object({
 export const approvalConsentSchema = Joi.object({ lawyerId: Joi.string().uuid().required(), version: Joi.string().required(), purposes: Joi.array().length(2).items(Joi.string()).unique().required() });
 
 export const clientRequestConsentSchema = Joi.object({
+  requestId: Joi.string().uuid(),
   selective: Joi.boolean().default(false),
   direct: Joi.boolean().default(false),
 });
@@ -72,6 +78,7 @@ export const releaseClientRequestSchema = Joi.object({
 /** POST /client-requests/:id/approve: the lawyer's own tick that they have checked for a conflict. It
  * must be true: approving without it is refused. Recorded in the audit log only. */
 export const approveClientRequestSchema = Joi.object({
+  expectedGenerationId: Joi.string().uuid(),
   noConflict: Joi.boolean().valid(true).required().messages({ "any.only": "Confirm you have checked for a conflict before approving.", "any.required": "Confirm you have checked for a conflict before approving." }),
 });
 
