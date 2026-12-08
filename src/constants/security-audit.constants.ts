@@ -107,6 +107,13 @@ export const SECURITY_AUDIT_ACTIONS = [
   "admin.jurisdiction_module.toggled",
   "admin.lawyer.verified",
   "admin.lawyer.rejected",
+  // An admin's invitation to a lawyer (LawyerInviteSvc, docs/adr/0023). It stands in for both
+  // reviews, so its acceptance and the application it verifies without an admin are recorded too.
+  "admin.lawyer_invite.created",
+  "admin.lawyer_invite.resent",
+  "admin.lawyer_invite.revoked",
+  "lawyer_invite.accepted",
+  "lawyer.application.auto_verified",
   "admin.client_payment.refunded",
   "admin.organization_charge.refunded",
   "admin.quotation_payment.refunded",
@@ -187,7 +194,8 @@ export type SecurityAuditTargetType =
   | "quotation_payment"
   | "lawyer_exit"
   | "wallet"
-  | "payout_settings";
+  | "payout_settings"
+  | "lawyer_invite";
 
 /** How long rows are kept before SecurityAuditRetentionQueue deletes them: 7 years by default,
  * overridable with SECURITY_AUDIT_RETENTION_DAYS. Never below the 365-day floor the database
@@ -293,6 +301,11 @@ export const SECURITY_AUDIT_ACTION_LABELS: Record<SecurityAuditAction, string> =
   "admin.jurisdiction_module.toggled": "Jurisdiction module switched",
   "admin.lawyer.verified": "Lawyer's client-request profile verified by ilovelawyer",
   "admin.lawyer.rejected": "Lawyer's client-request profile rejected by ilovelawyer",
+  "admin.lawyer_invite.created": "Lawyer invited by ilovelawyer",
+  "admin.lawyer_invite.resent": "Lawyer invitation resent by ilovelawyer",
+  "admin.lawyer_invite.revoked": "Lawyer invitation revoked by ilovelawyer",
+  "lawyer_invite.accepted": "Lawyer invitation accepted",
+  "lawyer.application.auto_verified": "Lawyer application verified by invitation",
   "admin.client_payment.refunded": "Client app payment refunded by ilovelawyer",
   "admin.organization_charge.refunded": "Introduction fee or AI top-up refunded by ilovelawyer",
   "admin.quotation_payment.refunded": "Client's payment for a quote refunded by ilovelawyer",

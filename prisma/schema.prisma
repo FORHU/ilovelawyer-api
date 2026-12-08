@@ -211,6 +211,10 @@ model User {
   clientPayments              ClientPayment[]
   caseLawyerInvitesSent       CaseLawyerInvite[]  @relation("CaseLawyerInviteClient")
   caseLawyerInvitesAccepted   CaseLawyerInvite[]  @relation("CaseLawyerInviteAcceptedBy")
+  // A platform admin's invitations to lawyers (LawyerInviteSvc), and the one this lawyer accepted:
+  // having one is what makes the account an invited lawyer.
+  lawyerInvitesSent           LawyerInvite[]      @relation("LawyerInviteAdmin")
+  lawyerInvite                LawyerInvite?       @relation("LawyerInviteAccepted")
   supportTickets              SupportTicket[]
   accountAiTopUps             AccountAiTopUp[]
   clientRequestProfile        LawyerClientProfile?
@@ -4267,6 +4271,7 @@ model Tenant {
   paymentPlans              PaymentPlan[]
   clientPromos              ClientPromo[]
   payoutSettings            PayoutSettings?
+  lawyerInvites             LawyerInvite[]
 }
 
 // Admin-editable settings scoped to one Tenant (PH / UK) — one row per (tenant, key).
@@ -5102,6 +5107,45 @@ model SupportOutcome {
   @@index([createdAt, kind])
   @@index([tenantCode, createdAt, kind])
   @@index([flowId])
+}
+
+enum LawyerInviteStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+}
+
+// A platform admin's invitation to one lawyer, on one site (LawyerInviteSvc, docs/adr/0023). The
+// lawyer's account claims it when its email is verified on that site: the account is approved and
+// made solo, and its first Lawyer Application is verified on submission, with no admin review. Their
+// free trial (trialDays, the admin's choice) starts then. Expired is computed from expiresAt, never
+// stored. The emailed token is kept only as its sha256 (tokenHash).
+model LawyerInvite {
+  id           String             @id @default(uuid())
+  // normalizeEmail()d, like User.email.
+  email        String
+  tenantId     String
+  tokenHash    String             @unique
+  trialDays    Int
+  status       LawyerInviteStatus @default(PENDING)
+  expiresAt    DateTime
+  // Null once the inviting admin's account is deleted; the audit log keeps who it was.
+  invitedById  String?
+  acceptedById String?            @unique
+  acceptedAt   DateTime?
+  revokedAt    DateTime?
+  lastSentAt   DateTime           @default(now())
+  // For other admins only; never shown to the lawyer.
+  note         String?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  tenant     Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  invitedBy  User?  @relation("LawyerInviteAdmin", fields: [invitedById], references: [id], onDelete: SetNull)
+  acceptedBy User?  @relation("LawyerInviteAccepted", fields: [acceptedById], references: [id], onDelete: SetNull)
+
+  @@index([email, tenantId, status])
+  @@index([tenantId, createdAt])
 }
 
 enum CaseLawyerInviteStatus {

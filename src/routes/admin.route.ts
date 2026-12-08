@@ -12,6 +12,7 @@ import ClientPricingAdminCtrl from "../controllers/client-pricing-admin.controll
 import LawyerPricingAdminCtrl from "../controllers/lawyer-pricing-admin.controller";
 import PayoutAdminCtrl from "../controllers/payout-admin.controller";
 import PracticeAreaAdminCtrl from "../controllers/practice-area-admin.controller";
+import LawyerInviteCtrl from "../controllers/lawyer-invite.controller";
 import CaseAreaAdminCtrl from "../controllers/case-area-admin.controller";
 import SupportContentAdminCtrl from "../controllers/support-content-admin.controller";
 import SupportTicketAdminCtrl from "../controllers/support-ticket-admin.controller";
@@ -41,6 +42,13 @@ router.delete("/users/:id", asyncHandler(AdminCtrl.deleteUser));
 router.get("/lawyer-verifications", asyncHandler(AdminCtrl.listLawyerVerifications));
 router.post("/lawyer-verifications/:userId/verify", asyncHandler(AdminCtrl.verifyLawyer));
 router.post("/lawyer-verifications/:userId/reject", asyncHandler(AdminCtrl.rejectLawyer));
+
+// A platform admin's invitations to lawyers: solo, first application verified on submission, and a
+// free trial of the admin's chosen length (LawyerInviteSvc, docs/adr/0023).
+router.get("/lawyer-invites", asyncHandler(LawyerInviteCtrl.list));
+router.post("/lawyer-invites", asyncHandler(LawyerInviteCtrl.create));
+router.post("/lawyer-invites/:id/resend", asyncHandler(LawyerInviteCtrl.resend));
+router.post("/lawyer-invites/:id/revoke", asyncHandler(LawyerInviteCtrl.revoke));
 
 // The practice areas lawyers pick on their Lawyer Application, per site (PracticeAreaSvc).
 router.get("/practice-areas", asyncHandler(PracticeAreaAdminCtrl.list));
