@@ -3,6 +3,8 @@ import logger from "../utils/logger";
 import KrApprovalEmail from "../markets/kr/approval-alert";
 import { readDisclosure } from "./consultation-disclosure.service";
 import { handoffPackageDocuments } from "../markets/kr/approved-handoff";
+import { scopedState } from "../markets/kr/scoped-consent";
+import { KR_SCOPED_CONSENT } from "../markets/kr/consultation";
 import approveKrConsultation from "../markets/kr/approve-consultation";
 import type { ClientRequestStatus, LawyerExit, PassReason, Quotation, QuoteType, ReleaseReason } from "@prisma/client";
 import ClientRequestRepo from "../repositories/client-request.repository";
@@ -167,11 +169,18 @@ async function engagementMoneyOf(r: LawyerRequest, lawyerId: string): Promise<En
 
 /** `money` (the engagement's payment and Lawyer Exit) is filled in on one request (GET, close), not
  * on lists. */
-function toDto(r: LawyerRequest, lawyerId: string, terms: LawyerTerms, brief: unknown = r.brief, money: EngagementMoney | null = null) {
+function assertScopedWorkspace(request: LawyerRequest, lawyer: LawyerContext) {
+  if (request.consentVersion !== KR_SCOPED_CONSENT) return;
+  const claim = request.claims.find(c => c.lawyerId === lawyer.userId && (c.outcome === null || c.outcome === "ENGAGED"));
+  if (lawyer.tenantCode !== "KR" || request.requestedLawyerId !== lawyer.userId || (claim && claim.organizationId !== lawyer.organizationId)) throw NOT_FOUND();
+}
+
+async function toDto(r: LawyerRequest, lawyerId: string, terms: LawyerTerms, brief: unknown = r.brief, money: EngagementMoney | null = null) {
   const mine = r.claims.find((c) => c.lawyerId === lawyerId);
   return {
     id: r.id,
     approvalConsented: approvalPermissions.every(({ purpose }) => r.sharingConsents?.some((receipt) => receipt.lawyerId === lawyerId && receipt.version === krSharingVersion(!!r.disclosure) && receipt.purpose === purpose)),
+    ...(await scopedState(r,false)),
     workflow: requestWorkflow(r.client.tenant?.code, r),
     status: statusFor(r, mine),
     brief,
@@ -282,8 +291,8 @@ export default class ClientRequestLawyerSvc {
     const profile = await ClientRequestLawyerSvc.assertVerifiedLawyer(lawyer);
     const fee = await feeOf(lawyer);
     if (query.view !== "inbox") {
-      const { total, data } = await ClientRequestRepo.listHeldBy(lawyer.userId, query.view, query.page, query.limit);
-      return { total, data: data.map((r) => toDto(r, lawyer.userId, fee)) };
+      const { total, data } = await ClientRequestRepo.listHeldBy(lawyer.userId, query.view, query.page, query.limit,lawyer.organizationId);
+      return { total, data: await Promise.all(data.map((r) => toDto(r, lawyer.userId, fee))) };
     }
 
     // The database finds the routed requests the client sent this lawyer by name; offeredTo() is
@@ -299,7 +308,7 @@ export default class ClientRequestLawyerSvc {
         ClientRequestLawyerSvc.offeredTo(r, lawyer.userId, profile, now),
     );
     const start = (query.page - 1) * query.limit;
-    return { total: inbox.length, data: inbox.slice(start, start + query.limit).map((r) => toDto(r, lawyer.userId, fee)) };
+    return { total: inbox.length, data: await Promise.all(inbox.slice(start, start + query.limit).map((r) => toDto(r, lawyer.userId, fee))) };
   }
 
   /** One request: routed to them and still open to joining (inside its 48h, with a place free), or
@@ -308,6 +317,7 @@ export default class ClientRequestLawyerSvc {
     const profile = await ClientRequestLawyerSvc.assertVerifiedLawyer(lawyer);
     const request = await ClientRequestRepo.findForLawyer(id);
     if (!request) throw NOT_FOUND();
+    assertScopedWorkspace(request,lawyer);
     const held = request.claims.some((c) => c.lawyerId === lawyer.userId);
     const open =
       request.status === "ROUTED" && !!request.routingExpiresAt && request.routingExpiresAt > new Date() && openClaims(request).length < maxLawyersOf(request);
@@ -326,6 +336,7 @@ export default class ClientRequestLawyerSvc {
     const request = await ClientRequestRepo.findForLawyer(id);
     // Whatever its status, so a lawyer who lost the race hears why rather than "not found".
     if (!request || !ClientRequestLawyerSvc.isFor(request, lawyer.userId, profile)) throw NOT_FOUND();
+    assertScopedWorkspace(request,lawyer);
     // Only the lawyer the client named may join (and so see the names). Requests from before direct-only
     // went to many lawyers: nobody new joins those; a lawyer already on one gets it back as it is.
     if (!request.claims.some((c) => c.lawyerId === lawyer.userId) && !ClientRequestLawyerSvc.isDirectTo(request, lawyer.userId)) {
@@ -380,7 +391,7 @@ export default class ClientRequestLawyerSvc {
   }
 
   /** Approves direct Korean intake after the selected lawyer confirms no conflict. */
-  private static async approveKorean(lawyer: LawyerContext, id: string, noConflict: unknown) {
+  private static async approveKorean(lawyer: LawyerContext, id: string, noConflict: unknown, expectedGenerationId?:string) {
     if (lawyer.tenantCode !== "KR") throw NOT_FOUND();
     if (noConflict !== true) throw new HttpError("이해충돌 확인이 필요합니다.", 400, "CONFLICT_CHECK_REQUIRED");
     await ClientRequestLawyerSvc.assertVerifiedLawyer(lawyer);
@@ -389,7 +400,8 @@ export default class ClientRequestLawyerSvc {
     const claim = request.claims.find((held) => held.lawyerId === lawyer.userId);
     if (!claim || (claim.outcome !== null && claim.outcome !== "ENGAGED")) throw new HttpError("상담 요청 상태를 다시 확인하세요.", 409, "INVALID_REQUEST_STATUS");
     if (!claim.outcome && claim.expiresAt <= new Date()) throw ClientRequestLawyerSvc.claimExpired();
-    const notification = await approveKrConsultation({ requestId: id, caseId: request.caseId, claimId: claim.id,
+    if (request.consentVersion === KR_SCOPED_CONSENT && claim.organizationId !== lawyer.organizationId) throw NOT_FOUND();
+    const notification = await approveKrConsultation({ requestId: id, caseId: request.caseId, claimId: claim.id, expectedGenerationId,
       clientId: request.clientId, lawyerId: lawyer.userId, organizationId: claim.organizationId });
     if (notification) {
       const updated: ClientRequestUpdatedEvent = { requestId: id, status: "ENGAGED", updatedAt: new Date().toISOString() };
@@ -410,8 +422,8 @@ export default class ClientRequestLawyerSvc {
    * when the client didn't choose this lawyer, HAS_OPEN_QUOTE while a quote from before is still live,
    * CLAIM_EXPIRED after the hold, INVALID_REQUEST_STATUS when the request has moved on.
    */
-  static async approve(lawyer: LawyerContext, id: string, noConflict: unknown) {
-    if (lawyer.tenantCode === "KR") return ClientRequestLawyerSvc.approveKorean(lawyer, id, noConflict);
+  static async approve(lawyer: LawyerContext, id: string, noConflict: unknown, expectedGenerationId?:string) {
+    if (lawyer.tenantCode === "KR") return ClientRequestLawyerSvc.approveKorean(lawyer, id, noConflict, expectedGenerationId);
     if (noConflict !== true) {
       throw new HttpError("Confirm you have checked for a conflict before approving.", 400, "CONFLICT_CHECK_REQUIRED");
     }
@@ -942,6 +954,7 @@ export default class ClientRequestLawyerSvc {
     await ClientRequestLawyerSvc.assertVerifiedLawyer(lawyer);
     const request = await ClientRequestRepo.findForLawyer(id);
     if (!request || !request.claims.some((c) => c.lawyerId === lawyer.userId)) throw NOT_FOUND();
+    assertScopedWorkspace(request,lawyer);
     if (request.status !== "ENGAGED" || !request.claims.some((c) => c.lawyerId === lawyer.userId && c.outcome === "ENGAGED")) {
       throw new HttpError(message, 409, "INVALID_REQUEST_STATUS", { status: request.status });
     }
@@ -982,6 +995,7 @@ export default class ClientRequestLawyerSvc {
     const request = await ClientRequestRepo.findForLawyer(id);
     if (!request || !request.claims.some((c) => c.lawyerId === lawyer.userId)) throw NOT_FOUND();
     const claim = request.claims.find((c) => c.lawyerId === lawyer.userId && c.outcome === null);
+    assertScopedWorkspace(request,lawyer);
     if (!claim || !statuses.includes(request.status)) {
       throw new HttpError("You no longer hold this request.", 409, "INVALID_REQUEST_STATUS", { status: request.status });
     }

@@ -1542,7 +1542,49 @@ model KrRequestConsent {
   @@id([requestId, lawyerId, purpose])
 }
 
+model KrConsentGeneration {
+  id String @id @default(uuid())
+  requestId String
+  request ClientRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  clientId String
+  workspaceId String
+  tenant String
+  caseId String
+  lawyerId String
+  consentVersion String
+  sharingVersion String
+  scopeDigest String
+  summaryVersion String
+  snapshot String @db.Text
+  renewalDigest String?
+  staleAt DateTime?
+  acceptedAt DateTime @default(now())
+  receipts KrGenerationReceipt[]
+  @@index([requestId])
+}
+
+model KrGenerationReceipt {
+  generationId String
+  purpose String
+  version String
+  generation KrConsentGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  @@id([generationId, purpose])
+}
+
+model KrConsentIntent {
+  workspaceId String
+  clientId String
+  key String
+  digest String
+  requestId String @unique
+  request ClientRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  @@id([workspaceId,clientId,key])
+}
+
 model ClientRequest {
+  currentGenerationId String?
+  consentGenerations KrConsentGeneration[]
+  consentIntent KrConsentIntent?
   disclosure    String? @db.Text
   sharingConsents KrRequestConsent[]
   conflictNames String[] @default([])

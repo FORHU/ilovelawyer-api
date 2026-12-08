@@ -4,7 +4,10 @@ export const KR_CONSULTATION_VERSION = "kr-2026-12-01-consultation-v1";
 
 export const KR_SHARING_VERSION = "kr-sharing-2026-12-v1";
 export const KR_SELECTIVE_CONSULTATION_VERSION = "kr-2026-12-06-consultation-v2";
-export const KR_CONSULTATION_VERSIONS = [KR_CONSULTATION_VERSION, KR_SELECTIVE_CONSULTATION_VERSION];
+export const KR_SCOPED_CONSENT = "kr-scoped-2026-12-v1";
+export const KR_SCOPED_SHARING = "kr-scoped-sharing-2026-12-v1";
+export const scopedIssuance = () => process.env.KR_UPFRONT_CONSENT_ENABLED === "true";
+export const KR_CONSULTATION_VERSIONS = [KR_CONSULTATION_VERSION, KR_SELECTIVE_CONSULTATION_VERSION, KR_SCOPED_CONSENT];
 export const isKrConsultationVersion = (version: string | null | undefined) => !!version && KR_CONSULTATION_VERSIONS.includes(version);
 export const krSharingVersion = (selective: boolean) => selective ? "kr-sharing-2026-12-v2" : KR_SHARING_VERSION;
 

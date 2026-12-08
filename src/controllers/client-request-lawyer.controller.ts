@@ -39,7 +39,7 @@ export default class ClientRequestLawyerCtrl {
   /** POST /client-requests/:id/approve: the lawyer the client chose approves the case. */
   static async approve(req: Request, res: Response) {
     const body = validate(approveClientRequestSchema, req.body ?? {}, "CONFLICT_CHECK_REQUIRED");
-    res.status(200).json(await ClientRequestLawyerSvc.approve(lawyerOf(req), req.params.id, body.noConflict));
+    res.status(200).json(await ClientRequestLawyerSvc.approve(lawyerOf(req), req.params.id, body.noConflict, body.expectedGenerationId));
   }
 
   static async parties(req: Request, res: Response) {

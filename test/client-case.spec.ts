@@ -915,6 +915,7 @@ describe("Client app cases", () => {
       "POST /cases/:caseId/gmail-suggestions",
       "GET /lawyers",
       "GET /lawyers/:id",
+      "POST /cases/:caseId/consultation-consent-scope",
       "GET /cases/:caseId/consultation-preview",
       "GET /lawyer-requests/consent",
       "GET /lawyer-requests/eligibility",

@@ -1,5 +1,9 @@
 import { Request, Response } from "express";
 import type { ObjectSchema } from "joi";
+import prisma from "../lib/prisma";
+import { KR_SCOPED_CONSENT } from "../markets/kr/consultation";
+import { issueScope, renewalContext, renewScoped } from "../markets/kr/scoped-consent";
+import { renewalSchema, scopeSchema } from "../validation/client-request.validation";
 import { consultationPreview } from "../services/consultation-disclosure.service";
 import ClientRequestSvc from "../services/client-request.service";
 import QuotationPaymentSvc from "../services/quotation-payment.service";
@@ -32,9 +36,9 @@ function evidenceActor(req: Request): EvidenceActor {
   return { side: "CLIENT", userId: req.user.userId, organizationId: workspace.id, tenantCode: workspace.tenantCode };
 }
 
-function validate<T>(schema: ObjectSchema<T>, input: unknown): T {
+function validate<T>(schema: ObjectSchema<T>, input: unknown, code?:string): T {
   const { error, value } = schema.validate(input, { stripUnknown: true, convert: true });
-  if (error) throw new HttpError(error.message, 400);
+  if (error) throw new HttpError(error.message, 400, code);
   return value;
 }
 
@@ -45,10 +49,19 @@ export default class ClientRequestCtrl {
     res.json(await consultationPreview(clientWorkspaceOf(req), req.params.caseId));
   }
 
+  static async scope(req:Request,res:Response) {
+    res.json(await issueScope(clientWorkspaceOf(req),req.user.userId,req.params.caseId,validate(scopeSchema,req.body)));
+  }
+
   static async consent(req: Request, res: Response) {
-    const { direct, selective } = validate(clientRequestConsentSchema, req.query);
+    const { direct, selective, requestId } = validate(clientRequestConsentSchema, req.query);
     // In the client's site's words (Korean on KR).
-    res.status(200).json(ClientRequestSvc.consent(direct, clientWorkspaceOf(req).tenantCode, selective));
+    const ws = clientWorkspaceOf(req);
+    if (requestId) {
+      if (!direct || !selective) throw new HttpError("Consultation unavailable",404);
+      await renewalContext(prisma,ws,req.user.userId,requestId);
+    }
+    res.status(200).json(ClientRequestSvc.consent(direct, ws.tenantCode, selective, !!requestId));
   }
 
   static async eligibility(req: Request, res: Response) {
@@ -57,8 +70,8 @@ export default class ClientRequestCtrl {
   }
 
   static async create(req: Request, res: Response) {
-    const input = validate(createClientRequestSchema, req.body);
-    res.status(201).json(await ClientRequestSvc.create(clientWorkspaceOf(req), req.user.userId, input));
+    const input = validate(createClientRequestSchema, req.body, req.body?.consentVersion === KR_SCOPED_CONSENT || req.body?.approvalConsent ? "CONSENT_REQUIRED" : undefined);
+    res.status(201).json(await ClientRequestSvc.create(clientWorkspaceOf(req), req.user.userId, input, req.get("Idempotency-Key")));
   }
 
   static async list(req: Request, res: Response) {
@@ -72,6 +85,12 @@ export default class ClientRequestCtrl {
 
   static async approvalConsents(req: Request, res: Response) {
     if (clientWorkspaceOf(req).tenantCode !== "KR") throw new HttpError("Unavailable", 404);
+    if (["approvalConsent","expectedGenerationId","sharedDocumentIds","shareConversation","summaryVersion"].some(k=>k in (req.body ?? {}))) {
+      const body = validate(renewalSchema,req.body,"CONSENT_REQUIRED");
+      await renewScoped(clientWorkspaceOf(req),req.user.userId,req.params.id,body);
+      res.json(await ClientRequestSvc.get(req.user.userId,req.params.id));
+      return;
+    }
     const body = validate(approvalConsentSchema, req.body);
     res.status(200).json(await ClientRequestSvc.approvalConsents(req.user.userId, req.params.id, body));
   }
