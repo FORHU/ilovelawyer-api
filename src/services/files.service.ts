@@ -5,6 +5,7 @@ import prisma from "../lib/prisma";
 import FilesRepo from "../repositories/files.repository";
 import LawyerAddendumSvc from "./lawyer-addendum.service";
 import HttpError from "../utils/http-error";
+import CaseAccess from "../utils/case-access";
 import logger from "../utils/logger";
 import { uploadToS3, getPresignedGetUrl, FileTokenPayload } from "../utils/s3";
 import { FILE_TOKEN_SECRET } from "../config";
@@ -82,6 +83,13 @@ export default class FilesSvc {
       }, select: { key: true } })) throw new HttpError("Not found", 404);
     }
     if (payload.uid && audit) await LawyerAddendumSvc.assertAccepted(payload.uid);
+    // The person the link was issued to must still be able to open this case, checked now rather
+    // than when the link was made — so removing someone from a case revokes the links they already
+    // hold, and a link outliving its holder's access is never what keeps it working. (An evidence
+    // draft has its own, stricter check above.)
+    if (payload.uid && audit?.caseId && audit.kind !== "evidence_draft" && !(await CaseAccess.canOpenCaseFile(audit.caseId, payload.uid))) {
+      throw new HttpError("Not found", 404);
+    }
     const caseId = audit?.caseId ?? /^voice-messages\/([^/]+)\//.exec(payload.s3Key)?.[1];
     if (caseId && !(await prisma.case.findFirst({ where: { id: caseId, clientPurgeAt: null, ...(audit?.kind === "evidence_draft" && { status: "ACTIVE", organizationId: payload.orgId }) }, select: { id: true } }))) throw new HttpError("Not found", 404);
     if (!caseId && await prisma.file.count({ where: { s3Key: payload.s3Key, OR: [

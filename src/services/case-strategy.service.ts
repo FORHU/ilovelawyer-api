@@ -10,7 +10,13 @@ import ProceduralDeadlineRepo from "../repositories/procedural-deadline.reposito
 import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { getCaseStrategyPromptBuilder } from "../legal/prompt-registry";
-import { extractCaseStrategy, attachKeyDateDocuments } from "../utils/case-strategy-parse";
+import {
+  extractCaseStrategy,
+  attachKeyDateDocuments,
+  attachItemSources,
+  pickStrategy,
+  strategyNeedsRetry,
+} from "../utils/case-strategy-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import CaseTimelineSvc from "./case-timeline.service";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
@@ -117,22 +123,34 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     const text = result.content;
     let parsed = extractCaseStrategy(text);
 
-    // The [DATES] block is one of three the model must produce in the same reply — if it came
-    // back missing/unparseable this time, retry once before giving up on the timeline update
-    // rather than silently leaving it stale (strategy/todos from the first reply are kept either
-    // way, since those parsed fine). This retry is a second full round-trip — the likeliest place
-    // for a slow run to double its own latency, hence the explicit timing.
+    // The model must produce three blocks in the same reply. If [DATES] came back missing, or the
+    // plan ([STRATEGY]) came back missing, unreadable, or empty beside a list of to-dos, retry
+    // once before giving up, rather than leaving the timeline stale or the Recommended approach
+    // blank. Whatever the first reply did get right is kept; the retry only fills the gaps. This
+    // is a second full round-trip — the likeliest place for a slow run to double its own latency,
+    // hence the explicit timing.
     let datesRetryMs: number | null = null;
-    if (parsed && parsed.dates === undefined) {
-      logger.warn("Chat Wonder case strategy reply: DATES block missing, retrying once", { caseId });
+    if (parsed && (parsed.dates === undefined || strategyNeedsRetry(parsed))) {
+      logger.warn("Chat Wonder case strategy reply: incomplete, retrying once", {
+        caseId,
+        datesMissing: parsed.dates === undefined,
+        strategyMissing: parsed.strategy === undefined,
+        strategyEmpty: parsed.strategy?.length === 0,
+      });
       const tRetryStart = Date.now();
       try {
         const retrySessionId = await getChatWonderSessionId();
         const retryResult = await streamChatWonderMessage(retrySessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
         const retryParsed = extractCaseStrategy(retryResult.content);
-        if (retryParsed?.dates !== undefined) parsed = { ...parsed, dates: retryParsed.dates };
+        if (retryParsed) {
+          parsed = {
+            strategy: pickStrategy(parsed.strategy, retryParsed.strategy),
+            todos: parsed.todos ?? retryParsed.todos,
+            dates: parsed.dates ?? retryParsed.dates,
+          };
+        }
       } catch (err) {
-        logger.warn("Chat Wonder case strategy: DATES retry failed", { err, caseId, durationMs: Date.now() - tRetryStart });
+        logger.warn("Chat Wonder case strategy: retry failed", { err, caseId, durationMs: Date.now() - tRetryStart });
       }
       datesRetryMs = Date.now() - tRetryStart;
     }
@@ -143,8 +161,8 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       chunkCount: pack.chunkIds.length,
       factChunkCount: pack.factCount,
       replyChars: text.length,
-      strategyCount: parsed?.strategy.length ?? null,
-      todoCount: parsed?.todos.length ?? null,
+      strategyCount: parsed?.strategy?.length ?? null,
+      todoCount: parsed?.todos?.length ?? null,
       dateCount: parsed?.dates?.length ?? null,
       packMs,
       callMs,
@@ -158,13 +176,20 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     if (!parsed) return ProceduralDeadlineRepo.listProcedureItems(caseId);
 
     await assertCaseRefreshCurrent(caseId);
-    if (parsed.strategy.length > 0 || parsed.todos.length > 0) {
+    // A list replaces the saved one only when it came back with items: a missing or empty plan
+    // (even after the retry) leaves the current Recommended approach in place rather than
+    // blanking it, and likewise for the to-dos.
+    const strategy = attachItemSources(parsed.strategy ?? [], ready);
+    const todos = attachItemSources(parsed.todos ?? [], ready);
+    const kinds = [...(strategy.length ? ["STRATEGY"] : []), ...(todos.length ? ["TODO"] : [])];
+    if (kinds.length) {
       const items = [
-        ...parsed.strategy.map((item) => ({ kind: "STRATEGY", label: item.label, sourceLabel: item.sourceLabel })),
-        ...parsed.todos.map((item) => ({ kind: "TODO", label: item.label, sourceLabel: item.sourceLabel })),
+        ...strategy.map((item) => ({ kind: "STRATEGY", label: item.label, sourceLabel: item.sourceLabel })),
+        ...todos.map((item) => ({ kind: "TODO", label: item.label, sourceLabel: item.sourceLabel })),
       ];
-      await ProceduralDeadlineRepo.replaceAiProcedureItems(caseId, items);
+      await ProceduralDeadlineRepo.replaceAiProcedureItems(caseId, items, kinds);
     }
+    if (!strategy.length) logger.warn("Chat Wonder case strategy: no plan items after retry, existing plan kept", { caseId });
 
     if (parsed.dates === undefined) {
       logger.warn("Chat Wonder case strategy: DATES block missing after retry, timeline left unchanged", { caseId });
@@ -193,7 +218,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       caseId,
       actorId: userId,
       action: STRATEGY_GENERATED_ACTION,
-      payload: { strategy: parsed.strategy.length, todos: parsed.todos.length, dates: parsed.dates?.length ?? null },
+      payload: { strategy: strategy.length, todos: todos.length, dates: parsed.dates?.length ?? null },
     });
     logger.info("Chat Wonder case strategy: total", { caseId, totalMs: Date.now() - tStart });
     return ProceduralDeadlineRepo.listProcedureItems(caseId);

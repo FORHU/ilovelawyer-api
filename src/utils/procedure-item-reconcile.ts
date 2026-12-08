@@ -27,8 +27,13 @@ const key = (kind: string, label: string) => `${kind}|${label.trim().toLowerCase
  * row the run no longer recommends is dropped only if it's still open — a ticked one is history
  * the lawyer earned, so it stays. Replaces the old delete-all-then-insert, which un-ticked
  * everything on every refresh.
+ *
+ * `kinds`, when given, are the only kinds this run speaks for: rows of any other kind are left
+ * alone, so a run whose reply had no usable plan can still update the to-dos without deleting the
+ * Recommended approach.
  */
-export function planAiProcedureItems(existing: ExistingAiItem[], incoming: IncomingAiItem[]): ProcedureItemPlan {
+export function planAiProcedureItems(existing: ExistingAiItem[], incoming: IncomingAiItem[], kinds?: readonly string[]): ProcedureItemPlan {
+  if (kinds) existing = existing.filter((row) => kinds.includes(row.kind));
   const existingByKey = new Map(existing.map((row) => [key(row.kind, row.label), row]));
   const incomingKeys = new Set(incoming.map((item) => key(item.kind, item.label)));
 

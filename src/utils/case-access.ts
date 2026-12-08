@@ -57,6 +57,27 @@ export default class CaseAccess {
     return { clientPurgeAt: null, OR: [...ownedByUser(userId), { accesses: { some: { userId } } }, ...viaMembership(userId)] };
   }
 
+  /** Whether `userId` may still open a file of this case through a /files link issued to them —
+   * re-checked on every open (FilesSvc.resolve), so leaving the case, losing a grant, or a case
+   * going confidential cuts off links already handed out, not just new ones. Anyone who can open
+   * the case (visibleWhere — a client's own case included, it sits in their personal workspace),
+   * or the lawyer engaged on a client's request for it, who reads its documents from the intake
+   * package before having the case itself. */
+  static async canOpenCaseFile(caseId: string, userId: string): Promise<boolean> {
+    const record = await prisma.case.findFirst({
+      where: {
+        id: caseId,
+        clientPurgeAt: null,
+        OR: [
+          { OR: CaseAccess.visibleWhere(userId).OR },
+          { clientRequests: { some: { status: "ENGAGED", claims: { some: { lawyerId: userId, outcome: "ENGAGED" } } } } },
+        ],
+      },
+      select: { id: true },
+    });
+    return !!record;
+  }
+
   static async loadAccessibleCase(caseId: string, userId: string) {
     const record = await prisma.case.findFirst({
       where: { id: caseId, ...CaseAccess.visibleWhere(userId) },

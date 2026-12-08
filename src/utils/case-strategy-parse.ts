@@ -21,19 +21,17 @@ export interface ParsedStrategyItem {
   sourceLabel: string | null;
 }
 
+/** Each block is `undefined` when it was missing or unparseable in this reply — distinct from an
+ * empty array (block present, model found nothing). A caller must not treat a missing block as
+ * "now empty": that read a reply that dropped [STRATEGY] (or wrote broken JSON in it) as an empty
+ * plan and deleted the case's Recommended approach while keeping the to-dos from the same reply. */
 export interface ParsedCaseStrategy {
-  strategy: ParsedStrategyItem[];
-  todos: ParsedStrategyItem[];
-  /** `undefined` = the [DATES] block itself was missing/unparseable this reply — distinct from
-   * an empty array (block present, model found no dates) so a caller can tell "don't touch the
-   * timeline, this reply didn't address dates at all" from "the timeline really is empty now". */
+  strategy: ParsedStrategyItem[] | undefined;
+  todos: ParsedStrategyItem[] | undefined;
   dates: ParsedKeyDate[] | undefined;
 }
 
-/**
- * `undefined` = tagged blocks missing or unparseable.
- * Empty arrays = model found nothing to recommend.
- */
+/** `undefined` = every tagged block missing or unparseable. */
 export function extractCaseStrategy(text: string): ParsedCaseStrategy | undefined {
   const cleaned = stripChatWonderNoise(text, ["CONTRADICTIONS", "TIMELINE", "MINDMAP"]);
   const strategy = extractItemList(cleaned, "STRATEGY");
@@ -41,10 +39,43 @@ export function extractCaseStrategy(text: string): ParsedCaseStrategy | undefine
   const dates = extractDateList(cleaned);
   if (strategy === undefined && todos === undefined && dates === undefined) return undefined;
   return {
-    strategy: (strategy ?? []).slice(0, MAX_ITEMS.STRATEGY),
-    todos: (todos ?? []).slice(0, MAX_ITEMS.TODO),
-    dates: dates === undefined ? undefined : dates.slice(0, MAX_ITEMS.DATES),
+    strategy: strategy?.slice(0, MAX_ITEMS.STRATEGY),
+    todos: todos?.slice(0, MAX_ITEMS.TODO),
+    dates: dates?.slice(0, MAX_ITEMS.DATES),
   };
+}
+
+/** Whether a reply's plan needs another try: its [STRATEGY] block was missing or unreadable, or
+ * it came back empty while the same reply found to-dos — documents that call for next actions
+ * support at least one recommended move, so an empty plan there is the model skipping the block. */
+export function strategyNeedsRetry(parsed: ParsedCaseStrategy): boolean {
+  return parsed.strategy === undefined || (parsed.strategy.length === 0 && (parsed.todos?.length ?? 0) > 0);
+}
+
+/** The better of two replies' plans: the retry's when the first had none it could use. */
+export function pickStrategy(first: ParsedStrategyItem[] | undefined, retry: ParsedStrategyItem[] | undefined): ParsedStrategyItem[] | undefined {
+  if (first?.length) return first;
+  if (retry?.length) return retry;
+  return first ?? retry;
+}
+
+/** Rewrites each item's `sourceLabel` to the exact name of the case document it means, so the
+ * Terminal can open that file (it looks documents up by name). The model is asked for the name
+ * but often writes the handle (`D3`), the list line (`D3 — ledger.xlsx`) or the name without its
+ * extension. A label that matches no document is kept as written: still shown, just not a link. */
+export function attachItemSources(items: ParsedStrategyItem[], ready: CaseDoc[]): ParsedStrategyItem[] {
+  return items.map((item) => ({ ...item, sourceLabel: item.sourceLabel ? resolveSourceName(item.sourceLabel, ready) : null }));
+}
+
+function resolveSourceName(raw: string, ready: CaseDoc[]): string {
+  const cleaned = raw.replace(/`/g, "").trim();
+  const candidates = [cleaned, ...cleaned.split(/\s+[—–-]\s+/)];
+  for (const candidate of candidates) {
+    const id = resolveDocumentRef(candidate, ready);
+    const doc = id ? ready.find((d) => d.id === id) : undefined;
+    if (doc) return doc.name;
+  }
+  return raw.trim();
 }
 
 function extractItemList(text: string, tag: string): ParsedStrategyItem[] | undefined {
