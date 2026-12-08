@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { expect } from "chai";
+import JSZip from "jszip";
 import request from "supertest";
 import app from "../src/app";
 import prisma from "../src/lib/prisma";
@@ -318,7 +319,38 @@ describe("versioned engagement evidence", function () {
         expect(JSON.stringify(unscoped)).not.to.include(sourceFact).and.not.to.include(shared.grantId);
         expect(JSON.stringify(buildBriefDocument(unscoped))).not.to.include(sourceFact);
       };
+      const assertSignedBriefExcludesSharedEvidence = async () => {
+        const { uploadToS3 } = s3;
+        let exported: Buffer | undefined;
+        let exportFileId: string | undefined;
+        Object.assign(s3, {
+          uploadToS3: async (key: string, bytes: Buffer) => {
+            expect(key).to.match(/^case-briefs\/.+\.docx$/);
+            exported = bytes;
+            return `https://example.test/${key}`;
+          },
+        });
+        try {
+          const path = `/api/my-cases/${matterId}/export?format=docx`;
+          const denied = await request(app).get(path).set(lawyerAuth(otherLawyerId));
+          expect([403, 404]).to.include(denied.status);
+          expect(exported).to.be.undefined;
+          const { body } = await request(app).get(path).set(lawyerAuth(lawyerId)).expect(200);
+          exportFileId = body.file.id;
+          const zip = await JSZip.loadAsync(exported!);
+          const xml = await zip.file("word/document.xml")!.async("string");
+          expect(xml).to.include("Lawyer matter");
+          expect(xml).not.to.include(sourceFact).and.not.to.include(unrelatedFact).and.not.to.include("accepted-crate.txt");
+        } finally {
+          Object.assign(s3, { uploadToS3 });
+          if (exportFileId) {
+            await prisma.caseBriefExport.deleteMany({ where: { fileId: exportFileId } });
+            await prisma.file.deleteMany({ where: { id: exportFileId } });
+          }
+        }
+      };
       await assertLegacyReadersExcludeSharedOutlook();
+      await assertSignedBriefExcludesSharedEvidence();
       process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "";
       expect((await snapshot()).body.outlook.id).to.equal(unrelated.id);
       process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "KR";
@@ -351,6 +383,7 @@ describe("versioned engagement evidence", function () {
         .to.deep.equal([independent.grantId]);
       expect(independentSnapshot.body.outlookHistory.map((row: { id: string }) => row.id)).not.to.include(visible[0].id);
       await assertLegacyReadersExcludeSharedOutlook();
+      await assertSignedBriefExcludesSharedEvidence();
       process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "";
       expect((await snapshot()).body.outlook.id).to.equal(unrelated.id);
       process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "KR";
