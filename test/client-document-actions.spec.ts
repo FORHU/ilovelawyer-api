@@ -17,6 +17,7 @@ import DocumentExtractionQueue from "../src/queues/document-extraction.queue";
 import * as socket from "../src/lib/socket";
 import { CLIENT_DOCUMENT_LINK_SECONDS } from "../src/constants/client-case.constants";
 import { firmScope } from "../src/utils/workspace";
+import { CLIENT_REQUEST_DIRECT_CONSENT_VERSION } from "../src/constants/client-request.constants";
 
 const workspace: ClientWorkspace = { id: "org-personal", role: "OWNER", tenantCode: "UK" };
 
@@ -37,7 +38,11 @@ describe("Client document actions", () => {
   let emitted: unknown[][];
   let statusSet: unknown[] | null;
   let enqueued: string[];
-  let engaged: { requestId: string; lawyerId: string; client: { id: string; name: string } } | null;
+  let engaged: (Pick<NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>, "requestId" | "lawyerId" | "client"> & {
+    requestedLawyerId?: string;
+    consentVersion?: string;
+    selectiveDisclosure?: boolean;
+  }) | null;
 
   const call = (method: "get" | "post" | "delete", path: string, as = "client") =>
     request(app)[method](`/api/client/cases/case-1/documents/${path}`).set({ Authorization: `Bearer ${loginToken(as).accessToken}` });
@@ -137,6 +142,35 @@ describe("Client document actions", () => {
     it("sends nothing when nobody is engaged on the case", async () => {
       await call("delete", "d1");
       expect(emitted).to.deep.equal([]);
+    });
+
+    it("suppresses identifying events for eligible UK selective engagements only when enabled", async () => {
+      engaged = {
+        requestId: "req-1", lawyerId: "lawyer-1", requestedLawyerId: "lawyer-1",
+        client: { id: "client", name: "Sam Client" },
+        consentVersion: `${CLIENT_REQUEST_DIRECT_CONSENT_VERSION}-selective-v2`, selectiveDisclosure: true,
+      };
+      const previous = process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS;
+      const previousSharing = process.env.ENGAGEMENT_EVIDENCE_TENANTS;
+      try {
+        delete process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS;
+        delete process.env.ENGAGEMENT_EVIDENCE_TENANTS;
+        expect((await call("delete", "d1")).status).to.equal(204);
+        expect(emitted).to.have.length(1);
+        emitted.length = 0;
+        process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS = "UK";
+        expect((await call("delete", "d1")).status).to.equal(204);
+        expect(emitted).to.deep.equal([]);
+        delete process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS;
+        process.env.ENGAGEMENT_EVIDENCE_TENANTS = "UK";
+        expect((await call("delete", "d1")).status).to.equal(204);
+        expect(emitted).to.deep.equal([]);
+      } finally {
+        if (previous === undefined) delete process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS;
+        else process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS = previous;
+        if (previousSharing === undefined) delete process.env.ENGAGEMENT_EVIDENCE_TENANTS;
+        else process.env.ENGAGEMENT_EVIDENCE_TENANTS = previousSharing;
+      }
     });
   });
 

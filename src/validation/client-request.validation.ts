@@ -195,4 +195,10 @@ export const engagementThreadSchema = Joi.object({
 export const postEngagementMessageSchema = Joi.object({
   body: Joi.string().trim().allow("").max(5000).optional(),
   documentId: Joi.string().uuid().optional(),
+  expectedRevisionId: Joi.string().hex().length(64).optional(),
+});
+
+export const engagementEvidencePageSchema = Joi.object<{ cursor?: string; limit: number }>({
+  cursor: Joi.string().uuid().optional(),
+  limit: Joi.number().integer().min(1).max(25).default(15),
 });

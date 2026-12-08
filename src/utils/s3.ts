@@ -198,9 +198,14 @@ export async function getObjectStream(key: string): Promise<{ body: Readable; co
 }
 
 /** Range-aware stream for originals that require fresh browser authorization on every read. */
-export async function getOriginalStream(key: string, range?: string) {
-  const object = await client.send(new GetObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key, Range: range }));
+export async function getOriginalStream(key: string, range?: string, versionId?: string) {
+  const object = await client.send(new GetObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key, Range: range, VersionId: versionId }));
   return { body: object.Body as Readable, length: object.ContentLength, range: object.ContentRange };
+}
+
+export async function headOriginal(key: string, versionId?: string) {
+  const object = await client.send(new HeadObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key, VersionId: versionId }));
+  return { versionId: object.VersionId, length: object.ContentLength };
 }
 
 /** Streams an object to a temp file — document extraction reads uploads (up to 1 GB) this way

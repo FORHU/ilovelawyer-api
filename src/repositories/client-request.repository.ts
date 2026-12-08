@@ -145,6 +145,9 @@ export default class ClientRequestRepo {
       where: { caseId, status: "ENGAGED", ...(excludeRequestId ? { id: { not: excludeRequestId } } : {}) },
       select: {
         id: true,
+        consentVersion: true,
+        disclosure: true,
+        requestedLawyerId: true,
         client: { select: { id: true, name: true, username: true } },
         // The engaged lawyer's claim: confirming ends it ENGAGED (OrganizationChargeRepo.settle).
         claims: { where: { outcome: "ENGAGED" }, select: { lawyerId: true } },
@@ -152,7 +155,14 @@ export default class ClientRequestRepo {
     });
     const lawyerId = request?.claims[0]?.lawyerId;
     if (!request || !lawyerId) return null;
-    return { requestId: request.id, lawyerId, client: { id: request.client.id, name: request.client.name || request.client.username } };
+    return {
+      requestId: request.id,
+      lawyerId,
+      client: { id: request.client.id, name: request.client.name || request.client.username },
+      consentVersion: request.consentVersion,
+      selectiveDisclosure: request.disclosure !== null,
+      requestedLawyerId: request.requestedLawyerId,
+    };
   }
 
   /** The engagement a lawyer's workspace copy belongs to (#515), with who to tell about its AI

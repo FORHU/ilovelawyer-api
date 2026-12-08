@@ -44,6 +44,14 @@ import { getPresignedUploadUrl } from "../utils/s3";
 import { randomUUID } from "crypto";
 import { evidenceSyncStatus } from "../utils/evidence-sync-status";
 import { suggestNextEvidence } from "../utils/chatWonder";
+import { privateEvidenceEventsEnabled, supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
+
+type EngagedLawyer = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>;
+
+function usesExplicitEvidenceSharing(tenantCode: TenantCode, engaged: EngagedLawyer): boolean {
+  return privateEvidenceEventsEnabled(tenantCode) && engaged.requestedLawyerId === engaged.lawyerId &&
+    supportsExplicitEvidence(tenantCode, engaged.consentVersion, engaged.selectiveDisclosure);
+}
 
 /** The client's personal workspace, as clientWorkspaceOf(req) gives it. */
 export interface ClientWorkspace {
@@ -684,13 +692,10 @@ export default class ClientCaseSvc {
         logger.warn("Client add document: failed to link evidence to its gap", { err, caseId, documentId: doc.id, missingEvidenceId });
       });
     }
-    // Heads-up only: the engaged lawyer's own Case (ClientRequestClaim.lawyerCaseId) is a one-time
-    // seed from when they were engaged, so this document does NOT reach it, and since seeding
-    // replaced CaseAccess they can't open it on the client's case either. Sharing new documents with
-    // the lawyer (e.g. through the engagement thread) is a follow-up; until then this event must not
-    // be presented as "the lawyer can see it".
+    // Eligible named engagements announce documents through explicit Send in the engagement
+    // thread. The legacy event is still used by older workflows.
     const engaged = await ClientRequestRepo.findEngagedLawyerForCase(caseId);
-    if (engaged) {
+    if (engaged && !usesExplicitEvidenceSharing(workspace.tenantCode, engaged)) {
       const event: EngagementDocumentAddedEvent = {
         requestId: engaged.requestId,
         caseId,
@@ -712,7 +717,7 @@ export default class ClientCaseSvc {
     // The proof it was added for (the evidence step) is asked for again.
     await MissingEvidenceRepo.clearFilledByDocument(caseId, doc.id);
     const engaged = await ClientRequestRepo.findEngagedLawyerForCase(caseId);
-    if (engaged) {
+    if (engaged && !usesExplicitEvidenceSharing(workspace.tenantCode, engaged)) {
       const event: EngagementDocumentRemovedEvent = { requestId: engaged.requestId, caseId, documentId: doc.id, filename: doc.name };
       emitToUser(engaged.lawyerId, CLIENT_HANDOFF_SOCKET_EVENTS.ENGAGEMENT_DOCUMENT_REMOVED, event);
     }
