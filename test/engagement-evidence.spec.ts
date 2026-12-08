@@ -31,8 +31,6 @@ describe("versioned engagement evidence", function () {
   const original = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]);
   const replacement = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff]);
   const storage = new Map([["immutable-v1", original], ["new-unshared-v2", replacement]]);
-  const originalEnv = process.env.ENGAGEMENT_EVIDENCE_TENANTS;
-  const originalStudioEnv = process.env.ENGAGEMENT_STUDIO_EVIDENCE_TENANTS;
   const originalHead = s3.headOriginal;
   const originalStream = s3.getOriginalStream;
   const originalEmit = socket.emitToUser;
@@ -51,7 +49,6 @@ describe("versioned engagement evidence", function () {
   const lawyerAuth = (id: string) => ({ Authorization: `Bearer ${loginToken(id).accessToken}` });
 
   before(async () => {
-    process.env.ENGAGEMENT_EVIDENCE_TENANTS = "KR";
     Object.assign(socket, { emitToUser: (_id: string, event: string) => notifications.push(event) });
     Object.assign(s3, {
       headOriginal: async (_key: string, requestedVersion = version) => {
@@ -104,10 +101,6 @@ describe("versioned engagement evidence", function () {
   });
 
   after(async () => {
-    if (originalEnv === undefined) delete process.env.ENGAGEMENT_EVIDENCE_TENANTS;
-    else process.env.ENGAGEMENT_EVIDENCE_TENANTS = originalEnv;
-    if (originalStudioEnv === undefined) delete process.env.ENGAGEMENT_STUDIO_EVIDENCE_TENANTS;
-    else process.env.ENGAGEMENT_STUDIO_EVIDENCE_TENANTS = originalStudioEnv;
     Object.assign(s3, { headOriginal: originalHead, getOriginalStream: originalStream });
     Object.assign(socket, { emitToUser: originalEmit });
     await prisma.caseOutlook.deleteMany({ where: { caseId: matterId } });
@@ -138,8 +131,12 @@ describe("versioned engagement evidence", function () {
     const path = `/evidence/${shareId}/file`;
     const left = await request(app).get(`${client()}/evidence`).set(clientHeaders).expect(200);
     const right = await request(app).get(`${lawyer()}/evidence`).set(lawyerAuth(lawyerId)).expect(200);
-    expect(left.body.items).to.deep.equal(right.body.items);
-    expect((await request(app).get(`${lawyer()}/messages`).set(lawyerAuth(lawyerId)).expect(200)).body.data[0].attachment).to.deep.equal(sent.attachment);
+    const { grantId, canWithdraw, ...sharedAttachment } = sent.attachment;
+    expect(grantId).to.be.a("string");
+    expect(canWithdraw).to.equal(false);
+    expect(left.body.items).to.deep.equal([sent.attachment]);
+    expect(right.body.items).to.deep.equal([sharedAttachment]);
+    expect((await request(app).get(`${lawyer()}/messages`).set(lawyerAuth(lawyerId)).expect(200)).body.data[0].attachment).to.deep.equal(sharedAttachment);
     await request(app).head(`${client()}${path}`).set(clientHeaders).expect(200).expect("Content-Length", String(original.length));
     const downloaded = await request(app).get(`${lawyer()}${path}?download=1`).set(lawyerAuth(lawyerId)).expect(200);
     expect(downloaded.body).to.deep.equal(original);
@@ -168,9 +165,6 @@ describe("versioned engagement evidence", function () {
     await prisma.clientRequest.update({ where: { id: requestId }, data: { status: "ENGAGED" } });
     version = "new-unshared-v2";
     const studio = `/api/my-cases/${matterId}/studio-evidence`;
-    delete process.env.ENGAGEMENT_STUDIO_EVIDENCE_TENANTS;
-    await request(app).get(studio).set(lawyerAuth(lawyerId)).expect(404);
-    process.env.ENGAGEMENT_STUDIO_EVIDENCE_TENANTS = "KR";
     await request(app).get(studio).set(lawyerAuth(otherLawyerId)).expect(404);
     await request(app).get(`/api/my-cases/${caseId}/studio-evidence`).set(lawyerAuth(lawyerId)).expect(404);
     const picker = await request(app).get(`${client()}/evidence/eligible`).set(clientHeaders).expect(200);
@@ -245,7 +239,6 @@ describe("versioned engagement evidence", function () {
     let queued: QueuedAiGenerationJob | undefined;
     const actor = { side: "LAWYER" as const, tenantCode: "KR", userId: lawyerId, organizationId: null };
     try {
-      process.env.ENGAGEMENT_STUDIO_EVIDENCE_TENANTS = "KR";
       process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "KR";
       process.env.ENGAGEMENT_EVIDENCE_WITHDRAWAL_TENANTS = "KR";
       await prisma.clientRequest.update({ where: { id: requestId }, data: { status: "ENGAGED" } });
@@ -452,7 +445,7 @@ describe("versioned engagement evidence", function () {
       Object.assign(chatWonder, { callChatWonderRest: call, getChatWonderSessionId: session });
       Object.assign(AiGenerationQueue, { enqueueLawyerAction: enqueue });
       Object.assign(ConsentSvc, { assertMayRunAi });
-      for (const key of ["ENGAGEMENT_STUDIO_EVIDENCE_TENANTS", "ENGAGEMENT_STUDIO_OUTLOOK_TENANTS", "ENGAGEMENT_EVIDENCE_WITHDRAWAL_TENANTS"]) {
+      for (const key of ["ENGAGEMENT_STUDIO_OUTLOOK_TENANTS", "ENGAGEMENT_EVIDENCE_WITHDRAWAL_TENANTS"]) {
         if (env[key] === undefined) delete process.env[key];
         else process.env[key] = env[key];
       }

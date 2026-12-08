@@ -7,7 +7,7 @@ import { approvalPermissions, krSharingVersion } from "../markets/kr/consultatio
 import CaseAccess from "../utils/case-access";
 import { contentDisposition } from "../utils/content-disposition";
 import HttpError from "../utils/http-error";
-import { clientEvidenceWithdrawalEnabled, evidenceSharingEnabled, studioEvidenceEnabled, studioOutlookEnabled, supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
+import { clientEvidenceWithdrawalEnabled, studioOutlookEnabled, supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
 import { extractPages } from "../utils/document-text-extraction";
 import { isEncryptedField, openField, sealField } from "../utils/field-crypto";
 import logger from "../utils/logger";
@@ -42,7 +42,6 @@ const documentScope = (caseId: string, organizationId: string) => ({
 });
 
 async function activeEngagement(actor: EvidenceActor, requestId: string, claimId?: string, db: Prisma.TransactionClient = prisma) {
-  if (!evidenceSharingEnabled(actor.tenantCode)) return null;
   const request = await db.clientRequest.findFirst({
     where: {
       id: requestId, status: "ENGAGED", requestedLawyerId: { not: null },
@@ -328,7 +327,7 @@ export default class EngagementEvidenceSvc {
   static async create(actor: EvidenceActor, requestId: string, claimId: string, input: {
     documentId: string; expectedRevisionId: string; key: string; body: string; sealedBody: string;
   }) {
-    if (actor.side !== "CLIENT" || !evidenceSharingEnabled(actor.tenantCode)) throw notFound();
+    if (actor.side !== "CLIENT") throw notFound();
     return prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "ClientRequest" WHERE id = ${requestId} AND "clientId" = ${actor.userId} FOR UPDATE`;
       const engagement = await activeEngagement(actor, requestId, claimId, tx);
@@ -354,7 +353,7 @@ export default class EngagementEvidenceSvc {
       const stored = await versionHead(revision.key, revision.versionId);
       if (stored?.versionId !== revision.versionId || stored.length !== revision.sizeBytes) throw stale();
       const evidenceDate = await evidenceDateOf(tx, engagement.caseId, doc.id);
-      const grant = studioEvidenceEnabled(actor.tenantCode) && await tx.engagementEvidenceGrant.upsert({
+      const grant = await tx.engagementEvidenceGrant.upsert({
         where: { activeKey: digest([claimId, engagement.claim.lawyerCaseId, revision.id, engagement.consentVersion]) },
         update: {},
         create: {
@@ -373,7 +372,7 @@ export default class EngagementEvidenceSvc {
           consentVersion: engagement.consentVersion, revisionId: revision.id, sourceFileId: revision.fileId,
           storageVersionId: revision.versionId, filename: doc.name, contentType: doc.mimeType ?? "application/octet-stream",
           evidenceDate, idempotencyKey: input.key, inputDigest,
-          ...(grant && { grantId: grant.id }),
+          grantId: grant.id,
           createdAt: message.createdAt,
         },
       });
@@ -424,7 +423,7 @@ export default class EngagementEvidenceSvc {
   }
 
   static async listForMatter(actor: EvidenceActor, matterId: string, limit: number, cursor?: string) {
-    if (actor.side !== "LAWYER" || !studioEvidenceEnabled(actor.tenantCode)) throw notFound();
+    if (actor.side !== "LAWYER") throw notFound();
     const claims = await prisma.clientRequestClaim.findMany({
       where: {
         lawyerCaseId: matterId, lawyerId: actor.userId, organizationId: actor.organizationId,

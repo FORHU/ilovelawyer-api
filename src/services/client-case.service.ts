@@ -44,12 +44,12 @@ import { getPresignedUploadUrl } from "../utils/s3";
 import { randomUUID } from "crypto";
 import { evidenceSyncStatus } from "../utils/evidence-sync-status";
 import { suggestNextEvidence } from "../utils/chatWonder";
-import { privateEvidenceEventsEnabled, supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
+import { supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
 
 type EngagedLawyer = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>;
 
 function usesExplicitEvidenceSharing(tenantCode: TenantCode, engaged: EngagedLawyer): boolean {
-  return privateEvidenceEventsEnabled(tenantCode) && engaged.requestedLawyerId === engaged.lawyerId &&
+  return engaged.requestedLawyerId === engaged.lawyerId &&
     supportsExplicitEvidence(tenantCode, engaged.consentVersion, engaged.selectiveDisclosure);
 }
 
