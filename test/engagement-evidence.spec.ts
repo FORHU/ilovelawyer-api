@@ -343,6 +343,65 @@ describe("versioned engagement evidence", function () {
       expect((await snapshot()).body.outlook.id).to.equal(unrelated.id);
       process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "KR";
       expect((await snapshot()).body.outlookHistory.map((row: { id: string }) => row.id)).not.to.include(visible[0].id);
+
+      // A stable key keeps pointing at the withdrawn generation, even after a new explicit Send.
+      version = "pinned-outlook-input";
+      const { body: { attachment: oldRetry } } = await send("outlook-source");
+      expect(oldRetry).to.include({ grantId: shared.grantId, availability: "unavailable" });
+      const { body: { attachment: replacement } } = await send("explicit-new-generation");
+      expect(replacement.grantId).not.to.equal(shared.grantId);
+      const revoke = (shareId: string, expectedGrantId: string) => request(app)
+        .post(`${client()}/evidence/${shareId}/withdraw`).set(clientHeaders).send({ expectedGrantId });
+      await revoke(replacement.shareId, shared.grantId).expect(409);
+      await withdraw();
+      const replacementFile = `${lawyer()}/evidence/${replacement.shareId}/file`;
+      await request(app).get(replacementFile).set(lawyerAuth(lawyerId)).expect(200, sourceFact);
+
+      const stream = s3.getOriginalStream;
+      let blockedDuringRead = false;
+      Object.assign(s3, {
+        getOriginalStream: async (...args: Parameters<typeof stream>) => {
+          const result = await stream(...args);
+          if (args[2] === "pinned-outlook-input") {
+            await revoke(replacement.shareId, replacement.grantId).expect(204);
+            blockedDuringRead = true;
+          }
+          return result;
+        },
+      });
+      try {
+        await EngagementEvidenceSvc.processNext();
+      } finally {
+        Object.assign(s3, { getOriginalStream: stream });
+      }
+      expect(blockedDuringRead).to.equal(true);
+      const withdrawn = await prisma.engagementEvidenceGrant.findUniqueOrThrow({ where: { id: replacement.grantId } });
+      expect(withdrawn.withdrawnAt).not.to.equal(null);
+      expect(withdrawn.extractedText).to.equal(null);
+      await request(app).get(replacementFile).set(lawyerAuth(lawyerId)).expect(404);
+      expect((await snapshot()).body.outlookHistory.map((row: { id: string }) => row.id)).not.to.include(visible[0].id);
+
+      await prisma.caseOutlook.update({ where: { id: independentSnapshot.body.outlook.id }, data: { inputFingerprint: null } });
+      let providerCalled = false;
+      Object.assign(chatWonder, {
+        getChatWonderSessionId: async () => {
+          await revoke(independent.shareId, independent.grantId).expect(204);
+          return "synthetic-session";
+        },
+        callChatWonderRest: async () => {
+          providerCalled = true;
+          return {};
+        },
+      });
+      await request(app).post(regenerate).set(lawyerAuth(lawyerId)).expect(202);
+      try {
+        await CaseOutlookAiSvc.runQueued(matterId, lawyerId, actor);
+        expect.fail("Withdrawal before dispatch must prevent the provider call");
+      } catch (error) {
+        expect(error).to.have.property("statusCode", 404);
+      }
+      expect(providerCalled).to.equal(false);
+      expect((await snapshot()).body.outlookHistory.map((row: { id: string }) => row.id)).to.deep.equal([unrelated.id]);
       expect(await prisma.document.count({ where: { caseId } })).to.equal(1);
     } finally {
       Object.assign(chatWonder, { callChatWonderRest: call, getChatWonderSessionId: session });
