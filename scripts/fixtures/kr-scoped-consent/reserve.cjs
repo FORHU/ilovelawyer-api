@@ -183,13 +183,13 @@ async function reserve() {
       "eligible case and nonblank KR registration",
       "same-origin native preview and resolved MinIO presigned response matched selected SHA-256",
     ],
-    start: "node scripts/fixtures/kr-scoped-consent/serve.cjs",
+    start: `$env:KR1111_FIXTURE_PORT='${new URL(origin).port}'\nnode scripts/fixtures/kr-scoped-consent/serve.cjs`,
     android:
-      'adb -s <device> reverse tcp:48811 tcp:48811 ; flutter test integration_test/paired_consultation_consent_test.dart -d <device> --dart-define-from-file="' +
+      `adb -s <device> reverse tcp:${new URL(origin).port} tcp:${new URL(origin).port}\nflutter test integration_test/paired_consultation_consent_test.dart -d <device> --dart-define-from-file="` +
       defines +
       '"',
     reset:
-      "node scripts/fixtures/kr-scoped-consent/reserve.cjs <new-unique-lane-name>",
+      `$env:KR1111_FIXTURE_PORT='${new URL(origin).port}'\nnode scripts/fixtures/kr-scoped-consent/reserve.cjs <new-unique-lane-name>`,
     cleanup:
       "After all lanes are released, stop the fixture node process and run docker compose -f scripts/fixtures/kr-scoped-consent/compose.yaml down -v",
   };

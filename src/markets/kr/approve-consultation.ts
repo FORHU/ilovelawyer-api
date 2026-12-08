@@ -58,14 +58,17 @@ function recordApproval(a: Approval) {
       where: { id: a.claimId, requestId: a.requestId, lawyerId: a.lawyerId },
       select: { organizationId:true, outcome: true, lawyerCaseId: true, lawyer: { select: { name: true, username: true } } },
     });
-    if (ownClaim?.outcome === "ENGAGED" && ownClaim.lawyerCaseId)
-      return { caseId: ownClaim.lawyerCaseId, notification: null, scoped: !!a.expectedGenerationId };
     if (!ownClaim) throw new HttpError("상담 요청 상태를 다시 확인하세요.", 409, "INVALID_REQUEST_STATUS");
     const receipt = await tx.clientRequest.findUniqueOrThrow({where:{id:a.requestId}});
-    let accepted;
-    if (receipt.consentVersion === KR_SCOPED_CONSENT) {
+    const scoped = receipt.consentVersion === KR_SCOPED_CONSENT;
+    if (scoped) {
       if (receipt.clientId !== a.clientId || receipt.requestedLawyerId !== a.lawyerId || ownClaim.organizationId !== a.organizationId) throw new HttpError("Unavailable",404);
       if (!a.expectedGenerationId || receipt.currentGenerationId !== a.expectedGenerationId) throw stale();
+    }
+    if (ownClaim.outcome === "ENGAGED" && ownClaim.lawyerCaseId)
+      return { caseId: ownClaim.lawyerCaseId, notification: null, scoped };
+    let accepted;
+    if (scoped) {
       accepted = await loadGeneration(tx,receipt);
       try { await verifyGeneration(tx,receipt,accepted.generation,accepted.snapshot); }
       catch (error) {

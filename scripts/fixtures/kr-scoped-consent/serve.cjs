@@ -7,9 +7,15 @@ const {
   readFileSync,
   writeFileSync,
 } = require("node:fs");
-const output = join(process.cwd(), "reports", "kr1111");
+const port = Number(process.env.KR1111_FIXTURE_PORT || 48811);
+if (!Number.isInteger(port) || port < 1024 || port > 65535)
+  throw Error("Invalid local fixture port");
+const origin = `http://127.0.0.1:${port}`;
+const defaultOutput = join(process.cwd(), "reports", "kr1111");
+const output = port === 48811 ? defaultOutput : `${defaultOutput}-${port}`;
+mkdirSync(defaultOutput, { recursive: true });
 mkdirSync(output, { recursive: true });
-const secretPath = join(output, "keys.json");
+const secretPath = join(defaultOutput, "keys.json");
 if (!existsSync(secretPath))
   writeFileSync(
     secretPath,
@@ -68,7 +74,7 @@ const manifestFile = join(output, "fixture.json");
 async function seed(laneName, target = manifestFile) {
   const bcrypt = require("bcrypt");
   const svc = require("../../../src/services/client-case.service").default;
-  const manifest = { url: "http://127.0.0.1:48811", accounts: {}, lanes: {} };
+  const manifest = { url: origin, accounts: {}, lanes: {} };
   await s3.send(new aws.CreateBucketCommand({ Bucket })).catch((e) => {
     if (e.name !== "BucketAlreadyOwnedByYou") throw e;
   });
@@ -289,9 +295,9 @@ async function main() {
     if (req.url.startsWith("/files/")) return local(req, res);
     for (const handle of handlers) handle.call(app, req, res);
   });
-  app.listen(48811, "127.0.0.1", () =>
+  app.listen(port, "127.0.0.1", () =>
     console.log(
-      "Synthetic API on 127.0.0.1:48811. Private login manifest in reports/kr1111/fixture.json.",
+      `Synthetic API at ${origin}. Private login manifest at ${manifestFile}.`,
     ),
   );
 }

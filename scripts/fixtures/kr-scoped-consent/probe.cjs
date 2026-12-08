@@ -310,6 +310,14 @@ async function main() {
   ]);
   const matter = approvals[0].engagement.lawyerCaseId;
   assert.equal(approvals[1].engagement.lawyerCaseId, matter);
+  await L("post", route + "/approve", { noConflict: true }, 409);
+  await L("post", route + "/approve", {
+    noConflict: true, expectedGenerationId: generation,
+  }, 409);
+  const replay = await L("post", route + "/approve", {
+    noConflict: true, expectedGenerationId: current,
+  });
+  assert.equal(replay.engagement.lawyerCaseId, matter);
   let docs = [];
   for (let i = 0; i < 100 && !docs.length; i++) {
     docs = await prisma.document.findMany({
