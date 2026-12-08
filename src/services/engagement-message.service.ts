@@ -115,7 +115,7 @@ export default class EngagementMessageSvc {
     const messages = await Promise.all(data.map(async row => {
       const message = toDto(row, hired);
       if (!message || !row.evidenceShare || !scope) return message;
-      return { ...message, attachment: await EngagementEvidenceSvc.attachment(scope, row.evidenceShare.id) };
+      return { ...message, attachment: await EngagementEvidenceSvc.attachment(scope, row.evidenceShare.id, actor) };
     }));
     return { total, unread, data: messages.filter(message => message !== null), evidenceSharing: !!scope };
   }
@@ -137,7 +137,7 @@ export default class EngagementMessageSvc {
       emitToUser(share.recipientId, CLIENT_HANDOFF_SOCKET_EVENTS.ENGAGEMENT_MESSAGE, event);
     }
     const scope = await EngagementEvidenceSvc.scope(actor, thread.id, thread.claim.id);
-    const attachment = await EngagementEvidenceSvc.attachment(scope, share.id);
+    const attachment = await EngagementEvidenceSvc.attachment(scope, share.id, actor);
     // Storage lookup can outlast a concurrent closure or consent change.
     const currentScope = attachment && await EngagementEvidenceSvc.scope(actor, thread.id, thread.claim.id);
     return { ...message, attachment: currentScope && currentScope.consentVersion === share.consentVersion ? attachment : null };

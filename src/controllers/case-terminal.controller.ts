@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { workspaceOf } from "../utils/workspace";
 import { approvedHandoff } from "../markets/kr/approved-handoff";
 import EngagementEvidenceSvc from "../services/engagement-evidence.service";
+import { studioOutlookEnabled } from "../utils/engagement-evidence-policy";
 import { studioEvidencePageSchema } from "../validation/client-request.validation";
 import CaseSnapshotSvc from "../services/case-snapshot.service";
 import CaseTimelineSvc from "../services/case-timeline.service";
@@ -105,8 +106,10 @@ import { AnnotationKind, AnnotationTargetType, DecisionStatus } from "@prisma/cl
 
 export default class CaseTerminalCtrl {
   static async snapshot(req: Request, res: Response) {
-    const result = await CaseSnapshotSvc.get(req.params.caseId, req.user.userId);
-    return res.status(200).json(result);
+    const workspace = workspaceOf(req);
+    const result = await CaseSnapshotSvc.get(req.params.caseId, req.user.userId,
+      workspace.guest ? undefined : { ...workspace, side: "LAWYER" });
+    return res.set("Cache-Control", "private, no-store").status(200).json(result);
   }
 
   /** Queued via AiGenerationQueue (SQS) rather than run inline — the refresh chains three
@@ -815,7 +818,11 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CaseOutlookAiSvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueueLawyerAction({ kind: "caseOutlookGenerate", caseId, userId });
+    const { organizationId, tenantCode, guest } = workspaceOf(req);
+    AiGenerationQueue.enqueueLawyerAction({
+      kind: "caseOutlookGenerate", caseId, userId,
+      ...(!guest && studioOutlookEnabled(tenantCode) && { sharedOutlookWorkspace: { organizationId, tenantCode } }),
+    });
     return res.status(202).json(await AiGenerationLockSvc.getStatus(caseId, "caseOutlook"));
   }
 

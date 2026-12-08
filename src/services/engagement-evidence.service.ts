@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
 import { pipeline } from "node:stream/promises";
-import type { EngagementEvidenceShare, Prisma } from "@prisma/client";
+import type { EngagementEvidenceGrant, EngagementEvidenceShare, Prisma } from "@prisma/client";
 import type { Request, Response } from "express";
 import prisma from "../lib/prisma";
 import { approvalPermissions, krSharingVersion } from "../markets/kr/consultation";
 import CaseAccess from "../utils/case-access";
 import { contentDisposition } from "../utils/content-disposition";
 import HttpError from "../utils/http-error";
-import { evidenceSharingEnabled, studioEvidenceEnabled, supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
+import { clientEvidenceWithdrawalEnabled, evidenceSharingEnabled, studioEvidenceEnabled, studioOutlookEnabled, supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
+import { extractPages } from "../utils/document-text-extraction";
+import { isEncryptedField, openField, sealField } from "../utils/field-crypto";
+import logger from "../utils/logger";
 import { getOriginalStream, headOriginal } from "../utils/s3";
 import { readDisclosure } from "./consultation-disclosure.service";
 import { presentClientEvent } from "./client-timeline.service";
@@ -87,9 +90,15 @@ async function activeEngagement(actor: EvidenceActor, requestId: string, claimId
 }
 
 type Engagement = NonNullable<Awaited<ReturnType<typeof activeEngagement>>>;
+const EXCERPT_FIELD = "EngagementEvidenceGrant.extractedText";
+const MAX_SHARED_INPUT_BYTES = 5 * 1024 * 1024;
+const MAX_SHARED_TEXT = 12_000;
+const MAX_PROCESSING_ATTEMPTS = 3;
+const PROCESSING_LEASE_MS = 10 * 60_000;
 const attachmentWithDocument = {
   message: { select: { claimId: true, documentId: true, author: { select: { id: true, name: true, username: true } } } },
   sourceFile: { select: { id: true, s3Key: true, deletedAt: true, fileStatus: true } },
+  grant: { select: { withdrawnAt: true, processingState: true } },
 } as const;
 
 const revisionId = (documentId: string, fileId: string, key: string, storageVersion: string) =>
@@ -116,12 +125,33 @@ function belongsTo(share: EngagementEvidenceShare, engagement: Engagement) {
     share.recipientId === engagement.claim.lawyerId && share.consentVersion === engagement.consentVersion;
 }
 
+async function grantScope(grant: EngagementEvidenceGrant, db: Prisma.TransactionClient = prisma) {
+  if (grant.withdrawnAt) return null;
+  if (grant.organizationId && !await db.organizationMember.findFirst({
+    where: { organizationId: grant.organizationId, userId: grant.recipientId, status: "ACCEPTED" },
+    select: { userId: true },
+  })) return null;
+  const actor: EvidenceActor = { side: "LAWYER", userId: grant.recipientId, tenantCode: grant.tenantCode, organizationId: grant.organizationId };
+  const scope = await activeEngagement(actor, grant.requestId, grant.claimId, db);
+  if (!scope || scope.claim.lawyerCaseId !== grant.matterId || scope.clientId !== grant.senderId) return null;
+  const receipts = await db.engagementEvidenceShare.findMany({
+    where: {
+      grantId: grant.id, requestId: scope.id, consentVersion: scope.consentVersion,
+      message: { claimId: scope.claim.id, document: { caseId: scope.caseId, organizationId: scope.sourceOrganization, status: "ACTIVE" } },
+      sourceFile: { deletedAt: null, fileStatus: "ACTIVE" },
+    },
+    take: 1, orderBy: { id: "asc" },
+  });
+  return receipts[0] && belongsTo(receipts[0], scope) ? { scope, receipt: receipts[0] } : null;
+}
+
 async function resolveShare(engagement: Engagement, shareId: string) {
   const share = await prisma.engagementEvidenceShare.findFirst({
     where: { id: shareId, requestId: engagement.id, message: { claimId: engagement.claim.id } },
     include: attachmentWithDocument,
   });
   if (!share || !belongsTo(share, engagement)) return null;
+  if (share.grant?.withdrawnAt) return { share, doc: null, revision: null };
   const doc = share.message.documentId && await prisma.document.findFirst({
     where: { id: share.message.documentId, caseId: engagement.caseId, organizationId: engagement.sourceOrganization, status: "ACTIVE" },
     select: { id: true },
@@ -132,6 +162,13 @@ async function resolveShare(engagement: Engagement, shareId: string) {
   if (!doc || !file || !key || file.deletedAt || file.fileStatus !== "ACTIVE" ||
       revisionId(doc.id, file.id, key, versionId) !== share.revisionId) return { share, doc: null, revision: null };
   const data = await versionHead(key, versionId);
+  if (share.grantId) {
+    const grant = await prisma.engagementEvidenceGrant.findUniqueOrThrow({
+      where: { id: share.grantId }, select: { withdrawnAt: true, processingState: true },
+    });
+    if (grant.withdrawnAt) return { share: { ...share, grant }, doc: null, revision: null };
+    share.grant = grant;
+  }
   const revision = data?.versionId === versionId && data.length !== undefined ? { key, versionId, sizeBytes: data.length } : null;
   return { share, doc, revision };
 }
@@ -142,21 +179,132 @@ const unavailable = (share: EngagementEvidenceShare) => ({
   sharedAt: share.createdAt.toISOString(), sharedBy: null, availability: "unavailable" as const, actions: [] as string[],
 });
 
-async function attachment(engagement: Engagement, shareId: string) {
+async function attachment(engagement: Engagement, shareId: string, actor?: EvidenceActor) {
   const result = await resolveShare(engagement, shareId);
   if (!result) return null;
   const { share, doc, revision } = result;
-  if (!doc || !revision) return unavailable(share);
+  const grantFields = actor?.side === "CLIENT" && share.grantId
+    ? { grantId: share.grantId, canWithdraw: !share.grant?.withdrawnAt && clientEvidenceWithdrawalEnabled(actor.tenantCode) }
+    : {};
+  if (!doc || !revision) return { ...unavailable(share), ...grantFields };
   const author = share.message.author;
   const contentType = share.contentType;
   return {
-    ...unavailable(share), filename: share.filename, contentType, evidenceDate: share.evidenceDate,
+    ...unavailable(share), ...grantFields, filename: share.filename, contentType, evidenceDate: share.evidenceDate,
     sizeBytes: revision.sizeBytes, sharedBy: author ? { id: author.id, name: author.name ?? author.username } : null,
     availability: "available" as const, actions: safeInline(contentType) ? ["open", "download"] : ["download"],
+    ...(!actor && share.grant ? { processingState: share.grant.processingState } : {}),
   };
 }
 
 export default class EngagementEvidenceSvc {
+  static async allowsGrant(grant: EngagementEvidenceGrant, userId: string) {
+    if (grant.recipientId !== userId) return false;
+    const live = await grantScope(grant);
+    if (!live) return false;
+    const resolved = await resolveShare(live.scope, live.receipt.id);
+    return !!resolved?.revision;
+  }
+
+  static async outlookSources(matterId: string, actor: EvidenceActor) {
+    if (!studioOutlookEnabled(actor.tenantCode)) return [];
+    const grants = await prisma.engagementEvidenceGrant.findMany({
+      where: { matterId, recipientId: actor.userId, organizationId: actor.organizationId, tenantCode: actor.tenantCode,
+        withdrawnAt: null, processingState: "READY" },
+      orderBy: { id: "asc" }, take: 3,
+    });
+    const sources = [];
+    for (const grant of grants) {
+      if (!await EngagementEvidenceSvc.allowsGrant(grant, actor.userId)) continue;
+      const live = await grantScope(grant);
+      const text = openField(grant.extractedText, EXCERPT_FIELD);
+      if (live && text) sources.push({ id: grant.id, name: live.receipt.filename, text });
+    }
+    return sources;
+  }
+
+  static async fenceOutlook(tx: Prisma.TransactionClient, matterId: string, actor: EvidenceActor, ids: string[]) {
+    if (!studioOutlookEnabled(actor.tenantCode)) throw notFound();
+    for (const id of [...ids].sort()) {
+      const grant = await tx.engagementEvidenceGrant.findUnique({ where: { id } });
+      if (!grant) throw notFound();
+      await tx.$queryRaw`SELECT id FROM "ClientRequest" WHERE id = ${grant.requestId} FOR UPDATE`;
+      const current = await tx.engagementEvidenceGrant.findUniqueOrThrow({ where: { id } });
+      if (current.matterId !== matterId || current.recipientId !== actor.userId || current.organizationId !== actor.organizationId ||
+        current.tenantCode !== actor.tenantCode || current.processingState !== "READY" || !await grantScope(current, tx)) throw notFound();
+    }
+  }
+
+  static async assertOutlookVersionsAvailable(ids: string[], actor: EvidenceActor) {
+    const grants = await prisma.engagementEvidenceGrant.findMany({ where: { id: { in: ids } } });
+    if (grants.length !== ids.length) throw notFound();
+    for (const grant of grants) {
+      if (!await EngagementEvidenceSvc.allowsGrant(grant, actor.userId)) throw notFound();
+    }
+  }
+
+  static async processNext() {
+    const tenants = ["KR", "UK"].filter(studioOutlookEnabled);
+    if (!tenants.length) return;
+    const now = new Date();
+    const available = {
+      tenantCode: { in: tenants }, withdrawnAt: null, nextAttemptAt: { lte: now },
+      OR: [
+        { processingState: "PENDING" as const, attempts: { lt: MAX_PROCESSING_ATTEMPTS } },
+        { processingState: "PROCESSING" as const, leaseUntil: { lt: now } },
+      ],
+    };
+    const pending = await prisma.engagementEvidenceGrant.findFirst({ where: available, orderBy: { nextAttemptAt: "asc" } });
+    if (!pending) return;
+    const leaseUntil = new Date(now.getTime() + PROCESSING_LEASE_MS);
+    const claimed = await prisma.engagementEvidenceGrant.updateMany({
+      where: { id: pending.id, ...available, attempts: pending.attempts },
+      data: { processingState: "PROCESSING", attempts: { increment: 1 }, leaseUntil },
+    });
+    if (!claimed.count) return;
+    const owned = { id: pending.id, withdrawnAt: null, leaseUntil, processingState: "PROCESSING" as const };
+    try {
+      const live = await grantScope(pending);
+      const source = live && await resolveShare(live.scope, live.receipt.id);
+      if (!source?.revision || source.revision.sizeBytes > MAX_SHARED_INPUT_BYTES || pending.attempts >= MAX_PROCESSING_ATTEMPTS) {
+        await prisma.engagementEvidenceGrant.updateMany({ where: owned, data: { processingState: "FAILED", leaseUntil: null } });
+        return;
+      }
+      const stream = await getOriginalStream(source.revision.key, undefined, source.revision.versionId);
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of stream.body) {
+        const bytes = Buffer.from(chunk);
+        size += bytes.length;
+        if (size > MAX_SHARED_INPUT_BYTES) throw new Error("Shared evidence exceeded the processing limit");
+        chunks.push(bytes);
+      }
+      if (size !== source.revision.sizeBytes || !await EngagementEvidenceSvc.allowsGrant(pending, pending.recipientId)) throw notFound();
+      const { pages } = await extractPages(Buffer.concat(chunks), source.share.contentType, source.share.filename);
+      const text = pages.map(page => page.text).join("\n").trim().slice(0, MAX_SHARED_TEXT);
+      if (!text) throw new Error("No readable text in the shared evidence");
+      const sealed = sealField(text, EXCERPT_FIELD, true);
+      if (!isEncryptedField(sealed)) throw new Error("Shared evidence requires encrypted extraction storage");
+      await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "ClientRequest" WHERE id = ${pending.requestId} FOR UPDATE`;
+        const current = await tx.engagementEvidenceGrant.findUniqueOrThrow({ where: { id: pending.id } });
+        if (!studioOutlookEnabled(pending.tenantCode) || !await grantScope(current, tx)) throw notFound();
+        await tx.engagementEvidenceGrant.updateMany({
+          where: owned, data: { processingState: "READY", leaseUntil: null, extractedText: sealed },
+        });
+      });
+    } catch (error) {
+      logger.warn("Shared evidence processing failed", { grantId: pending.id, kind: error instanceof Error ? error.name : "unknown" });
+      await prisma.engagementEvidenceGrant.updateMany({
+        where: owned,
+        data: {
+          processingState: pending.attempts + 1 >= MAX_PROCESSING_ATTEMPTS ? "FAILED" : "PENDING",
+          leaseUntil: null, nextAttemptAt: new Date(Date.now() + 30_000 * (pending.attempts + 1)),
+        },
+      });
+    }
+  }
+
   static async scope(actor: EvidenceActor, requestId: string, claimId?: string) {
     return activeEngagement(actor, requestId, claimId);
   }
@@ -206,6 +354,16 @@ export default class EngagementEvidenceSvc {
       const stored = await versionHead(revision.key, revision.versionId);
       if (stored?.versionId !== revision.versionId || stored.length !== revision.sizeBytes) throw stale();
       const evidenceDate = await evidenceDateOf(tx, engagement.caseId, doc.id);
+      const grant = studioEvidenceEnabled(actor.tenantCode) && await tx.engagementEvidenceGrant.upsert({
+        where: { activeKey: digest([claimId, engagement.claim.lawyerCaseId, revision.id, engagement.consentVersion]) },
+        update: {},
+        create: {
+          activeKey: digest([claimId, engagement.claim.lawyerCaseId, revision.id, engagement.consentVersion]),
+          tenantCode: actor.tenantCode, requestId, claimId, matterId: engagement.claim.lawyerCaseId!,
+          senderId: actor.userId, recipientId: engagement.claim.lawyerId, organizationId: engagement.claim.organizationId,
+          revisionId: revision.id, storageVersionId: revision.versionId,
+        },
+      });
       const message = await tx.engagementMessage.create({
         data: { requestId, claimId, authorId: actor.userId, side: "CLIENT", body: input.sealedBody, documentId: doc.id },
       });
@@ -215,6 +373,7 @@ export default class EngagementEvidenceSvc {
           consentVersion: engagement.consentVersion, revisionId: revision.id, sourceFileId: revision.fileId,
           storageVersionId: revision.versionId, filename: doc.name, contentType: doc.mimeType ?? "application/octet-stream",
           evidenceDate, idempotencyKey: input.key, inputDigest,
+          ...(grant && { grantId: grant.id }),
           createdAt: message.createdAt,
         },
       });
@@ -223,11 +382,29 @@ export default class EngagementEvidenceSvc {
     });
   }
 
-  static async attachment(engagement: Engagement | null, shareId: string) {
+  static async attachment(engagement: Engagement | null, shareId: string, actor?: EvidenceActor) {
     if (!engagement) return null;
-    return attachment(engagement, shareId).catch(error => {
+    return attachment(engagement, shareId, actor).catch(error => {
       if (error instanceof HttpError && error.statusCode === 503) return null;
       throw error;
+    });
+  }
+
+  static async withdraw(actor: EvidenceActor, requestId: string, shareId: string, expectedGrantId: string) {
+    if (actor.side !== "CLIENT" || !clientEvidenceWithdrawalEnabled(actor.tenantCode)) throw notFound();
+    await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "ClientRequest" WHERE id = ${requestId} AND "clientId" = ${actor.userId} FOR UPDATE`;
+      const engagement = await activeEngagement(actor, requestId, undefined, tx);
+      if (!engagement) throw notFound();
+      const share = await tx.engagementEvidenceShare.findFirst({
+        where: { id: shareId, requestId, message: { claimId: engagement.claim.id } },
+      });
+      if (!share?.grantId || !belongsTo(share, engagement)) throw notFound();
+      if (share.grantId !== expectedGrantId) throw new HttpError("Evidence grant changed", 409, "EVIDENCE_GRANT_CONFLICT");
+      await tx.engagementEvidenceGrant.updateMany({
+        where: { id: expectedGrantId, withdrawnAt: null },
+        data: { withdrawnAt: new Date(), activeKey: null, extractedText: null, leaseUntil: null },
+      });
     });
   }
 
@@ -242,7 +419,7 @@ export default class EngagementEvidenceSvc {
       take: limit + 1, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
     const page = shares.slice(0, limit);
-    const rows = await Promise.all(page.map(share => attachment(engagement, share.id)));
+    const rows = await Promise.all(page.map(share => attachment(engagement, share.id, actor)));
     return { items: rows.filter(row => row !== null), nextCursor: shares.length > limit ? page.at(-1)?.id : null };
   }
 
@@ -266,7 +443,7 @@ export default class EngagementEvidenceSvc {
       by: ["revisionId"],
       where: {
         requestId: engagement.id, senderId: engagement.clientId, recipientId: actor.userId,
-        consentVersion: engagement.consentVersion, message: { claimId: claim.id },
+        consentVersion: engagement.consentVersion, message: { claimId: claim.id }, grant: { withdrawnAt: null },
         ...(cursor && { revisionId: { gt: cursor } }),
       },
       _min: { id: true },
@@ -300,7 +477,16 @@ export default class EngagementEvidenceSvc {
       "Content-Type": mime,
       "Content-Disposition": inline && req.query.download !== "1" ? disposition.replace(/^attachment/, "inline") : disposition,
     };
+    const assertCurrentAccess = async () => {
+      const current = await activeEngagement(actor, engagement.id, engagement.claim.id);
+      if (!current || !belongsTo(result.share, current)) throw notFound();
+      if (result.share.grantId) {
+        const grant = await prisma.engagementEvidenceGrant.findUnique({ where: { id: result.share.grantId } });
+        if (!grant || !await grantScope(grant)) throw notFound();
+      }
+    };
     if (req.method === "HEAD" && !range) {
+      await assertCurrentAccess();
       res.status(200).set(headers).set("Content-Length", String(revision.sizeBytes)).end();
       return;
     }
@@ -314,6 +500,12 @@ export default class EngagementEvidenceSvc {
       targetType: "document", targetId: doc.id, caseId: engagement.caseId,
       payload: { via: "engagement_evidence", shareId: result.share.id },
     });
+    try {
+      await assertCurrentAccess();
+    } catch (error) {
+      stream.body.destroy();
+      throw error;
+    }
     res.status(stream.range ? 206 : 200).set(headers);
     if (stream.length !== undefined) res.set("Content-Length", String(stream.length));
     if (stream.range) res.set("Content-Range", stream.range);

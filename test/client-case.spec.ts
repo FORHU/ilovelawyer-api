@@ -925,6 +925,7 @@ describe("Client app cases", () => {
       "GET /lawyer-requests/:id/evidence/eligible",
       "GET /lawyer-requests/:id/evidence",
       "GET /lawyer-requests/:id/evidence/:shareId/file",
+      "POST /lawyer-requests/:id/evidence/:shareId/withdraw",
       "GET /lawyer-invites/",
       "POST /lawyer-invites/link",
       "POST /lawyer-invites/email",

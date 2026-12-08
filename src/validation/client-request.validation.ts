@@ -206,3 +206,7 @@ export const engagementEvidencePageSchema = Joi.object<{ cursor?: string; limit:
 export const studioEvidencePageSchema = engagementEvidencePageSchema.keys({
   cursor: Joi.string().pattern(/^[0-9a-f]{64}$/).optional(),
 });
+
+export const withdrawEvidenceSchema = Joi.object<{ expectedGrantId: string }>({
+  expectedGrantId: Joi.string().uuid().required(),
+});

@@ -1678,13 +1678,48 @@ model EngagementEvidenceShare {
   evidenceDate     String?
   idempotencyKey   String
   inputDigest      String
+  grantId          String?
   createdAt        DateTime @default(now())
   message          EngagementMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
   sourceFile       File? @relation(fields: [sourceFileId], references: [id], onDelete: SetNull)
+  grant            EngagementEvidenceGrant? @relation(fields: [grantId], references: [id], onDelete: Restrict)
 
   @@unique([requestId, senderId, idempotencyKey])
   @@index([requestId, createdAt, id])
   @@index([sourceFileId])
+  @@index([grantId])
+}
+
+enum EngagementEvidenceProcessingState {
+  PENDING
+  PROCESSING
+  READY
+  FAILED
+}
+
+model EngagementEvidenceGrant {
+  id               String   @id @default(uuid())
+  activeKey        String?  @unique
+  tenantCode       String
+  requestId        String
+  claimId          String
+  matterId         String
+  senderId         String
+  recipientId      String
+  organizationId   String?
+  revisionId       String
+  storageVersionId String
+  withdrawnAt      DateTime?
+  processingState  EngagementEvidenceProcessingState @default(PENDING)
+  attempts         Int      @default(0)
+  leaseUntil       DateTime?
+  nextAttemptAt    DateTime @default(now())
+  extractedText    String?  @db.Text
+  shares           EngagementEvidenceShare[]
+  outlooks         CaseOutlookEvidenceGrant[]
+
+  @@index([matterId, recipientId])
+  @@index([processingState, nextAttemptAt])
 }
 
 // The client's rating of the lawyer after an engagement closes (#519), once per request.
@@ -2864,11 +2899,23 @@ model CaseOutlook {
   // fingerprint matches the newest row keeps it instead of asking the model again. Null on rows
   // from before the column, so their next run always writes a new row.
   inputFingerprint String?
+  sharedSourceTracked Boolean @default(false)
   createdAt        DateTime        @default(now())
 
   case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  evidenceGrants CaseOutlookEvidenceGrant[]
 
   @@index([caseId, createdAt])
+}
+
+model CaseOutlookEvidenceGrant {
+  outlookId String
+  grantId   String
+  outlook   CaseOutlook @relation(fields: [outlookId], references: [id], onDelete: Cascade)
+  grant     EngagementEvidenceGrant @relation(fields: [grantId], references: [id], onDelete: Restrict)
+
+  @@id([outlookId, grantId])
+  @@index([grantId])
 }
 
 enum RiskStatus {
