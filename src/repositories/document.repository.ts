@@ -39,7 +39,7 @@ export default class DocumentRepo {
   static async create(
     organizationId: string | null,
     userId: string,
-    data: { name: string; fileId: string; caseId?: string; consultationId?: string; mimeType?: string; fileSize?: number; category?: string; clientCategorySet?: boolean },
+    data: { name: string; fileId: string; caseId?: string; consultationId?: string; mimeType?: string; fileSize?: number; category?: string; clientCategorySet?: boolean; folderId?: string },
     client: DbClient = prisma,
   ) {
     const created = await client.document.create({ data: { organizationId, userId, ...data }, include: { file: true } });

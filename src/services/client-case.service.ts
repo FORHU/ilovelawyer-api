@@ -126,8 +126,10 @@ const archiveFirst = (workspace: ClientWorkspace) => workspace.tenantCode === "K
 
 /** A document as the client app lists it. A Document has no upload time of its own: it's made when
  * the upload is confirmed, so createdAt is when it was uploaded. createdAt stays for older apps. */
-function toDocumentDto(d: {
+export function toDocumentDto(d: {
   category?: string | null;
+  folderId?: string | null;
+  folder?: { name: string } | null;
   documentType?: string | null;
   evidenceSuggestionId?: string | null;
   evidenceSource?: string | null;
@@ -144,6 +146,11 @@ function toDocumentDto(d: {
     // The evidence step's note on it: drafted by the AI ("AI") until the client writes their own
     // ("CLIENT"). Null note with noteBy "AI" means the AI had nothing useful to say.
     category: d.category ?? null,
+    // The folder it's in (Folder, shared with the lawyer app); null = the case's top level.
+    folderId: d.folderId ?? null,
+    // Its folder's name, for the Folder column; null at the top level, or where the caller didn't
+    // load it (a single upload or retry — the case refetch that follows fills it in).
+    folderName: d.folder?.name ?? null,
     documentType: d.documentType ?? null,
     evidenceSuggestionId: d.evidenceSuggestionId ?? null,
     evidenceSource: d.evidenceSource ?? null,

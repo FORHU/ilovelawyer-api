@@ -3,7 +3,6 @@ import {
   ALLOWED_DOCUMENT_EXTENSIONS,
   ALLOWED_DOCUMENT_FILENAME_PATTERN,
   DOCUMENT_UPLOAD_BATCH_MAX,
-  DOCUMENT_UPLOAD_BATCH_MAX_BYTES,
   BULK_ACTION_MAX,
 } from "../constants";
 
@@ -17,7 +16,7 @@ const allowedFilename = Joi.string()
 /** Bytes of one file. No per-file cap beyond the batch limit itself (one file can't exceed the
  * whole upload); zero-byte files are allowed. Optional until every web client sends it — see
  * the presign schema. */
-const fileSize = Joi.number().integer().min(0).max(DOCUMENT_UPLOAD_BATCH_MAX_BYTES);
+const fileSize = Joi.number().integer().min(0);
 
 export const presignDocumentSchema = Joi.alternatives().try(
   Joi.object({

@@ -12,6 +12,7 @@ import { requireClientAi, requireClientRequests } from "../middleware/require-cl
 import { clientAiUnlimited } from "../constants/client-sites.constants";
 import clientTimeline from "./client-timeline.route";
 import ClientCaseCtrl from "../controllers/client-case.controller";
+import ClientUploadCtrl from "../controllers/client-upload.controller";
 import ClientRequestCtrl from "../controllers/client-request.controller";
 import caseLawyerInviteRoute from "./case-lawyer-invite.route";
 import ClientDictationCtrl from "../controllers/client-dictation.controller";
@@ -202,6 +203,23 @@ router.post("/cases/:caseId/documents", asyncHandler(ClientCaseCtrl.addDocument)
 // an upload it needs no AI-processing consent.
 router.delete("/cases/:caseId/documents/:documentId", asyncHandler(ClientCaseCtrl.removeDocument));
 router.get("/cases/:caseId/documents/:documentId/url", asyncHandler(ClientCaseCtrl.documentUrl));
+
+// The same uploads and nested folders as the lawyer app (ClientUploadSvc): batch presign/confirm,
+// large files in parts, no size limit. The single-file routes above stay for the mobile app.
+router.post("/cases/:caseId/uploads/presign", asyncHandler(ClientUploadCtrl.presign));
+router.post("/cases/:caseId/uploads/multipart/complete", asyncHandler(ClientUploadCtrl.completeMultipart));
+router.post("/cases/:caseId/uploads/cancel", asyncHandler(ClientUploadCtrl.cancel));
+router.post("/cases/:caseId/uploads/confirm", asyncHandler(ClientUploadCtrl.confirm));
+router.post("/cases/:caseId/documents/move", asyncHandler(ClientUploadCtrl.moveDocuments));
+router.get("/cases/:caseId/folders", asyncHandler(ClientUploadCtrl.listFolders));
+router.get("/cases/:caseId/folders/archived", asyncHandler(ClientUploadCtrl.listArchivedFolders));
+router.post("/cases/:caseId/folders", asyncHandler(ClientUploadCtrl.createFolder));
+router.post("/cases/:caseId/folders/tree", asyncHandler(ClientUploadCtrl.createFolderTree));
+router.get("/cases/:caseId/folders/:folderId/path", asyncHandler(ClientUploadCtrl.folderPath));
+router.patch("/cases/:caseId/folders/:folderId", asyncHandler(ClientUploadCtrl.updateFolder));
+router.post("/cases/:caseId/folders/:folderId/archive", asyncHandler(ClientUploadCtrl.archiveFolder));
+router.post("/cases/:caseId/folders/:folderId/unarchive", asyncHandler(ClientUploadCtrl.unarchiveFolder));
+router.delete("/cases/:caseId/folders/:folderId", asyncHandler(ClientUploadCtrl.deleteFolder));
 router.post("/cases/:caseId/documents/:documentId/retry", asyncHandler(ClientCaseCtrl.retryDocument));
 // The Overview tab (#45/#572): a client-shaped summary, read for free and regenerated through a
 // small job of its own — see ClientOverviewSvc. Generate reads documents already on the case, so

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, it } from "mocha";
 import prisma from "../src/lib/prisma";
 import * as s3 from "../src/utils/s3";
 import DocumentSvc from "../src/services/document.service";
-import LawyerUploadSvc, { lawyerUploadExpirySeconds, multipartPartSize } from "../src/services/lawyer-upload.service";
+import UploadSvc, { uploadExpirySeconds, multipartPartSize } from "../src/services/upload.service";
 import requireLawyer from "../src/middleware/require-lawyer.middleware";
 import HttpError from "../src/utils/http-error";
 import { lawyerConfirmSchema, lawyerPresignSchema } from "../src/validation/lawyer-upload.validation";
@@ -47,10 +47,10 @@ async function errorOf(run: () => Promise<unknown>): Promise<HttpError> {
 }
 
 describe("lawyer upload validation", () => {
-  it("takes a file over 1 GB, which the old presign refuses", () => {
+  it("takes a file over 1 GB, as the old presign now does too", () => {
     const files = [{ filename: "big.mp4", contentType: "video/mp4", fileSize: 3 * GB }];
     expect(lawyerPresignSchema.validate({ caseId: "c1", files }).error).to.equal(undefined);
-    expect(presignDocumentSchema.validate({ caseId: "c1", files }).error).to.exist;
+    expect(presignDocumentSchema.validate({ caseId: "c1", files }).error).to.equal(undefined);
   });
 
   it("still refuses unsupported types", () => {
@@ -67,11 +67,11 @@ describe("lawyer upload validation", () => {
   });
 });
 
-describe("lawyerUploadExpirySeconds", () => {
+describe("uploadExpirySeconds", () => {
   it("gives small files an hour and big ones longer, at most a day", () => {
-    expect(lawyerUploadExpirySeconds(1024)).to.equal(3601);
-    expect(lawyerUploadExpirySeconds(5 * GB)).to.be.greaterThan(3 * 3600);
-    expect(lawyerUploadExpirySeconds(1024 * GB)).to.equal(24 * 3600);
+    expect(uploadExpirySeconds(1024)).to.equal(3601);
+    expect(uploadExpirySeconds(5 * GB)).to.be.greaterThan(3 * 3600);
+    expect(uploadExpirySeconds(1024 * GB)).to.equal(24 * 3600);
   });
 });
 
@@ -82,7 +82,7 @@ describe("multipartPartSize", () => {
   });
 });
 
-describe("LawyerUploadSvc.presign", () => {
+describe("UploadSvc.presign", () => {
   let grants: any[];
 
   beforeEach(() => {
@@ -95,7 +95,7 @@ describe("LawyerUploadSvc.presign", () => {
   afterEach(restore);
 
   it("records a grant for each file, with its folder, and signs its upload", async () => {
-    const items = await LawyerUploadSvc.presign(
+    const items = await UploadSvc.presign(
       scope,
       "u1",
       [
@@ -113,7 +113,7 @@ describe("LawyerUploadSvc.presign", () => {
   it("refuses a folder from another case before signing anything", async () => {
     (prisma.folder as any).findMany = async () => [{ id: "f1", caseId: "c2", consultationId: null }];
     const error = await errorOf(() =>
-      LawyerUploadSvc.presign(scope, "u1", [{ filename: "a.pdf", contentType: "application/pdf", fileSize: 1, folderId: "f1" }], "c1"),
+      UploadSvc.presign(scope, "u1", [{ filename: "a.pdf", contentType: "application/pdf", fileSize: 1, folderId: "f1" }], "c1"),
     );
     expect(error.statusCode).to.equal(404);
     expect(grants).to.deep.equal([]);
@@ -126,7 +126,7 @@ describe("LawyerUploadSvc.presign", () => {
       return "upload-1";
     };
     (s3 as any).getPresignedPartUrl = async (_key: string, _id: string, part: number, size: number) => `part-${part}-${size}`;
-    const [item] = await LawyerUploadSvc.presign(scope, "u1", [{ filename: "hearing.mp4", contentType: "video/mp4", fileSize: 250 * MB }], "c1");
+    const [item] = await UploadSvc.presign(scope, "u1", [{ filename: "hearing.mp4", contentType: "video/mp4", fileSize: 250 * MB }], "c1");
     expect(started).to.equal(1);
     expect(item).to.have.property("multipart");
     const { multipart } = item as any;
@@ -137,16 +137,16 @@ describe("LawyerUploadSvc.presign", () => {
   it("has no size limit: a 30 GB file is signed like any other", async () => {
     (s3 as any).createMultipartUpload = async () => "upload-2";
     (s3 as any).getPresignedPartUrl = async () => "part";
-    const [item] = await LawyerUploadSvc.presign(scope, "u1", [{ filename: "hearing.mp4", contentType: "video/mp4", fileSize: 30 * GB }], "c1");
+    const [item] = await UploadSvc.presign(scope, "u1", [{ filename: "hearing.mp4", contentType: "video/mp4", fileSize: 30 * GB }], "c1");
     expect((item as any).multipart.parts).to.have.length(Math.ceil((30 * GB) / (100 * MB)));
     expect(grants).to.have.length(1);
   });
 });
 
-describe("LawyerUploadSvc.confirm", () => {
+describe("UploadSvc.confirm", () => {
   afterEach(restore);
 
-  it("confirms without the 1 GB batch check, passing folder and category through", async () => {
+  it("confirms with no size limit, passing folder and category through", async () => {
     let call: any[] = [];
     (prisma.folder as any).findMany = async () => [{ id: "f1", caseId: "c1", consultationId: null }];
     (DocumentSvc as any).createMany = async (...args: any[]) => {
@@ -154,9 +154,9 @@ describe("LawyerUploadSvc.confirm", () => {
       return [];
     };
     const items = [{ key: "k", name: "a.pdf", fileSize: 3 * GB, folderId: "f1", category: "Evidence" }];
-    await LawyerUploadSvc.confirm(scope, "u1", items, "c1");
+    await UploadSvc.confirm(scope, "u1", items, "c1");
     expect(call[2]).to.deep.equal(items);
-    expect(call[5]).to.deep.equal({ batchLimit: false });
+    expect(call).to.have.length(5);
   });
 });
 
