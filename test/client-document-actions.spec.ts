@@ -144,33 +144,14 @@ describe("Client document actions", () => {
       expect(emitted).to.deep.equal([]);
     });
 
-    it("suppresses identifying events for eligible UK selective engagements only when enabled", async () => {
+    it("suppresses identifying events for eligible UK selective engagements", async () => {
       engaged = {
         requestId: "req-1", lawyerId: "lawyer-1", requestedLawyerId: "lawyer-1",
         client: { id: "client", name: "Sam Client" },
         consentVersion: `${CLIENT_REQUEST_DIRECT_CONSENT_VERSION}-selective-v2`, selectiveDisclosure: true,
       };
-      const previous = process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS;
-      const previousSharing = process.env.ENGAGEMENT_EVIDENCE_TENANTS;
-      try {
-        delete process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS;
-        delete process.env.ENGAGEMENT_EVIDENCE_TENANTS;
-        expect((await call("delete", "d1")).status).to.equal(204);
-        expect(emitted).to.have.length(1);
-        emitted.length = 0;
-        process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS = "UK";
-        expect((await call("delete", "d1")).status).to.equal(204);
-        expect(emitted).to.deep.equal([]);
-        delete process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS;
-        process.env.ENGAGEMENT_EVIDENCE_TENANTS = "UK";
-        expect((await call("delete", "d1")).status).to.equal(204);
-        expect(emitted).to.deep.equal([]);
-      } finally {
-        if (previous === undefined) delete process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS;
-        else process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS = previous;
-        if (previousSharing === undefined) delete process.env.ENGAGEMENT_EVIDENCE_TENANTS;
-        else process.env.ENGAGEMENT_EVIDENCE_TENANTS = previousSharing;
-      }
+      expect((await call("delete", "d1")).status).to.equal(204);
+      expect(emitted).to.deep.equal([]);
     });
   });
 

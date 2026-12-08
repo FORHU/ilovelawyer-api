@@ -730,16 +730,9 @@ describe("Client app cases", () => {
         const emitted: unknown[] = [];
         (socket as any).emitToUser = (...args: unknown[]) => emitted.push(args);
         const koreanWorkspace = { ...workspace, tenantCode: "KR" as const };
-        const previous = process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS;
-        try {
-          process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS = "KR";
-          await ClientCaseSvc.addDocument(koreanWorkspace, "u1", "case-1", file);
-          await ClientCaseSvc.addDocument(koreanWorkspace, "u1", "case-1", file, { evidenceDraftId: "draft-1", evidenceSource: "FILE" });
-          expect(emitted).to.deep.equal([]);
-        } finally {
-          if (previous === undefined) delete process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS;
-          else process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS = previous;
-        }
+        await ClientCaseSvc.addDocument(koreanWorkspace, "u1", "case-1", file);
+        await ClientCaseSvc.addDocument(koreanWorkspace, "u1", "case-1", file, { evidenceDraftId: "draft-1", evidenceSource: "FILE" });
+        expect(emitted).to.deep.equal([]);
       });
     });
   });

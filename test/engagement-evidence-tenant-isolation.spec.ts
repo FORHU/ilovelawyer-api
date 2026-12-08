@@ -23,14 +23,13 @@ type Fixture = {
   fileId: string;
   marker: string;
 };
-const flags = ["ENGAGEMENT_EVIDENCE_TENANTS", "ENGAGEMENT_STUDIO_EVIDENCE_TENANTS", "ENGAGEMENT_STUDIO_OUTLOOK_TENANTS"] as const;
 
 describe("signed Studio evidence tenant isolation", function () {
   this.timeout(25000);
   const fixtures = new Map<Tenant, Fixture>();
   const storage = new Map<string, string>();
   const { headOriginal, getOriginalStream } = s3;
-  const env = Object.fromEntries(flags.map(flag => [flag, process.env[flag]]));
+  const previousOutlookTenants = process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS;
   const lawyerAuth = (fixture: Fixture) => ({ Authorization: `Bearer ${loginToken(fixture.lawyerId).accessToken}` });
   const clientAuth = (fixture: Fixture, tenant: Tenant) => ({
     Authorization: `Bearer ${loginToken(fixture.clientId, false, tenant).accessToken}`,
@@ -54,7 +53,7 @@ describe("signed Studio evidence tenant isolation", function () {
   };
 
   before(async () => {
-    for (const flag of flags) process.env[flag] = "KR,UK,PH";
+    process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "KR,UK,PH";
     Object.assign(s3, {
       headOriginal: async (key: string, versionId?: string) => {
         const marker = storage.get(key);
@@ -139,10 +138,8 @@ describe("signed Studio evidence tenant isolation", function () {
 
   after(async () => {
     Object.assign(s3, { headOriginal, getOriginalStream });
-    for (const flag of flags) {
-      if (env[flag] === undefined) delete process.env[flag];
-      else process.env[flag] = env[flag];
-    }
+    if (previousOutlookTenants === undefined) delete process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS;
+    else process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = previousOutlookTenants;
     for (const fixture of fixtures.values()) {
       await prisma.clientRequest.delete({ where: { id: fixture.requestId } });
       await prisma.caseOutlook.deleteMany({ where: { caseId: fixture.matterId } });
