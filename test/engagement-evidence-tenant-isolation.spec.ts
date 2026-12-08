@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { expect } from "chai";
-import request from "supertest";
+import request, { type Response } from "supertest";
 import app from "../src/app";
 import prisma from "../src/lib/prisma";
 import { CLIENT_REQUEST_DIRECT_CONSENT_VERSION } from "../src/constants/client-request.constants";
@@ -40,6 +40,19 @@ describe("signed Studio evidence tenant isolation", function () {
   const studio = (fixture: Fixture) => `/api/my-cases/${fixture.matterId}/studio-evidence`;
   const snapshot = (fixture: Fixture) => `/api/my-cases/${fixture.matterId}/snapshot`;
 
+  const expectDeniedBody = (response: Response, fixture: Fixture) => {
+    expect(response.headers["content-type"]).to.include("application/json");
+    for (const privateValue of [fixture.marker, fixture.shareId, fixture.fileId, fixture.matterId]) {
+      expect(response.text).not.to.include(privateValue);
+    }
+  };
+  const expectNoFileHeaders = (response: Response, fixture: Fixture) => {
+    for (const name of ["accept-ranges", "content-disposition", "content-range", "x-amz-version-id"]) {
+      expect(response.headers[name], name).to.be.undefined;
+    }
+    expect(response.headers["content-length"]).not.to.equal(String(Buffer.byteLength(fixture.marker)));
+  };
+
   before(async () => {
     for (const flag of flags) process.env[flag] = "KR,UK,PH";
     Object.assign(s3, {
@@ -50,7 +63,7 @@ describe("signed Studio evidence tenant isolation", function () {
       },
       getOriginalStream: async (key: string, _range: string | undefined, versionId: string) => {
         const marker = storage.get(key);
-        if (marker !== versionId) throw Object.assign(new Error("NoSuchVersion"), { $metadata: { httpStatusCode: 404 } });
+        if (!marker || marker !== versionId) throw Object.assign(new Error("NoSuchVersion"), { $metadata: { httpStatusCode: 404 } });
         return { body: Readable.from([Buffer.from(marker)]), length: Buffer.byteLength(marker) };
       },
     });
@@ -160,17 +173,29 @@ describe("signed Studio evidence tenant isolation", function () {
     it(`denies ${from} actors access to ${to} Studio, receipts, bytes and Outlook`, async () => {
       const actor = fixtures.get(from)!;
       const target = fixtures.get(to)!;
-      const lawyer = lawyerAuth(actor);
-      const control = `/api/client-requests/${target.requestId}/evidence`;
-      const client = `/api/client/lawyer-requests/${target.requestId}/evidence`;
-      for (const path of [studio(target), snapshot(target), control, `${control}/${target.shareId}/file`]) {
-        const denied = await request(app).get(path).set(lawyer).expect(404);
-        expect(denied.text).not.to.include(target.marker);
+      for (const path of [studio(target), snapshot(target)]) {
+        expectDeniedBody(await request(app).get(path).set(lawyerAuth(actor)).expect(404), target);
       }
-      await request(app).head(`${control}/${target.shareId}/file`).set(lawyer).expect(404);
-      await request(app).get(`${control}/${target.shareId}/file`).set(lawyer).set("Range", "bytes=0-1").expect(404);
-      await request(app).get(client).set(clientAuth(actor, from)).expect(404);
-      await request(app).get(`${client}/${target.shareId}/file`).set(clientAuth(actor, from)).expect(404);
+      const evidenceRoutes = [
+        { path: `/api/client-requests/${target.requestId}/evidence`, headers: lawyerAuth(actor) },
+        { path: `/api/client/lawyer-requests/${target.requestId}/evidence`, headers: clientAuth(actor, from) },
+      ];
+      for (const { path, headers } of evidenceRoutes) {
+        const filePath = `${path}/${target.shareId}/file`;
+        expectDeniedBody(await request(app).get(path).set(headers).expect(404), target);
+        const file = await request(app).get(filePath).set(headers).expect(404);
+        expectDeniedBody(file, target);
+        expectNoFileHeaders(file, target);
+        const head = await request(app).head(filePath).set(headers).expect(404);
+        expect(head.text ?? "").to.be.empty;
+        expect(head.headers.etag).to.equal(file.headers.etag);
+        expectNoFileHeaders(head, target);
+        const range = await request(app).get(filePath).set(headers).set("Range", "bytes=0-14").expect(404);
+        expectDeniedBody(range, target);
+        expect(range.text).not.to.include(target.marker.slice(0, 15));
+        expect(range.body).to.deep.equal(file.body);
+        expectNoFileHeaders(range, target);
+      }
     });
   }
 });
