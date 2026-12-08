@@ -1,4 +1,5 @@
 import type { DocumentStatus } from "@prisma/client";
+import { createHash } from "crypto";
 import prisma from "../lib/prisma";
 import ClientCaseSvc, { toDocumentDto, type ClientWorkspace } from "./client-case.service";
 import DocumentSvc from "./document.service";
@@ -14,6 +15,11 @@ import { firmScope } from "../utils/workspace";
 
 /** A folder path from a folder upload, as FolderSvc reads it: "Evidence/2024". */
 const normalizePath = (path: string) => path.split(/[/\\]+/).map((s) => s.trim()).filter(Boolean).join("/");
+
+type ConfirmIntent = { key: string; caseId?: string; consultationId?: string };
+type DocumentDto = ReturnType<typeof toDocumentDto>;
+type StoredDto = Omit<DocumentDto, "createdAt" | "uploadedAt"> & { createdAt: string; uploadedAt: string };
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 /**
  * The client app's uploads and folders (client upload parity plan, phase 1): the same pipeline
@@ -57,10 +63,52 @@ export default class ClientUploadSvc {
 
   /** Files already in S3 become documents on the case. Like a single upload (ClientCaseSvc.addDocument),
    * an engaged lawyer is told about each one. */
-  static async confirm(workspace: ClientWorkspace, userId: string, caseId: string, items: LawyerConfirmItem[]) {
+  static async confirm(workspace: ClientWorkspace, userId: string, caseId: string, items: LawyerConfirmItem[], intent?: ConfirmIntent) {
     await ClientCaseSvc.load(workspace, caseId);
     const named = items.map((item) => (item.category ? { ...item, category: ClientUploadSvc.mask(workspace, item.category) } : item));
-    const docs = await UploadSvc.confirm(ClientUploadSvc.scope(workspace), userId, named, caseId);
+    const scope = ClientUploadSvc.scope(workspace);
+    let docs: Awaited<ReturnType<typeof UploadSvc.confirm>>;
+    if (intent) {
+      // Hash the validated inputs before tenant display masking. Preserve item order and
+      // canonicalize field order and the two representations of the root folder.
+      const orderedItems = items.map(item => [
+        item.key, item.name, item.contentType, item.fileSize, item.folderId ?? null, item.category, item.documentType,
+      ]);
+      const inputHash = digest(JSON.stringify([intent.caseId, intent.consultationId, orderedItems]));
+      const identity = { caseId, workspaceId: workspace.id, clientId: userId, keyHash: digest(intent.key) };
+      const replay = async () => {
+        const receipt = await prisma.clientUploadReceipt.findUnique({ where: { caseId_workspaceId_clientId_keyHash: identity } });
+        if (!receipt) return null;
+        const currentCase = await ClientCaseSvc.load(workspace, caseId);
+        await DocumentSvc.assertCanUploadTo(scope, userId, caseId);
+        if (receipt.inputHash !== inputHash) throw new HttpError("This upload has different contents.", 409, "IDEMPOTENCY_CONFLICT");
+        await UploadSvc.assertFoldersFit(items.map(i => i.folderId), caseId);
+        const response = receipt.response as StoredDto[];
+        const visibleIds = new Set(currentCase.documents.map(doc => doc.id));
+        if (response.some(doc => !visibleIds.has(doc.id))) throw new HttpError("Document not found", 404);
+        return response.map(d => ({ ...d, createdAt: new Date(d.createdAt), uploadedAt: new Date(d.uploadedAt) }));
+      };
+      const prior = await replay();
+      if (prior) return prior;
+      await UploadSvc.assertFoldersFit(named.map(i => i.folderId), caseId);
+      try {
+        docs = await DocumentSvc.createMany(scope, userId, named, caseId, undefined, async (tx, created) => {
+          const response = created.map(doc => {
+            const dto = toDocumentDto(doc, workspace.tenantCode);
+            return { ...dto, uploadedAt: dto.uploadedAt.toISOString(), createdAt: dto.createdAt.toISOString() };
+          });
+          await tx.clientUploadReceipt.create({ data: { ...identity, inputHash, response } });
+        });
+      } catch (error) {
+        // A concurrent commit can consume the grants during preflight or win the unique
+        // receipt insert. Its receipt is visible as soon as either database write loses.
+        const winner = await replay();
+        if (winner) return winner;
+        throw error;
+      }
+    } else {
+      docs = await UploadSvc.confirm(scope, userId, named, caseId);
+    }
     const engaged = await ClientRequestRepo.findEngagedLawyerForCase(caseId);
     if (engaged) {
       for (const doc of docs) {

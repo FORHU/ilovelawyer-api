@@ -42,8 +42,11 @@ export default class ClientUploadCtrl {
   }
 
   static async confirm(req: Request, res: Response) {
-    const { items } = valid<{ items: Parameters<typeof ClientUploadSvc.confirm>[3] }>(lawyerConfirmSchema, req.body);
-    res.status(201).json(await ClientUploadSvc.confirm(clientWorkspaceOf(req), req.user.userId, req.params.caseId, items));
+    const body = valid<{ items: Parameters<typeof ClientUploadSvc.confirm>[3]; caseId?: string; consultationId?: string }>(lawyerConfirmSchema, req.body);
+    const key = req.get("Idempotency-Key");
+    if (key !== undefined && (!key.trim() || key.length > 200)) throw new HttpError("Invalid Idempotency-Key header", 400);
+    const intent = key === undefined ? undefined : { key, caseId: body.caseId, consultationId: body.consultationId };
+    res.status(201).json(await ClientUploadSvc.confirm(clientWorkspaceOf(req), req.user.userId, req.params.caseId, body.items, intent));
   }
 
   static async listFolders(req: Request, res: Response) {

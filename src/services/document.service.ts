@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import path from "path";
-import type { Prisma } from "@prisma/client";
+import type { Document, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import type { ClientWorkspace } from "./client-case.service";
 import { saveEvidenceDate } from "./client-timeline.service";
@@ -34,6 +34,8 @@ export interface EvidenceDraftFields {
   evidenceSource: "FILE" | "GMAIL";
   evidenceSuggestionId?: string;
 }
+
+type OnBatchCreated = (tx: Prisma.TransactionClient, docs: Document[]) => Promise<void>;
 
 /** Flattens the related File row's fileUrl onto the Document, matching the Swagger `UserDocument`
  * contract (a top-level `fileUrl`, not a nested `file` object) — see docs/adr for the fileUrl gap
@@ -298,6 +300,7 @@ export default class DocumentSvc {
     items: { key: string; name: string; contentType?: string; fileSize?: number; folderId?: string | null; category?: string; documentType?: string }[],
     caseId?: string,
     consultationId?: string,
+    onCreated?: OnBatchCreated,
   ) {
     await DocumentSvc.assertCanUploadTo(scope, userId, caseId, consultationId);
     const documentOrganizationId = await DocumentSvc.organizationFor(scope, caseId, consultationId);
@@ -324,6 +327,7 @@ export default class DocumentSvc {
       }));
 
       const createdDocuments = await DocumentRepo.createManyAndReturn(userDocumentData, tx);
+      await onCreated?.(tx, createdDocuments);
       return { createdDocuments, files };
     }, { timeout: DOCUMENT_CONFIRM_TX_TIMEOUT_MS });
 
