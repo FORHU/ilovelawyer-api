@@ -14,6 +14,7 @@ import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWo
 import { newTraceRun } from "./trace-collector.service";
 import { resolveAudioOverviewLanguage, voicePairForCase } from "../utils/audio-overview-voices";
 import { checkAudioOverviewTurns, isAudioOverviewJevEnabled } from "../utils/audio-overview-jev";
+import { AUDIO_OVERVIEW_WAIT_MS } from "../constants/chatWonder.constants";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 import type { AudioOverviewLanguage } from "@prisma/client";
@@ -148,7 +149,13 @@ export default class AudioOverviewSvc {
         undefined,
         undefined,
         caseLanguage?.language ?? undefined,
-        { trace, audioOverviewLanguage: scriptLanguage },
+        // chat-wonder-v2-api's own audio-overview generation call alone measured 53-63s on
+        // legal_kr turns (dev host) -- against the generic STRUCTURED_DATA_WAIT_MS (60s) shared
+        // by every post-answer extra, that left little to no margin even after reordering it to
+        // run first there (chat-wonder-v2-api#<fix/kr-audio-overview-ordering-and-retry>). This
+        // call specifically needs the script, so give it its own wider budget instead of the
+        // generic one.
+        { trace, audioOverviewLanguage: scriptLanguage, structuredDataWaitMs: AUDIO_OVERVIEW_WAIT_MS },
       );
     let result: Awaited<ReturnType<typeof streamChatWonderMessage>>;
     try {
