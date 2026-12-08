@@ -33,6 +33,14 @@ export const LEGAL_TAG_KR = "[legal ai kr]";
  * map), reasoning, and (when triggered) audio overview as concurrent lightweight LLM
  * calls before `[DONE]`. Wait this long after `__END__` for all of that. */
 export const STRUCTURED_DATA_WAIT_MS = 60_000;
+/** Audio Overview's own extras budget (streamChatWonderMessage's opts.structuredDataWaitMs),
+ * wider than STRUCTURED_DATA_WAIT_MS above: chat-wonder-v2-api's own
+ * _generate_audio_overview_script timings on legal_kr turns run 53-63s BY ITSELF (measured on
+ * the dev host, chat-wonder-v2-api#<fix/kr-audio-overview-ordering-and-retry>), which left
+ * close to or no margin under the shared 60s budget even after that PR moved it first in the
+ * extras order. 150s covers the observed worst case with real headroom instead of a second
+ * near-miss ceiling. */
+export const AUDIO_OVERVIEW_WAIT_MS = 150_000;
 
 // Case-only feature (ilovelawyer-app/CONTEXT.md's Mind Map entry) — only ever appended when
 // the message belongs to a case-linked Conversation. See streamChatWonderMessage's `caseId`

@@ -760,6 +760,10 @@ function streamChatWonderMessageOnce(
     /** Internal: set by streamChatWonderMessage, filled in here as the call runs. */
     usageProbe?: ChatWonderUsageProbe;
     pin?: Awaited<ReturnType<typeof resolveLawyerTierPin>>;
+    /** Overrides STRUCTURED_DATA_WAIT_MS for this call's post-`__END__` wait — for a caller
+     * whose extra runs reliably longer than the generic budget (AudioOverviewSvc's
+     * AUDIO_OVERVIEW_WAIT_MS; see its comment for the measured timings behind that number). */
+    structuredDataWaitMs?: number;
   },
 ): Promise<ChatWonderStreamResult> {
   userInput = maskResidentNumbers(userInput, tenantCode);
@@ -890,12 +894,13 @@ function streamChatWonderMessageOnce(
         finish();
         return;
       }
+      const waitBudgetMs = opts?.structuredDataWaitMs ?? STRUCTURED_DATA_WAIT_MS;
       logger.info("Chat Wonder: __END__ frame received, waiting for structured data", {
         sessionId,
         timeToEndFrameMs: endFrameAt - streamStartedAt,
-        structuredDataWaitBudgetMs: STRUCTURED_DATA_WAIT_MS,
+        structuredDataWaitBudgetMs: waitBudgetMs,
       });
-      postEndTimer = setTimeout(() => finish(), STRUCTURED_DATA_WAIT_MS);
+      postEndTimer = setTimeout(() => finish(), waitBudgetMs);
     };
 
     ws.onopen = () => {
