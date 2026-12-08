@@ -11,6 +11,11 @@ import { getProxyFileUrl } from "../src/utils/s3";
 import FilesSvc from "../src/services/files.service";
 import HttpError from "../src/utils/http-error";
 import { FILE_TOKEN_SECRET } from "../src/config";
+import prisma from "../src/lib/prisma";
+import CaseAccess from "../src/utils/case-access";
+import LawyerAddendumSvc from "../src/services/lawyer-addendum.service";
+import { documentFileUrl, DOCUMENT_LINK_SECONDS } from "../src/services/document.service";
+import { runWithRequestContext } from "../src/lib/request-context";
 
 function tokenFromProxyUrl(url: string): string {
   return url.replace(/^\/files\//, "");
@@ -103,5 +108,57 @@ describe("getProxyFileUrl / FilesSvc.resolve", () => {
 
   it("rejects garbage input as a generic 404", async () => {
     await expectRejected("not-a-jwt-at-all");
+  });
+
+  describe("the holder's case access, checked on every open", () => {
+    const saved = {
+      caseFindFirst: (prisma.case as any).findFirst,
+      canOpenCaseFile: CaseAccess.canOpenCaseFile,
+      assertAccepted: LawyerAddendumSvc.assertAccepted,
+    };
+    let canOpen: boolean;
+    let asked: { caseId: string; userId: string }[];
+
+    beforeEach(() => {
+      canOpen = true;
+      asked = [];
+      // The case exists and isn't purged; the addendum is accepted — only access varies here.
+      (prisma.case as any).findFirst = async () => ({ id: "case-1" });
+      (LawyerAddendumSvc as any).assertAccepted = async () => {};
+      (CaseAccess as any).canOpenCaseFile = async (caseId: string, userId: string) => {
+        asked.push({ caseId, userId });
+        return canOpen;
+      };
+    });
+
+    afterEach(() => {
+      (prisma.case as any).findFirst = saved.caseFindFirst;
+      (CaseAccess as any).canOpenCaseFile = saved.canOpenCaseFile;
+      (LawyerAddendumSvc as any).assertAccepted = saved.assertAccepted;
+    });
+
+    const issuedTo = (userId: string) =>
+      runWithRequestContext(
+        { requestId: "r", ip: "", userAgent: "", userId: () => userId, organizationId: () => "org-1", tenantCode: () => null },
+        () => documentFileUrl(`documents/cases/case-1/${Date.now()}.pdf`, "Ledger.pdf", { id: "doc-1", caseId: "case-1" }),
+      );
+
+    it("opens while the person it was issued to can still open the case", async () => {
+      await FilesSvc.resolve(tokenFromProxyUrl(issuedTo("lawyer-1")));
+      expect(asked).to.deep.equal([{ caseId: "case-1", userId: "lawyer-1" }]);
+      expect(presignCalls).to.have.length(1);
+    });
+
+    it("stops working as soon as they lose the case, though the link hasn't expired", async () => {
+      const token = tokenFromProxyUrl(issuedTo("lawyer-1"));
+      canOpen = false;
+      await expectRejected(token);
+    });
+
+    it("issues case document links for an hour", () => {
+      const claims = jwt.decode(tokenFromProxyUrl(issuedTo("lawyer-1"))) as { iat: number; exp: number };
+      expect(claims.exp - claims.iat).to.equal(DOCUMENT_LINK_SECONDS);
+      expect(DOCUMENT_LINK_SECONDS).to.equal(3600);
+    });
   });
 });

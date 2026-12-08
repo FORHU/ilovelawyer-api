@@ -20,6 +20,7 @@ import asyncHandler from "../src/utils/async-handler";
 import recordCaseItemDeletions from "../src/middleware/record-case-item-deletions.middleware";
 import { getRequestContext, requestContextMiddleware, runWithRequestContext, RequestContext } from "../src/lib/request-context";
 import HttpError from "../src/utils/http-error";
+import CaseAccess from "../src/utils/case-access";
 
 function stash<T extends object>(target: T, keys: (keyof T)[]) {
   const saved = keys.map((k) => [k, target[k]] as const);
@@ -148,13 +149,18 @@ describe("Security audit events", () => {
 
   describe("Security audit: file links", () => {
     const originals = { getPresignedGetUrl: s3.getPresignedGetUrl };
+    let restoreAccess: () => void;
 
     beforeEach(() => {
       (s3 as any).getPresignedGetUrl = async (key: string) => `https://s3.example/${key}`;
+      // The holder's case access is FilesSvc.resolve's own concern (file-proxy-token.spec.ts).
+      restoreAccess = stash(CaseAccess, ["canOpenCaseFile"]);
+      (CaseAccess as any).canOpenCaseFile = async () => true;
     });
 
     afterEach(() => {
       (s3 as any).getPresignedGetUrl = originals.getPresignedGetUrl;
+      restoreAccess();
     });
 
     const tokenOf = (url: string) => url.replace(/^\/files\//, "");

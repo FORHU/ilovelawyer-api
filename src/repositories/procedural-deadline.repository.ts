@@ -102,17 +102,19 @@ export default class ProceduralDeadlineRepo {
     return count;
   }
 
-  /** Reconciles rather than replaces — see planAiProcedureItems: ticked items survive a refresh. */
+  /** Reconciles rather than replaces — see planAiProcedureItems: ticked items survive a refresh.
+   * `kinds` limits the reconcile to the kinds this run produced (see planAiProcedureItems). */
   static async replaceAiProcedureItems(
     caseId: string,
     items: { kind: string; label: string; sourceLabel: string | null }[],
+    kinds?: readonly string[],
   ) {
     await prisma.$transaction(async (tx) => {
       const existing = await tx.procedureItem.findMany({
         where: { caseId, notes: AI_PROCEDURE_NOTE },
         select: { id: true, kind: true, label: true, done: true, sourceLabel: true },
       });
-      const plan = planAiProcedureItems(existing, items);
+      const plan = planAiProcedureItems(existing, items, kinds);
       if (plan.remove.length) await tx.procedureItem.deleteMany({ where: { caseId, id: { in: plan.remove } } });
       for (const row of plan.update) {
         await tx.procedureItem.update({ where: { id: row.id }, data: { sourceLabel: row.sourceLabel } });

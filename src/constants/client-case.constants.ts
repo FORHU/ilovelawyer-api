@@ -16,8 +16,9 @@ export const CLIENT_MESSAGE_DOCUMENTS_MAX = 5;
  * Amazon Transcribe's batch API accepts. */
 export const VOICE_MESSAGE_MAX_BYTES = 25 * 1024 * 1024;
 /** How long the link the Documents tab opens a file with stays valid. The app fetches a fresh one
- * on every View, so it only has to outlive the click. */
-export const CLIENT_DOCUMENT_LINK_SECONDS = 300;
+ * on every View; an hour, like the lawyer side's document links, so a recording or an open tab
+ * keeps working. Access is re-checked on every open (FilesSvc.resolve), whatever this is. */
+export const CLIENT_DOCUMENT_LINK_SECONDS = 3600;
 /** "What happened" and "what I want", kept together in Case.notes. */
 export const CLIENT_CASE_NOTES_MAX_LENGTH = 2000;
 /** Room for a KR intake story and the client's existing manual notes. */

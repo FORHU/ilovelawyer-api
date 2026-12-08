@@ -55,10 +55,16 @@ export async function mapDocumentToDto<
   return { ...rest, fileUrl };
 }
 
+/** How long a case document's /files link works. An hour, so a preview, a long recording being
+ * played and sought through, or a viewer tab left open keep working. Expiry is no longer what
+ * guards access: FilesSvc.resolve re-checks on every open that the person the link was issued to
+ * can still open the case (CaseAccess.canOpenCaseFile). */
+export const DOCUMENT_LINK_SECONDS = 3600;
+
 /** Carries the original filename in the token so the browser saves the document under it (the
  * S3 key is a timestamp, and without a filename the save dialog falls back to the JWT itself).
  * Inline, not attachment: Studio's Documents tile previews this same URL in an <iframe>. */
-export function documentFileUrl(s3Key: string, filename: string | null, ref: { id: string; caseId?: string | null }, expiresIn = 300): string {
+export function documentFileUrl(s3Key: string, filename: string | null, ref: { id: string; caseId?: string | null }, expiresIn = DOCUMENT_LINK_SECONDS): string {
   if (ref.caseId && s3Key.startsWith(`documents/cases/${ref.caseId}/approved/`)) {
     return `/api/auth/approved-original/${encodeURIComponent(ref.caseId)}/${encodeURIComponent(ref.id)}`;
   }

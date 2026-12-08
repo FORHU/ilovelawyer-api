@@ -982,7 +982,7 @@ export const clientAppPaths: Paths = {
       parameters: [caseId, documentId],
       responses: {
         200: {
-          description: "A same-origin /files/<token> path, good for five minutes. Fetch a new one for each open.",
+          description: "A same-origin /files/<token> path, good for an hour while the client can still open the case (checked on every open). Fetch a new one for each open.",
           content: json({ type: "object", properties: { url: { type: "string" }, expiresAt: { type: "string", format: "date-time" } } }),
         },
         404: err("Not one of this client's cases, or not a document on it"),

@@ -7,7 +7,7 @@ import { evaluateCitation } from "../src/utils/citation-validity";
 import { extractFacts, findContradictions } from "../src/utils/fact-extract";
 import { extractContradictionHits } from "../src/utils/contradiction-scan";
 import { buildContradictionPrompt } from "../src/constants/contradiction-scan.constants";
-import { extractCaseStrategy } from "../src/utils/case-strategy-parse";
+import { attachItemSources, extractCaseStrategy, pickStrategy, strategyNeedsRetry } from "../src/utils/case-strategy-parse";
 import { buildCaseStrategyPrompt } from "../src/constants/case-strategy.constants";
 import { scoreCaseRisks } from "../src/utils/case-risk-score";
 
@@ -353,8 +353,59 @@ describe("Legal Terminal — Chat Wonder case strategy parse", () => {
     const parsed = extractCaseStrategy(text);
     expect(parsed?.strategy).to.deep.equal([{ label: "Same", sourceLabel: null }]);
     expect(parsed?.todos).to.have.length(15);
-    expect(parsed?.todos[0].label).to.equal("Todo 1");
-    expect(parsed?.todos[14].label).to.equal("Todo 15");
+    expect(parsed?.todos![0].label).to.equal("Todo 1");
+    expect(parsed?.todos![14].label).to.equal("Todo 15");
+  });
+
+  it("tells a missing or broken STRATEGY block apart from an empty one", () => {
+    const missing = extractCaseStrategy(`[TODOS]["Serve summons"][/TODOS]`);
+    expect(missing?.strategy).to.equal(undefined);
+    expect(missing?.todos).to.deep.equal([{ label: "Serve summons", sourceLabel: null }]);
+
+    const broken = extractCaseStrategy(`[STRATEGY]Here is the plan: press the payment gap.[/STRATEGY]\n[TODOS]["Serve summons"][/TODOS]`);
+    expect(broken?.strategy).to.equal(undefined);
+  });
+
+  it("retries a plan that is missing, or empty beside to-dos", () => {
+    const todo = [{ label: "Serve summons", sourceLabel: null }];
+    expect(strategyNeedsRetry({ strategy: undefined, todos: todo, dates: [] })).to.equal(true);
+    expect(strategyNeedsRetry({ strategy: [], todos: todo, dates: [] })).to.equal(true);
+    expect(strategyNeedsRetry({ strategy: [], todos: [], dates: [] })).to.equal(false);
+    expect(strategyNeedsRetry({ strategy: todo, todos: todo, dates: [] })).to.equal(false);
+  });
+
+  it("keeps the first reply's plan unless only the retry has one", () => {
+    const a = [{ label: "A", sourceLabel: null }];
+    const b = [{ label: "B", sourceLabel: null }];
+    expect(pickStrategy(a, b)).to.equal(a);
+    expect(pickStrategy([], b)).to.equal(b);
+    expect(pickStrategy(undefined, b)).to.equal(b);
+    expect(pickStrategy(undefined, [])).to.deep.equal([]);
+    expect(pickStrategy(undefined, undefined)).to.equal(undefined);
+  });
+
+  it("rewrites each item's source to the exact case document name", () => {
+    const ready = [
+      { id: "11111111-aaaa", name: "04_Payment_Ledger_Gap-2.xlsx" },
+      { id: "22222222-bbbb", name: "10_Messenger_Chat_Gap-4.png" },
+    ];
+    const items = attachItemSources(
+      [
+        { label: "Handle", sourceLabel: "D1" },
+        { label: "List line", sourceLabel: "`D2` — 10_Messenger_Chat_Gap-4.png" },
+        { label: "No extension", sourceLabel: "04_payment_ledger_gap-2" },
+        { label: "Unknown", sourceLabel: "Some other file.pdf" },
+        { label: "None", sourceLabel: null },
+      ],
+      ready,
+    );
+    expect(items.map((i) => i.sourceLabel)).to.deep.equal([
+      "04_Payment_Ledger_Gap-2.xlsx",
+      "10_Messenger_Chat_Gap-4.png",
+      "04_Payment_Ledger_Gap-2.xlsx",
+      "Some other file.pdf",
+      null,
+    ]);
   });
 
   it("includes ready document ids in the Chat Wonder prompt without sample plan text", () => {
