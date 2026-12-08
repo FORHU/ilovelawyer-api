@@ -37,13 +37,17 @@ async function reserve() {
     });
   }
   async function route(path, headers, body) {
-    const res = await fetch(origin + "/api" + path, {
+    // Native requests have no browser Fetch Metadata headers.
+    const res = await require("axios").request({
+      url: origin + "/api" + path,
       method: body ? "POST" : "GET",
       headers: { ...headers, "Content-Type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
+      data: body,
+      proxy: false,
+      validateStatus: () => true,
     });
-    if (!res.ok) throw Error(`${path.split("?")[0]} returned ${res.status}`);
-    return res.json();
+    if (res.status !== 200) throw Error(`${path.split("?")[0]} returned ${res.status}`);
+    return res.data;
   }
   const headers = { "X-Client-App": "user", "X-Client-Tenant": "KR" };
   const login = await route("/auth/native/login", headers, {
