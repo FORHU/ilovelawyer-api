@@ -147,6 +147,11 @@ export const answerClientQuestionSchema = Joi.object({
   via: Joi.string().valid("tap", "typed", "voice").required(),
 });
 
+export const intakeConversationSchema = Joi.object({
+  after: Joi.string().uuid().allow(null).required(),
+  text: Joi.string().trim().min(1).max(CLIENT_STORY_MAX_LENGTH).required(),
+});
+
 export const skipClientQuestionSchema = Joi.object({
   questionId,
   // What the client is shown saying ("I'm not sure."), in their language; English when left out.

@@ -44,13 +44,13 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
     sentDocumentContext = undefined;
 
     restore = [
-      stash(ConsentSvc, ["isAllowed"]),
+      stash(ConsentSvc, ["mayRunAi"]),
       stash(DocumentRepo, ["listAllByCase"]),
       stash(CaseRepo, ["findOrganizationId"]),
       stash(ClientCaseRepo, ["findById"]),
       stash(CaseAreaSvc, ["labeller"]),
       stash(ClientCaseSvc, ["lawyerReadiness"]),
-      stash(ClientIntakeSvc, ["scheduleAuto"]),
+      stash(ClientIntakeSvc, ["scheduleAuto", "get"]),
       stash(IntakeChatRepo, [
         "findReplyState",
         "endPendingTurn",
@@ -63,7 +63,8 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
       stash(socket as any, ["emitToUser"]),
     ];
 
-    (ConsentSvc as any).isAllowed = async () => true;
+    (ConsentSvc as any).mayRunAi = async () => true;
+    (ClientIntakeSvc as any).get = async () => ({ people: [], formFields: { roleAndTerms: [{ text: "£800 still withheld" }] } });
     (DocumentRepo as any).listAllByCase = async () => [];
     (CaseRepo as any).findOrganizationId = async () => "org-1";
     (ClientCaseRepo as any).findById = async () => ({
@@ -209,6 +210,7 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
     expect(sentDocumentContext).to.include("Town or city: Manchester");
     expect(sentDocumentContext).to.include("The client is: bringing the complaint");
     expect(sentDocumentContext).to.include("Acme Ltd (Opposing party)");
+    expect(sentDocumentContext).to.include("£800 still withheld");
   });
 
   it("tells chat-wonder what Jev's own readiness check confirmed AND what's still open, so intake never re-asks the confirmed and never drops the open", async () => {
@@ -232,7 +234,7 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
     expect(sentDocumentContext).to.include("Already confirmed");
     expect(sentDocumentContext).to.include("What you want to get out of it");
     expect(sentDocumentContext).to.include("Still open");
-    expect(sentDocumentContext).to.include("never say or imply the case is ready");
+    expect(sentDocumentContext).to.include("Only claim readiness after the readiness check passes");
     expect(sentDocumentContext).to.include("What happened, and roughly when");
   });
 
@@ -267,7 +269,7 @@ describe("IntakeChatSvc: voice turns", () => {
     replyAudioKey = undefined;
 
     restore = [
-      stash(ConsentSvc, ["isAllowed"]),
+      stash(ConsentSvc, ["mayRunAi"]),
       stash(DocumentRepo, ["listAllByCase"]),
       stash(CaseRepo, ["findOrganizationId"]),
       stash(ClientCaseRepo, ["findById"]),
@@ -288,7 +290,7 @@ describe("IntakeChatSvc: voice turns", () => {
       stash(socket as any, ["emitToUser"]),
     ];
 
-    (ConsentSvc as any).isAllowed = async () => true;
+    (ConsentSvc as any).mayRunAi = async () => true;
     (DocumentRepo as any).listAllByCase = async () => [];
     (CaseRepo as any).findOrganizationId = async () => null;
     (ClientCaseRepo as any).findById = async () => null;

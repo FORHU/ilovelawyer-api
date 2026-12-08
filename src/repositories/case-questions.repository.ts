@@ -3,6 +3,7 @@ import prisma from "../lib/prisma";
 import { openIntakeField, sealIntakeField } from "../utils/intake-field-crypto";
 import type { QuestionPlan } from "../utils/client-questions-plan";
 import IntakeChatRepo from "./intake-chat.repository";
+import HttpError from "../utils/http-error";
 
 /** Bound into the sealed value, as IntakeMessage's labels are. */
 export const CASE_QUESTIONS_PLAN = "CaseQuestions.plan";
@@ -56,6 +57,29 @@ export default class CaseQuestionsRepo {
     await prisma.caseQuestions.update({
       where: { caseId },
       data: { status: data.status, total: data.total, plan: sealIntakeField(JSON.stringify(data.plan), CASE_QUESTIONS_PLAN, true) },
+    });
+  }
+
+  static async saveConversation(caseId: string, organizationId: string, userId: string, input: {
+    after: string | null; messageId: string; text?: string; reply: string; previous: CaseQuestionsRow | null; plan?: QuestionPlan;
+    place?: { jurisdiction?: string | null; ukJurisdiction?: string | null; outsideUk?: boolean };
+  }): Promise<boolean> {
+    return prisma.$transaction(async (tx) => {
+      if (!await IntakeChatRepo.appendConversation(tx, caseId, userId, input.after, input.messageId, input.text, input.reply)) return false;
+      if (input.plan) {
+        const plan = sealIntakeField(JSON.stringify(input.plan), CASE_QUESTIONS_PLAN, true);
+        const total = input.plan.questions.length;
+        const status: CaseQuestionsStatus = input.plan.questions.some((q) => q.status === "OPEN") ? "OPEN" : "DONE";
+        const data = { plan, total, status };
+        const written = input.previous
+          ? await tx.caseQuestions.updateMany({ where: { caseId, updatedAt: input.previous.updatedAt },
+            data: { ...data, updatedAt: new Date(Math.max(Date.now(), input.previous.updatedAt.getTime() + 1)) } })
+          : await tx.caseQuestions.createMany({ data: [{ caseId, ...data }], skipDuplicates: true });
+        if (!written.count) throw new HttpError("Your case has changed. Please try again.", 409, "QUESTION_NOT_CURRENT");
+      }
+      if (input.text || input.place) await tx.case.update({ where: { id: caseId, organizationId },
+        data: { ...input.place, lawyerReadiness: Prisma.DbNull } });
+      return true;
     });
   }
 

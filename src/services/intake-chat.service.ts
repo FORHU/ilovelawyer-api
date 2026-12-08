@@ -10,7 +10,7 @@ import IntakeChatGenerationQueue, { IntakeChatGenerationJob } from "../queues/in
 import { streamIntakeChatWonderMessage, getChatWonderSessionIdForIntake, IntakeGenerationCancelledError } from "../utils/intakeChatWonder";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import { excerptsWithHandles } from "../utils/case-document-handles";
-import { caseDetailsBlock, readinessBlock } from "../utils/client-intake-extract";
+import { caseDetailsBlock, intakeFacts, readinessBlock } from "../utils/client-intake-extract";
 import { redis } from "../lib/redis";
 import { emitToUser } from "../lib/socket";
 import { runInLlmUsageScope } from "../lib/llm-usage-scope";
@@ -346,6 +346,8 @@ export default class IntakeChatSvc {
           row.parties.map((p) => ({ name: p.name, designation: p.designation })),
           job.tenantCode === "UK",
         );
+        const draft = await ClientIntakeSvc.get({ id: organizationId!, tenantCode: job.tenantCode, role: "OWNER" }, caseId);
+        caseContext += `\nCase file from earlier turns. The client's latest correction takes precedence:\n${JSON.stringify(intakeFacts(draft))}`;
       }
     } catch (err) {
       logger.warn("Intake chat generation: case-details grounding unavailable, continuing without it", { err, caseId });

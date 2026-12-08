@@ -2,6 +2,8 @@ import prisma from "../lib/prisma";
 import type { CaseIntake } from "../types/client-intake";
 import { applyFactEdits } from "../utils/client-question-turn";
 import { openPlan } from "./case-questions.repository";
+import { introducesSelf, participantKind } from "../utils/client-intake-extract";
+import { openIntakeMessages } from "../utils/intake-message-content";
 
 /** What ClientIntakeSvc.generateInner reads to build the prompt: the case's own fields, its
  * parties, and its ACTIVE documents. Caller-scoped by caseId alone — same as
@@ -49,10 +51,26 @@ export default class ClientIntakeRepo {
   }
 
   static async find(caseId: string) {
-    const row = await prisma.caseClientIntake.findUnique({ where: { caseId }, include: { case: { select: { clientQuestions: { select: { plan: true } } } } } });
+    const row = await prisma.caseClientIntake.findUnique({ where: { caseId }, include: { case: { select: {
+      clientQuestions: { select: { plan: true } },
+      intakeMessages: { where: { role: "user" }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1, select: { id: true, content: true } },
+    } } } });
     if (!row) return null;
     const { case: source, ...stored } = row;
-    if (stored.data) applyFactEdits(stored.data as unknown as CaseIntake, openPlan(source.clientQuestions?.plan ?? null)?.turns ?? []);
+    if (stored.data) {
+      const data = stored.data as unknown as CaseIntake;
+      const turns = openPlan(source.clientQuestions?.plan ?? null)?.turns ?? [];
+      const opening = openIntakeMessages(source.intakeMessages)[0]?.content;
+      // Older extractions can contain the opposite of what the opening story explicitly said.
+      // Correct the reading before deriving the lists that the client and lawyer see.
+      for (const person of data.people ?? []) {
+        if (opening && participantKind(person) === "opponent" && introducesSelf(opening, person.name)) {
+          person.kind = "unknown";
+          if (participantKind({ role: person.role }) === "opponent") person.role = person.text = "unknown";
+        }
+      }
+      applyFactEdits(data, turns);
+    }
     return stored;
   }
 

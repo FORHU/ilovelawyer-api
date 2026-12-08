@@ -112,6 +112,8 @@ export interface IntakeFormFields {
   roleAndTerms: IntakeItem[];
   /** The reason the OTHER side gave for the disputed action, as stated — never inferred. */
   reasonGiven: IntakeItem[];
+  /** Latest developments reported by the client. Older readings may omit this group. */
+  currentStatus?: IntakeItem[];
   /** Which of the groups above is still empty — the fill-progress list `ilovelawyer-client`'s
    * question loop reads to skip an already-answered question or show what's left. */
   missing: ("parties" | "witnesses" | "typeOfAction" | "venue" | "timeline" | "clientGoals" | "relationship" | "roleAndTerms" | "reasonGiven")[];

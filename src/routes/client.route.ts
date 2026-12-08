@@ -170,6 +170,7 @@ router.post("/cases/:caseId/questions", requireClientAi, requireConsent("AI_PROC
 // An answer may ask the AI whether it's complete, so it needs the same consent; a skip asks nothing,
 // but the questions are an AI step all the same.
 router.post("/cases/:caseId/questions/answer", requireClientAi, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.answerQuestion));
+router.post("/cases/:caseId/questions/conversation", requireClientAi, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.converse));
 router.post("/cases/:caseId/questions/skip", requireClientAi, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.skipQuestion));
 router.get("/cases/:caseId", asyncHandler(ClientCaseCtrl.get));
 router.patch("/cases/:caseId", asyncHandler(ClientCaseCtrl.update));

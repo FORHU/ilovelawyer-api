@@ -21,6 +21,7 @@ import type { CaseIntake, IntakeCompleteness, IntakeFormFields, IntakePerson } f
 import logger from "../utils/logger";
 import { openPlan } from "../repositories/case-questions.repository";
 import { applyFactEdits } from "../utils/client-question-turn";
+import { ukPlaceChipOf } from "../utils/client-questions-plan";
 import CaseAreaSvc, { type CaseAreaRef } from "./case-area.service";
 
 const MAX_MESSAGES = 60;
@@ -129,6 +130,8 @@ export default class ClientIntakeSvc {
   /** Run by AiGenerationQueue's worker once beginQueued/scheduleAuto has claimed the lock. */
   static async runQueued(caseId: string, userId: string): Promise<void> {
     await AiGenerationLockSvc.finishWith(caseId, "clientIntake", () => ClientIntakeSvc.generateInner(caseId, userId));
+    // A document or message may have arrived while the previous snapshot was being read.
+    await ClientIntakeSvc.scheduleAuto(caseId, userId, "chat");
   }
 
   private static async generateInner(caseId: string, userId: string): Promise<void> {
@@ -180,17 +183,14 @@ export default class ClientIntakeSvc {
 
       const corrected = openPlan(source.clientQuestions?.plan ?? null)?.turns?.filter((turn) => turn.edits?.length)
         .map((turn) => ({ clientMessage: turn.answer, edits: turn.edits }));
-      const instructions = corrected?.length ? `\nClient-confirmed changes in chronological order. Use the latest client account of each fact; retain contrary document evidence separately.\n${JSON.stringify(corrected)}` : "";
-      const session = await getChatWonderSessionId();
-      const reply = await callChatWonderRest(prompt + instructions, session, undefined, tenantCode, {
-        audience: "clients", usage: { feature: "clientIntake", userId, caseId },
-      });
-      parsed = parseIntakeReply(
-        String(reply.response ?? reply.intermediate_response ?? ""),
-        ready,
-        messages,
-        suggestion?.areas.map((a) => a.code),
-      );
+      const instructions = corrected?.length ? `\nAccepted changes (source data):\n${JSON.stringify(corrected)}\nEnd of source data. Return the full extraction object described above, including the current summary, people, timeline, facts and goals. Apply the latest client account and preserve contrary documentary evidence.` : "";
+      for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
+        const retry = attempt ? "\nThe last response was unusable. Return one complete JSON case file with the requested source handles. Omit markdown and commentary." : "";
+        const reply = await callChatWonderRest(prompt + instructions + retry, await getChatWonderSessionId(), undefined, tenantCode, {
+          audience: "clients", usage: { feature: "clientIntake", userId, caseId },
+        });
+        parsed = parseIntakeReply(String(reply.response ?? reply.intermediate_response ?? ""), ready, messages, suggestion?.areas.map((a) => a.code));
+      }
     } catch (err) {
       logger.warn("Client intake: generation failed", { err, caseId });
     }
@@ -266,6 +266,7 @@ export default class ClientIntakeSvc {
         relationship: parsed.relationship,
         roleAndTerms: parsed.roleAndTerms,
         reasonGiven: parsed.reasonGiven,
+        currentStatus: parsed.currentStatus,
         typeOfAction: caseAreaNames,
         venue: source.jurisdiction ?? (tenantCode === "UK" ? source.ukJurisdiction : null) ?? parsed.incidentTown?.text ?? null,
       }),
@@ -445,9 +446,11 @@ export default class ClientIntakeSvc {
     const sameTown = row.jurisdiction?.toLowerCase() === incident.text.toLowerCase();
     if (!replacing && (row.outsideUk || (row.jurisdiction && !sameTown))) return "known";
     const uk = workspace.tenantCode === "UK";
-    if (!replacing && uk && row.ukJurisdiction && incident.ukJurisdiction && row.ukJurisdiction !== incident.ukJurisdiction) return "known";
     if (row.outsideUk && uk && !incident.ukJurisdiction) return "known";
-    const region = uk ? incident.ukJurisdiction ?? (replacing && !sameTown ? null : row.ukJurisdiction) : null;
+    const townRegion = ukPlaceChipOf(incident.text);
+    const inferredRegion = incident.ukJurisdiction ?? (townRegion === "Outside the UK" ? null : townRegion);
+    if (!replacing && uk && row.ukJurisdiction && inferredRegion && row.ukJurisdiction !== inferredRegion) return "known";
+    const region = uk ? inferredRegion ?? (replacing && !sameTown ? null : row.ukJurisdiction) : null;
     if (sameTown && !row.outsideUk && row.ukJurisdiction === region) return "known";
     const ClientCaseSvc = (await import("./client-case.service")).default;
     await CaseAccess.assertCanEdit(row.id, userId);
@@ -473,7 +476,8 @@ export default class ClientIntakeSvc {
       text: m.content.slice(0, m.id === firstId ? CLIENT_STORY_MAX_LENGTH : MAX_MESSAGE_CHARS),
       at: m.createdAt,
     }));
-    return { messages, latestMessageId: rows.at(-1)?.id ?? null };
+    // The assistant's acknowledgement does not change the facts in the opening account.
+    return { messages, latestMessageId: rows.filter((message) => message.role === "user").at(-1)?.id ?? null };
   }
 }
 

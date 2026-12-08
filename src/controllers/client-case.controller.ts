@@ -25,6 +25,7 @@ import {
   patchEvidenceReferenceSchema,
   addClientDocumentSchema,
   answerClientQuestionSchema,
+  intakeConversationSchema,
   correctClientStorySchema,
   dismissEvidenceSuggestionSchema,
   documentNoteSchema, noteDecisionSchema,
@@ -103,7 +104,16 @@ export default class ClientCaseCtrl {
   /** The Questions step: starts the case's questions (writing the list once), or picks them up
    * where the client left off. */
   static async startQuestions(req: Request, res: Response) {
+    if (req.body?.mode === "conversation") {
+      res.json(await ClientQuestionsSvc.conversation(clientWorkspaceOf(req), req.user.userId, req.params.caseId));
+      return;
+    }
     res.status(200).json(await ClientQuestionsSvc.start(clientWorkspaceOf(req), req.user.userId, req.params.caseId));
+  }
+
+  static async converse(req: Request, res: Response) {
+    const input = validate<{ after: string | null; text: string }>(intakeConversationSchema, req.body);
+    res.json(await ClientQuestionsSvc.conversation(clientWorkspaceOf(req), req.user.userId, req.params.caseId, input));
   }
 
   /** The evidence step: the proof suggested for the case, written once with the AI. */
@@ -174,7 +184,7 @@ export default class ClientCaseCtrl {
 
   /** Where the case's questions are, without starting them (null when there's no list). */
   static async questions(req: Request, res: Response) {
-    res.status(200).json(await ClientQuestionsSvc.read(clientWorkspaceOf(req), req.params.caseId));
+    res.status(200).json(await ClientQuestionsSvc.read(clientWorkspaceOf(req), req.params.caseId, req.query.mode === "conversation"));
   }
 
   /** The client's answer to the question they're on. */

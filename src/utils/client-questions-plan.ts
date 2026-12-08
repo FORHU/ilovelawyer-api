@@ -135,12 +135,13 @@ export interface OpenDetailsInput {
   missing: string[];
   knownOpponent?: boolean;
   knownGoal?: boolean;
+  knownStatus?: boolean;
   /** The readiness points the check found unmet; null when it hasn't run (or is switched off). */
   unmetReadiness: string[] | null;
 }
 
 /** The details still open for this case, in the fixed order. */
-export function openDetails({ tenantCode, place, missing, unmetReadiness, knownOpponent, knownGoal }: OpenDetailsInput): QuestionDetail[] {
+export function openDetails({ tenantCode, place, missing, unmetReadiness, knownOpponent, knownGoal, knownStatus }: OpenDetailsInput): QuestionDetail[] {
   const lacks = (field: string) => missing.includes(field);
   const unmet = (key: string) => unmetReadiness?.includes(key) ?? false;
   const placeOpen = tenantCode === "UK" ? !place.outsideUk && (!place.ukJurisdiction || (!place.where?.trim() && unmet("place"))) : !place.where?.trim();
@@ -150,8 +151,7 @@ export function openDetails({ tenantCode, place, missing, unmetReadiness, knownO
     relationship: lacks("relationship"),
     terms: lacks("roleAndTerms"),
     reasonGiven: lacks("reasonGiven"),
-    // Not yet checked counts as open: the AI drops it if the story already says where things stand.
-    status: unmetReadiness === null || unmet("status"),
+    status: !knownStatus && (unmetReadiness === null || unmet("status")),
     witnesses: lacks("witnesses"),
     goal: !knownGoal && (lacks("clientGoals") || unmet("goal")),
   };

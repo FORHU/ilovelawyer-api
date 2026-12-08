@@ -88,6 +88,7 @@ const intakeFormFields = {
     venue: { type: "string", nullable: true },
     timeline: { type: "array", items: intakeEvent },
     clientGoals: { type: "array", items: intakeItem },
+    currentStatus: { type: "array", items: intakeItem, description: "Client-reported developments, including offers and any stated outcome." },
     relationship: { type: "array", items: intakeItem, description: "The relationship the claim arises from, e.g. employee/employer, tenant/landlord" },
     roleAndTerms: { type: "array", items: intakeItem, description: "The client's role/position and the financial or contractual terms involved" },
     reasonGiven: { type: "array", items: intakeItem, description: "The reason the OTHER side gave for the disputed action, as stated — never inferred" },
@@ -1499,7 +1500,7 @@ export const clientAppPaths: Paths = {
       summary: "Where the case's questions are, without starting them",
       description: "A plain read for the case page's \"questions left\" banner: never writes a list or calls the AI. null when the case has no list yet, or it's still being written.",
       security,
-      parameters: [caseId],
+      parameters: [caseId, { in: "query", name: "mode", schema: { type: "string", enum: ["conversation"] }, description: "Return saved chronological messages and corrected case details." }],
       responses: {
         200: { description: "The same state as POST (status, total, answered, skipped, current, history), or null" },
         404: err("Case not found"),
@@ -1507,11 +1508,12 @@ export const clientAppPaths: Paths = {
     },
     post: {
       tags: [TAG],
-      summary: "The Questions step: start the details the case still needs, or pick them up where the client left off",
+      summary: "Open or resume case intake",
       description:
-        "The first call writes the case's list once: the details still open (from the intake reading's formFields.missing and the unmet lawyer-readiness points, from a fixed set, at most six, place first and what the client wants last), each worded for this client by one AI call. On a UK case with no part of the UK, the place question is the app's own, with fixed chips. Later calls return the same list. No chat credit is spent.",
+        "Conversation mode returns the saved thread and can write the first reply to a saved story. Clients using the older empty request body receive the planned questions. Both use the intake allowance.",
       security,
       parameters: [caseId],
+      requestBody: { required: false, content: json({ type: "object", properties: { mode: { type: "string", enum: ["conversation"] } } }) },
       responses: {
         200: {
           description: "Where the questions are. `total` is fixed when the list is written (0 when nothing needed asking, with status DONE).",
@@ -1519,6 +1521,7 @@ export const clientAppPaths: Paths = {
             type: "object",
             properties: {
               status: { type: "string", enum: ["OPEN", "DONE"] },
+              messages: { type: "array", items: { type: "object", properties: { id: { type: "string", format: "uuid" }, role: { type: "string", enum: ["user", "assistant"] }, text: { type: "string" } } } },
               total: { type: "integer" },
               answered: { type: "integer" },
               skipped: { type: "integer" },
@@ -1548,6 +1551,17 @@ export const clientAppPaths: Paths = {
         429: err("Too many tries in a short time"),
         502: err("QUESTIONS_FAILED: the list couldn't be written just now (nothing is saved; try again)"),
       },
+    },
+  },
+  "/client/cases/{caseId}/questions/conversation": {
+    post: {
+      tags: [TAG], security, parameters: [caseId], summary: "Send a case message and return the updated conversation",
+      requestBody: { required: true, content: json({ type: "object", required: ["after", "text"], properties: {
+        after: { type: "string", format: "uuid", nullable: true, description: "Last visible message ID, or null for an empty thread." },
+        text: { type: "string", minLength: 1, maxLength: 8000 },
+      } }) },
+      responses: { 200: { description: "Saved messages and current correctedDetails. Repeating the same message with the same cursor returns the saved result." },
+        402: err("Case intake allowance reached"), 403: err("Consent or case access required"), 409: err("The thread changed or a reply is pending"), 429: err("Too many messages") },
     },
   },
   "/client/cases/{caseId}/questions/answer": {

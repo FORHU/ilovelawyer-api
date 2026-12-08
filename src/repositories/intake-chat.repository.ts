@@ -21,7 +21,7 @@ export default class IntakeChatRepo {
   static async listByCase(caseId: string) {
     const rows = await prisma.intakeMessage.findMany({
       where: { caseId },
-      orderBy: { createdAt: "asc" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
     return openIntakeMessages(rows);
   }
@@ -60,6 +60,23 @@ export default class IntakeChatRepo {
    * a second one. */
   static async findAssistantReplyByParent(parentMessageId: string) {
     return prisma.intakeMessage.findFirst({ where: { parentMessageId, role: "assistant" }, select: { id: true } });
+  }
+
+  /** A slow generation can only append to the transcript it read. Use the streaming composer's
+   * case lock. An opening reply links to the client's already saved story. */
+  static async appendConversation(tx: Prisma.TransactionClient, caseId: string, userId: string,
+    after: string | null, messageId: string, text: string | undefined, reply: string): Promise<boolean> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockKeyFor(caseId)})`;
+    const last = await tx.intakeMessage.findFirst({ where: { caseId, role: { in: ["user", "assistant"] } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, createdAt: true, replyStatus: true } });
+    if ((last?.id ?? null) !== after || last?.replyStatus === "PENDING") return false;
+    const at = Math.max(Date.now(), (last?.createdAt.getTime() ?? 0) + 1);
+    if (text !== undefined) await tx.intakeMessage.create({ data: {
+      id: messageId, caseId, userId, role: "user", content: sealIntakeMessageContent(text), createdAt: new Date(at),
+    } });
+    await tx.intakeMessage.create({ data: { caseId, role: "assistant", parentMessageId: messageId,
+      content: sealIntakeMessageContent(reply), createdAt: new Date(at + 1) } });
+    return true;
   }
 
   /** True when this case's most recent intake turn is a user turn still awaiting its reply — the

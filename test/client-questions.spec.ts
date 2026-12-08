@@ -36,7 +36,9 @@ import {
   type QuestionDetail,
   type QuestionPlan,
 } from "../src/utils/client-questions-plan";
-import { parseTurn } from "../src/utils/client-question-turn";
+import { applyFactEdits, parseTurn } from "../src/utils/client-question-turn";
+import { deriveFormFields, parseIntakeReply } from "../src/utils/client-intake-extract";
+import LlmUsageRepo from "../src/repositories/llm-usage.repository";
 
 const stashed: (() => void)[] = [];
 function stash<T extends object>(target: T, keys: string[]) {
@@ -55,6 +57,23 @@ async function errorOf(promise: Promise<unknown>): Promise<{ status?: number; co
 
 const UK: ClientWorkspace = { id: "org-1", role: "OWNER", tenantCode: "UK" };
 const KR: ClientWorkspace = { ...UK, tenantCode: "KR" };
+
+describe("Korean conversation edits", () => {
+  const offer = (evidence: string, value: string) => parseTurn(JSON.stringify({
+    edits: [{ detail: "status", evidence, value }], reply: "제안 내용을 정리했어요.",
+  }), evidence, "ko", "", "", true);
+
+  it("checks won units and equivalent Korean currency notation before saving an edit", () => {
+    for (const [stated, same, changed] of [
+      ["50만 원", "500,000원", "55만 원"],
+      ["1억 2천만 원", "₩120,000,000", "1억 3천만 원"],
+      ["오십만 원", "50만원", "오백만 원"],
+    ]) {
+      expect(offer(`${stated}을 제안했어요.`, `${same} 제안`), stated).to.not.be.null;
+      expect(offer(`${stated}을 제안했어요.`, `${changed} 제안`), stated).to.be.null;
+    }
+  });
+});
 const CASE_ID = "case-1";
 const STORY = "My manager let me go on 3 March with no written notice. They still owe me two months' pay.";
 
@@ -64,6 +83,94 @@ const allMissing = ["parties", "witnesses", "typeOfAction", "venue", "timeline",
 describe("Client questions", () => {
   afterEach(() => {
     while (stashed.length) stashed.pop()!();
+  });
+
+  describe("conversation", () => {
+    it("reads the opening account, handles an interruption and a correction, and resumes without replaying either", async () => {
+      const story = "Hello, I'm Mika. My employer Vale Ltd in York held back £620. I want my wages.";
+      const parsed = parseIntakeReply(JSON.stringify({
+        people: [{ name: "Mika", role: "employee", kind: "client", sources: ["M1"] }, { name: "Vale Ltd", role: "employer", kind: "opponent", sources: ["M1"] }],
+        goals: [{ text: "Recover unpaid wages", sources: ["M1"] }], roleAndTerms: [{ text: "My employer Vale Ltd in York held back £620.", sources: ["M1"] }],
+      }), [], [{ id: "opening", role: "user", text: story, at: new Date() }])!;
+      const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: "York" }) };
+      const rows = [{ id: "opening", role: "user", content: story }];
+      let plan: QuestionPlan | undefined;
+      const response = (reply: string, edits: unknown[] = []) => JSON.stringify({ answer: null, reply, edits });
+      const text = "They offered £200. Can I add the payslip tomorrow?";
+      const correction = "Correction: £520 was withheld. Please pause here.";
+      const outputs = [
+        response("I’ve noted the wages Vale Ltd held back in York."),
+        JSON.stringify({ accepted: true }),
+        response("Yes, you can add it later.", [{ detail: "goal", value: "Recover unpaid wages and accept £200.", evidence: "They offered £200." }]),
+        JSON.stringify({ accepted: false, reason: "The offer is a status update. The client never said they accepted it or changed their goal." }),
+        response("Yes, you can add the payslip later. I’ve recorded their offer.", [{ detail: "status", value: "Vale Ltd offered £200.", evidence: "They offered £200." }]),
+        JSON.stringify({ accepted: true }),
+        response("I have corrected it.", [{ detail: "otherSide", value: "Mika", people: [{ name: "Mika", kind: "opponent" }], evidence: "Please pause here." }]),
+        response("I've updated the withheld amount to £520. We can pause here.", [{ detail: "terms", value: "£520 withheld", evidence: "£520 was withheld", replace: { before: "£620", after: "£520" } }]),
+        JSON.stringify({ accepted: true }),
+      ];
+      const prompts: string[] = [];
+      stash(ClientCaseSvc, ["load"]); stash(ClientIntakeSvc, ["get", "scheduleAuto"]);
+      stash(IntakeChatRepo, ["listByCase", "hasPendingTurn"]); stash(CaseQuestionsRepo, ["find", "saveConversation"]);
+      stash(chatWonder, ["callChatWonderRest", "getChatWonderSessionId"]); stash(IntakeChatSvc, ["forgetSession"]); stash(LlmUsageRepo, ["sumCostUsd"]);
+      (ClientCaseSvc as any).load = async () => ({ jurisdiction: "York", ukJurisdiction: "England and Wales", documents: [] });
+      (ClientIntakeSvc as any).get = async () => applyFactEdits(structuredClone(intake) as any, plan?.turns ?? []);
+      (ClientIntakeSvc as any).scheduleAuto = (IntakeChatSvc as any).forgetSession = async () => {};
+      (IntakeChatRepo as any).listByCase = async () => structuredClone(rows);
+      (IntakeChatRepo as any).hasPendingTurn = async () => false;
+      (LlmUsageRepo as any).sumCostUsd = async () => 0;
+      (CaseQuestionsRepo as any).find = async () => plan ? { plan: structuredClone(plan), updatedAt: new Date(1) } : null;
+      (CaseQuestionsRepo as any).saveConversation = async (_id: string, _org: string, _user: string, exchange: Parameters<typeof CaseQuestionsRepo.saveConversation>[3]) => {
+        expect(exchange.after).to.equal(rows.at(-1)?.id);
+        if (exchange.text) rows.push({ id: exchange.messageId, role: "user", content: exchange.text });
+        rows.push({ id: `reply-${rows.length}`, role: "assistant", content: exchange.reply });
+        if (exchange.plan) plan = structuredClone(exchange.plan);
+        return true;
+      };
+      (chatWonder as any).getChatWonderSessionId = async () => "session";
+      (chatWonder as any).callChatWonderRest = async (prompt: string) => {
+        prompts.push(prompt);
+        return { response: outputs.shift() };
+      };
+      const open = () => ClientQuestionsSvc.conversation(UK, "user", CASE_ID);
+      const send = (after: string, text: string) => ClientQuestionsSvc.conversation(UK, "user", CASE_ID, { after, text });
+      const first = await open();
+      expect(first.messages?.map((m) => m.text)).to.deep.equal([story, "I’ve noted the wages Vale Ltd held back in York."]);
+      expect(prompts[0]).to.include(story).and.include('"opponents":["Vale Ltd"]').and.include("Recover unpaid wages");
+      const cursor = first.messages!.at(-1)!.id;
+      const mixed = await send(cursor, text);
+      expect(mixed.correctedDetails).to.deep.equal({ status: "Vale Ltd offered £200." });
+      expect(await send(cursor, text)).to.deep.equal(mixed);
+      expect(await errorOf(send(cursor, "Some other message"))).to.deep.equal({ status: 409, code: "QUESTION_NOT_CURRENT" });
+      const paused = await send(mixed.messages!.at(-1)!.id, correction);
+      expect(outputs).to.be.empty;
+      expect(paused.messages?.at(-1)?.text).to.equal("I've updated the withheld amount to £520. We can pause here.");
+      expect(paused.current).to.be.null;
+      expect(paused.correctedDetails).to.deep.equal({ status: "Vale Ltd offered £200.", terms: "£520 withheld" });
+      expect(prompts.at(-1)).to.include("Vale Ltd offered £200.").and.include(text);
+      expect(await open()).to.deep.equal(paused);
+      expect(rows).to.have.length(6);
+    });
+
+    it("rejects an invented amount even when the model supplies a quote from the message", () => {
+      const text = "They offered £210.";
+      const raw = JSON.stringify({ reply: "I recorded the offer.", answer: null, edits: [{ detail: "status", value: "They offered £2,100.", evidence: text }] });
+      expect(parseTurn(raw, text, "en", "", "", true)).to.be.null;
+    });
+
+    it("uses only the reply when the opening file has already been read, even if the model repeats a wrong edit", () => {
+      const raw = JSON.stringify({ reply: "I’ve noted the dispute with the landlord in Leeds.", edits: [{ detail: "otherSide", value: "the tenant" }] });
+      expect(parseTurn(raw, "I'm the tenant.", "en", "", "", true, true)?.edits).to.deep.equal([]);
+    });
+
+    it("saves a supported edit when a model repeats the assistant reply in a legacy field or suggests a derived question", () => {
+      const text = "They offered £210.";
+      const reply = "I’ve recorded their offer.";
+      const raw = JSON.stringify({ reply, answer: reply, edits: [{ detail: "status", value: text, evidence: text }, { detail: "possibleNextDetails", value: "Upload proof?" }] });
+      const parsed = parseTurn(raw, text, "en", "", "", true);
+      expect(parsed?.answer).to.be.null;
+      expect(parsed?.edits.map((edit) => edit.detail)).to.deep.equal(["status"]);
+    });
   });
 
   describe("openDetails", () => {
@@ -91,6 +198,14 @@ describe("Client questions", () => {
     it("asks where things stand until the readiness check has said otherwise", () => {
       expect(openDetails({ tenantCode: "UK", place: noPlace, missing: [], unmetReadiness: null })).to.deep.equal(["status"]);
       expect(openDetails({ tenantCode: "UK", place: noPlace, missing: [], unmetReadiness: [] })).to.deep.equal([]);
+    });
+
+    it("skips the generic status question when the story already reports what happened next", () => {
+      for (const tenantCode of ["UK", "KR", "PH"] as const) {
+        for (const unmetReadiness of [null, ["status"]]) {
+          expect(openDetails({ tenantCode, place: noPlace, missing: [], knownStatus: true, unmetReadiness })).not.to.include("status");
+        }
+      }
     });
   });
 

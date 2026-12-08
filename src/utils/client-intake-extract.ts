@@ -21,8 +21,13 @@ export interface IntakeMessageInput {
   at: Date;
 }
 
-export function incidentTownInstruction(uk: boolean): string {
-  return `incidentTown: return [] if the location of the dispute is uncertain, negated or more than one place is plausible. Otherwise return one {"text":"town, city or local area exactly as named","sources":["M1"]${uk ? ',"ukJurisdiction":null' : ''}}. Cite the client's own account of the event or the property, workplace or transaction in dispute. A home address, mailing address or travel destination alone does not establish this. If their latest message explicitly corrects the incident location, include correctionQuote containing their exact statement of that correction.${uk ? ' Set ukJurisdiction to "England and Wales", "Scotland" or "Northern Ireland" only when that location in context establishes the region.' : ''}`;
+function sourceSentences(text: string): string[] {
+  return text.trim().split(/(?<=[.!?。！？])\s+|[\r\n]+/u).filter(Boolean);
+}
+
+export function incidentTownInstruction(uk: boolean, numbered = false): string {
+  const citation = numbered ? '"sentence":1' : '"evidence":"verbatim passage connecting the place to this dispute"';
+  return `incidentTown: return [] if the location of the dispute is uncertain, negated or more than one place is plausible. Otherwise return one {"text":"town, city or local area exactly as named",${citation},"sources":["M1"]${uk ? ',"ukJurisdiction":null' : ''}}. ${numbered ? "Set sentence to the number printed before the client's sentence identifying the location. " : ""}Cite the client's own account of the event or the property, workplace or transaction in dispute. A home address, mailing address or travel destination alone does not establish this. If their latest message explicitly corrects the incident location, include correctionQuote containing their exact statement of that correction.${uk ? ' Set ukJurisdiction to "England and Wales", "Scotland" or "Northern Ireland" only when that location in context establishes the region.' : ''}`;
 }
 
 export interface IntakeDocumentInput {
@@ -97,19 +102,11 @@ export function caseDetailsPeople(parties: { name: string; designation: string }
   return parties.map((p) => ({ name: p.name, role: p.designation }));
 }
 
-/** Matches only because buildIntakePrompt's "people" instruction now requires the literal word
- * "witness" in `role` for anyone who observed events without being a party to the claim — this
- * regex and that prompt wording are one contract, not two independent guesses. Before that
- * instruction existed, this matched whatever free-text role the model happened to write (e.g.
- * "coworker", "bystander"), which silently misfiled real witnesses into `parties` instead of just
- * missing them — the filter below is "not witness", so a false negative here isn't a gap, it's a
- * wrong bucket. */
-const WITNESS_ROLE = /witness/i;
-
 export function participantKind(person: Pick<IntakePerson, "kind" | "role">): NonNullable<IntakePerson["kind"]> {
   if (person.kind) return person.kind;
   if (/^(?:the )?(?:opposing party|opponent|other side)$/i.test(person.role)) return "opponent";
-  if (WITNESS_ROLE.test(person.role)) return "witness";
+  // Older files stored a witness label without a structured kind.
+  if (/witness|목격자|증인/i.test(person.role)) return "witness";
   return "unknown";
 }
 
@@ -117,7 +114,11 @@ export function participantKind(person: Pick<IntakePerson, "kind" | "role">): No
  * A helper can also introduce themselves, so this alone doesn't assign the client's role. */
 export function introducesSelf(text: string, name: string): boolean {
   const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|[.!?]\\s*)\\s*(?:(?:I['’]m|I am|my name is|ako si)\\s+${literal}(?=$|[\\s.,!?])|(?:저는|나는|제 이름은|내 이름은)\\s*${literal}(?:입니다|이에요|예요)(?=$|[\\s.,!?]))`, "iu").test(text);
+  const ownWords = text.replace(/“[^”]*”|"[^"]*"|「[^」]*」|‘[^’]*’/gu, " ");
+  const firstPerson = "(?:저는|나는|제가|제 이름은|내 이름은)";
+  const role = "(?:(?:세입자|임차인|집주인|임대인|직원|근로자|신청인|의뢰인|보호자)\\s+)?";
+  const called = "(?:이?라고\\s*(?:합니다|해요))";
+  return new RegExp(`(?:^|[.!?,;，。！？\\n])\\s*(?:(?:I['’]m|I am|my name is|ako si)\\s+${literal}|${firstPerson}\\s*${role}${literal}(?:입니다|이에요|예요|${called})|${literal}${called})(?=$|[\\s.,!?。！？])`, "iu").test(ownWords);
 }
 
 /** #157: the ticket's named field groups, derived from data ClientIntakeSvc already has — not a
@@ -135,6 +136,7 @@ export function deriveFormFields(input: {
   relationship: IntakeItem[];
   roleAndTerms: IntakeItem[];
   reasonGiven: IntakeItem[];
+  currentStatus?: IntakeItem[];
   typeOfAction: string[];
   venue: string | null;
 }): IntakeFormFields {
@@ -163,6 +165,7 @@ export function deriveFormFields(input: {
     relationship: input.relationship,
     roleAndTerms: input.roleAndTerms,
     reasonGiven: input.reasonGiven,
+    currentStatus: input.currentStatus ?? [],
     missing,
   };
 }
@@ -211,11 +214,26 @@ export function readinessBlock(criteria: { label: string; met: boolean }[]): str
   }
   if (open.length) {
     parts.push(
-      `Still open per that same independent check — keep asking for these until they're answered, and never say or imply the case is ready while any of them remain:\n${open.join("\n")}`,
+      `Still open at the last independent check. Read the latest client message first. These are possible gaps for a later follow-up, including details the client may have deferred. Answer what they asked and respect a pause. Only claim readiness after the readiness check passes:\n${open.join("\n")}`,
     );
   }
   return parts.join("\n\n");
 }
+
+export function intakeFacts(intake: CaseIntake) {
+  const fields = intake.formFields;
+  const texts = (items: IntakeItem[] | undefined) => items?.map((item) => item.text);
+  return {
+    people: intake.people.map(({ name, role, kind }) => ({ name, role, kind })),
+    opponents: fields.opponents?.map((p) => p.name), incidentTown: fields.incidentTown?.text,
+    venue: fields.venue, relationship: texts(fields.relationship), terms: texts(fields.roleAndTerms),
+    reasonGiven: texts(fields.reasonGiven), status: texts(fields.currentStatus), timeline: texts(intake.timeline), facts: texts(intake.facts),
+    goals: texts(intake.goals), deadlines: texts(intake.deadlines), conflicts: intake.conflicts?.map((c) => c.description),
+    possibleNextDetails: intake.missing?.map((gap) => gap.question),
+  };
+}
+
+export const INTAKE_FILE_TAG = "[intake file]";
 
 export function buildIntakePrompt(input: {
   tenantCode?: string;
@@ -236,7 +254,11 @@ export function buildIntakePrompt(input: {
   // way in), so it's given in full; later ones are cut.
   const firstId = msgs.find((m) => m.role === "user")?.id;
   const chatLines = [...msgHandles]
-    .map(([handle, m]) => `${handle} (${ukDay(m.at)}, ${m.role === "user" ? "client" : "AI"}): ${m.text.slice(0, m.id === firstId ? CLIENT_STORY_MAX_LENGTH : MAX_MESSAGE_CHARS)}`)
+    .map(([handle, m]) => {
+      const text = m.text.slice(0, m.id === firstId ? CLIENT_STORY_MAX_LENGTH : MAX_MESSAGE_CHARS);
+      const index = m.role === "user" ? sourceSentences(text).map((s, i) => `[${i + 1}] ${s.slice(0, 24)}`).join(" | ") : "";
+      return `${handle} (${ukDay(m.at)}, ${m.role === "user" ? "client" : "AI"}): ${text}${index ? `\nSentence starts in ${handle}: ${index}` : ""}`;
+    })
     .join("\n\n");
   const suggest = input.suggestFrom?.length ? input.suggestFrom : null;
   const suggestInstructions = suggest
@@ -253,7 +275,7 @@ suggestedTitle and suggestedAreas need no sources.`
       .map((d, i) => `${d.id}: ${d.name}${input.documents[i]?.note ? ` (the client's note: ${input.documents[i]!.note})` : ""}`)
       .join("\n") || "(none uploaded yet)";
 
-  return `You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
+  return `${INTAKE_FILE_TAG} You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. Write the summary and other client-visible descriptions, questions and explanations in the language of the client's account. Preserve names, source quotations, and JSON keys and enum values. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
 
 Today's date is ${input.today}.
 
@@ -266,18 +288,18 @@ Conversation (cite by its handle, e.g. M1):
 ${chatLines || "(no conversation yet)"}
 
 From the conversation and the documents only — never invent or infer anything not stated — extract:
-- For every person add "kind": "client", "opponent", "witness", "other" or "unknown". Read relationships from the client's account. Use first-person identification for the speaker and the stated relationship for the other side. A helper speaking for someone is distinct from the person whose case it is. Keep all names for redaction even when their role is unknown.
-- ${incidentTownInstruction((input.tenantCode ?? "UK") === "UK")}
+- For every person add "kind": "client", "opponent", "witness", "other" or "unknown". "client" means the person whose job, property, money, injury or dispute is at issue. When a speaker helps someone else, mark the helper "other" and the affected person "client" if the source identifies them. Merely introducing oneself does not establish who owns the claim. Keep all names for redaction even when their role is unknown.
+- ${incidentTownInstruction((input.tenantCode ?? "UK") === "UK", true)}
 - Apply the client's latest explicit correction to their own account across all fields, including the summary and storySoFar. An assistant question repeating an earlier amount, name or assumption is not evidence. Keep genuinely conflicting documentary accounts attributed to their sources. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
-- people: every actual name you see anywhere above — in the conversation or in a document excerpt — of a person, company or organisation, whoever they are: the client themselves if a document uses their name, the other side, a witness, an insurer, a solicitor on a letter, anyone. This list drives redaction before a lawyer sees any of this, so completeness matters more than relevance — include a name even if their role is unclear or they otherwise wouldn't be worth mentioning. Give each their name exactly as written, their role if known (or "unclear" if not), and the message or document handle(s) it came from. If this person saw or can speak to what happened but is not themselves bringing or defending the claim, their role MUST contain the word "witness" (e.g. "witness", "witness — coworker who was present", "witness to the dismissal") — that exact word, not just the idea of it, is what tells the intake form to list them as a witness rather than a party, so never describe one only as "coworker", "bystander", or "passerby" without it.
+- people: include every named person, company or organisation from the conversation and documents, even when their role is unclear. All names are needed for redaction. Give each their name as written without an attached grammatical particle, their role in the client's language, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
 - timeline: dated events, each with a date (YYYY-MM-DD if a full date is given, or null if not), datePrecision ("DAY"/"MONTH"/"YEAR"/"UNKNOWN"), and its source handle(s). Never work out a date yourself — only use one that is actually stated or computable from a stated relative date ("last Tuesday") against today's date.
 - facts: other important factual statements, each with its source handle(s).
-- goals: what the client said they want to happen.
+- goals: what the client said they want to happen. Keep the other side's offer or demand in attributed facts, even when it concerns money the client wants to recover.
 - concerns: what the client said they are worried about.
 - questionsForLawyer: anything the client explicitly asked to have a lawyer answer, or clearly wants a lawyer's view on, including anything that would be legal advice.
 - deadlines: a hearing, deadline or time limit, ONLY when a specific date or clearly stated time is actually given — never computed from a legal rule. Include the date if given (YYYY-MM-DD), else null, and say what was said.
 - relationship: the nature of the relationship between the client and the other side that this claim arises from (e.g. "employee of Acme Logistics since 2021", "tenant of 12 Mill Street", "customer under a 2024 service contract") — only when actually stated, never guessed from the type of case alone.
-- roleAndTerms: the client's role or position and the financial or contractual terms involved (a job title and salary; a tenancy's rent and length; a contract's value and what was to be delivered) — only when actually stated.
+- accountDetails: take each distinct statement about the original arrangement, money or subsequent events. Classify money by what happened to it. Use "originalTerms" for the agreement, "actualPayment" for money actually paid or received (including a later partial refund), "amountInDispute" for what was withheld, charged or remains owed, and "offer" for money proposed. Use "laterDevelopment" for other developments, including a statement that a payment has not arrived. Record each stated amount with its meaning, even when several appear in one sentence. The other side's reasons belong in reasonGiven and the client's desired outcome belongs in goals. For each client-sourced item copy their original clause exactly, including any qualification of the offer or its outcome. Do not infer amounts by subtraction. Document-only developments belong in the attributed facts and timeline.
 - reasonGiven: the reason the OTHER side gave for the action being disputed (why they say they dismissed, evicted, refused, terminated, etc.) — the reason as stated, never a reason you infer must be true.
 - missing: open questions a solicitor would need answered that nothing above covers yet (no sources needed). When the client was asked something and said they don't know or aren't sure, never guess the answer: list it here as a question for the lawyer to ask them.
 - conflicts: places where two or more sources disagree on a fact, date, or detail — each needs at least two source handles, one from each side of the disagreement.
@@ -290,7 +312,7 @@ ${input.documentExcerpts}
 The "summary" must be consistent with every other field you produce here, not written as if the documents list or excerpts above didn't exist. If a document is listed above, the summary must not say no documents were provided — say what they show instead, or that they're still being read if excerpts aren't available yet. If "timeline"/"facts" below cite a document for something, the summary citing or contradicting that same fact must agree with it.
 
 Reply with only this JSON and nothing else, omitting a list entirely (as []) when there's nothing to put in it:
-{"summary": "80-150 words, plain English, neutral, third person, no legal conclusions", "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sources": ["M1"], "ukJurisdiction": null}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "sources": ["M1"]}], "roleAndTerms": [{"text": "", "sources": ["M1"]}], "reasonGiven": [{"text": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", "D1 p.2"]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
+{"summary": "short, neutral, third person, in the client's language, no legal conclusions", "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sentence": 1, "sources": ["M1"]${(input.tenantCode ?? "UK") === "UK" ? ', "ukJurisdiction": null' : ""}}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "sources": ["M1"]}], "accountDetails": [{"kind":"originalTerms|actualPayment|amountInDispute|offer|laterDevelopment","text":"exact source clause","sources":["M1"]}], "reasonGiven": [{"text": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", "D1 p.2"]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
 }
 
 /** A day as the client sees it, UK time (same rule as client-request-brief.service.ts's ukDay). */
@@ -347,10 +369,23 @@ export function parseIncidentTown(value: unknown, messages: IntakeMessageInput[]
   if (!raw || !town || town.length > 100 || !/^[\p{L}\p{M}][\p{L}\p{M} .’'-]*$/u.test(town)) return null;
   const literal = town.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Korean place names in ordinary sentences take attached case particles.
-  const suffix = /[가-힣]$/u.test(town) ? "(?:(?:특별자치시|광역시|특별시|시|도|군|구)?(?:에서는|에서|에는|으로|까지|에|의|은|는|이|가|로)?)" : "";
+  const korean = /[가-힣]$/u.test(town);
+  const district = "(?:특별자치시|광역시|특별시|시|도|군|구)?";
+  const suffix = korean ? `${district}(?:에서는|에서|에는|으로|까지|에|의|은|는|이|가|로)?` : "";
   const named = new RegExp(`(?<![\\p{L}\\p{M}])${literal}${suffix}(?![\\p{L}\\p{M}])`, "iu");
-  const sources = parseSources(raw, [], messages).filter((s) =>
-    messages.some((m) => m.id === s.messageId && m.role === "user" && named.test(m.text)));
+  const homeMention = korean ? new RegExp(`(?<![\\p{L}\\p{M}])${literal}${district}에(?:서|는)?\\s*(?:살(?:아요|고|지만|았어요)|삽니다|거주(?:해요|합니다|하고|하지만))|(?:거주지|집\\s*주소|사는\\s*곳)(?:은|는|가|이)?\\s*${literal}${district}`, "gu") : null;
+  const evidence = str(raw.evidence);
+  const sources = parseSources(raw, [], messages).filter((s) => messages.some((m) => {
+    if (m.id !== s.messageId || m.role !== "user") return false;
+    let source = m.text;
+    if (raw.sentence !== undefined) {
+      if (typeof raw.sentence !== "number" || !Number.isInteger(raw.sentence)) return false;
+      source = sourceSentences(source)[raw.sentence - 1] ?? "";
+    } else if (evidence && (!source.includes(evidence) || !named.test(evidence))) return false;
+    const clauses = source.split(/[.!?。！？;\n]|\bbut\b/iu);
+    return clauses.some((clause) => named.test(homeMention ? clause.replace(homeMention, " ") : clause) &&
+      !new RegExp(`^\\s*(?:I live in|my home (?:is|address is) in|nakatira ako sa)\\s+${literal}\\s*$`, "iu").test(clause));
+  }));
   if (!sources.length) return null;
   const last = messages.filter((m) => m.role === "user").at(-1);
   const quote = str(raw.correctionQuote);
@@ -396,6 +431,7 @@ export interface ParsedIntake {
   relationship: IntakeItem[];
   roleAndTerms: IntakeItem[];
   reasonGiven: IntakeItem[];
+  currentStatus: IntakeItem[];
   missing: CaseIntake["missing"];
   conflicts: CaseIntake["conflicts"];
   storySoFar: IntakeStoryLine[];
@@ -453,8 +489,13 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
       if (!sources.length) return null;
       const role = str(raw.role) || "involved";
       const opposing = raw.kind === "opponent" || (raw.kind == null && participantKind({ role }) === "opponent");
-      const kind = opposing && messages.some((m) => m.role === "user" && introducesSelf(m.text, name)) ? "unknown" : raw.kind;
-      const person = { id: stableId("person", name), name, role, text: role, sources };
+      const nameInSource = sources.some((source) => source.kind === "DOCUMENT" ||
+        messages.some((m) => m.id === source.messageId && m.text.toLowerCase().includes(name.toLowerCase())));
+      if (opposing && !nameInSource) return null;
+      const self = opposing && messages.some((m) => m.role === "user" && introducesSelf(m.text, name));
+      const kind = self ? "unknown" : raw.kind;
+      const supportedRole = self && participantKind({ role }) === "opponent" ? "unknown" : role;
+      const person = { id: stableId("person", name), name, role: supportedRole, text: supportedRole, sources };
       return kind === "client" || kind === "opponent" || kind === "other" || kind === "unknown" || kind === "witness" ? { ...person, kind } : person;
     })
     .filter((x): x is CaseIntake["people"][number] => x !== null);
@@ -475,12 +516,13 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
     .sort((a, b) => (a.date && b.date ? a.date.localeCompare(b.date) : a.date ? -1 : b.date ? 1 : 0))
     .slice(0, MAX_LIST);
 
-  const simpleList = (key: string, kind: string) =>
-    dedupe(arr(parsed[key])
+  const simpleList = (key: string, kind: string, entries = arr(parsed[key]), accepts?: (source: IntakeSource, text: string) => boolean) =>
+    dedupe(entries
       .map((raw): CaseIntake["facts"][number] | null => {
         const text = str(raw.text);
         if (!text) return null;
-        const sources = parseSources(raw, docs, messages);
+        const cited = parseSources(raw, docs, messages);
+        const sources = accepts ? cited.filter((source) => accepts(source, text)) : cited;
         if (!sources.length) return null;
         return { id: stableId(kind, text), text, sources };
       })
@@ -492,8 +534,33 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
   const concerns = simpleList("concerns", "concern");
   const questionsForLawyer = simpleList("questionsForLawyer", "question");
   const relationship = simpleList("relationship", "relationship");
-  const roleAndTerms = simpleList("roleAndTerms", "roleAndTerms");
   const reasonGiven = simpleList("reasonGiven", "reasonGiven");
+  const quotedByClient = (source: IntakeSource, text: string) => source.kind === "CLIENT" &&
+    messages.some((message) => message.id === source.messageId && message.text.includes(text));
+  const details = Array.isArray(parsed.accountDetails) ? arr(parsed.accountDetails) : null;
+  const statedStatus = simpleList("currentStatus", "currentStatus",
+    details?.filter((item) => item.kind === "offer" || item.kind === "laterDevelopment"), quotedByClient);
+  const offerTexts = new Set(details?.filter((item) => item.kind === "offer").map((item) => str(item.text)));
+  const offers = statedStatus.filter((item) => offerTexts.has(item.text));
+  // A quotation cut off at "but" (or the Korean ending -지만) loses the outcome.
+  // Complete it only from the same source sentence as the verified quotation.
+  for (const offer of offers) {
+    const message = messages.find((m) => m.id === offer.sources[0]?.messageId);
+    const sentence = message && sourceSentences(message.text).find((s) => s.includes(offer.text));
+    if (!sentence) continue;
+    const start = sentence.indexOf(offer.text);
+    const tail = sentence.slice(start + offer.text.length);
+    if (tail && (/(?:지만|\bbut|\bpero)[,\s]*$/iu.test(offer.text) || /^[,\s]*(?:하지만|그렇지만|그러나|but\b|pero\b)/iu.test(tail))) {
+      offer.text = sentence.slice(start);
+      offer.id = stableId("currentStatus", offer.text);
+    }
+  }
+  const currentStatus = statedStatus.filter((item) => !offers.some((offer) => offer !== item && offer.text.length > item.text.length &&
+    offer.text.includes(item.text) && offer.sources.some((s) => s.messageId === item.sources[0]?.messageId)));
+  const roleAndTerms = simpleList("roleAndTerms", "roleAndTerms",
+    details?.filter((item) => item.kind === "originalTerms" || item.kind === "actualPayment" || item.kind === "amountInDispute"),
+    details ? (source, text) => source.kind === "DOCUMENT" || (quotedByClient(source, text) &&
+      !offers.some((offer) => offer.text.includes(text) && offer.sources.some((s) => s.messageId === source.messageId))) : undefined);
   const incidentTown = parseIncidentTown(parsed.incidentTown, messages);
 
   const deadlinesAll = arr(parsed.deadlines)
@@ -546,7 +613,7 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
 
   const nothingUsable =
     !summary && !incidentTown &&
-    ![people, timeline, facts, goals, concerns, questionsForLawyer, deadlines, relationship, roleAndTerms, reasonGiven, missing, conflicts, storySoFar].some((l) => l.length);
+    ![people, timeline, facts, goals, concerns, questionsForLawyer, deadlines, relationship, roleAndTerms, reasonGiven, currentStatus, missing, conflicts, storySoFar].some((l) => l.length);
   if (nothingUsable) return null;
 
   return {
@@ -562,6 +629,7 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
     relationship,
     roleAndTerms,
     reasonGiven,
+    currentStatus,
     missing,
     conflicts,
     storySoFar,

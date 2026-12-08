@@ -7,9 +7,11 @@ import type { ClientCaseRow } from "../repositories/client-case.repository";
 import type { CaseIntake } from "../types/client-intake";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import { assertClientAiOpen } from "../constants/client-sites.constants";
-import { caseDetailsBlock } from "../utils/client-intake-extract";
+import { caseDetailsBlock, intakeFacts, introducesSelf, parseIncidentTown } from "../utils/client-intake-extract";
+import LlmUsageRepo from "../repositories/llm-usage.repository";
+import { CLIENT_INTAKE_AI_BUDGET_USD } from "../config";
 import { randomUUID } from "crypto";
-import { answerPrompt, parseTurn, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
+import { answerPrompt, applyFactEdits, conversationPrompt, parseConversationReview, reviewConversationPrompt, parseTurn, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
 import {
   QUESTION_PLAN_VERSION,
   buildQuestionsPrompt,
@@ -65,6 +67,7 @@ export interface QuestionsState {
   /** The questions already dealt with, oldest first, to redraw the thread on coming back. */
   history: Omit<QuestionTurn, "edits">[];
   correctedDetails?: Partial<Record<QuestionDetail, string>>;
+  messages?: { id: string; role: "user" | "assistant"; text: string }[];
 }
 
 /** The question the client is on: the open detail's own, or its follow-up once that's been asked. */
@@ -94,7 +97,7 @@ export function stateOf(row: Pick<CaseQuestionsRow, "status" | "total" | "plan">
     answered: questions.filter((q) => q.status === "ANSWERED").length,
     skipped: questions.filter((q) => q.status === "SKIPPED").length,
     current,
-    history: history.map(({ edits, ...turn }) => turn),
+    history: history.filter((turn) => turn.id !== "conversation").map(({ edits, ...turn }) => turn),
     ...(Object.keys(correctedDetails).length && { correctedDetails }),
   };
 }
@@ -202,7 +205,145 @@ function useKnownPlace(plan: QuestionPlan, place: PlannedQuestion, row: ClientCa
  *
  * No chat credit is spent: the call counts toward the case's AI usage like the intake reading.
  */
+function mergeParticipantEdit(edit: FactEdit, fields: CaseIntake["formFields"]) {
+  if (!edit.people) return;
+  const kind = edit.detail === "otherSide" ? "opponent" : "witness";
+  const known = kind === "opponent" ? fields.opponents : fields.witnesses;
+  const names = new Map((known ?? []).map((person) => [person.name.toLowerCase(), person.name]));
+  for (const person of edit.people) {
+    if (person.kind === kind) names.set(person.name.toLowerCase(), person.name);
+    else names.delete(person.name.toLowerCase());
+  }
+  edit.value = [...names.values()].join(", ");
+}
+
+async function readConversation(caseId: string) {
+  const [thread, row] = await Promise.all([IntakeChatRepo.listByCase(caseId), CaseQuestionsRepo.find(caseId)]);
+  const messages = thread.flatMap((m) => m.role === "user" || m.role === "assistant" ? [{ id: m.id, role: m.role, text: m.content }] : []);
+  const plan = row?.plan ?? { version: QUESTION_PLAN_VERSION, questions: [], dropped: [] };
+  const state: QuestionsState = { ...stateOf({ plan, total: plan.questions.length, status: "DONE" }), current: null, history: [], messages };
+  return { thread, row, plan, messages, state };
+}
+
+type ConversationInput = { after: string | null; text: string };
+
+function alreadySaved(messages: NonNullable<QuestionsState["messages"]>, after: string | null, text: string) {
+  const index = after === null ? -1 : messages.findIndex((m) => m.id === after);
+  const next = messages[index + 1];
+  return (after === null || index >= 0) && next?.role === "user" && next.text === text && messages[index + 2]?.role === "assistant";
+}
+
 export default class ClientQuestionsSvc {
+  /** Free story intake and the Interview share the case transcript. Only clients using the
+   * legacy question UI attach their message to a planned question. */
+  static async conversation(workspace: ClientWorkspace, userId: string, caseId: string, input?: ConversationInput): Promise<QuestionsState> {
+    assertClientAiOpen(workspace.tenantCode);
+    const c = await ClientCaseSvc.load(workspace, caseId);
+    const { thread, row, messages, plan, state } = await readConversation(caseId);
+    const last = messages.at(-1);
+    const after = last?.id ?? null;
+    const text = input ? maskResidentNumbers(input.text, workspace.tenantCode) : last?.text;
+    if (input && input.after !== after) {
+      if (text && alreadySaved(messages, input.after, text)) return state;
+      throw new HttpError("Your conversation has changed. Please try again.", 409, "QUESTION_NOT_CURRENT");
+    }
+    // Only the unpaired Story entry needs an opening reply. Never manufacture an answer to a
+    // cancelled Interview turn or an old conversation while the client is reopening the case.
+    if (!text) return state;
+    if (!input && (messages.length !== 1 || last?.role !== "user" || thread.find((m) => m.id === after)?.replyStatus != null)) {
+      if (last?.role === "assistant") await ClientIntakeSvc.scheduleAuto(caseId, userId, "questions");
+      return state;
+    }
+    if (row && !row.plan) throw planningChanged();
+    if (await IntakeChatRepo.hasPendingTurn(caseId)) throw new HttpError("A reply is being written.", 409, "TURN_IN_PROGRESS");
+    if (await LlmUsageRepo.sumCostUsd(caseId) >= CLIENT_INTAKE_AI_BUDGET_USD) {
+      if (!input) return state;
+      throw new HttpError("This case has reached its intake AI usage limit.", 402, "INTAKE_BUDGET_REACHED");
+    }
+    const intake = await ClientIntakeSvc.get(workspace, caseId);
+    const account = conversationLines(input ? thread : thread.filter((m) => m.id !== after));
+    const draft = JSON.stringify({ caseFile: intakeFacts(intake), location: c.jurisdiction, region: c.ukJurisdiction,
+      documents: c.documents.map((doc) => ({ name: doc.name, status: doc.ragStatus })) });
+    const openingRead = !input && !!intake.generatedAt;
+    const prompt = conversationPrompt(account, draft, text, workspace.tenantCode, openingRead);
+    const ownWords = messages.filter((m) => m.role === "user").map((m) => m.text);
+    const knownPeople = [...intake.people.map((p) => p.name), ...ownWords].join("\n");
+    const language = languageOf(`${messages.find((m) => m.role === "user")?.text ?? ""}\n${text}`);
+    const generate = async (instruction: string) => {
+      const raw = await callChatWonderRest(instruction, await getChatWonderSessionId(), undefined, workspace.tenantCode,
+        { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
+      return String(raw.response ?? raw.intermediate_response ?? "");
+    };
+    const readProposal = (raw: string) => {
+      const proposal = parseTurn(raw, text, language, `${ownWords.join("\n")}\n${draft}`, knownPeople, true, openingRead);
+      if (!proposal?.reply) return null;
+      const placeEdit = proposal.edits.find((edit) => edit.detail === "place");
+      if (placeEdit) {
+        if (!proposal.town && !(workspace.tenantCode === "UK" && ukPlaceChipOf(placeEdit.evidence ?? text))) return null;
+        if (proposal.town && !parseIncidentTown([{ text: proposal.town, sources: ["M1"] }], [{ id: "turn", role: "user", text, at: new Date() }])) return null;
+      }
+      if (proposal.edits.some((edit) => edit.people?.some((p) => p.kind === "opponent" &&
+        (intake.people.some((known) => known.kind === "client" && known.name.toLowerCase() === p.name.toLowerCase()) ||
+         ownWords.some((words) => introducesSelf(words, p.name)))))) return null;
+      return proposal;
+    };
+    let result: InterpretedAnswer | null = null;
+    let feedback = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      result = readProposal(await generate(prompt + (attempt ? `\nRevise your response. ${feedback || "Recheck the client's exact words, roles and cited evidence."}` : "")));
+      if (!result?.reply) continue;
+      const preview = applyFactEdits(structuredClone(intake), [...(plan.turns ?? []), { id: "conversation", messageId: "new", question: "", why: "", answer: text, skipped: false, edits: result.edits }]);
+      const verdict = parseConversationReview(await generate(reviewConversationPrompt(account, draft, text, result, intakeFacts(preview))));
+      if (verdict !== true) {
+        feedback = verdict.feedback;
+        result = verdict.corrected ? readProposal(verdict.corrected) : null;
+        if (result?.reply) break;
+        continue;
+      }
+      break;
+    }
+    // The original message is evidence in its own right. Preserve it for the background reader
+    // even if neither reading produced a reliable immediate edit.
+    const heldReply = language === "ko" ? "말씀하신 내용은 저장했어요. 사건 요약에 어떻게 반영할지 다시 확인할게요."
+      : workspace.tenantCode === "PH" && /\b(?:ako|ang|mga|ko|po)\b/iu.test(text) ? "Naitala ko ang sinabi mo. Susuriin ko ito bago baguhin ang buod ng kaso."
+      : "I’ve saved your message. I’ll need to check it before changing the case summary.";
+    const openingDetails = [intake.formFields.opponents?.map((p) => p.name).join(", "), intake.formFields.incidentTown?.text].filter(Boolean).join(" · ");
+    const openingReply = language === "ko" ? `말씀해 주신 내용을 사건 파일에 정리했어요.${openingDetails ? ` ${openingDetails}.` : ""} 더 알려 주시거나 잘못된 부분을 바로잡으셔도 돼요.`
+      : `I’ve saved the details from your story${openingDetails ? ` (${openingDetails})` : ""}. You can add to them or tell me if I’ve misunderstood.`;
+    const reply = result?.reply ?? (openingRead ? openingReply : heldReply);
+    const edits = result?.edits ?? [];
+    const messageId = input ? randomUUID() : last!.id;
+    let place;
+    for (const edit of edits) {
+      mergeParticipantEdit(edit, intake.formFields);
+      if (edit.detail === "place") {
+        const uk = workspace.tenantCode === "UK";
+        const region = uk ? ukPlaceChipOf(result?.town ?? edit.evidence ?? text) ?? result?.ukJurisdiction : null;
+        const outside = region === "Outside the UK";
+        const priorTownFits = !uk || !region || c.ukJurisdiction === region;
+        const changes = { where: outside ? "" : result?.town ?? (priorTownFits ? c.jurisdiction : "") ?? "", ...(uk && { ukJurisdiction: outside ? null : region ?? null, outsideUk: outside }) };
+        await CaseAccess.assertCanEdit(caseId, userId);
+        const prepared = await ClientCaseSvc.prepareChanges(workspace, caseId, changes);
+        place = { jurisdiction: prepared.jurisdiction, ukJurisdiction: prepared.ukJurisdiction, outsideUk: prepared.outsideUk };
+        edit.value = [changes.where, region].filter(Boolean).join(", ");
+      }
+    }
+    if (edits.length) {
+      plan.turns ??= legacyHistory(plan.questions);
+      revisePending(plan, edits, workspace);
+      plan.turns.push({ id: "conversation", question: "", why: "", answer: text, skipped: false, messageId, edits });
+    }
+    const saved = await CaseQuestionsRepo.saveConversation(caseId, workspace.id, userId, { after, messageId, text: input ? text : undefined,
+      reply, previous: row, plan: edits.length ? plan : undefined, place });
+    if (saved) {
+      await IntakeChatSvc.forgetSession(caseId).catch(() => logger.warn("Client intake: could not clear interview context", { caseId }));
+      await ClientIntakeSvc.scheduleAuto(caseId, userId, "questions");
+    }
+    const latest = await readConversation(caseId);
+    if (!saved && input && !alreadySaved(latest.messages, input.after, text)) throw new HttpError("Your conversation has changed. Please try again.", 409, "QUESTION_NOT_CURRENT");
+    return latest.state;
+  }
+
   /** Starts the questions, or picks them up where the client left off. */
   static async start(workspace: ClientWorkspace, userId: string, caseId: string): Promise<QuestionsState> {
     assertClientAiOpen(workspace.tenantCode);
@@ -260,6 +401,7 @@ export default class ClientQuestionsSvc {
         place: { ukJurisdiction: caseRow.ukJurisdiction, outsideUk: caseRow.outsideUk, where: caseRow.jurisdiction },
         missing: intake.formFields.missing,
         knownOpponent: !!intake.formFields.opponents?.length,
+        knownStatus: !!intake.formFields.currentStatus?.length,
         knownGoal: !!intake.formFields.clientGoals?.some((goal) => goal.sources.some((s) => s.kind === "CLIENT")),
         unmetReadiness: intake.completeness ? intake.completeness.criteria.filter((c) => !c.met).map((c) => c.key) : null,
       });
@@ -333,8 +475,12 @@ export default class ClientQuestionsSvc {
 
   /** Where a case's questions are, without starting them: null when there's no list yet (or it's
    * still being written). For the case page's "questions left" banner; never calls the AI. */
-  static async read(workspace: ClientWorkspace, caseId: string): Promise<QuestionsState | null> {
+  static async read(workspace: ClientWorkspace, caseId: string, conversation = false): Promise<QuestionsState | null> {
     const c = await ClientCaseSvc.load(workspace, caseId);
+    if (conversation) {
+      const { messages, state } = await readConversation(caseId);
+      return messages.length ? state : null;
+    }
     const row = await CaseQuestionsRepo.find(caseId);
     return row && row.status !== "PLANNING" ? stateOf(resume(row, workspace.tenantCode, c)) : null;
   }
@@ -531,6 +677,7 @@ export default class ClientQuestionsSvc {
       venue: fields.venue, incidentTown: fields.incidentTown?.text,
       terms: fields.roleAndTerms?.map((i) => i.text), reason: fields.reasonGiven?.map((i) => i.text),
       relationship: fields.relationship?.map((i) => i.text), goals: fields.clientGoals?.map((i) => i.text),
+      status: fields.currentStatus?.map((i) => i.text),
       site: workspace.tenantCode,
       pendingQuestions: plan.questions.filter((q) => q.status === "OPEN").map((q) => ({ detail: q.detail, question: currentOf(q).question })),
       corrected: stateOf({ status: "OPEN", total: plan.questions.length, plan }).correctedDetails,
@@ -543,18 +690,9 @@ export default class ClientQuestionsSvc {
         const reply = await callChatWonderRest(instructions, await getChatWonderSessionId(), undefined, workspace.tenantCode,
           { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
         const result = parseTurn(String(reply.response ?? reply.intermediate_response ?? ""), answer, language, context, knownPeople);
-        if (!result || result.edits.some((e) => e.answersQuestion === undefined && plan.questions.some((q) => q.detail === e.detail && q.status === "OPEN"))) continue;
-        for (const edit of result.edits) {
-          if (!edit.people) continue;
-          const wanted = edit.detail === "otherSide" ? "opponent" : "witness";
-          const known = wanted === "opponent" ? fields.opponents : fields.witnesses;
-          const names = new Map((known ?? []).map((p) => [p.name.toLowerCase(), p.name]));
-          for (const p of edit.people) {
-            if (p.kind === wanted) names.set(p.name.toLowerCase(), p.name);
-            else names.delete(p.name.toLowerCase());
-          }
-          edit.value = [...names.values()].join(", ");
-        }
+        if (!result || (question.detail === "otherSide" && result.answer && introducesSelf(answer, result.answer)) ||
+            result.edits.some((e) => e.answersQuestion === undefined && plan.questions.some((q) => q.detail === e.detail && q.status === "OPEN"))) continue;
+        for (const edit of result.edits) mergeParticipantEdit(edit, fields);
         return result;
       }
     } catch {
@@ -602,6 +740,7 @@ export default class ClientQuestionsSvc {
           relationship: intake.formFields.relationship?.map((i) => i.text),
           terms: intake.formFields.roleAndTerms?.map((i) => i.text),
           reasonGiven: intake.formFields.reasonGiven?.map((i) => i.text),
+          status: intake.formFields.currentStatus?.map((i) => i.text),
           goals: intake.formFields.clientGoals?.map((i) => i.text),
         })}`].join("\n"),
         today: ukDay(new Date()),

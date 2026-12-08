@@ -26,6 +26,38 @@ function reply(obj: unknown): string {
 
 describe("Client intake extraction", () => {
   describe("parseIntakeReply", () => {
+    it("carries an offer from the opening into the file, using only the client's cited words", () => {
+      const offer = "They offered £200. I have received nothing.";
+      const wages = "They withheld £520 in wages.";
+      const account = [
+        { ...messages[0]!, text: `${wages} I want my unpaid wages back. ${offer}` },
+        { ...messages[1]!, text: "They paid £200." },
+      ];
+      const parsed = parseIntakeReply(reply({
+        accountDetails: [
+          { kind: "amountInDispute", text: wages, sources: ["M1"] },
+          { kind: "originalTerms", text: "They offered £200.", sources: ["M1"] },
+          { kind: "amountInDispute", text: "They withheld £520 and paid £200.", sources: ["M1"] },
+          { kind: "offer", text: offer, sources: ["M1", "M2"] },
+          { kind: "laterDevelopment", text: "They paid £200.", sources: ["M1", "M2"] },
+        ],
+        goals: [{ text: "Recover unpaid wages", sources: ["M1"] }],
+      }), [], account)!;
+      const fields = deriveFormFields({ ...parsed, typeOfAction: [], venue: null });
+      expect(fields.currentStatus?.map((item) => [item.text, item.sources.map((s) => s.messageId)])).to.deep.equal([[offer, ["msg-1"]]]);
+      expect(fields.roleAndTerms.map((item) => item.text)).to.deep.equal([wages]);
+      expect(fields.clientGoals.map((item) => item.text)).to.deep.equal(["Recover unpaid wages"]);
+    });
+
+    it("checks each proposed opponent against the cited source and separates a home town from the incident", () => {
+      const account = [{ ...messages[0]!, text: "Hello, I'm Mika. I live in York. My employer Vale Ltd dismissed me in Hull." }];
+      const people = ["Mika", "Vale Ltd", "Fern Ltd"].map((name) => ({ name, kind: "opponent", sources: ["M1"] }));
+      const extract = (text: string) => parseIntakeReply(reply({ people, incidentTown: [{ text, evidence: text, sources: ["M1"] }] }), [], account)!;
+      expect(extract("York").incidentTown).to.be.null;
+      const read = extract("Hull");
+      expect(read.incidentTown?.text).to.equal("Hull");
+      expect(deriveFormFields({ ...read, typeOfAction: [], venue: null }).opponents?.map((p) => p.name)).to.deep.equal(["Vale Ltd"]);
+    });
     it("grounds Korean place names with particles and excludes the speaker and the assistant's suggestions from the other side", () => {
       const account = [
         { ...messages[0]!, text: "저는 김민지입니다. 대전에서 차가 고장났어요. 서울대병원으로 갔어요." },
@@ -51,6 +83,57 @@ describe("Client intake extraction", () => {
       expect(parsed.reasonGiven).to.deep.equal([]);
     });
 
+    it("recognises Korean introductions with a role, while keeping a separately named landlord", () => {
+      for (const introduction of ["저는 세입자 한서윤입니다.", "저는 한서윤이라고 합니다.", "한서윤이라고 해요."]) {
+        const account = [{ ...messages[0]!, text: `${introduction} 집주인 문해솔은 “저는 문해솔입니다”라고 답했어요.` }];
+        const people = ["한서윤", "문해솔"].map((name) => ({ name, kind: "opponent", sources: ["M1"] }));
+        const parsed = parseIntakeReply(reply({ people }), [], account)!;
+        expect(deriveFormFields({ ...parsed, typeOfAction: [], venue: null }).opponents?.map(p => p.name), introduction).to.deep.equal(["문해솔"]);
+      }
+    });
+
+    it("uses the Korean incident address even when a home town is volunteered in the same sentence", () => {
+      for (const home of ["지금은 대전에 살아요.", "현재 거주지는 대전이지만", "대전에 살고 있지만"]) {
+        const account = [{ ...messages[0]!, text: `${home} 부산 수영구의 집에서 보증금 문제가 생겼어요.` }];
+        const place = (town: string) => parseIntakeReply(reply({ summary: "보증금 문제", incidentTown: [{ text: town, sources: ["M1"] }] }), [], account)!.incidentTown?.text;
+        expect(place("대전"), home).to.be.undefined;
+        expect(place("부산 수영구")).to.equal("부산 수영구");
+      }
+    });
+
+    it("grounds a location in the cited original sentence across Korean grammatical changes", () => {
+      const account = [{ ...messages[0]!, text: "저는 대전에 살아요. 동생이 인천에 있는 가게에서 일했는데 급여를 못 받았어요." }];
+      const place = (town: string, sentence: number) => parseIntakeReply(reply({ summary: "임금 문제", incidentTown: [{
+        text: town, sentence, evidence: "동생 가람이 인천에 있는 가게에서 일했어요.", sources: ["M1"],
+      }] }), [], account)!.incidentTown?.text;
+      expect(place("인천", 2)).to.equal("인천");
+      expect(place("인천", 1)).to.be.undefined;
+      expect(place("대전", 1)).to.be.undefined;
+      expect(place("대전", 20)).to.be.undefined;
+    });
+
+    it("keeps the unpaid outcome when a quoted offer stops at a contrast", () => {
+      const offer = "회사에서 30만 원을 주겠다고 했지만";
+      const full = `${offer} 아직 받지 못했어요.`;
+      const account = [{ ...messages[0]!, text: `${full} 다음 날 퇴사했어요.` }];
+      const read = (text: string) => parseIntakeReply(reply({ accountDetails: [{ kind: "offer", text, sources: ["M1"] }] }), [], account);
+      expect(read(offer)?.currentStatus.map(item => item.text)).to.deep.equal([full]);
+      expect(read("회사에서 35만 원을 주겠다고 했지만")).to.be.null;
+    });
+
+    it("separates an actual partial refund from an offer of a further refund", () => {
+      const paid = "70만 원을 받았어요.";
+      const offer = "20만 원을 더 주겠대요.";
+      const account = [{ ...messages[0]!, text: `${paid} ${offer}` }];
+      const parsed = parseIntakeReply(reply({ accountDetails: [
+        { kind: "actualPayment", text: paid, sources: ["M1"] },
+        { kind: "offer", text: offer, sources: ["M1"] },
+      ] }), [], account)!;
+      const fields = deriveFormFields({ ...parsed, typeOfAction: [], venue: null });
+      expect(fields.roleAndTerms.map(s => s.text)).to.deep.equal([paid]);
+      expect(fields.currentStatus?.map(s => s.text)).to.deep.equal([offer]);
+    });
+
     it("accepts a town quoted by the client and leaves competing, partial or assistant-only place names unresolved", () => {
       const account = [{ ...messages[0]!, text: "I live in Derbyshire. The collision happened in Stirling." },
         { ...messages[0]!, id: "assistant", role: "ai" as const, text: "Was it in Derby?" }];
@@ -65,8 +148,9 @@ describe("Client intake extraction", () => {
     it("presents corrected roles and amounts after a stale extraction, retaining both sources of a disagreement", () => {
       const raw = parseIntakeReply(reply({
         people: [{ name: "Priya", role: "opposing party", kind: "opponent", sources: ["D1"] }, { name: "Mr Whitfield", role: "landlord", kind: "opponent", sources: ["M1"] }],
-        roleAndTerms: [{ text: "£1,120 withheld from a £1,450 deposit", sources: ["M1"] }, { text: "£1,120 on the receipt", sources: ["D1"] }],
-      }), docs, messages)!;
+        roleAndTerms: [{ text: "Mr Whitfield kept £1,120 of my £1,450 deposit", sources: ["M1"] }, { text: "£1,120 on the receipt", sources: ["D1"] }],
+        missing: [{ question: "What period did the £1,120 cover?", why: "Clarify the £1,120 amount." }],
+      }), docs, [{ ...messages[0]!, text: "My landlord Mr Whitfield kept £1,120 of my £1,450 deposit." }])!;
       const intake: CaseIntake = { ...raw, generatedAt: null, status: "STALE", updates: { allowed: true, leftToday: 1 }, completeness: null, formFields: deriveFormFields({ ...raw, typeOfAction: [], venue: null }) };
       const turn: QuestionTurn = { id: "place", question: "Where?", why: "", answer: "I'm Priya. He kept £1,020.", skipped: false, value: null, messageId: "correction-1",
         edits: [{ detail: "otherSide", value: "Mr Whitfield", people: [{ name: "Priya", kind: "client" }] }, { detail: "terms", value: "£1,020 withheld from a £1,450 deposit", replace: { before: "£1,120", after: "£1,020" } }] };
@@ -76,6 +160,7 @@ describe("Client intake extraction", () => {
       expect(intake.formFields.opponents?.map((p) => p.name)).to.deep.equal(["Mr Whitfield"]);
       expect(intake.people.map((p) => p.name)).to.deep.equal(["Priya", "Mr Whitfield"]);
       expect(intake.conflicts[0]?.sources.map((s) => s.kind)).to.deep.equal(["DOCUMENT", "CLIENT"]);
+      expect(intake.missing[0]).to.include({ question: "What period did the £1,020 cover?", why: "Clarify the £1,020 amount." });
       expect(intake.formFields.roleAndTerms.map((i) => [i.text, i.sources[0]?.messageId])).to.deep.equal([["£1,120 on the receipt", null], ["£1,020 withheld from a £1,450 deposit", "correction-1"]]);
     });
     it("merges items with identical text into one, keeping every cited source", () => {
@@ -247,8 +332,8 @@ describe("Client intake extraction", () => {
       expect(block).to.include("What you want to get out of it");
       expect(block).to.include("What's happened since, and where things stand now");
       expect(block).to.include("Still open");
-      expect(block).to.include("keep asking for these until");
-      expect(block).to.include("never say or imply the case is ready");
+      expect(block).to.include("respect a pause");
+      expect(block).to.include("Only claim readiness after the readiness check passes");
       expect(block).to.include("Who the other side is");
       expect(block).to.include("What happened, and roughly when");
     });
@@ -277,10 +362,11 @@ describe("Client intake extraction", () => {
       });
       expect(prompt).to.include("not giving legal advice");
       expect(prompt).to.include("M1 (2026-03-04, client): I was dismissed on 3 March 2026.");
+      expect(prompt).to.include("Sentence starts in M1: [1] I was dismissed");
       expect(prompt).to.include("D1: Employment contract.pdf");
     });
 
-    it("requires the word \"witness\" in role for a non-party observer — deriveFormFields's role filter depends on this exact wording surviving here", () => {
+    it("keeps display text in the client's language and classifies witnesses by kind", () => {
       const prompt = buildIntakePrompt({
         caseDetails: { title: "Dismissal", caseAreas: ["Employment"], ukJurisdiction: "England and Wales", where: "Leeds", side: "CLAIMANT", notes: null },
         parties: [],
@@ -289,8 +375,9 @@ describe("Client intake extraction", () => {
         documentExcerpts: "",
         today: "2026-03-10",
       });
-      expect(prompt).to.include('role MUST contain the word "witness"');
-      expect(prompt).to.include("never describe one only as");
+      expect(prompt).to.include('set kind to "witness"');
+      expect(prompt).to.include("in the language of the client's account");
+      expect(prompt).not.to.include("plain English");
     });
   });
 
