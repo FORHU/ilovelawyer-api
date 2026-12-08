@@ -9,6 +9,7 @@ import HttpError from "../utils/http-error";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import {
   engagementEvidencePageSchema,
+  withdrawEvidenceSchema,
   approvalConsentSchema,
   clientRequestConsentSchema,
   clientRequestEligibilitySchema,
@@ -159,6 +160,12 @@ export default class ClientRequestCtrl {
 
   static async evidenceFile(req: Request, res: Response) {
     await EngagementEvidenceSvc.stream(evidenceActor(req), req, res);
+  }
+
+  static async withdrawEvidence(req: Request, res: Response) {
+    const { expectedGrantId } = validate(withdrawEvidenceSchema, req.body);
+    await EngagementEvidenceSvc.withdraw(evidenceActor(req), req.params.id, req.params.shareId, expectedGrantId);
+    res.set("Cache-Control", "private, no-store").status(204).end();
   }
 
   static async readMessages(req: Request, res: Response) {

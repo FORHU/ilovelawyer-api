@@ -67,6 +67,7 @@ export interface QueuedAiGenerationJob {
   /** Only set by lawyer-facing Generate actions. Old messages and automatic jobs inherit routing. */
   lawyerActionId?: string;
   tenantCode?: TenantCode;
+  sharedOutlookWorkspace?: { organizationId: string | null; tenantCode: TenantCode };
   citationGroundsStartedAt?: string;
   kind: QueuedAiGenerationKind;
   caseId: string;
@@ -136,7 +137,9 @@ const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Pr
   defenseRegenerate: (job) => CaseFindingAiSvc.runQueuedCategory(job.caseId, "DEFENSE_STRATEGY", job.userId),
   // A pane's own Regenerate for the panes that had no single-pane action (the controller already
   // claimed the lock): Case Summary's outlook, Witnesses, Damages, Audio Overview.
-  caseOutlookGenerate: (job) => CaseOutlookAiSvc.runQueued(job.caseId, job.userId),
+  caseOutlookGenerate: (job) => CaseOutlookAiSvc.runQueued(job.caseId, job.userId, job.sharedOutlookWorkspace && {
+    ...job.sharedOutlookWorkspace, side: "LAWYER", userId: job.userId,
+  }),
   witnessRefresh: (job) => WitnessScoringSvc.runQueuedRefresh(job.caseId, job.userId),
   damagesRefresh: (job) => DamagesExtractSvc.runQueuedRefresh(job.caseId, job.userId),
   audioOverviewGenerate: (job) => AudioOverviewSvc.runQueued(job.caseId, job.userId),

@@ -1,6 +1,9 @@
 import { Request, Response } from "express";
 import { workspaceOf } from "../utils/workspace";
 import { approvedHandoff } from "../markets/kr/approved-handoff";
+import EngagementEvidenceSvc from "../services/engagement-evidence.service";
+import { studioOutlookEnabled } from "../utils/engagement-evidence-policy";
+import { studioEvidencePageSchema } from "../validation/client-request.validation";
 import CaseSnapshotSvc from "../services/case-snapshot.service";
 import CaseTimelineSvc from "../services/case-timeline.service";
 import CaseRiskSvc from "../services/case-risk.service";
@@ -103,8 +106,10 @@ import { AnnotationKind, AnnotationTargetType, DecisionStatus } from "@prisma/cl
 
 export default class CaseTerminalCtrl {
   static async snapshot(req: Request, res: Response) {
-    const result = await CaseSnapshotSvc.get(req.params.caseId, req.user.userId);
-    return res.status(200).json(result);
+    const workspace = workspaceOf(req);
+    const result = await CaseSnapshotSvc.get(req.params.caseId, req.user.userId,
+      workspace.guest ? undefined : { ...workspace, side: "LAWYER" });
+    return res.set("Cache-Control", "private, no-store").status(200).json(result);
   }
 
   /** Queued via AiGenerationQueue (SQS) rather than run inline — the refresh chains three
@@ -166,6 +171,16 @@ export default class CaseTerminalCtrl {
     const retry = req.method === "POST";
     if (retry && typeof req.body?.sourceId !== "string") throw new HttpError("A snapshot source ID is required", 400);
     return res.status(200).json(await approvedHandoff(req.params.caseId, req.user.userId, retry ? req.body.sourceId : undefined));
+  }
+
+  static async studioEvidence(req: Request, res: Response) {
+    res.set("Cache-Control", "private, no-store");
+    const workspace = workspaceOf(req);
+    if (workspace.guest) throw new HttpError("Evidence not found", 404, "EVIDENCE_NOT_FOUND");
+    const { error, value } = studioEvidencePageSchema.validate(req.query, { stripUnknown: true });
+    if (error) throw new HttpError(error.message, 400);
+    const { limit, cursor } = value;
+    res.json(await EngagementEvidenceSvc.listForMatter({ ...workspace, side: "LAWYER" }, req.params.caseId, limit, cursor));
   }
 
   static async listTimeline(req: Request, res: Response) {
@@ -803,7 +818,11 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CaseOutlookAiSvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueueLawyerAction({ kind: "caseOutlookGenerate", caseId, userId });
+    const { organizationId, tenantCode, guest } = workspaceOf(req);
+    AiGenerationQueue.enqueueLawyerAction({
+      kind: "caseOutlookGenerate", caseId, userId,
+      ...(!guest && studioOutlookEnabled(tenantCode) && { sharedOutlookWorkspace: { organizationId, tenantCode } }),
+    });
     return res.status(202).json(await AiGenerationLockSvc.getStatus(caseId, "caseOutlook"));
   }
 

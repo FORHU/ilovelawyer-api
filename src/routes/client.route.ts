@@ -276,6 +276,7 @@ router.post("/lawyer-requests/:id/messages/read", asyncHandler(ClientRequestCtrl
 router.get("/lawyer-requests/:id/evidence/eligible", asyncHandler(ClientRequestCtrl.eligibleEvidence));
 router.get("/lawyer-requests/:id/evidence", asyncHandler(ClientRequestCtrl.evidence));
 router.get("/lawyer-requests/:id/evidence/:shareId/file", asyncHandler(ClientRequestCtrl.evidenceFile));
+router.post("/lawyer-requests/:id/evidence/:shareId/withdraw", asyncHandler(ClientRequestCtrl.withdrawEvidence));
 
 // A client inviting their own lawyer onto a case (client-invites-own-lawyer), by link or email.
 router.use("/lawyer-invites", caseLawyerInviteRoute);

@@ -29,6 +29,7 @@ import { fieldEncryptionStatus } from "./utils/field-crypto";
 import { confidenceViewEnabled } from "./utils/message-confidence";
 import { verifyDocumentBucketRegion } from "./utils/s3";
 import LlmUsageSvc from "./services/llm-usage.service";
+import EngagementEvidenceSvc from "./services/engagement-evidence.service";
 
 void verifyDocumentBucketRegion();
 
@@ -37,6 +38,14 @@ LlmUsageSvc.registerJevRecorder();
 
 // Off when a separate extraction worker consumes the queue instead (see DOCUMENT_EXTRACTION_IN_API).
 if (DOCUMENT_EXTRACTION_IN_API) DocumentExtractionQueue.start();
+let processingSharedEvidence = false;
+setInterval(() => {
+  if (processingSharedEvidence) return;
+  processingSharedEvidence = true;
+  void EngagementEvidenceSvc.processNext()
+    .catch(error => logger.warn("Shared evidence poll failed", { kind: error instanceof Error ? error.name : "unknown" }))
+    .finally(() => { processingSharedEvidence = false; });
+}, 5000).unref();
 AudioOverviewQueue.start();
 CitationExtractionQueue.start();
 AiGenerationQueue.start();
