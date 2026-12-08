@@ -11,10 +11,12 @@ import { KR_CONSULTATION_VERSION, KR_SHARING_VERSION } from "../src/markets/kr/c
 import ClientCaseSvc from "../src/services/client-case.service";
 import EngagementEvidenceSvc from "../src/services/engagement-evidence.service";
 import CaseOutlookAiSvc from "../src/services/case-outlook-ai.service";
+import CaseSnapshotSvc from "../src/services/case-snapshot.service";
 import CaseOutlookRepo from "../src/repositories/case-outlook.repository";
 import ConsentSvc from "../src/services/consent.service";
 import AiGenerationQueue, { type QueuedAiGenerationJob } from "../src/queues/ai-generation.queue";
 import * as chatWonder from "../src/utils/chatWonder";
+import { buildBriefDocument } from "../src/utils/case-brief-document";
 
 describe("versioned engagement evidence", function () {
   this.timeout(25000);
@@ -308,6 +310,15 @@ describe("versioned engagement evidence", function () {
       expect(priorSnapshot.body.outlook.id).to.equal(visible[0].id);
       expect(priorSnapshot.body.outlook.sharedEvidence.map((source: { sourceId: string }) => source.sourceId))
         .to.have.members([shared.grantId, independent.grantId]);
+      const assertLegacyReadersExcludeSharedOutlook = async () => {
+        // Brief export and legacy analysis consumers call get without an evidence actor.
+        const unscoped = await CaseSnapshotSvc.get(matterId, lawyerId);
+        expect(unscoped.outlook?.id).to.equal(unrelated.id);
+        expect(unscoped.outlookHistory.map(row => row.id)).to.deep.equal([unrelated.id]);
+        expect(JSON.stringify(unscoped)).not.to.include(sourceFact).and.not.to.include(shared.grantId);
+        expect(JSON.stringify(buildBriefDocument(unscoped))).not.to.include(sourceFact);
+      };
+      await assertLegacyReadersExcludeSharedOutlook();
       process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "";
       expect((await snapshot()).body.outlook.id).to.equal(unrelated.id);
       process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "KR";
@@ -339,6 +350,7 @@ describe("versioned engagement evidence", function () {
       expect(independentSnapshot.body.outlook.sharedEvidence.map((source: { sourceId: string }) => source.sourceId))
         .to.deep.equal([independent.grantId]);
       expect(independentSnapshot.body.outlookHistory.map((row: { id: string }) => row.id)).not.to.include(visible[0].id);
+      await assertLegacyReadersExcludeSharedOutlook();
       process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "";
       expect((await snapshot()).body.outlook.id).to.equal(unrelated.id);
       process.env.ENGAGEMENT_STUDIO_OUTLOOK_TENANTS = "KR";
