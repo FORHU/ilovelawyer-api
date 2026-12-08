@@ -9,6 +9,10 @@ export function evidenceSharingEnabled(tenant: string) {
   return enabledFor(process.env.ENGAGEMENT_EVIDENCE_TENANTS, tenant);
 }
 
+export function studioEvidenceEnabled(tenant: string) {
+  return evidenceSharingEnabled(tenant) && enabledFor(process.env.ENGAGEMENT_STUDIO_EVIDENCE_TENANTS, tenant);
+}
+
 export function privateEvidenceEventsEnabled(tenant: string) {
   return evidenceSharingEnabled(tenant) || enabledFor(process.env.ENGAGEMENT_PRIVATE_EVIDENCE_TENANTS, tenant);
 }

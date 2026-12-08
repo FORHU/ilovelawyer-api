@@ -55,6 +55,7 @@ router.get("/:caseId/change-summaries/:summaryId/edits-before", asyncHandler(Cas
 router.get("/:caseId/manual-edits", asyncHandler(CaseTerminalCtrl.listManualEdits));
 
 router.get("/:caseId/approved-handoff", asyncHandler(CaseTerminalCtrl.approvedHandoff));
+router.get("/:caseId/studio-evidence", asyncHandler(CaseTerminalCtrl.studioEvidence));
 router.post("/:caseId/approved-handoff/retry", asyncHandler(CaseTerminalCtrl.approvedHandoff));
 router.get("/:caseId/timeline", asyncHandler(CaseTerminalCtrl.listTimeline));
 router.post("/:caseId/timeline", asyncHandler(CaseTerminalCtrl.createTimeline));

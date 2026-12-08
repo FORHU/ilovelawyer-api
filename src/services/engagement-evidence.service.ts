@@ -7,7 +7,7 @@ import { approvalPermissions, krSharingVersion } from "../markets/kr/consultatio
 import CaseAccess from "../utils/case-access";
 import { contentDisposition } from "../utils/content-disposition";
 import HttpError from "../utils/http-error";
-import { evidenceSharingEnabled, supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
+import { evidenceSharingEnabled, studioEvidenceEnabled, supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
 import { getOriginalStream, headOriginal } from "../utils/s3";
 import { readDisclosure } from "./consultation-disclosure.service";
 import { presentClientEvent } from "./client-timeline.service";
@@ -244,6 +244,43 @@ export default class EngagementEvidenceSvc {
     const page = shares.slice(0, limit);
     const rows = await Promise.all(page.map(share => attachment(engagement, share.id)));
     return { items: rows.filter(row => row !== null), nextCursor: shares.length > limit ? page.at(-1)?.id : null };
+  }
+
+  static async listForMatter(actor: EvidenceActor, matterId: string, limit: number, cursor?: string) {
+    if (actor.side !== "LAWYER" || !studioEvidenceEnabled(actor.tenantCode)) throw notFound();
+    const claims = await prisma.clientRequestClaim.findMany({
+      where: {
+        lawyerCaseId: matterId, lawyerId: actor.userId, organizationId: actor.organizationId,
+        outcome: "ENGAGED", request: { status: "ENGAGED" },
+      },
+      select: { id: true, requestId: true },
+      take: 2,
+    });
+    if (claims.length !== 1) throw notFound();
+    const claim = claims[0];
+    const engagement = await activeEngagement(actor, claim.requestId, claim.id);
+    if (!engagement || engagement.claim.lawyerCaseId !== matterId) throw notFound();
+
+    // Send deduplicates retries by key. Studio also collapses separate sends of the same revision.
+    const revisions = await prisma.engagementEvidenceShare.groupBy({
+      by: ["revisionId"],
+      where: {
+        requestId: engagement.id, senderId: engagement.clientId, recipientId: actor.userId,
+        consentVersion: engagement.consentVersion, message: { claimId: claim.id },
+        ...(cursor && { revisionId: { gt: cursor } }),
+      },
+      _min: { id: true },
+      orderBy: { revisionId: "asc" },
+      take: limit + 1,
+    });
+    const page = revisions.slice(0, limit);
+    const rows = await Promise.all(page.map(row => attachment(engagement, row._min.id!)));
+    const current = await activeEngagement(actor, claim.requestId, claim.id);
+    if (current?.claim.lawyerCaseId !== matterId || current.consentVersion !== engagement.consentVersion) throw notFound();
+    return {
+      items: rows.flatMap(row => row?.availability === "available" ? [{ ...row, requestId: engagement.id }] : []),
+      nextCursor: revisions.length > limit ? page.at(-1)?.revisionId : null,
+    };
   }
 
   static async stream(actor: EvidenceActor, req: Request, res: Response) {

@@ -1,6 +1,8 @@
 import { Request, Response } from "express";
 import { workspaceOf } from "../utils/workspace";
 import { approvedHandoff } from "../markets/kr/approved-handoff";
+import EngagementEvidenceSvc from "../services/engagement-evidence.service";
+import { studioEvidencePageSchema } from "../validation/client-request.validation";
 import CaseSnapshotSvc from "../services/case-snapshot.service";
 import CaseTimelineSvc from "../services/case-timeline.service";
 import CaseRiskSvc from "../services/case-risk.service";
@@ -166,6 +168,16 @@ export default class CaseTerminalCtrl {
     const retry = req.method === "POST";
     if (retry && typeof req.body?.sourceId !== "string") throw new HttpError("A snapshot source ID is required", 400);
     return res.status(200).json(await approvedHandoff(req.params.caseId, req.user.userId, retry ? req.body.sourceId : undefined));
+  }
+
+  static async studioEvidence(req: Request, res: Response) {
+    res.set("Cache-Control", "private, no-store");
+    const workspace = workspaceOf(req);
+    if (workspace.guest) throw new HttpError("Evidence not found", 404, "EVIDENCE_NOT_FOUND");
+    const { error, value } = studioEvidencePageSchema.validate(req.query, { stripUnknown: true });
+    if (error) throw new HttpError(error.message, 400);
+    const { limit, cursor } = value;
+    res.json(await EngagementEvidenceSvc.listForMatter({ ...workspace, side: "LAWYER" }, req.params.caseId, limit, cursor));
   }
 
   static async listTimeline(req: Request, res: Response) {

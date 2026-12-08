@@ -23,6 +23,7 @@ describe("versioned engagement evidence", function () {
   const replacement = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff]);
   const storage = new Map([["immutable-v1", original], ["new-unshared-v2", replacement]]);
   const originalEnv = process.env.ENGAGEMENT_EVIDENCE_TENANTS;
+  const originalStudioEnv = process.env.ENGAGEMENT_STUDIO_EVIDENCE_TENANTS;
   const originalHead = s3.headOriginal;
   const originalStream = s3.getOriginalStream;
   const originalEmit = socket.emitToUser;
@@ -96,6 +97,8 @@ describe("versioned engagement evidence", function () {
   after(async () => {
     if (originalEnv === undefined) delete process.env.ENGAGEMENT_EVIDENCE_TENANTS;
     else process.env.ENGAGEMENT_EVIDENCE_TENANTS = originalEnv;
+    if (originalStudioEnv === undefined) delete process.env.ENGAGEMENT_STUDIO_EVIDENCE_TENANTS;
+    else process.env.ENGAGEMENT_STUDIO_EVIDENCE_TENANTS = originalStudioEnv;
     Object.assign(s3, { headOriginal: originalHead, getOriginalStream: originalStream });
     Object.assign(socket, { emitToUser: originalEmit });
     await prisma.clientRequest.deleteMany({ where: { caseId } });
@@ -148,6 +151,39 @@ describe("versioned engagement evidence", function () {
     storage.set("immutable-v1", original);
     await prisma.clientRequest.update({ where: { id: requestId }, data: { status: "CLOSED" } });
     await request(app).get(`${lawyer()}${path}`).set(lawyerAuth(lawyerId)).expect(404);
+  });
+
+  it("shows only authorized, available explicit revisions on the linked matter", async () => {
+    await prisma.clientRequest.update({ where: { id: requestId }, data: { status: "ENGAGED" } });
+    version = "new-unshared-v2";
+    const studio = `/api/my-cases/${matterId}/studio-evidence`;
+    delete process.env.ENGAGEMENT_STUDIO_EVIDENCE_TENANTS;
+    await request(app).get(studio).set(lawyerAuth(lawyerId)).expect(404);
+    process.env.ENGAGEMENT_STUDIO_EVIDENCE_TENANTS = "KR";
+    await request(app).get(studio).set(lawyerAuth(otherLawyerId)).expect(404);
+    await request(app).get(`/api/my-cases/${caseId}/studio-evidence`).set(lawyerAuth(lawyerId)).expect(404);
+    const picker = await request(app).get(`${client()}/evidence/eligible`).set(clientHeaders).expect(200);
+    const { revisionId } = picker.body.items[0];
+    const pending = await request(app).get(studio).set(lawyerAuth(lawyerId)).expect(200);
+    expect(pending.body.items.some((row: { revisionId: string }) => row.revisionId === revisionId)).to.equal(false);
+    for (const key of ["studio-share", "studio-share-again"]) {
+      await request(app).post(`${client()}/messages`).set(clientHeaders).set("Idempotency-Key", key)
+        .send({ documentId, expectedRevisionId: revisionId }).expect(201);
+    }
+    const result = await request(app).get(studio).set(lawyerAuth(lawyerId)).expect(200).expect("Cache-Control", "private, no-store");
+    const matching = result.body.items.filter((row: { revisionId: string }) => row.revisionId === revisionId);
+    expect(matching).to.have.length(1);
+    expect(matching[0]).to.include({ requestId, revisionId, availability: "available" });
+    expect(await prisma.document.count({ where: { caseId: matterId } })).to.equal(0);
+    version = "immutable-v1";
+    await request(app).get(`${lawyer()}/evidence/${matching[0].shareId}/file`).set(lawyerAuth(lawyerId)).expect(200)
+      .expect(response => expect(response.body).to.deep.equal(replacement));
+    storage.delete("new-unshared-v2");
+    const missing = await request(app).get(studio).set(lawyerAuth(lawyerId)).expect(200);
+    expect(missing.body.items.some((row: { revisionId: string }) => row.revisionId === revisionId)).to.equal(false);
+    storage.set("new-unshared-v2", replacement);
+    await prisma.clientRequest.update({ where: { id: requestId }, data: { status: "CLOSED" } });
+    await request(app).get(studio).set(lawyerAuth(lawyerId)).expect(404);
   });
 
   it("omits file actions when the engagement closes during Send response preparation", async () => {
