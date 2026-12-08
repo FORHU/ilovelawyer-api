@@ -20,6 +20,7 @@ import {
   UK_JURISDICTIONS,
 } from "./types/client-handoff";
 import { KR_LOCAL_BARS, KR_QUALIFICATION_ROUTES, LAWYER_COUNTRIES, LAWYER_REJECTION_REASONS } from "./constants/lawyer-application.constants";
+import { LAWYER_INVITE_MAX_TRIAL_DAYS, LAWYER_INVITE_VIEW_STATUSES } from "./constants/lawyer-invite.constants";
 
 /** A case's areas, by name (CaseArea). */
 const caseAreaNames = (description = "The case's areas by name, one or more"): Schema => ({ type: "array", items: { type: "string" }, description, example: ["Employment"] });
@@ -41,6 +42,8 @@ const LAWYER_TAG = "Client Requests (lawyer app)";
 const BILLING_TAG = "Client Request Billing (lawyer app)";
 const ADMIN_TAG = "Admin: Client Requests";
 const WALLET_TAG = "Earnings and Payouts (lawyer app)";
+/** Where the admin's lawyer invitations are described (LawyerInviteSvc). */
+const LAWYER_INVITE_ISSUE = "docs/adr/0023-admin-lawyer-invites.md";
 
 const ref = (name: string): Reference => ({ $ref: `#/components/schemas/${name}` });
 const json = (schema: S) => ({ "application/json": { schema } });
@@ -865,6 +868,56 @@ export const clientHandoffSchemas: Schemas = {
       profile: ref("ClientRequestProfile"),
       registerCheck: { ...ref("RegisterCheck"), nullable: true, description: "Null when the register couldn't be reached; the admin checks by hand" },
       submittedAt: dateTime("When the profile last joined the queue; null while UNSUBMITTED", true),
+      invitedBy: {
+        type: "object",
+        nullable: true,
+        description: "Set when a platform admin invited this lawyer: the invite verified their first application, with no review in this queue",
+        properties: {
+          name: { type: "string", nullable: true, description: "The inviting admin; null once their account is gone" },
+          invitedAt: dateTime(),
+        },
+      },
+    },
+  },
+  AdminLawyerInvite: {
+    type: "object",
+    description: "A platform admin's invitation to a lawyer. Never carries the token, which only the email has.",
+    properties: {
+      id: { type: "string" },
+      email: { type: "string" },
+      site: enumOf(LAWYER_COUNTRIES),
+      trialDays: { type: "integer", minimum: 1, maximum: LAWYER_INVITE_MAX_TRIAL_DAYS },
+      status: enumOf(LAWYER_INVITE_VIEW_STATUSES, "EXPIRED: still PENDING but past expiresAt"),
+      expiresAt: dateTime(),
+      lastSentAt: dateTime(),
+      createdAt: dateTime(),
+      revokedAt: dateTime(undefined, true),
+      note: { type: "string", nullable: true, description: "For other admins only" },
+      invitedBy: { type: "object", nullable: true, properties: { id: { type: "string" }, name: { type: "string" } } },
+      lawyer: {
+        type: "object",
+        nullable: true,
+        description: "Once accepted: how far the lawyer has got",
+        properties: {
+          userId: { type: "string" },
+          name: { type: "string", nullable: true },
+          signedUpAt: dateTime("When the account claimed the invite (its email was verified)", true),
+          applicationSubmittedAt: dateTime(undefined, true),
+          verificationStatus: { ...enumOf(LAWYER_VERIFICATION_STATUSES), nullable: true },
+          trialEndsAt: dateTime("Set when the application is in", true),
+        },
+      },
+      emailSent: { type: "boolean", description: "Create and resend only: whether the email went. If not, resend it" },
+    },
+  },
+  LawyerInviteLookup: {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: ["valid", "expired", "revoked", "accepted"] },
+      email: { type: "string", description: "The address the invite is for: the sign-up page locks its email field to it" },
+      site: enumOf(LAWYER_COUNTRIES),
+      siteName: { type: "string" },
+      trialDays: { type: "integer" },
     },
   },
   AdminClientRequest: {
@@ -1663,6 +1716,77 @@ export const clientHandoffPaths: Paths = {
       },
       responses: { 200: ok("Rejected", ref("AdminLawyerVerification")), 400: err("Invalid body"), 403: err("Not an admin"), 404: err("No such lawyer"), 409: err("Not PENDING") },
     }),
+  },
+  "/admin/lawyer-invites": {
+    get: op({
+      tag: ADMIN_TAG,
+      issue: LAWYER_INVITE_ISSUE,
+      built: true,
+      summary: "One site's lawyer invitations, newest first, with how far each invited lawyer has got",
+      parameters: [
+        { name: "site", in: "query", schema: { ...enumOf(LAWYER_COUNTRIES), default: "UK" } },
+        { name: "status", in: "query", schema: enumOf(LAWYER_INVITE_VIEW_STATUSES, "Every status when left out") },
+        ...pageParams,
+      ],
+      responses: { 200: ok("Invitations", page("AdminLawyerInvite")), 403: err("Not an admin") },
+    }),
+    post: op({
+      tag: ADMIN_TAG,
+      issue: LAWYER_INVITE_ISSUE,
+      built: true,
+      summary: "Invite a lawyer: solo, first application verified on submission, and a free trial",
+      description:
+        "Emails a sign-up link on the site's lawyer app, valid 14 days. The account that verifies this email on that site claims it: approved, solo, and held until its Lawyer Application is in, which is then verified with no admin review and starts the free trial (trialDays, default 30). A newer invite to the same address on the same site replaces this one. 409 EMAIL_HAS_ACCOUNT when the address already has an account; 409 EMAIL_HAS_FIRM_INVITE when a firm has invited it. Under /admin/tenants/{code}, site comes from the path. Audited.",
+      body: {
+        type: "object",
+        required: ["email"],
+        properties: {
+          email: { type: "string", format: "email" },
+          site: { ...enumOf(LAWYER_COUNTRIES), description: "Required outside the tenant namespace" },
+          trialDays: { type: "integer", minimum: 1, maximum: LAWYER_INVITE_MAX_TRIAL_DAYS, default: 30 },
+          note: { type: "string", maxLength: 1000, description: "For other admins only" },
+        },
+      },
+      responses: { 201: ok("Invited", ref("AdminLawyerInvite")), 400: err("Invalid body"), 403: err("Not an admin"), 409: err("EMAIL_HAS_ACCOUNT or EMAIL_HAS_FIRM_INVITE") },
+    }),
+  },
+  "/admin/lawyer-invites/{id}/resend": {
+    post: op({
+      tag: ADMIN_TAG,
+      issue: LAWYER_INVITE_ISSUE,
+      built: true,
+      summary: "Send a lawyer invitation again, with a fresh link and 14 days, and optionally a new trial length",
+      description: "Pending or expired invitations only (409 INVITE_NOT_PENDING). The old link stops working. Audited, with the trial length's change.",
+      parameters: [idParam()],
+      bodyOptional: true,
+      body: { type: "object", properties: { trialDays: { type: "integer", minimum: 1, maximum: LAWYER_INVITE_MAX_TRIAL_DAYS } } },
+      responses: { 200: ok("Sent again", ref("AdminLawyerInvite")), 400: err("Invalid body"), 403: err("Not an admin"), 404: err("No such invitation"), 409: err("INVITE_NOT_PENDING, EMAIL_HAS_ACCOUNT or EMAIL_HAS_FIRM_INVITE") },
+    }),
+  },
+  "/admin/lawyer-invites/{id}/revoke": {
+    post: op({
+      tag: ADMIN_TAG,
+      issue: LAWYER_INVITE_ISSUE,
+      built: true,
+      summary: "Revoke a lawyer invitation: its link stops working",
+      description: "Pending or expired invitations only (409 INVITE_NOT_PENDING). Audited.",
+      parameters: [idParam()],
+      responses: { 200: ok("Revoked", ref("AdminLawyerInvite")), 403: err("Not an admin"), 404: err("No such invitation"), 409: err("INVITE_NOT_PENDING") },
+    }),
+  },
+  "/lawyer-invites/{token}": {
+    get: {
+      ...op({
+        tag: ADMIN_TAG,
+        issue: LAWYER_INVITE_ISSUE,
+        built: true,
+        summary: "The lawyer app's sign-up page reading a lawyer invitation link (public)",
+        description: "No sign-in. Rate-limited per IP. The same 404 INVITE_NOT_FOUND for a token that never existed and one a resend replaced.",
+        parameters: [{ name: "token", in: "path", required: true, schema: { type: "string" } }],
+        responses: { 200: ok("The invitation", ref("LawyerInviteLookup")), 404: err("INVITE_NOT_FOUND") },
+      }),
+      security: [],
+    },
   },
   "/admin/practice-areas": {
     get: op({

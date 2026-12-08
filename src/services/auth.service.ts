@@ -5,6 +5,7 @@ import { Prisma, Role } from "@prisma/client";
 import AuthRepo from "../repositories/auth.repository";
 import OrganizationMemberRepo from "../repositories/organization-member.repository";
 import OrganizationEmailInviteRepo from "../repositories/organization-email-invite.repository";
+import LawyerInviteSvc from "./lawyer-invite.service";
 import TenantRepo from "../repositories/tenant.repository";
 import TenantSettingSvc from "./tenant-setting.service";
 import PaymentPlanSvc from "./payment-plan.service";
@@ -170,11 +171,14 @@ export default class AuthSvc {
    * unverified PENDING rows, so an unverified ACTIVE row could never be cleaned up.
    * No session wipe or email, unlike AdminSvc.transition — the user is signing in right now
    * and the session about to be issued already sees ACTIVE. Also called by AdminSvc.verifyEmail,
-   * where an admin marks the email verified in place of the OTP. Returns whether it approved. */
+   * where an admin marks the email verified in place of the OTP. Returns whether it approved.
+   * A platform admin's invite to the address on the account's site (LawyerInviteSvc.claim) is
+   * claimed here too, before the approval, and approves the account the same way. */
   static async autoApproveIfEnabled(user: { id: string; email: string; role: Role; tenantId: string | null; approvalStatus: string }) {
     const invited = await OrganizationEmailInviteRepo.claim(user.id, user.email);
+    const lawyerInvite = await LawyerInviteSvc.claim(user);
     if (user.approvalStatus !== "PENDING") return false;
-    if (user.role !== "USER" && !invited && !(await TenantSettingSvc.isAutoApproveOn(user.tenantId))) return false;
+    if (user.role !== "USER" && !invited && !lawyerInvite && !(await TenantSettingSvc.isAutoApproveOn(user.tenantId))) return false;
     await AuthRepo.setApprovalStatus(user.id, "ACTIVE", null);
     return true;
   }

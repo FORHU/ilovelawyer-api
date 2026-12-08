@@ -78,6 +78,12 @@ export default class PlanGateSvc {
     PlanGateSvc.throwIfHeld(state);
   }
 
+  /** For the one case where verifyBeforePlan is set after sign-up: an admin's lawyer invite claimed
+   * at email verification (LawyerInviteSvc.claim). This process forgets it ever read it as false. */
+  static forgetNeverHeld(userId: string) {
+    NEVER_HELD.delete(userId);
+  }
+
   /** The plan step's "go on without paying": a verified solo lawyer's free trial starts now
    * (for the site duration, under AuthRepo.startPlanTrial's guards); a verified founder's firm stays on
    * the unpaid plan. Nothing to do once a plan is chosen; refused before verification, and before

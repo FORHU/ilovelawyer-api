@@ -8,6 +8,7 @@ import LawyerProfileRepo, {
   type UkRegistrationFields,
 } from "../repositories/lawyer-profile.repository";
 import PracticeAreaSvc from "./practice-area.service";
+import LawyerInviteSvc from "./lawyer-invite.service";
 import AuthRepo from "../repositories/auth.repository";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
@@ -188,13 +189,23 @@ export default class LawyerProfileSvc {
       ...(firstConsultationFee !== undefined ? { firstConsultationFeeMinor: firstConsultationFee?.amountMinor ?? null } : {}),
     };
     after.verificationStatus = nextVerificationStatus(before, after);
-    if (after.verificationStatus !== before.verificationStatus) {
+    // A lawyer a platform admin invited (LawyerInviteSvc) skips the admin queue the first time: the
+    // invite is the admin's say-so. Only the first: a later change to what was checked goes to an
+    // admin like anyone's.
+    const invite = after.verificationStatus === "PENDING" && !before.firstVerifiedAt ? await LawyerInviteSvc.acceptedBy(userId) : null;
+    const now = new Date();
+    if (invite) {
+      after.verificationStatus = "VERIFIED";
+      after.verificationNote = null;
+      after.verifiedAt = now;
+      after.submittedAt = now;
+    } else if (after.verificationStatus !== before.verificationStatus) {
       after.verifiedAt = after.verificationStatus === "VERIFIED" ? before.verifiedAt : null;
       // Joining (or rejoining) the admin queue: a fresh date, so a resubmission isn't ranked by
       // the first attempt.
       if (after.verificationStatus === "PENDING") {
         after.verificationNote = null;
-        after.submittedAt = new Date();
+        after.submittedAt = now;
       }
     }
 
@@ -215,10 +226,13 @@ export default class LawyerProfileSvc {
     }
 
     const saved = await LawyerProfileRepo.upsert(userId, after);
+    // An invited lawyer's free trial starts now, and they're told that instead of "we've received
+    // your application".
+    if (invite) await LawyerInviteSvc.completeApplication(userId, invite, now);
     // #1083: the "thanks for signing up" email goes out when the application is first submitted.
     // submittedAt is never cleared, so a resubmission (after a rejection, or an edit to checked
     // fields) doesn't send it again.
-    if (!before.submittedAt && saved.verificationStatus === "PENDING") await LawyerProfileSvc.sendApplicationReceived(userId);
+    else if (!before.submittedAt && saved.verificationStatus === "PENDING") await LawyerProfileSvc.sendApplicationReceived(userId);
     const openEngagements = (await LawyerProfileRepo.countOpenForLawyers([userId])).get(userId) ?? 0;
     return toDto(saved, openEngagements);
   }

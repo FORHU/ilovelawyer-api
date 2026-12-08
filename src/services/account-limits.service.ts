@@ -6,6 +6,7 @@ import { emitToUser } from "../lib/socket";
 import AuthRepo from "../repositories/auth.repository";
 import PlanGateSvc from "./plan-gate.service";
 import { tierHoldsMicros } from "./tier-model-budget.service";
+import { inviteTrialRunning } from "../constants/lawyer-invite.constants";
 
 type DbClient = Prisma.TransactionClient | typeof prisma;
 
@@ -17,6 +18,9 @@ export interface AllowanceInfo {
   thresholdUsd: number;
   trialEnded: boolean;
   trialEndsAt: Date | null;
+  /** An invited lawyer's free trial: AI is unlimited until this moment (the trial's end), then their
+   * plan's allowance applies, or the trial lock. Null otherwise. */
+  unlimitedUntil: Date | null;
 }
 
 /** Two limits on a lawyer account: how many cases it may own (from the lawyer's PaymentPlan tier,
@@ -34,6 +38,9 @@ export interface AllowanceInfo {
  * A solo lawyer whose free trial is over (User.planTrialEndsAt, PlanTrialSvc) and who has no live
  * subscription is locked the same way, whatever is left of their allowance or top-up credit: they
  * read everything, but start no AI work and create no case until they subscribe (PLAN_TRIAL_ENDED).
+ *
+ * A lawyer an admin invited (LawyerInviteSvc) has no AI ceiling while the invite's free trial runs;
+ * from its end, the rules above apply as for anyone.
  *
  * A UK lawyer held by verify before plan (PlanGateSvc) does none of these until their application
  * is verified (VERIFICATION_REQUIRED) and they've chosen a plan (PLAN_NOT_CHOSEN).
@@ -161,15 +168,23 @@ export default class AccountLimitsSvc {
         allowancePeriodStart: true,
         planTrialEndsAt: true,
         paymentPlan: { select: { includedAllowanceUsd: true, defaultAiModel: true } },
+        lawyerInvite: { select: { id: true } },
       },
     });
     if (user?.role !== "LAWYER") {
-      return { info: { limited: false, locked: false, remainingUsd: null, consumedPct: null, thresholdUsd: 0, trialEnded: false, trialEndsAt: null }, verifyBeforePlan: false };
+      return { info: { limited: false, locked: false, remainingUsd: null, consumedPct: null, thresholdUsd: 0, trialEnded: false, trialEndsAt: null, unlimitedUntil: null }, verifyBeforePlan: false };
     }
     const verifyBeforePlan = !!user.verifyBeforePlan;
-    const trial = { trialEnded: false, trialEndsAt: user.planTrialEndsAt ?? null };
+    const trial = { trialEnded: false, trialEndsAt: user.planTrialEndsAt ?? null, unlimitedUntil: null };
     if (await AccountLimitsSvc.planTrialOver(userId, user.planTrialEndsAt, db)) {
       return { info: { limited: true, locked: true, remainingUsd: 0, consumedPct: 100, thresholdUsd: 0, ...trial, trialEnded: true }, verifyBeforePlan };
+    }
+    // An admin's lawyer invitation (docs/adr/0023): no AI ceiling while its trial runs.
+    if (inviteTrialRunning(user)) {
+      return {
+        info: { limited: false, locked: false, remainingUsd: null, consumedPct: null, thresholdUsd: 0, ...trial, unlimitedUntil: user.planTrialEndsAt },
+        verifyBeforePlan,
+      };
     }
 
     // A tenant-less lawyer (legacy/edge case) still honors the global off-switch: threshold 0

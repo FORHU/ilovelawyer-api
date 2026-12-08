@@ -74,6 +74,8 @@ const ADMIN_ROW_INCLUDE = {
           },
         },
       },
+      // The admin's invite, when there was one: it verified the first application (LawyerInviteSvc).
+      lawyerInvite: { select: { createdAt: true, invitedBy: { select: { name: true, email: true } } } },
     },
   },
 } satisfies Prisma.LawyerClientProfileInclude;
@@ -167,9 +169,11 @@ export default class LawyerProfileRepo {
 
   /** An admin's decision — only the fields it touches. Approving a UK application also records the
    * jurisdictions the admin confirmed. Returns the admin queue's row. */
-  /** Records the application's first verification, once (verify before plan, PlanGateSvc). */
-  static async markFirstVerified(userId: string, at: Date) {
-    await prisma.lawyerClientProfile.updateMany({ where: { userId, firstVerifiedAt: null }, data: { firstVerifiedAt: at } });
+  /** Records the application's first verification, once (verify before plan, PlanGateSvc). Returns
+   * whether this call was the one that recorded it. */
+  static async markFirstVerified(userId: string, at: Date): Promise<boolean> {
+    const { count } = await prisma.lawyerClientProfile.updateMany({ where: { userId, firstVerifiedAt: null }, data: { firstVerifiedAt: at } });
+    return count > 0;
   }
 
   static async setVerification(

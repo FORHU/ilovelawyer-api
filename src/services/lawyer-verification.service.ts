@@ -118,6 +118,11 @@ export function toAdminRow(p: AdminLawyerProfileRow) {
     profile: toDto(p),
     registerCheck: null,
     submittedAt: p.submittedAt,
+    // Set when a platform admin invited this lawyer: the invite verified their first application,
+    // with no review in this queue (LawyerInviteSvc). `name` is null once that admin's account is gone.
+    invitedBy: p.user.lawyerInvite
+      ? { name: p.user.lawyerInvite.invitedBy?.name || p.user.lawyerInvite.invitedBy?.email || null, invitedAt: p.user.lawyerInvite.createdAt }
+      : null,
   };
 }
 

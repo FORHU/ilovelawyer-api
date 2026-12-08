@@ -7,6 +7,7 @@ import { LIVE_SUBSCRIPTION_STATUSES } from "../constants/plan-trial.constants";
 import { isDeepSeekModel } from "../constants/ai-model-policy.constants";
 import { isTenantCode } from "../types/tenant-code";
 import HttpError from "../utils/http-error";
+import { inviteTrialRunning } from "../constants/lawyer-invite.constants";
 
 type Tx = Prisma.TransactionClient;
 export interface TierActionInput {
@@ -72,7 +73,7 @@ export default class TierModelBudgetSvc {
       }
       const user = await tx.user.findUnique({ where: { id: input.userId }, select: {
         role: true, approvalStatus: true, tenantId: true, tenant: { select: { code: true } }, paymentPlan: true,
-        planTrialEndsAt: true, allowancePeriodStart: true, extraAiAllowanceUsd: true,
+        planTrialEndsAt: true, allowancePeriodStart: true, extraAiAllowanceUsd: true, lawyerInvite: { select: { id: true } },
       } });
       const plan = user?.paymentPlan;
       if (!user || user.role !== "LAWYER" || !plan?.defaultAiModel) return null;
@@ -97,7 +98,10 @@ export default class TierModelBudgetSvc {
         ...(user.allowancePeriodStart && { createdAt: { gte: user.allowancePeriodStart } }),
       }, _sum: { estimatedCostUsd: true } });
       const held = await tierHoldsMicros(tx, input.userId, user.allowancePeriodStart);
-      const remaining = Math.floor((plan.includedAllowanceUsd + user.extraAiAllowanceUsd - (usage._sum.estimatedCostUsd ?? 0)) * 1e6) - held;
+      // An invited lawyer's trial has no account ceiling: only the per-action cap below applies.
+      const remaining = inviteTrialRunning(user, now)
+        ? TIER_ACTION_LIMIT_MICROS
+        : Math.floor((plan.includedAllowanceUsd + user.extraAiAllowanceUsd - (usage._sum.estimatedCostUsd ?? 0)) * 1e6) - held;
       if (remaining <= 0) throw insufficient();
       const action = await tx.tierModelAction.create({ data: {
         id: input.actionId, userId: input.userId, tenantId: user.tenantId, tenant, planId: plan.id, model: plan.defaultAiModel,

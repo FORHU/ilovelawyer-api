@@ -3,6 +3,7 @@ import { maxPlanTrialDays } from "../constants/plan-trial.constants";
 import { LAWYER_REJECTION_REASONS } from "../services/lawyer-verification.service";
 import { LAWYER_VERIFICATION_STATUSES, UK_JURISDICTIONS } from "../types/client-handoff";
 import { LAWYER_COUNTRIES } from "../constants/lawyer-application.constants";
+import { LAWYER_INVITE_MAX_TRIAL_DAYS, LAWYER_INVITE_TRIAL_DAYS, LAWYER_INVITE_VIEW_STATUSES } from "../constants/lawyer-invite.constants";
 import { TENANT_CODES } from "../types/tenant-code";
 import { PLAN_CURRENCY_CODES } from "../constants/payment-plan.constants";
 
@@ -52,6 +53,28 @@ export const listLawyerVerificationsSchema = Joi.object({
   status: Joi.string()
     .valid(...LAWYER_VERIFICATION_STATUSES)
     .default("PENDING"),
+  page: Joi.number().integer().min(1).default(1),
+  limit: Joi.number().integer().min(1).max(100).default(20),
+});
+
+// An admin's invitation to a lawyer (LawyerInviteSvc). `site` may be left out under the admin's
+// tenant namespace (/admin/tenants/:code/...), which supplies it.
+const lawyerInviteTrialDays = Joi.number().strict().integer().min(1).max(LAWYER_INVITE_MAX_TRIAL_DAYS);
+
+export const createLawyerInviteSchema = Joi.object({
+  email: Joi.string().trim().email().max(254).required(),
+  site: Joi.string().valid(...LAWYER_COUNTRIES).optional(),
+  trialDays: lawyerInviteTrialDays.default(LAWYER_INVITE_TRIAL_DAYS),
+  note: Joi.string().trim().max(1000).allow("").optional(),
+});
+
+export const resendLawyerInviteSchema = Joi.object({
+  trialDays: lawyerInviteTrialDays.optional(),
+});
+
+export const listLawyerInvitesSchema = Joi.object({
+  site: Joi.string().valid(...LAWYER_COUNTRIES).default("UK"),
+  status: Joi.string().valid(...LAWYER_INVITE_VIEW_STATUSES).optional(),
   page: Joi.number().integer().min(1).default(1),
   limit: Joi.number().integer().min(1).max(100).default(20),
 });

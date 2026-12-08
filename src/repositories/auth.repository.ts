@@ -8,6 +8,7 @@ import { isGoogleSsoAccount, isUniqueViolation, normalizeEmail } from "../utils/
 import { getStableProxyFileUrl } from "../utils/s3";
 import { FREE_CREDIT_USD, TRIAL_MESSAGE_LIMIT } from "../config";
 import { DAY_MS, LIVE_SUBSCRIPTION_STATUSES, maxPlanTrialDays } from "../constants/plan-trial.constants";
+import { inviteTrialRunning } from "../constants/lawyer-invite.constants";
 
 // Shared by findById/updateProfile/setDeletionRequested below — the frontend replaces its
 // entire cached /me response with whatever any of these return, so all three must expose the
@@ -42,6 +43,8 @@ const PUBLIC_USER_SELECT = {
   trialExpiresAt: true,
   trialMessagesUsed: true,
   previewOnly: true,
+  // Only to derive `invited` (an admin invited this lawyer, LawyerInviteSvc).
+  lawyerInvite: { select: { id: true } },
   password: true,
   avatar: { select: { s3Key: true } },
   googleRefreshToken: true,
@@ -54,7 +57,8 @@ const PUBLIC_USER_SELECT = {
 /** `avatarUrl` is a same-origin /files/<token> URL (stable for an hour — see
  * getStableProxyFileUrl), or null when there's no avatar and the app shows initials.
  * `googleCalendarConnected` and `gmailConnected` only report that a refresh token is stored; the
- * tokens never leave. `gmailEmail` is the connected mailbox, which may differ from the sign-in email. */
+ * tokens never leave. `gmailEmail` is the connected mailbox, which may differ from the sign-in email.
+ * `invited`: an admin invited this lawyer (LawyerInviteSvc) — the app skips the solo-or-firm choice. */
 function toPublicUser<
   T extends {
     password: string | null;
@@ -64,17 +68,20 @@ function toPublicUser<
     gmailRefreshToken?: string | null;
     trialExpiresAt?: Date | null;
     trialMessagesUsed?: number;
+    lawyerInvite?: { id: string } | null;
   },
->(user: T): Omit<T, "password" | "avatar" | "googleRefreshToken" | "gmailRefreshToken"> & {
+>(user: T): Omit<T, "password" | "avatar" | "googleRefreshToken" | "gmailRefreshToken" | "lawyerInvite"> & {
   hasPassword: boolean;
   avatarUrl: string | null;
   googleCalendarConnected: boolean;
   gmailConnected: boolean;
   trialMessagesLeft: number | null;
+  invited: boolean;
 } {
-  const { password, avatar, googleRefreshToken, gmailRefreshToken, ...rest } = user;
+  const { password, avatar, googleRefreshToken, gmailRefreshToken, lawyerInvite, ...rest } = user;
   return {
     ...rest,
+    invited: !!lawyerInvite,
     hasPassword: password !== null && !isGoogleSsoAccount(user),
     avatarUrl: avatar?.s3Key ? getStableProxyFileUrl(avatar.s3Key) : null,
     googleCalendarConnected: !!googleRefreshToken,
@@ -190,10 +197,15 @@ export default class AuthRepo {
     await prisma.user.update({ where: { id: userId }, data: { previewOnly: false } });
   }
 
-  /** The account's free AI credit in USD (see User.freeCreditUsd), or null when it has none. */
+  /** The account's free AI credit in USD (see User.freeCreditUsd), or null when it has none. Also
+   * null while an invited lawyer's trial runs: their AI has no limit until it ends (docs/adr/0023). */
   static async findFreeCredit(userId: string) {
-    const user = await prisma.user.findUnique({ where: { id: userId }, select: { freeCreditUsd: true } });
-    return user?.freeCreditUsd ?? null;
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { freeCreditUsd: true, planTrialEndsAt: true, lawyerInvite: { select: { id: true } } },
+    });
+    if (!user || inviteTrialRunning(user)) return null;
+    return user.freeCreditUsd ?? null;
   }
 
   /** Null for a real account, which is what makes this the one check for "is this a trial guest". */
@@ -289,11 +301,17 @@ export default class AuthRepo {
    * or one whose trial already started (a re-approval doesn't restart it). A lawyer held by verify
    * before plan gets theirs only when they choose it on the plan step (PlanGateSvc.startWithoutPaying
    * passes `chosenAfterVerification`), under the same guards, which also records the choice.
-   * Conditional, so two requests at once start it once. Returns whether it started. */
-  static async startPlanTrial(userId: string, now: Date = new Date(), { chosenAfterVerification = false } = {}): Promise<boolean> {
+   * Conditional, so two requests at once start it once. Returns whether it started. `days` replaces
+   * the site's length: an admin's invite carries its own (LawyerInviteSvc). */
+  static async startPlanTrial(
+    userId: string,
+    now: Date = new Date(),
+    { chosenAfterVerification = false, days }: { chosenAfterVerification?: boolean; days?: number } = {},
+  ): Promise<boolean> {
     const user = await prisma.user.findUnique({ where: { id: userId }, select: { tenant: { select: { id: true, planTrialDays: true } } } });
     if (!user?.tenant) return false;
-    const { id: tenantId, planTrialDays } = user.tenant;
+    const tenantId = user.tenant.id;
+    const planTrialDays = days ?? user.tenant.planTrialDays;
     if (planTrialDays > maxPlanTrialDays(now)) throw new Error("The configured trial end exceeds the supported calendar range");
     const { count } = await prisma.user.updateMany({
       where: {
@@ -723,6 +741,12 @@ export default class AuthRepo {
       where: { id: userId },
       data: { emailVerificationCode: null, emailVerificationExpiry: null },
     });
+  }
+
+  /** For a write made outside this repository to a column AdminSvc.listUsers shows (a lawyer
+   * invite's claim makes the account solo, LawyerInviteRepo.claim). */
+  static async usersListChanged() {
+    await bustUsersList(undefined);
   }
 
   static async markEmailVerified(userId: string) {
