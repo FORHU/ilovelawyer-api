@@ -1,5 +1,6 @@
 import { KR_SCOPED_CONSENT, KR_SCOPED_SHARING, scopedIssuance } from "../markets/kr/consultation";
 import { scopedState, sendScoped, type ApprovalConsent } from "../markets/kr/scoped-consent";
+import prisma from "../lib/prisma";
 import ClientRequestNotifySvc from "./client-request-notify.service";
 import { requestPermissions, approvalPermissions, krConsultationConsent, krSharingVersion, KR_SELECTIVE_CONSULTATION_VERSION } from "../markets/kr/consultation";
 import CaseAreaSvc from "./case-area.service";
@@ -272,6 +273,10 @@ export default class ClientRequestSvc {
       if (result.created) ClientRequestNotifySvc.announceInBackground(result.id);
       return ClientRequestSvc.view(clientId,result.id);
     }
+    if (workspace.tenantCode === "KR" && idempotencyKey && await prisma.krConsentIntent.findUnique({
+      where: { workspaceId_clientId_key: { workspaceId: workspace.id, clientId, key: idempotencyKey } },
+      select: { requestId: true },
+    })) throw new HttpError("This intent has different contents.", 409, "IDEMPOTENCY_CONFLICT");
     if (!input.consentAccepted) throw new HttpError("Agree to the consent to ask for a lawyer.", 400, "CONSENT_REQUIRED");
     const korean = workspace.tenantCode === "KR";
     const selective = [input.sharedDocumentIds, input.summaryVersion, input.shareConversation, input.conflictNames].some(v => v !== undefined);

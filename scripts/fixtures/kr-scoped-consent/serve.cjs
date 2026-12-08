@@ -1,7 +1,12 @@
 // Disposable loopback services from compose.yaml. Start from the repository root.
 const { randomBytes, createHash } = require("node:crypto");
 const { join } = require("node:path");
-const { mkdirSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const {
+  mkdirSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} = require("node:fs");
 const output = join(process.cwd(), "reports", "kr1111");
 mkdirSync(output, { recursive: true });
 const secretPath = join(output, "keys.json");
@@ -10,9 +15,13 @@ if (!existsSync(secretPath))
     secretPath,
     JSON.stringify(
       Object.fromEntries(
-        ["FIELD_ENCRYPTION_KEY", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "FILE_TOKEN_SECRET", "SECRET_KEY"].map(
-          (k) => [k, randomBytes(32).toString("hex")],
-        ),
+        [
+          "FIELD_ENCRYPTION_KEY",
+          "ACCESS_TOKEN_SECRET",
+          "REFRESH_TOKEN_SECRET",
+          "FILE_TOKEN_SECRET",
+          "SECRET_KEY",
+        ].map((k) => [k, randomBytes(32).toString("hex")]),
       ),
     ),
   );
@@ -49,7 +58,11 @@ Object.assign(process.env, JSON.parse(readFileSync(secretPath)), {
 require("ts-node/register/transpile-only");
 const prisma = require("../../../src/lib/prisma").default;
 const aws = require("@aws-sdk/client-s3");
-const s3 = new aws.S3Client({ region: "us-east-1", endpoint: process.env.AWS_S3_ENDPOINT, forcePathStyle: true });
+const s3 = new aws.S3Client({
+  region: "us-east-1",
+  endpoint: process.env.AWS_S3_ENDPOINT,
+  forcePathStyle: true,
+});
 const Bucket = "kr1111";
 const manifestFile = join(output, "fixture.json");
 async function seed(laneName, target = manifestFile) {
@@ -59,21 +72,43 @@ async function seed(laneName, target = manifestFile) {
   await s3.send(new aws.CreateBucketCommand({ Bucket })).catch((e) => {
     if (e.name !== "BucketAlreadyOwnedByYou") throw e;
   });
-  await s3.send(new aws.PutBucketVersioningCommand({ Bucket, VersioningConfiguration: { Status: "Enabled" } }));
+  await s3.send(
+    new aws.PutBucketVersioningCommand({
+      Bucket,
+      VersioningConfiguration: { Status: "Enabled" },
+    }),
+  );
   const suffix = randomBytes(4).toString("hex");
   const password = randomBytes(16).toString("hex");
   const hash = await bcrypt.hash(password, 10);
   for (const code of laneName ? ["KR"] : ["KR", "UK", "PH"]) {
-    const tenant = await prisma.tenant.upsert({ where: { code }, create: { code, name: code }, update: {} });
+    const tenant = await prisma.tenant.upsert({
+      where: { code },
+      create: { code, name: code },
+      update: {},
+    });
     const practice = await prisma.practiceArea.create({
-      data: { name: `Synthetic ${code} ${suffix}`, country: code, caseArea: "EMPLOYMENT" },
+      data: {
+        name: `Synthetic ${code} ${suffix}`,
+        country: code,
+        caseArea: "EMPLOYMENT",
+      },
     });
     await prisma.caseArea.upsert({
       where: { country_code: { country: code, code: "EMPLOYMENT" } },
-      create: { country: code, code: "EMPLOYMENT", name: "Employment", description: "Synthetic" },
+      create: {
+        country: code,
+        code: "EMPLOYMENT",
+        name: "Employment",
+        description: "Synthetic",
+      },
       update: {},
     });
-    for (const kind of ["client", "lawyer", ...(code === "KR" ? ["otherClient", "otherLawyer"] : [])]) {
+    for (const kind of [
+      "client",
+      "lawyer",
+      ...(code === "KR" ? ["otherClient", "otherLawyer"] : []),
+    ]) {
       const lawyer = kind.toLowerCase().includes("lawyer");
       const email = `${code.toLowerCase()}-${kind.toLowerCase()}-${suffix}@example.com`;
       const user = await prisma.user.create({
@@ -103,8 +138,25 @@ async function seed(laneName, target = manifestFile) {
             verifiedAt: new Date(),
             acceptingRequests: true,
             practiceAreas: { create: { practiceAreaId: practice.id } },
+            ...(code === "KR"
+              ? {
+                  krRegistration: {
+                    create: {
+                      registrationNumber: `SYN-KR-${user.id}`,
+                      specialties: [],
+                    },
+                  },
+                }
+              : {}),
             ...(code === "UK"
-              ? { ukRegistration: { create: { regulator: "SRA", qualifiedJurisdictions: ["England and Wales"] } } }
+              ? {
+                  ukRegistration: {
+                    create: {
+                      regulator: "SRA",
+                      qualifiedJurisdictions: ["England and Wales"],
+                    },
+                  },
+                }
               : {}),
           },
         });
@@ -115,17 +167,27 @@ async function seed(laneName, target = manifestFile) {
               slug: `${code}-${kind}-${suffix}`,
               tenantId: tenant.id,
               createdById: user.id,
-              members: { create: { userId: user.id, role: "OWNER", status: "ACCEPTED" } },
+              members: {
+                create: { userId: user.id, role: "OWNER", status: "ACCEPTED" },
+              },
             },
           })
         ).id;
       } else workspaceId = (await svc.workspaceFor(user.id, user.name)).id;
-      manifest.accounts[`${code}-${kind}`] = { email, password, id: user.id, workspaceId };
+      manifest.accounts[`${code}-${kind}`] = {
+        email,
+        password,
+        id: user.id,
+        workspaceId,
+      };
     }
   }
-  for (const lane of laneName ? [laneName] : ["web", "android", "api", "boundary", "rollback", "uk", "ph"]) {
+  for (const lane of laneName
+    ? [laneName]
+    : ["web", "android", "api", "boundary", "rollback", "uk", "ph"]) {
     const code = lane === "uk" ? "UK" : lane === "ph" ? "PH" : "KR";
-    const { id: userId, workspaceId: organizationId } = manifest.accounts[`${code}-client`];
+    const { id: userId, workspaceId: organizationId } =
+      manifest.accounts[`${code}-client`];
     const source = await prisma.case.create({
       data: {
         userId,
@@ -136,9 +198,16 @@ async function seed(laneName, target = manifestFile) {
         ...(code === "UK" ? { ukJurisdiction: "England and Wales" } : {}),
       },
     });
-    await prisma.caseClientIntake.create({ data: { caseId: source.id, data: { summary: "summary-v1", people: [] } } });
+    await prisma.caseClientIntake.create({
+      data: { caseId: source.id, data: { summary: "summary-v1", people: [] } },
+    });
     await prisma.intakeMessage.create({
-      data: { caseId: source.id, userId, role: "user", content: "TRANSCRIPT_ONLY_1111" },
+      data: {
+        caseId: source.id,
+        userId,
+        role: "user",
+        content: "TRANSCRIPT_ONLY_1111",
+      },
     });
     const files = [];
     for (const [name, marker] of [
@@ -147,11 +216,21 @@ async function seed(laneName, target = manifestFile) {
     ]) {
       const key = `synthetic/${source.id}/한 글/${name}`;
       const put = await s3.send(
-        new aws.PutObjectCommand({ Bucket, Key: key, Body: Buffer.from(marker), ContentType: "text/plain" }),
+        new aws.PutObjectCommand({
+          Bucket,
+          Key: key,
+          Body: Buffer.from(marker),
+          ContentType: "text/plain",
+        }),
       );
-      if (!put.VersionId || put.VersionId === "null") throw Error("Storage did not pin bytes");
+      if (!put.VersionId || put.VersionId === "null")
+        throw Error("Storage did not pin bytes");
       const file = await prisma.file.create({
-        data: { filename: name, s3Key: key, fileUrl: `${process.env.AWS_S3_ENDPOINT}/${Bucket}/${key}` },
+        data: {
+          filename: name,
+          s3Key: key,
+          fileUrl: `${process.env.AWS_S3_ENDPOINT}/${Bucket}/${key}`,
+        },
       });
       const doc = await prisma.document.create({
         data: {
@@ -178,14 +257,42 @@ async function seed(laneName, target = manifestFile) {
   return manifest;
 }
 async function main() {
-  if (!existsSync(manifestFile) || process.argv.includes("--fresh")) await seed();
+  if (!existsSync(manifestFile) || process.argv.includes("--fresh"))
+    await seed();
   if (process.argv.includes("--seed-only")) {
     await prisma.$disconnect();
     return;
   }
   const app = require("../../../src/app").default;
+  // Stand in for client-web's same-origin file handler on the native fixture origin.
+  const local = require("express")();
+  local.get("/files/:token", async (req, res) => {
+    try {
+      const signed =
+        await require("../../../src/services/files.service").default.resolve(
+          req.params.token,
+        );
+      if (new URL(signed).origin !== process.env.AWS_S3_ENDPOINT)
+        return res.sendStatus(502);
+      const object = await fetch(signed);
+      if (!object.ok) return res.sendStatus(404);
+      res
+        .type(object.headers.get("content-type") || "application/octet-stream")
+        .send(Buffer.from(await object.arrayBuffer()));
+    } catch {
+      res.sendStatus(404);
+    }
+  });
+  const handlers = app.listeners("request");
+  app.removeAllListeners("request");
+  app.on("request", (req, res) => {
+    if (req.url.startsWith("/files/")) return local(req, res);
+    for (const handle of handlers) handle.call(app, req, res);
+  });
   app.listen(48811, "127.0.0.1", () =>
-    console.log("Synthetic API on 127.0.0.1:48811. Private login manifest in reports/kr1111/fixture.json."),
+    console.log(
+      "Synthetic API on 127.0.0.1:48811. Private login manifest in reports/kr1111/fixture.json.",
+    ),
   );
 }
 if (require.main === module)

@@ -22,7 +22,9 @@ async function login(name, native = false) {
     .send({ email: account.email, password: account.password });
   assert.equal(auth.status, 200, `login ${name} ${auth.body.code ?? ""}`);
   if (!native) {
-    assert.ok(auth.headers["set-cookie"]?.some((c) => c.includes("refreshToken=")));
+    assert.ok(
+      auth.headers["set-cookie"]?.some((c) => c.includes("refreshToken=")),
+    );
     auth = await agent.post("/api/auth/refresh").set(headers);
     assert.equal(auth.status, 200, `refresh ${name}`);
   }
@@ -50,10 +52,16 @@ async function main() {
       caseAreas: ["EMPLOYMENT"],
     },
   });
-  const keyName = `probe/${sourceCase.id}/? ?/alpha.txt`;
-  await s3.send(new aws.PutObjectCommand({ Bucket, Key: keyName, Body: "ALPHA-A1-1111" }));
+  const keyName = `probe/${sourceCase.id}/\uD55C \uAE00/alpha.txt`;
+  await s3.send(
+    new aws.PutObjectCommand({ Bucket, Key: keyName, Body: "ALPHA-A1-1111" }),
+  );
   const file = await prisma.file.create({
-    data: { filename: "alpha.txt", s3Key: keyName, fileUrl: "http://127.0.0.1:19261/kr1111/" + keyName },
+    data: {
+      filename: "alpha.txt",
+      s3Key: keyName,
+      fileUrl: "http://127.0.0.1:19261/kr1111/" + keyName,
+    },
   });
   const doc = await prisma.document.create({
     data: {
@@ -66,7 +74,12 @@ async function main() {
     },
   });
   await prisma.intakeMessage.create({
-    data: { caseId: sourceCase.id, userId: actor.id, role: "user", content: "TRANSCRIPT_ONLY_1111" },
+    data: {
+      caseId: sourceCase.id,
+      userId: actor.id,
+      role: "user",
+      content: "TRANSCRIPT_ONLY_1111",
+    },
   });
   f.lanes.api = { caseId: sourceCase.id, files: [doc] };
   const C = await login("KR-client", true),
@@ -82,7 +95,10 @@ async function main() {
   const lawyerId = f.accounts["KR-lawyer"].id;
   const make = async (lane, requestId) => {
     const { caseId, files } = f.lanes[lane];
-    const preview = await C("get", `/client/cases/${caseId}/consultation-preview`);
+    const preview = await C(
+      "get",
+      `/client/cases/${caseId}/consultation-preview`,
+    );
     const selection = {
       lawyerId,
       summaryVersion: preview.summaryVersion,
@@ -123,53 +139,112 @@ async function main() {
     (b) => delete b.approvalConsent,
     (b) => delete b.shareConversation,
     (b) => delete b.approvalConsent.scopeToken,
-    ...body.sharing.purposes.map((p) => (b) => (b.sharing.purposes = b.sharing.purposes.filter((x) => x !== p))),
+    ...body.sharing.purposes.map(
+      (p) => (b) =>
+        (b.sharing.purposes = b.sharing.purposes.filter((x) => x !== p)),
+    ),
     ...body.approvalConsent.purposes.map(
-      (p) => (b) => (b.approvalConsent.purposes = b.approvalConsent.purposes.filter((x) => x !== p)),
+      (p) => (b) =>
+        (b.approvalConsent.purposes = b.approvalConsent.purposes.filter(
+          (x) => x !== p,
+        )),
     ),
   ]) {
     const invalid = structuredClone(body);
     remove(invalid);
-    assert.equal((await C("post", base, invalid, 400, { "Idempotency-Key": randomUUID() })).code, "CONSENT_REQUIRED");
+    assert.equal(
+      (await C("post", base, invalid, 400, { "Idempotency-Key": randomUUID() }))
+        .code,
+      "CONSENT_REQUIRED",
+    );
   }
   await C("post", base, body, 400);
-  const count = () => prisma.clientRequest.count({ where: { caseId: body.caseId } });
+  const count = () =>
+    prisma.clientRequest.count({ where: { caseId: body.caseId } });
   assert.equal(await count(), 0);
   const key = { "Idempotency-Key": randomUUID() };
-  const [one, two] = await Promise.all([C("post", base, body, 201, key), browser("post", base, body, 201, key)]);
+  const [one, two] = await Promise.all([
+    C("post", base, body, 201, key),
+    browser("post", base, body, 201, key),
+  ]);
   assert.equal(one.id, two.id);
   assert.equal(one.approvalConsented, true);
   assert.equal(await count(), 1);
-  assert.equal((await C("post", base, { ...body, note: "changed" }, 409, key)).code, "IDEMPOTENCY_CONFLICT");
+  assert.equal(
+    (await C("post", base, { ...body, note: "changed" }, 409, key)).code,
+    "IDEMPOTENCY_CONFLICT",
+  );
+  const legacy = { ...body, consentVersion: wire.version };
+  delete legacy.approvalConsent;
+  assert.equal(
+    (await C("post", base, legacy, 409, key)).code,
+    "IDEMPOTENCY_CONFLICT",
+  );
   const id = one.id,
     route = lawyerBase + "/" + id,
     detail = base + "/" + id,
     generation = one.approvalConsentState.generationId;
-  assert.equal(await prisma.krGenerationReceipt.count({ where: { generationId: generation } }), 5);
+  assert.equal(
+    await prisma.krGenerationReceipt.count({
+      where: { generationId: generation },
+    }),
+    5,
+  );
   await C2("get", detail, undefined, 404);
   await L2("get", route, undefined, 404);
   const law = await L("get", route);
-  assert.deepEqual(Object.keys(law.approvalConsentState).sort(), ["generationId", "mode", "status"]);
-  assert.equal(await prisma.case.count({ where: { copiedFromCaseId: body.caseId } }), 0);
+  assert.deepEqual(Object.keys(law.approvalConsentState).sort(), [
+    "generationId",
+    "mode",
+    "status",
+  ]);
+  assert.equal(
+    await prisma.case.count({ where: { copiedFromCaseId: body.caseId } }),
+    0,
+  );
   await L("post", route + "/claim", {});
   await L("get", route + "/parties");
   await L("post", route + "/approve", { noConflict: false }, 400);
   await L("post", route + "/approve", { noConflict: true }, 409);
-  await L("post", route + "/approve", { noConflict: true, expectedGenerationId: generation }, 404, {
-    "X-Organization-Id": "user:" + lawyerId,
-  });
+  await L(
+    "post",
+    route + "/approve",
+    { noConflict: true, expectedGenerationId: generation },
+    404,
+    {
+      "X-Organization-Id": "user:" + lawyerId,
+    },
+  );
   const source = await prisma.document.findUniqueOrThrow({
     where: { id: body.sharedDocumentIds[0] },
     include: { file: true },
   });
-  const original = await s3.send(new aws.HeadObjectCommand({ Bucket, Key: source.file.s3Key }));
-  const put = await s3.send(new aws.PutObjectCommand({ Bucket, Key: source.file.s3Key, Body: "ALPHA-A2-1111" }));
+  const original = await s3.send(
+    new aws.HeadObjectCommand({ Bucket, Key: source.file.s3Key }),
+  );
+  const put = await s3.send(
+    new aws.PutObjectCommand({
+      Bucket,
+      Key: source.file.s3Key,
+      Body: "ALPHA-A2-1111",
+    }),
+  );
   assert.notEqual(original.VersionId, put.VersionId);
   assert.equal(
-    (await L("post", route + "/approve", { noConflict: true, expectedGenerationId: generation }, 409)).code,
+    (
+      await L(
+        "post",
+        route + "/approve",
+        { noConflict: true, expectedGenerationId: generation },
+        409,
+      )
+    ).code,
     "CONSULTATION_SCOPE_STALE",
   );
-  assert.equal((await browser("get", detail)).approvalConsentState.status, "STALE");
+  assert.equal(
+    (await browser("get", detail)).approvalConsentState.status,
+    "STALE",
+  );
   process.env.KR_UPFRONT_CONSENT_ENABLED = "false";
   assert.equal((await C("get", consent)).upfrontApproval, undefined);
   await C("post", scopePath, scopeBody, 404);
@@ -177,12 +252,25 @@ async function main() {
   assert.ok((await C("get", consent + "&requestId=" + id)).upfrontApproval);
   await C2("get", consent + "&requestId=" + id, undefined, 404);
   const next = await make("api", id);
-  const renewal = { ...next.selection, expectedGenerationId: generation, approvalConsent: next.approvalConsent };
+  const renewal = {
+    ...next.selection,
+    expectedGenerationId: generation,
+    approvalConsent: next.approvalConsent,
+  };
   const renewed = await C("post", detail + "/approval-consents", renewal);
   const current = renewed.approvalConsentState.generationId;
   assert.notEqual(current, generation);
-  assert.equal((await C("post", detail + "/approval-consents", renewal)).approvalConsentState.generationId, current);
-  await C("post", detail + "/approval-consents", { ...renewal, shareConversation: false }, 409);
+  assert.equal(
+    (await C("post", detail + "/approval-consents", renewal))
+      .approvalConsentState.generationId,
+    current,
+  );
+  await C(
+    "post",
+    detail + "/approval-consents",
+    { ...renewal, shareConversation: false },
+    409,
+  );
   await C(
     "post",
     detail + "/approval-consents",
@@ -193,38 +281,70 @@ async function main() {
     },
     409,
   );
-  await L("post", route + "/approve", { noConflict: true, expectedGenerationId: generation }, 409);
+  await L(
+    "post",
+    route + "/approve",
+    { noConflict: true, expectedGenerationId: generation },
+    409,
+  );
   // Replace latest only after final verification, immediately before real S3 CopyObject.
   const originalCopy = Copy.copyObject;
   let copies = 0;
   Copy.copyObject = async (src, dst, version) => {
     assert.equal(version, put.VersionId);
     copies++;
-    await s3.send(new aws.PutObjectCommand({ Bucket, Key: src, Body: "UNREVIEWED-A3" }));
+    await s3.send(
+      new aws.PutObjectCommand({ Bucket, Key: src, Body: "UNREVIEWED-A3" }),
+    );
     return originalCopy(src, dst, version);
   };
   const approvals = await Promise.all([
-    L("post", route + "/approve", { noConflict: true, expectedGenerationId: current }),
-    L("post", route + "/approve", { noConflict: true, expectedGenerationId: current }),
+    L("post", route + "/approve", {
+      noConflict: true,
+      expectedGenerationId: current,
+    }),
+    L("post", route + "/approve", {
+      noConflict: true,
+      expectedGenerationId: current,
+    }),
   ]);
   const matter = approvals[0].engagement.lawyerCaseId;
   assert.equal(approvals[1].engagement.lawyerCaseId, matter);
   let docs = [];
   for (let i = 0; i < 100 && !docs.length; i++) {
-    docs = await prisma.document.findMany({ where: { caseId: matter }, include: { file: true } });
+    docs = await prisma.document.findMany({
+      where: { caseId: matter },
+      include: { file: true },
+    });
     if (!docs.length) await new Promise((r) => setTimeout(r, 100));
   }
   assert.equal(copies, 1);
   assert.equal(docs.length, 1);
   Copy.copyObject = originalCopy;
-  const dest = await s3.send(new aws.GetObjectCommand({ Bucket, Key: docs[0].file.s3Key }));
+  const dest = await s3.send(
+    new aws.GetObjectCommand({ Bucket, Key: docs[0].file.s3Key }),
+  );
   const hash = createHash("sha256")
     .update(await dest.Body.transformToByteArray())
     .digest("hex");
-  assert.equal(hash, createHash("sha256").update("ALPHA-A2-1111").digest("hex"));
-  assert.equal(await prisma.auditEvent.count({ where: { caseId: body.caseId, action: "client_request.approved" } }), 1);
-  assert.equal(await prisma.krConsentGeneration.count({ where: { requestId: id } }), 2);
-  assert.equal(await prisma.krConsentIntent.count({ where: { requestId: id } }), 1);
+  assert.equal(
+    hash,
+    createHash("sha256").update("ALPHA-A2-1111").digest("hex"),
+  );
+  assert.equal(
+    await prisma.auditEvent.count({
+      where: { caseId: body.caseId, action: "client_request.approved" },
+    }),
+    1,
+  );
+  assert.equal(
+    await prisma.krConsentGeneration.count({ where: { requestId: id } }),
+    2,
+  );
+  assert.equal(
+    await prisma.krConsentIntent.count({ where: { requestId: id } }),
+    1,
+  );
   for (const market of ["UK", "PH"]) {
     const actor = await login(market + "-client", true);
     assert.equal((await actor("get", consent)).upfrontApproval, undefined);
