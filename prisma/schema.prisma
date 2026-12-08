@@ -244,6 +244,18 @@ model Session {
   @@index([userId])
 }
 
+model ClientUploadReceipt {
+  caseId      String
+  workspaceId String
+  clientId    String
+  keyHash     String
+  inputHash   String
+  response    Json
+  case        Case   @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@id([caseId, workspaceId, clientId, keyHash])
+}
+
 model DocumentUploadGrant {
   // Stored with Document.clientNote encryption so confirmation can move the ciphertext atomically.
   pendingDateSuggestion String? @db.Text
@@ -1056,6 +1068,7 @@ enum ClientSide {
 }
 
 model Case {
+  clientUploadReceipts ClientUploadReceipt[]
   approvedHandoff ApprovedHandoff?
   clientEvidenceReferences ClientEvidenceReference[]
   clientDocumentFolders ClientDocumentFolder[]
