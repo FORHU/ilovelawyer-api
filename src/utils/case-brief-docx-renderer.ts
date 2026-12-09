@@ -18,7 +18,7 @@ import {
   type INumberingOptions,
   type ParagraphChild,
 } from "docx";
-import type { BriefBlock, BriefDocument, InlineRun } from "./case-brief-document";
+import type { BriefBlock, BriefDocument, BriefListItem, InlineRun } from "./case-brief-document";
 
 const DISCLAIMER = "AI-assisted draft — counsel must review.";
 
@@ -113,18 +113,26 @@ class ListNumbering {
   private instance = 0;
   private readonly definitions = new Map<string, ILevelsOptions[]>();
 
-  /** The numbering reference and a fresh instance for one list block. */
-  forList(block: Extract<BriefBlock, { type: "list" }>): { reference: string; instance: number } {
+  /** A fresh numbering instance for one list block, and the reference each of its items uses. */
+  forList(block: Extract<BriefBlock, { type: "list" }>): { instance: number; referenceFor: (item: BriefListItem) => string } {
     const orderedByLevel: boolean[] = [];
     for (const item of block.items) {
       const level = Math.min(item.level, MAX_LIST_LEVEL);
       orderedByLevel[level] ??= item.ordered;
     }
-    const levels = Array.from({ length: orderedByLevel.length }, (_, i) => orderedByLevel[i] ?? false);
-    const start = levels[0] ? block.start : 1;
-    const reference = `brief-list-${levels.map((o) => (o ? "d" : "b")).join("")}-${start}`;
-    if (!this.definitions.has(reference)) this.definitions.set(reference, listLevels(levels, start));
-    return { reference, instance: ++this.instance };
+    const shape = Array.from({ length: orderedByLevel.length }, (_, i) => orderedByLevel[i] ?? false);
+    const start = shape[0] ? block.start : 1;
+    const referenceFor = (item: BriefListItem) => {
+      // An item whose kind differs from the first item at its level (bullets under one numbered
+      // item, numbers under the next) gets a definition with that level flipped, so Word shows
+      // the same marker the PDF does.
+      const level = Math.min(item.level, MAX_LIST_LEVEL);
+      const levels = shape.map((ordered, i) => (i === level ? item.ordered : ordered));
+      const reference = `brief-list-${levels.map((o) => (o ? "d" : "b")).join("")}-${start}`;
+      if (!this.definitions.has(reference)) this.definitions.set(reference, listLevels(levels, start));
+      return reference;
+    };
+    return { instance: ++this.instance, referenceFor };
   }
 
   config(): INumberingOptions["config"] {
@@ -133,11 +141,11 @@ class ListNumbering {
 }
 
 function listParagraphs(block: Extract<BriefBlock, { type: "list" }>, numbering: ListNumbering): Paragraph[] {
-  const { reference, instance } = numbering.forList(block);
+  const { instance, referenceFor } = numbering.forList(block);
   return block.items.map(
     (item) =>
       new Paragraph({
-        numbering: { reference, level: Math.min(item.level, MAX_LIST_LEVEL), instance },
+        numbering: { reference: referenceFor(item), level: Math.min(item.level, MAX_LIST_LEVEL), instance },
         children: runsToChildren(item.runs),
       }),
   );
