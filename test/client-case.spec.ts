@@ -292,6 +292,17 @@ describe("Client app cases", () => {
       expect((calls.caseCreate as any[])[3]).to.include({ notes: "What happened: Flight cancelled.\n\nWhat I want: A refund." });
     });
 
+    for (const [tenantCode, where] of [["PH", "Quezon City"], ["KR", "성남시"]] as const) {
+      it(`persists the ${tenantCode} form's local place and named opponent even with stale UK draft data`, async () => {
+        await ClientCaseSvc.create({ ...workspace, tenantCode }, "u1", {
+          title: "Disputed repair bill", areas: ["EMPLOYMENT"], ukJurisdiction: "Scotland", where,
+          others: [{ name: "Delta", role: "Opposing party" }],
+        });
+        const data = (calls.caseCreate as any[])[3];
+        expect(data).to.include({ jurisdiction: where, ukJurisdiction: undefined, outsideUk: false });
+        expect(data.parties).to.deep.equal([{ name: "Delta", designation: "Opposing party" }]);
+      });
+    }
     it("stores no UK jurisdiction for a case outside the UK", async () => {
       await ClientCaseSvc.create(workspace, "u1", { title: "Holiday refund", areas: ["CONSUMER"], ukJurisdiction: null, outsideUk: true });
       expect((calls.caseCreate as any[])[3]).to.include({ ukJurisdiction: undefined, outsideUk: true, jurisdiction: undefined, clientSide: null });
@@ -859,6 +870,7 @@ describe("Client app cases", () => {
       "GET /cases/:caseId/questions",
       "POST /cases/:caseId/questions",
       "POST /cases/:caseId/questions/answer",
+      "POST /cases/:caseId/questions/conversation",
       "POST /cases/:caseId/questions/skip",
       "GET /cases/:caseId",
       "PATCH /cases/:caseId",

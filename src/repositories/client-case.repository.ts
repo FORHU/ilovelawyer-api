@@ -50,6 +50,17 @@ export default class ClientCaseRepo {
     await prisma.case.update({ where: { id }, data: { lawyerReadiness: Prisma.DbNull } });
   }
 
+  /** A story may supply missing location fields while Questions is opened. A concurrent edit
+   * invalidates the snapshot so the next start uses the client's newer case details. */
+  static async fillStoryPlace(row: ClientCaseRow, organizationId: string, town: string, region: string | null): Promise<boolean> {
+    const result = await prisma.case.updateMany({
+      where: { id: row.id, organizationId, status: "ACTIVE", clientPurgeAt: null, updatedAt: row.updatedAt,
+        jurisdiction: row.jurisdiction, ukJurisdiction: row.ukJurisdiction, outsideUk: row.outsideUk },
+      data: { jurisdiction: town, ukJurisdiction: region, outsideUk: false, lawyerReadiness: Prisma.DbNull },
+    });
+    return result.count === 1;
+  }
+
   /** Stores Jev's readiness check, and the case areas it settled on once the case is ready. */
   static async saveReadiness(id: string, readiness: Prisma.InputJsonValue, caseAreas?: string[]) {
     await prisma.case.update({ where: { id }, data: { lawyerReadiness: readiness, ...(caseAreas ? { caseAreas } : {}) } });

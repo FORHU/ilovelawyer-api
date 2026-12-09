@@ -1,24 +1,32 @@
-import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
+import ClientCaseSvc, { type ClientCaseChanges, type ClientWorkspace } from "./client-case.service";
+import CaseAccess from "../utils/case-access";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import ClientIntakeSvc from "./client-intake.service";
 import CaseQuestionsRepo, { type CaseQuestionsRow } from "../repositories/case-questions.repository";
+import type { ClientCaseRow } from "../repositories/client-case.repository";
+import type { CaseIntake } from "../types/client-intake";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import { assertClientAiOpen } from "../constants/client-sites.constants";
-import { caseDetailsBlock } from "../utils/client-intake-extract";
+import { caseDetailsBlock, intakeFacts, introducesSelf, parseIncidentTown } from "../utils/client-intake-extract";
+import LlmUsageRepo from "../repositories/llm-usage.repository";
+import { CLIENT_INTAKE_AI_BUDGET_USD } from "../config";
+import { randomUUID } from "crypto";
+import { answerPrompt, applyFactEdits, conversationPrompt, parseConversationReview, reviewConversationPrompt, parseTurn, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
 import {
   QUESTION_PLAN_VERSION,
-  buildAnswerCheckPrompt,
   buildQuestionsPrompt,
   capQuestions,
   conversationLines,
   followUpId,
   openDetails,
-  parseAnswerCheck,
   parseQuestionsReply,
   languageOf,
   plannedFollowUp,
   townQuestion,
   ukPlaceQuestion,
+  ukPlaceChipOf,
+  singleUkTown,
+  defaultPrompt,
   type PlanLanguage,
   type PlannedQuestion,
   type QuestionDetail,
@@ -26,7 +34,6 @@ import {
   type QuestionPrompt,
 } from "../utils/client-questions-plan";
 import IntakeChatSvc from "./intake-chat.service";
-import ClientCaseRepo from "../repositories/client-case.repository";
 import { CLIENT_CASE_WHERE_MAX_LENGTH } from "../constants/client-case.constants";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
 import HttpError from "../utils/http-error";
@@ -58,7 +65,9 @@ export interface QuestionsState {
   /** The next question; null once done. */
   current: QuestionView | null;
   /** The questions already dealt with, oldest first, to redraw the thread on coming back. */
-  history: { id: string; question: string; why: string; answer: string | null; skipped: boolean }[];
+  history: Omit<QuestionTurn, "edits">[];
+  correctedDetails?: Partial<Record<QuestionDetail, string>>;
+  messages?: { id: string; role: "user" | "assistant"; text: string }[];
 }
 
 /** The question the client is on: the open detail's own, or its follow-up once that's been asked. */
@@ -72,7 +81,29 @@ function currentOf(question: PlannedQuestion): QuestionView {
 export function stateOf(row: Pick<CaseQuestionsRow, "status" | "total" | "plan">): QuestionsState {
   const questions = row.plan?.questions ?? [];
   const next = questions.find((q) => q.status === "OPEN");
-  const history: QuestionsState["history"] = [];
+  const history = row.plan?.turns ?? legacyHistory(questions);
+  const current = next ? currentOf(next) : null;
+  if (current && history.at(-1)?.clarification && history.at(-1)?.id === current.id) current.chips = [];
+  const correctedDetails: Partial<Record<QuestionDetail, string>> = {};
+  for (const turn of history) {
+    const detail = turn.id.split(".")[0] as QuestionDetail;
+    if (turn.value && detail in correctedDetails) correctedDetails[detail] = turn.value;
+    for (const edit of turn.edits ?? []) correctedDetails[edit.detail] = edit.value;
+  }
+  for (const q of questions) if (q.storyAnswer) correctedDetails[q.detail] = q.storyAnswer.value;
+  return {
+    status: row.status === "DONE" || !next ? "DONE" : "OPEN",
+    total: row.total,
+    answered: questions.filter((q) => q.status === "ANSWERED").length,
+    skipped: questions.filter((q) => q.status === "SKIPPED").length,
+    current,
+    history: history.filter((turn) => turn.id !== "conversation").map(({ edits, ...turn }) => turn),
+    ...(Object.keys(correctedDetails).length && { correctedDetails }),
+  };
+}
+
+function legacyHistory(questions: PlannedQuestion[]): QuestionTurn[] {
+  const history: QuestionTurn[] = [];
   for (const q of questions) {
     // Asked and dealt with: answered (maybe waiting on its follow-up), or skipped.
     if (q.status === "OPEN" && q.answer === null) continue;
@@ -82,14 +113,55 @@ export function stateOf(row: Pick<CaseQuestionsRow, "status" | "total" | "plan">
       history.push({ id: followUpId(q.detail), question: follow.question, why: follow.why, answer: follow.answer, skipped: follow.answer === null });
     }
   }
-  return {
-    status: row.status === "DONE" || !next ? "DONE" : "OPEN",
-    total: row.total,
-    answered: questions.filter((q) => q.status === "ANSWERED").length,
-    skipped: questions.filter((q) => q.status === "SKIPPED").length,
-    current: next ? currentOf(next) : null,
-    history,
-  };
+  return history;
+}
+
+function revisePending(plan: QuestionPlan, edits: FactEdit[], workspace: ClientWorkspace) {
+  for (const edit of edits) {
+    const target = plan.questions.find((q) => q.detail === edit.detail);
+    if (target) delete target.storyAnswer;
+    for (const q of plan.questions.filter((q) => q.status === "OPEN")) {
+      if (q.detail === edit.detail && edit.value && edit.answersQuestion) {
+        if (q.followUp?.status === "OPEN") Object.assign(q.followUp, { answer: edit.value, status: "ANSWERED" });
+        else q.answer = edit.value;
+        q.status = "ANSWERED";
+        continue;
+      }
+      if (edit.replace) {
+        const { before, after } = edit.replace;
+        q.followUps = Object.fromEntries(Object.entries(q.followUps).map(([chip, prompt]) => [chip.split(before).join(after), prompt]));
+      }
+      const prompts: QuestionPrompt[] = [q, ...Object.values(q.followUps)];
+      if (q.followUp?.status === "OPEN") prompts.push(q.followUp);
+      for (const p of prompts) {
+        if (edit.replace) {
+          const { before, after } = edit.replace;
+          p.question = p.question.split(before).join(after);
+          p.why = p.why.split(before).join(after);
+          p.chips = p.chips.map((chip) => chip.split(before).join(after));
+        }
+        if (q.detail !== "place" && edit.people?.some((person) => person.kind === "client" && p.question.toLowerCase().includes(person.name.toLowerCase()))) {
+          Object.assign(p, defaultPrompt(q.detail, plan.language ?? "en", workspace.tenantCode));
+        }
+      }
+    }
+  }
+}
+
+function resume(row: CaseQuestionsRow, tenant: string, c: { ukJurisdiction: string | null; outsideUk: boolean }) {
+  const plan = row.plan;
+  if (tenant !== "UK" || plan?.version !== 1) return row;
+  const place = plan.questions.find((q) => q.detail === "place");
+  if (place?.status !== "ANSWERED" || !place.answer || place.chips.includes(place.answer)) return row;
+  plan.turns = legacyHistory(plan.questions);
+  const bad = plan.turns.find((t) => t.id === "place")!;
+  bad.value = c.ukJurisdiction || (c.outsideUk ? "Outside the UK" : null);
+  if (!c.ukJurisdiction && !c.outsideUk) {
+    Object.assign(place, { status: "OPEN", answer: null, followUp: null });
+    row.status = "OPEN";
+  }
+  plan.version = 2;
+  return row;
 }
 
 /** How the client gave an answer. */
@@ -104,24 +176,205 @@ function ukDay(at: Date): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 }
 
+function planningChanged(): HttpError {
+  return new HttpError("The case changed while its questions were being prepared. Try again.", 409, "QUESTIONS_PREPARING");
+}
+
+function useKnownTown(plan: QuestionPlan, place: PlannedQuestion, town: string) {
+  delete plan.proposedTown;
+  plan.knownTown = town;
+  Object.assign(place, ukPlaceQuestion(), { question: `Which part of the UK is ${town} in?` });
+}
+
+function hasPlace(row: ClientCaseRow, tenant: string): boolean {
+  return tenant === "UK" ? row.outsideUk || !!(row.jurisdiction && row.ukJurisdiction) : !!row.jurisdiction;
+}
+
+function useKnownPlace(plan: QuestionPlan, place: PlannedQuestion, row: ClientCaseRow) {
+  if (row.jurisdiction && !row.ukJurisdiction) useKnownTown(plan, place, row.jurisdiction);
+  else if (row.ukJurisdiction && !row.jurisdiction && !place.followUp) {
+    const town = ukPlaceQuestion().followUps[row.ukJurisdiction];
+    if (town) place.followUp = { ...town, status: "OPEN", answer: null };
+  }
+}
+
 /**
  * The Questions step after a client's story (the new-client flow, step 3): the details the case still
- * needs, asked one at a time. This is the list: written once per case from what the intake reading
- * still lists as missing and what the lawyer readiness check hasn't seen, with one Chat Wonder call
- * that words each question for this client, in their language. Answering is ClientQuestionsSvc's
- * next part (slice 2).
+ * needs, asked one at a time. The list is written once. Free-text replies can answer the current
+ * question, correct the client's account, or request clarification.
  *
  * No chat credit is spent: the call counts toward the case's AI usage like the intake reading.
  */
+function mergeParticipantEdit(edit: FactEdit, fields: CaseIntake["formFields"]) {
+  if (!edit.people) return;
+  const kind = edit.detail === "otherSide" ? "opponent" : "witness";
+  const known = kind === "opponent" ? fields.opponents : fields.witnesses;
+  const names = new Map((known ?? []).map((person) => [person.name.toLowerCase(), person.name]));
+  for (const person of edit.people) {
+    if (person.kind === kind) names.set(person.name.toLowerCase(), person.name);
+    else names.delete(person.name.toLowerCase());
+  }
+  edit.value = [...names.values()].join(", ");
+}
+
+async function readConversation(caseId: string) {
+  const [thread, row] = await Promise.all([IntakeChatRepo.listByCase(caseId), CaseQuestionsRepo.find(caseId)]);
+  const messages = thread.flatMap((m) => m.role === "user" || m.role === "assistant" ? [{ id: m.id, role: m.role, text: m.content }] : []);
+  const plan = row?.plan ?? { version: QUESTION_PLAN_VERSION, questions: [], dropped: [] };
+  const state: QuestionsState = { ...stateOf({ plan, total: plan.questions.length, status: "DONE" }), current: null, history: [], messages };
+  return { thread, row, plan, messages, state };
+}
+
+type ConversationInput = { after: string | null; text: string };
+
+function alreadySaved(messages: NonNullable<QuestionsState["messages"]>, after: string | null, text: string) {
+  const index = after === null ? -1 : messages.findIndex((m) => m.id === after);
+  const next = messages[index + 1];
+  return (after === null || index >= 0) && next?.role === "user" && next.text === text && messages[index + 2]?.role === "assistant";
+}
+
 export default class ClientQuestionsSvc {
+  /** Free story intake and the Interview share the case transcript. Only clients using the
+   * legacy question UI attach their message to a planned question. */
+  static async conversation(workspace: ClientWorkspace, userId: string, caseId: string, input?: ConversationInput): Promise<QuestionsState> {
+    assertClientAiOpen(workspace.tenantCode);
+    const c = await ClientCaseSvc.load(workspace, caseId);
+    const { thread, row, messages, plan, state } = await readConversation(caseId);
+    const last = messages.at(-1);
+    const after = last?.id ?? null;
+    const text = input ? maskResidentNumbers(input.text, workspace.tenantCode) : last?.text;
+    if (input && input.after !== after) {
+      if (text && alreadySaved(messages, input.after, text)) return state;
+      throw new HttpError("Your conversation has changed. Please try again.", 409, "QUESTION_NOT_CURRENT");
+    }
+    // Only the unpaired Story entry needs an opening reply. Never manufacture an answer to a
+    // cancelled Interview turn or an old conversation while the client is reopening the case.
+    if (!text) return state;
+    if (!input && (messages.length !== 1 || last?.role !== "user" || thread.find((m) => m.id === after)?.replyStatus != null)) {
+      if (last?.role === "assistant") await ClientIntakeSvc.scheduleAuto(caseId, userId, "questions");
+      return state;
+    }
+    if (row && !row.plan) throw planningChanged();
+    if (await IntakeChatRepo.hasPendingTurn(caseId)) throw new HttpError("A reply is being written.", 409, "TURN_IN_PROGRESS");
+    if (await LlmUsageRepo.sumCostUsd(caseId) >= CLIENT_INTAKE_AI_BUDGET_USD) {
+      if (!input) return state;
+      throw new HttpError("This case has reached its intake AI usage limit.", 402, "INTAKE_BUDGET_REACHED");
+    }
+    const intake = await ClientIntakeSvc.get(workspace, caseId);
+    const account = conversationLines(input ? thread : thread.filter((m) => m.id !== after));
+    const draft = JSON.stringify({ caseFile: intakeFacts(intake), location: c.jurisdiction, region: c.ukJurisdiction,
+      documents: c.documents.map((doc) => ({ name: doc.name, status: doc.ragStatus })) });
+    const openingRead = !input && !!intake.generatedAt;
+    const prompt = conversationPrompt(account, draft, text, workspace.tenantCode, openingRead);
+    const ownWords = messages.filter((m) => m.role === "user").map((m) => m.text);
+    const knownPeople = [...intake.people.map((p) => p.name), ...ownWords].join("\n");
+    const language = languageOf(`${messages.find((m) => m.role === "user")?.text ?? ""}\n${text}`);
+    const generate = async (instruction: string) => {
+      const raw = await callChatWonderRest(instruction, await getChatWonderSessionId(), undefined, workspace.tenantCode,
+        { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
+      return String(raw.response ?? raw.intermediate_response ?? "");
+    };
+    const readProposal = (raw: string) => {
+      const proposal = parseTurn(raw, text, language, `${ownWords.join("\n")}\n${draft}`, knownPeople, true, openingRead);
+      if (!proposal?.reply) return null;
+      const placeEdit = proposal.edits.find((edit) => edit.detail === "place");
+      if (placeEdit) {
+        if (!proposal.town && !(workspace.tenantCode === "UK" && ukPlaceChipOf(placeEdit.evidence ?? text))) return null;
+        if (proposal.town && !parseIncidentTown([{ text: proposal.town, sources: ["M1"] }], [{ id: "turn", role: "user", text, at: new Date() }])) return null;
+      }
+      if (proposal.edits.some((edit) => edit.people?.some((p) => p.kind === "opponent" &&
+        (intake.people.some((known) => known.kind === "client" && known.name.toLowerCase() === p.name.toLowerCase()) ||
+         ownWords.some((words) => introducesSelf(words, p.name)))))) return null;
+      return proposal;
+    };
+    let result: InterpretedAnswer | null = null;
+    let feedback = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      result = readProposal(await generate(prompt + (attempt ? `\nRevise your response. ${feedback || "Recheck the client's exact words, roles and cited evidence."}` : "")));
+      if (!result?.reply) continue;
+      const preview = applyFactEdits(structuredClone(intake), [...(plan.turns ?? []), { id: "conversation", messageId: "new", question: "", why: "", answer: text, skipped: false, edits: result.edits }]);
+      const verdict = parseConversationReview(await generate(reviewConversationPrompt(account, draft, text, result, intakeFacts(preview))));
+      if (verdict !== true) {
+        feedback = verdict.feedback;
+        result = verdict.corrected ? readProposal(verdict.corrected) : null;
+        if (result?.reply) break;
+        continue;
+      }
+      break;
+    }
+    // The original message is evidence in its own right. Preserve it for the background reader
+    // even if neither reading produced a reliable immediate edit.
+    const heldReply = language === "ko" ? "말씀하신 내용은 저장했어요. 사건 요약에 어떻게 반영할지 다시 확인할게요."
+      : workspace.tenantCode === "PH" && /\b(?:ako|ang|mga|ko|po)\b/iu.test(text) ? "Naitala ko ang sinabi mo. Susuriin ko ito bago baguhin ang buod ng kaso."
+      : "I’ve saved your message. I’ll need to check it before changing the case summary.";
+    const openingDetails = [intake.formFields.opponents?.map((p) => p.name).join(", "), intake.formFields.incidentTown?.text].filter(Boolean).join(" · ");
+    const openingReply = language === "ko" ? `말씀해 주신 내용을 사건 파일에 정리했어요.${openingDetails ? ` ${openingDetails}.` : ""} 더 알려 주시거나 잘못된 부분을 바로잡으셔도 돼요.`
+      : `I’ve saved the details from your story${openingDetails ? ` (${openingDetails})` : ""}. You can add to them or tell me if I’ve misunderstood.`;
+    const reply = result?.reply ?? (openingRead ? openingReply : heldReply);
+    const edits = result?.edits ?? [];
+    const messageId = input ? randomUUID() : last!.id;
+    let place;
+    for (const edit of edits) {
+      mergeParticipantEdit(edit, intake.formFields);
+      if (edit.detail === "place") {
+        const uk = workspace.tenantCode === "UK";
+        const region = uk ? ukPlaceChipOf(result?.town ?? edit.evidence ?? text) ?? result?.ukJurisdiction : null;
+        const outside = region === "Outside the UK";
+        const priorTownFits = !uk || !region || c.ukJurisdiction === region;
+        const changes = { where: outside ? "" : result?.town ?? (priorTownFits ? c.jurisdiction : "") ?? "", ...(uk && { ukJurisdiction: outside ? null : region ?? null, outsideUk: outside }) };
+        await CaseAccess.assertCanEdit(caseId, userId);
+        const prepared = await ClientCaseSvc.prepareChanges(workspace, caseId, changes);
+        place = { jurisdiction: prepared.jurisdiction, ukJurisdiction: prepared.ukJurisdiction, outsideUk: prepared.outsideUk };
+        edit.value = [changes.where, region].filter(Boolean).join(", ");
+      }
+    }
+    if (edits.length) {
+      plan.turns ??= legacyHistory(plan.questions);
+      revisePending(plan, edits, workspace);
+      plan.turns.push({ id: "conversation", question: "", why: "", answer: text, skipped: false, messageId, edits });
+    }
+    const saved = await CaseQuestionsRepo.saveConversation(caseId, workspace.id, userId, { after, messageId, text: input ? text : undefined,
+      reply, previous: row, plan: edits.length ? plan : undefined, place });
+    if (saved) {
+      await IntakeChatSvc.forgetSession(caseId).catch(() => logger.warn("Client intake: could not clear interview context", { caseId }));
+      await ClientIntakeSvc.scheduleAuto(caseId, userId, "questions");
+    }
+    const latest = await readConversation(caseId);
+    if (!saved && input && !alreadySaved(latest.messages, input.after, text)) throw new HttpError("Your conversation has changed. Please try again.", 409, "QUESTION_NOT_CURRENT");
+    return latest.state;
+  }
+
   /** Starts the questions, or picks them up where the client left off. */
   static async start(workspace: ClientWorkspace, userId: string, caseId: string): Promise<QuestionsState> {
     assertClientAiOpen(workspace.tenantCode);
     const caseRow = await ClientCaseSvc.load(workspace, caseId);
 
     const existing = await CaseQuestionsRepo.find(caseId);
+    if (existing && existing.status !== "PLANNING") {
+      resume(existing, workspace.tenantCode, caseRow);
+      const plan = existing.plan;
+      if (!plan || !plan.questions.some((q) => q.status === "OPEN")) return stateOf(existing);
+      const place = plan.questions.find((q) => q.detail === "place" && q.status === "OPEN");
+      const known = hasPlace(caseRow, workspace.tenantCode);
+      const intake = await ClientIntakeSvc.get(workspace, caseId);
+      if (intake.status === "RUNNING" && place && !known) throw new HttpError("We're still reading your story.", 409, "INTAKE_RUNNING");
+      const reviewed = await ClientQuestionsSvc.reviewUpdatedAccount(workspace, userId, caseId, existing, intake);
+      const cached = intake.generatedAt && plan.storyPlaceCheckVersion === 2 && plan.storyPlaceCheckedAt === intake.generatedAt && plan.knownTown === (caseRow.jurisdiction ?? undefined);
+      if (place && (known || !cached)) {
+        const checked = await ClientQuestionsSvc.fillStoryPlace(workspace, userId, caseRow, intake);
+        if (hasPlace(caseRow, workspace.tenantCode)) {
+          plan.turns ??= legacyHistory(plan.questions);
+          plan.questions = plan.questions.filter((q) => q !== place);
+        } else if (workspace.tenantCode === "UK") useKnownPlace(plan, place, caseRow);
+        if (!reviewed && !checked && !known && !caseRow.jurisdiction && !caseRow.ukJurisdiction) return stateOf(existing);
+        if (checked && intake.generatedAt) Object.assign(plan, { storyPlaceCheckedAt: intake.generatedAt, storyPlaceCheckVersion: 2 });
+      } else if (!reviewed) return stateOf(existing);
+      const status = plan.questions.some((q) => q.status === "OPEN") ? "OPEN" : "DONE";
+      const change = { status, total: plan.questions.length, plan } as const;
+      if (!await CaseQuestionsRepo.revise(caseId, existing.updatedAt, change)) throw planningChanged();
+      return stateOf(change);
+    }
     if (existing) {
-      if (existing.status !== "PLANNING") return stateOf(existing);
       if (Date.now() - existing.updatedAt.getTime() < PLANNING_STALE_MS) {
         throw new HttpError("Your questions are being prepared. Try again in a moment.", 409, "QUESTIONS_PREPARING");
       }
@@ -134,22 +387,29 @@ export default class ClientQuestionsSvc {
       throw new HttpError("We're still reading your story. Try again in a moment.", 409, "INTAKE_RUNNING");
     }
 
-    const details = openDetails({
-      tenantCode: workspace.tenantCode,
-      place: { ukJurisdiction: caseRow.ukJurisdiction, outsideUk: caseRow.outsideUk, where: caseRow.jurisdiction },
-      missing: intake.formFields.missing,
-      unmetReadiness: intake.completeness ? intake.completeness.criteria.filter((c) => !c.met).map((c) => c.key) : null,
-    });
-
     if (!(await CaseQuestionsRepo.claim(caseId))) {
       // Another start got there first: show its list, or ask to wait while it's written.
       const raced = await CaseQuestionsRepo.find(caseId);
-      if (raced && raced.status !== "PLANNING") return stateOf(raced);
+      if (raced && raced.status !== "PLANNING") return stateOf(resume(raced, workspace.tenantCode, caseRow));
       throw new HttpError("Your questions are being prepared. Try again in a moment.", 409, "QUESTIONS_PREPARING");
     }
 
     try {
-      const plan = await ClientQuestionsSvc.write(workspace, userId, caseRow, details, intake.formFields.typeOfAction);
+      const checked = await ClientQuestionsSvc.fillStoryPlace(workspace, userId, caseRow, intake);
+      const details = openDetails({
+        tenantCode: workspace.tenantCode,
+        place: { ukJurisdiction: caseRow.ukJurisdiction, outsideUk: caseRow.outsideUk, where: caseRow.jurisdiction },
+        missing: intake.formFields.missing,
+        knownOpponent: !!intake.formFields.opponents?.length,
+        knownStatus: !!intake.formFields.currentStatus?.length,
+        knownGoal: !!intake.formFields.clientGoals?.some((goal) => goal.sources.some((s) => s.kind === "CLIENT")),
+        unmetReadiness: intake.completeness ? intake.completeness.criteria.filter((c) => !c.met).map((c) => c.key) : null,
+      });
+      const plan = await ClientQuestionsSvc.write(workspace, userId, caseRow, details, intake);
+      if (intake.generatedAt) plan.accountCheckedAt = intake.generatedAt;
+      const place = plan.questions.find((q) => q.detail === "place");
+      if (checked && intake.generatedAt) Object.assign(plan, { storyPlaceCheckedAt: intake.generatedAt, storyPlaceCheckVersion: 2 });
+      if (workspace.tenantCode === "UK" && place) useKnownPlace(plan, place, caseRow);
       const total = plan.questions.length;
       await CaseQuestionsRepo.save(caseId, { status: total ? "OPEN" : "DONE", total, plan });
       logger.info("Client questions: list written", { caseId, details: plan.questions.map((q) => q.detail), dropped: plan.dropped.map((d) => d.detail) });
@@ -160,57 +420,178 @@ export default class ClientQuestionsSvc {
     }
   }
 
-  /** Where a case's questions are, without starting them: null when there's no list yet (or it's
-   * still being written). For the case page's "questions left" banner; never calls the AI. */
-  static async read(workspace: ClientWorkspace, caseId: string): Promise<QuestionsState | null> {
-    await ClientCaseSvc.load(workspace, caseId);
-    const row = await CaseQuestionsRepo.find(caseId);
-    return row && row.status !== "PLANNING" ? stateOf(row) : null;
+  /** A newer story reading can answer questions on an already-open list, including a partial follow-up. */
+  private static async reviewUpdatedAccount(workspace: ClientWorkspace, userId: string, caseId: string, row: CaseQuestionsRow, intake: CaseIntake): Promise<boolean> {
+    const plan = row.plan!;
+    if (intake.status !== "READY" || !intake.generatedAt || intake.generatedAt === plan.accountCheckedAt) return false;
+    const pending = plan.questions.filter((q) => q.status === "OPEN" && q.detail !== "place");
+    if (!pending.length) return false;
+    const thread = await IntakeChatRepo.listByCase(caseId);
+    const messages = thread.filter((m) => m.role === "user" && m.content.trim());
+    if (!messages.length) return false;
+    const input = `The client updated their account. Which pending questions are fully answered by their own words? Use their most recent account, including corrections. For each completed question copy its id and a verbatim quote from one client message. Leave partial, ambiguous or superseded answers out. The assistant's questions provide context only. Return only {"covered":[{"id":"...","quote":"..."}]} or {"covered":[]}.\nPending questions: ${JSON.stringify(pending.map(currentOf))}\nConversation oldest first:\n${conversationLines(thread)}`;
+    try {
+      const reply = await callChatWonderRest(input, await getChatWonderSessionId(), undefined, workspace.tenantCode,
+        { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
+      const raw = String(reply.response ?? reply.intermediate_response ?? "");
+      const { covered } = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
+      if (!Array.isArray(covered)) return false;
+      plan.turns ??= legacyHistory(plan.questions);
+      for (const entry of covered) {
+        const q = pending.find((q) => currentOf(q).id === entry?.id && q.status === "OPEN");
+        if (!q || typeof entry.quote !== "string" || !entry.quote.trim() || entry.quote.length > 1500) continue;
+        const source = messages.find((m) => m.content.includes(entry.quote));
+        if (!source) continue;
+        if (q.followUp?.status === "OPEN") Object.assign(q.followUp, { status: "ANSWERED", answer: entry.quote });
+        else q.answer = entry.quote;
+        q.status = "ANSWERED";
+        q.storyAnswer = { messageId: source.id, value: entry.quote };
+      }
+      plan.accountCheckedAt = intake.generatedAt;
+      return true;
+    } catch {
+      logger.warn("Client questions: could not review pending questions against the updated account", { caseId });
+      return false;
+    }
   }
 
-  /**
-   * The client's answer to the question they're on (`questionId`, as the screen was given it). Kept
-   * on the list, and in the case's chat as the question and the answer, with no AI reply asked
-   * for. A place answer goes onto the case. It may lead to one follow-up within the same detail:
-   * the one the list gave its chip (or any answer), or, for a typed or spoken answer that isn't a
-   * chip, the one a small AI check asks for. A check that fails or is slow just moves on.
-   */
+  private static async fillStoryPlace(workspace: ClientWorkspace, userId: string, row: ClientCaseRow, intake: CaseIntake | null): Promise<boolean> {
+    const uk = workspace.tenantCode === "UK";
+    if (hasPlace(row, workspace.tenantCode) || !intake) return true;
+    let incident = intake.formFields.incidentTown;
+    if (intake.generatedAt && (!incident || (uk && incident.ukJurisdiction === undefined) || intake.status === "STALE")) {
+      const reread = await ClientIntakeSvc.readStoryTown(workspace, userId, row.id);
+      if (reread === undefined) return false;
+      incident = reread;
+    }
+    if (!incident?.sources.some((s) => s.kind === "CLIENT" && s.messageId)) return !!intake.generatedAt && incident !== undefined;
+    const stored = await ClientIntakeSvc.storeStoryPlace(workspace, userId, row, incident);
+    if (stored === "changed") throw planningChanged();
+    // An older reading also lacks classified participants. Refresh it through the usual
+    // budgeted intake job after the location change has made its fingerprint stale.
+    if (stored === "saved" && intake.formFields.opponents === undefined) await ClientIntakeSvc.scheduleAuto(row.id, userId, "case-details");
+    return true;
+  }
+
+  /** Where a case's questions are, without starting them: null when there's no list yet (or it's
+   * still being written). For the case page's "questions left" banner; never calls the AI. */
+  static async read(workspace: ClientWorkspace, caseId: string, conversation = false): Promise<QuestionsState | null> {
+    const c = await ClientCaseSvc.load(workspace, caseId);
+    if (conversation) {
+      const { messages, state } = await readConversation(caseId);
+      return messages.length ? state : null;
+    }
+    const row = await CaseQuestionsRepo.find(caseId);
+    return row && row.status !== "PLANNING" ? stateOf(resume(row, workspace.tenantCode, c)) : null;
+  }
+
   static async answer(workspace: ClientWorkspace, userId: string, caseId: string, input: { questionId: string; text: string; via: AnswerVia }): Promise<QuestionsState> {
     const { row, question, onFollowUp } = await ClientQuestionsSvc.onQuestion(workspace, caseId, input.questionId);
+    const plan = row.plan!;
     const text = maskResidentNumbers(input.text.trim(), workspace.tenantCode);
-    const asked = onFollowUp ? question.followUp! : question;
-    const caseChanges: { ukJurisdiction?: string | null; outsideUk?: boolean; where?: string } = {};
-
-    if (onFollowUp) {
-      question.followUp = { ...question.followUp!, status: "ANSWERED", answer: text };
-      question.status = "ANSWERED";
-      // The UK's town, after its part of the UK.
-      if (question.detail === "place") caseChanges.where = text.slice(0, CLIENT_CASE_WHERE_MAX_LENGTH);
-    } else {
-      question.answer = text;
-      const { chip, followUp: planned } = plannedFollowUp(question, text, workspace.tenantCode);
-      if (question.detail === "place") {
-        if (workspace.tenantCode !== "UK") caseChanges.where = text.slice(0, CLIENT_CASE_WHERE_MAX_LENGTH);
-        else if (chip === "Outside the UK") Object.assign(caseChanges, { ukJurisdiction: null, outsideUk: true });
-        else if (chip) caseChanges.ukJurisdiction = chip;
+    const asked = currentOf(question);
+    const previous = plan.turns?.at(-1);
+    if (previous?.id === asked.id && previous.question === asked.question && previous.value === null && previous.answer === text) return stateOf(row);
+    const clarifying = previous?.clarification && previous.id === asked.id;
+    const chip = clarifying ? undefined : asked.chips.find((candidate) => candidate.toLowerCase() === text.toLowerCase());
+    const result: InterpretedAnswer = chip ? { answer: chip, edits: [] } :
+      await ClientQuestionsSvc.checkAnswer(workspace, userId, caseId, plan, asked, text);
+    const uk = workspace.tenantCode === "UK";
+    const locationReply = question.detail === "place" && result.answer || result.edits.find((e) => e.detail === "place")?.value;
+    if (!chip && locationReply && !result.town) {
+      const region = uk && ukPlaceChipOf(locationReply);
+      if (uk && region && region !== "Outside the UK") result.town = singleUkTown(result.answer ?? text);
+      if (!result.town && (!region || !locationReply.toLowerCase().includes(region.toLowerCase()))) {
+        const reading = await ClientIntakeSvc.readStoryTown(workspace, userId, caseId, { question: asked.question, text });
+        if (reading) {
+          result.town = reading.text;
+          if (uk && reading.ukJurisdiction) result.ukJurisdiction = reading.ukJurisdiction;
+        }
       }
-      let followUp: QuestionPrompt | null = planned;
-      // A typed or spoken answer that's none of the chips: ask the AI whether it's the whole detail.
-      if (!followUp && !chip && input.via !== "tap" && question.detail !== "place") {
-        followUp = await ClientQuestionsSvc.checkAnswer(workspace, userId, caseId, question, text, row.plan!.language ?? "en");
+    }
+    const place: Pick<ClientCaseChanges, "ukJurisdiction" | "outsideUk" | "where"> = {};
+    let value = result.answer;
+    let follow = value && !onFollowUp ? (chip ? plannedFollowUp(question, chip, workspace.tenantCode).followUp : result.followUp) : undefined;
+    if (value && question.detail === "place") {
+      if (onFollowUp || workspace.tenantCode !== "UK") {
+        value = chip ?? result.town ?? null;
+        if (value) place.where = value.slice(0, CLIENT_CASE_WHERE_MAX_LENGTH);
+      } else {
+        const proposed = plan.proposedTown;
+        const confirmed = proposed && /^yes$/i.test(value);
+        const town = confirmed ? proposed : result.town ?? singleUkTown(value) ?? plan.knownTown;
+        const region = confirmed ? ukPlaceChipOf(proposed) : result.ukJurisdiction ?? ukPlaceChipOf(value) ?? (result.town && ukPlaceChipOf(result.town));
+        if (region) {
+          if (region === "Outside the UK") Object.assign(place, { ukJurisdiction: null, outsideUk: true, where: "" });
+          else {
+            place.ukJurisdiction = region;
+            if (town) place.where = town;
+          }
+          value = town && place.where ? `${town}, ${region}` : region;
+          follow = place.where ? undefined : ukPlaceQuestion().followUps[region];
+          delete plan.proposedTown;
+          delete plan.knownTown;
+        } else if (result.town && !plan.knownTown) {
+          place.where = result.town;
+          useKnownTown(plan, question, result.town);
+          value = null;
+          result.reply ??= plan.language === "ko" ? `${result.town} 지역으로 기록했어요.` : `I've recorded ${result.town}.`;
+        } else {
+          value = null;
+          if (proposed && /^(?:no|somewhere else)$/i.test(result.answer!)) {
+            Object.assign(question, ukPlaceQuestion());
+            delete plan.proposedTown;
+          }
+        }
       }
-      if (followUp) question.followUp = { ...followUp, status: "OPEN", answer: null };
+      if (!value && !result.reply && asked.question === question.question) result.reply = plan.language === "ko" ? "어디에서 일어났는지 알려 주세요." : "Where did this happen?";
+    }
+    for (const edit of result.edits) {
+      if (edit.detail !== "place") continue;
+      const region = result.ukJurisdiction ?? ukPlaceChipOf(edit.value);
+      if (workspace.tenantCode === "UK" && region) {
+        Object.assign(place, { ukJurisdiction: region === "Outside the UK" ? null : region, outsideUk: region === "Outside the UK", where: region === "Outside the UK" ? "" : result.town ?? "" });
+        edit.value = place.where ? `${place.where}, ${region}` : region;
+        edit.answersQuestion = !!place.where || !!place.outsideUk;
+        if (plan.proposedTown || plan.knownTown) {
+          const proposedQuestion = plan.questions.find((q) => q.detail === "place" && q.status === "OPEN");
+          if (proposedQuestion) Object.assign(proposedQuestion, ukPlaceQuestion());
+          delete plan.proposedTown;
+          delete plan.knownTown;
+        }
+      } else if (result.town) {
+        edit.value = place.where = result.town;
+        edit.answersQuestion = !uk;
+        if (uk) Object.assign(place, { ukJurisdiction: null, outsideUk: false });
+      } else throw new HttpError("Please tell us the location you want to correct.", 422, "QUESTION_PLACE_UNCLEAR");
+      if (uk && !edit.answersQuestion) {
+        let pending = plan.questions.find((q) => q.detail === "place");
+        if (!pending) {
+          pending = ukPlaceQuestion();
+          plan.questions.push(pending);
+        }
+        Object.assign(pending, ukPlaceQuestion(), { followUp: null });
+        if (place.where) useKnownTown(plan, pending, place.where);
+        else if (region) pending.followUp = { ...pending.followUps[region]!, status: "OPEN", answer: null };
+      }
+    }
+    if (value) {
+      if (onFollowUp) Object.assign(question.followUp!, { status: "ANSWERED", answer: value });
+      else question.answer = value;
+      if (follow) question.followUp = { ...follow, status: "OPEN", answer: null };
       else question.status = "ANSWERED";
     }
-
-    return ClientQuestionsSvc.record(workspace, userId, caseId, row, { asked: asked.question, said: text, caseChanges });
+    revisePending(plan, result.edits, workspace);
+    return ClientQuestionsSvc.record(workspace, userId, caseId, row,
+      { id: asked.id, question: asked.question, why: asked.why, answer: text, skipped: false, value, ...(result.reply && { reply: result.reply }),
+        ...(result.edits.length && { edits: result.edits }), ...(!value && !result.edits.length && !place.where && result.reply && { clarification: true }) }, text, place);
   }
 
   /** "I don't know, skip": the question is left for the lawyer to ask. A skipped follow-up leaves its
    * detail answered as far as it went. `text` is what the client is shown saying, in their language. */
   static async skip(workspace: ClientWorkspace, userId: string, caseId: string, input: { questionId: string; text?: string }): Promise<QuestionsState> {
     const { row, question, onFollowUp } = await ClientQuestionsSvc.onQuestion(workspace, caseId, input.questionId);
-    const asked = onFollowUp ? question.followUp! : question;
+    const asked = currentOf(question);
     if (onFollowUp) {
       question.followUp = { ...question.followUp!, status: "SKIPPED", answer: null };
       question.status = "ANSWERED";
@@ -218,17 +599,22 @@ export default class ClientQuestionsSvc {
       question.status = "SKIPPED";
       question.answer = null;
     }
-    return ClientQuestionsSvc.record(workspace, userId, caseId, row, { asked: asked.question, said: maskResidentNumbers(input.text?.trim() || DEFAULT_SKIP_TEXT, workspace.tenantCode), caseChanges: {} });
+    return ClientQuestionsSvc.record(workspace, userId, caseId, row,
+      { id: asked.id, question: asked.question, why: asked.why, answer: null, value: null, skipped: true },
+      maskResidentNumbers(input.text?.trim() || DEFAULT_SKIP_TEXT, workspace.tenantCode), {});
   }
 
   /** The case's list and the question the client is on, checked against the one they answered. */
   private static async onQuestion(workspace: ClientWorkspace, caseId: string, questionId: string) {
     assertClientAiOpen(workspace.tenantCode);
-    await ClientCaseSvc.load(workspace, caseId);
+    const c = await ClientCaseSvc.load(workspace, caseId);
     const row = await CaseQuestionsRepo.find(caseId);
     if (!row || row.status === "PLANNING" || !row.plan) {
       throw new HttpError("Start the questions first.", 409, "QUESTIONS_NOT_STARTED");
     }
+    resume(row, workspace.tenantCode, c);
+    row.plan.turns ??= legacyHistory(row.plan.questions);
+    row.plan.version = QUESTION_PLAN_VERSION;
     const question = row.plan.questions.find((q) => q.status === "OPEN");
     if (row.status === "DONE" || !question) throw new HttpError("These questions are already done.", 409, "QUESTIONS_DONE");
     const current = currentOf(question);
@@ -248,60 +634,71 @@ export default class ClientQuestionsSvc {
     userId: string,
     caseId: string,
     row: CaseQuestionsRow,
-    turn: { asked: string; said: string; caseChanges: { ukJurisdiction?: string | null; outsideUk?: boolean; where?: string } },
+    turn: QuestionTurn,
+    said: string,
+    changes: Pick<ClientCaseChanges, "ukJurisdiction" | "outsideUk" | "where">,
   ): Promise<QuestionsState> {
     const plan = row.plan!;
     const done = plan.questions.every((q) => q.status !== "OPEN");
     const status = done ? "DONE" : "OPEN";
-    if (!(await CaseQuestionsRepo.saveIfUnchanged(caseId, row.updatedAt, { status, plan }))) {
+    const messageId = randomUUID();
+    plan.turns!.push({ ...turn, messageId });
+    const refresh = done || !!turn.edits?.length;
+    let place;
+    if (Object.keys(changes).length) {
+      await CaseAccess.assertCanEdit(caseId, userId);
+      const { ukJurisdiction, outsideUk, jurisdiction } = await ClientCaseSvc.prepareChanges(workspace, caseId, changes);
+      place = { ukJurisdiction, outsideUk, jurisdiction };
+    }
+    if (!(await CaseQuestionsRepo.saveIfUnchanged(caseId, row.updatedAt, { status, total: plan.questions.length, plan }, {
+      organizationId: workspace.id, userId, asked: turn.question, said, reply: turn.reply, messageId, place, refresh,
+    }))) {
       throw new HttpError("That question has already been answered.", 409, "QUESTION_NOT_CURRENT");
     }
 
-    // The chat shows them as asked and answered, in that order; neither asks the AI for a reply.
-    await IntakeChatRepo.createExchange(caseId, userId, turn.asked, turn.said);
-    // An AI session already open on this case never saw them: its next turn replays the chat.
-    await IntakeChatSvc.forgetSession(caseId);
-
-    if (Object.keys(turn.caseChanges).length) {
-      // A refusal (a lawyer already holds the request) leaves the answer in the chat for the lawyer.
-      await ClientCaseSvc.update(workspace, userId, caseId, turn.caseChanges, { refreshIntake: false }).catch((err) =>
-        logger.warn("Client questions: couldn't put a place answer on the case", { err, caseId }),
-      );
-    }
-
-    if (done) await ClientQuestionsSvc.finish(caseId, userId);
-    return stateOf({ status, total: row.total, plan });
+    await IntakeChatSvc.forgetSession(caseId).catch((err) => logger.warn("Client questions: couldn't refresh chat session", { err, caseId }));
+    if (refresh) await ClientIntakeSvc.scheduleAuto(caseId, userId, "questions").catch((err) => logger.warn("Client questions: couldn't schedule intake refresh", { err, caseId }));
+    return stateOf({ status, total: plan.questions.length, plan });
   }
 
-  /** After the last question: the intake reading runs once over every answer, and the lawyer
-   * readiness check is asked again next time (its stored answer predates the last reply). */
-  private static async finish(caseId: string, userId: string): Promise<void> {
-    await ClientCaseRepo.clearReadiness(caseId).catch((err) => logger.warn("Client questions: couldn't clear the readiness check", { err, caseId }));
-    await ClientIntakeSvc.scheduleAuto(caseId, userId, "questions");
-  }
-
-  /** The follow-up a typed or spoken answer needs, or null: complete, or the check failed. */
   private static async checkAnswer(
     workspace: ClientWorkspace,
     userId: string,
     caseId: string,
-    question: PlannedQuestion,
+    plan: QuestionPlan,
+    question: QuestionView,
     answer: string,
-    language: PlanLanguage,
-  ): Promise<QuestionPrompt | null> {
+  ): Promise<InterpretedAnswer> {
+    const language = plan.language ?? "en";
+    const [messages, intake] = await Promise.all([IntakeChatRepo.listByCase(caseId), ClientIntakeSvc.get(workspace, caseId)]);
+    const fields = intake.formFields;
+    const context = [conversationLines(messages), JSON.stringify({
+      people: intake.people.map(({ name, role, kind }) => ({ name, role, kind })),
+      venue: fields.venue, incidentTown: fields.incidentTown?.text,
+      terms: fields.roleAndTerms?.map((i) => i.text), reason: fields.reasonGiven?.map((i) => i.text),
+      relationship: fields.relationship?.map((i) => i.text), goals: fields.clientGoals?.map((i) => i.text),
+      status: fields.currentStatus?.map((i) => i.text),
+      site: workspace.tenantCode,
+      pendingQuestions: plan.questions.filter((q) => q.status === "OPEN").map((q) => ({ detail: q.detail, question: currentOf(q).question })),
+      corrected: stateOf({ status: "OPEN", total: plan.questions.length, plan }).correctedDetails,
+    })].join("\n");
     try {
-      const reply = await callChatWonderRest(
-        buildAnswerCheckPrompt({ detail: question.detail, question: question.question, answer, tenantCode: workspace.tenantCode, language }),
-        await getChatWonderSessionId(),
-        undefined,
-        workspace.tenantCode,
-        { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } },
-      );
-      return parseAnswerCheck(String(reply.response ?? reply.intermediate_response ?? ""), language);
-    } catch (err) {
-      logger.warn("Client questions: answer check failed, moving on", { err, caseId, detail: question.detail });
-      return null;
+      const prompt = answerPrompt(question.question, answer, language, context);
+      const knownPeople = [...intake.people.map((p) => p.name), ...messages.filter((m) => m.role === "user").map((m) => m.content)].join("\n");
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const instructions = attempt === 0 ? prompt : `${prompt}\nRead the client message again. Include answersQuestion for each edited pending detail and quote its supporting evidence if complete.`;
+        const reply = await callChatWonderRest(instructions, await getChatWonderSessionId(), undefined, workspace.tenantCode,
+          { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
+        const result = parseTurn(String(reply.response ?? reply.intermediate_response ?? ""), answer, language, context, knownPeople);
+        if (!result || (question.detail === "otherSide" && result.answer && introducesSelf(answer, result.answer)) ||
+            result.edits.some((e) => e.answersQuestion === undefined && plan.questions.some((q) => q.detail === e.detail && q.status === "OPEN"))) continue;
+        for (const edit of result.edits) mergeParticipantEdit(edit, fields);
+        return result;
+      }
+    } catch {
+      logger.warn("Client questions: answer check unavailable", { caseId, detail: question.detail });
     }
+    throw new HttpError("We couldn't read your answer just now. Please try again.", 503, "QUESTION_ANSWER_UNCLEAR");
   }
 
   /** The list for `details`: the AI's questions, with the UK's own place question first, capped. */
@@ -310,7 +707,7 @@ export default class ClientQuestionsSvc {
     userId: string,
     caseRow: Awaited<ReturnType<typeof ClientCaseSvc.load>>,
     details: QuestionDetail[],
-    caseAreaNames: string[],
+    intake: CaseIntake,
   ): Promise<QuestionPlan> {
     const ukPlace = workspace.tenantCode === "UK" && details.includes("place");
     const forAi = details.filter((d) => !(ukPlace && d === "place"));
@@ -327,7 +724,7 @@ export default class ClientQuestionsSvc {
         caseDetails: caseDetailsBlock(
           {
             title: caseRow.caseName,
-            caseAreas: caseAreaNames,
+            caseAreas: intake.formFields.typeOfAction,
             ukJurisdiction: caseRow.ukJurisdiction,
             outsideUk: caseRow.outsideUk,
             where: caseRow.jurisdiction,
@@ -337,7 +734,15 @@ export default class ClientQuestionsSvc {
           caseRow.parties.map((p) => ({ name: p.name, designation: p.designation })),
           workspace.tenantCode === "UK",
         ),
-        conversation: conversationLines(messages),
+        conversation: [conversationLines(messages), `Known case facts (use the client's latest correction): ${JSON.stringify({
+          opponents: intake.formFields.opponents?.map((p) => p.name),
+          witnesses: intake.formFields.witnesses?.map((p) => p.name),
+          relationship: intake.formFields.relationship?.map((i) => i.text),
+          terms: intake.formFields.roleAndTerms?.map((i) => i.text),
+          reasonGiven: intake.formFields.reasonGiven?.map((i) => i.text),
+          status: intake.formFields.currentStatus?.map((i) => i.text),
+          goals: intake.formFields.clientGoals?.map((i) => i.text),
+        })}`].join("\n"),
         today: ukDay(new Date()),
         language,
       });

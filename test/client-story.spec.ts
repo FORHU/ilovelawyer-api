@@ -17,6 +17,7 @@ import AiGenerationLockSvc from "../src/services/ai-generation-lock.service";
 import CaseAreaSvc from "../src/services/case-area.service";
 import IntakeChatRepo from "../src/repositories/intake-chat.repository";
 import ClientIntakeRepo from "../src/repositories/client-intake.repository";
+import ClientCaseRepo from "../src/repositories/client-case.repository";
 import LlmUsageRepo from "../src/repositories/llm-usage.repository";
 import ConsentRepo from "../src/repositories/consent.repository";
 import AiGenerationQueue from "../src/queues/ai-generation.queue";
@@ -215,6 +216,15 @@ describe("Client story", () => {
         expect(calls).to.have.length(0);
       });
 
+      it("does not regenerate old preview chips after the client has corrected the opening account", async () => {
+        (IntakeChatRepo as any).listByCase = async () => [
+          { role: "user", content: "부산에서 계약했습니다." },
+          { role: "user", content: "정정합니다. 계약은 대구에서 했습니다." },
+        ];
+        expect(await ClientStorySvc.facts({ ...workspace, tenantCode: "KR" }, "user-1", CASE_ID)).to.deep.equal({ facts: [] });
+        expect(calls).to.be.empty;
+      });
+
       it("is refused on a site whose AI isn't open, and 404s for another client's case", async () => {
         expect((await errorOf(ClientStorySvc.facts({ ...workspace, tenantCode: "PH" }, "user-1", CASE_ID)))?.status).to.equal(403);
         expect((await errorOf(ClientStorySvc.facts(workspace, "user-1", "someone-elses")))?.status).to.equal(404);
@@ -316,6 +326,16 @@ describe("Client story", () => {
       expect(seen.find((m) => m.id === "m2")?.text.length).to.equal(1500);
     });
 
+    it("keeps the opening account and most recent correction when a long chat restarts", () => {
+      const history = [
+        { id: "story", role: "user", content: "부산에서 상품을 받았습니다." },
+        ...Array.from({ length: 40 }, (_, i) => ({ id: `a${i}`, role: "assistant", content: `Detail ${i}` })),
+        { id: "fix", role: "user", content: "수리비는 20만원입니다." },
+      ];
+      const replay = earlierConversationBlock(history, "next");
+      expect(replay).to.include(history[0]!.content).and.include(history.at(-1)!.content);
+      expect(replay).not.to.include("You: Detail 0");
+    });
     it("a fresh chat session replays the whole story, and later messages cut", () => {
       const block = earlierConversationBlock(
         [
@@ -521,6 +541,34 @@ describe("Client story", () => {
       expect(saved[0]!.fingerprint).to.equal(await fingerprintOf(caseRow, "m1"));
       expect(saved[0]!.data.formFields.typeOfAction).to.deep.equal(["Employment"]);
       expect(saved[0]!.data.storySoFar.map((l: { text: string }) => l.text)).to.deep.equal(["You were let go on **3 March**."]);
+    });
+
+    it("writes the Korean incident town during the story reading, accepts a sourced correction, and preserves a newer manual edit", async () => {
+      stash(ClientCaseSvc, ["load", "prepareChanges"]);
+      stash(CaseAccess, ["assertCanEdit"]);
+      stash(ClientCaseRepo, ["fillStoryPlace"]);
+      caseRow.updatedAt = new Date(1);
+      caseRow.caseName = "Delivery";
+      (ClientCaseSvc as any).load = async () => caseRow;
+      (ClientCaseSvc as any).prepareChanges = async () => ({});
+      (CaseAccess as any).assertCanEdit = async () => {};
+      let writes = 0;
+      (ClientCaseRepo as any).fillStoryPlace = async () => { writes++; return true; };
+      const accounts = [{ id: "m1", role: "user", content: "부산에서 물건을 받았어요.", createdAt: new Date(2) }];
+      (IntakeChatRepo as any).listByCase = async () => accounts;
+      aiReply = { incidentTown: [{ text: "부산", sources: ["M1"] }] };
+      await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
+      expect(caseRow.jurisdiction).to.equal("부산");
+      const correction = "정정합니다. 대구에서 받았어요.";
+      accounts.push({ id: "m2", role: "user", content: correction, createdAt: new Date(3) });
+      aiReply = { incidentTown: [{ text: "대구", sources: ["M2"], correctionQuote: correction }] };
+      await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
+      expect(caseRow.jurisdiction).to.equal("대구");
+      expect(saved.at(-1)?.data.formFields.venue).to.equal("대구");
+      Object.assign(caseRow, { jurisdiction: "광주", updatedAt: new Date(4) });
+      await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
+      expect(caseRow.jurisdiction).to.equal("광주");
+      expect(writes).to.equal(2);
     });
 
     it("never asks for or changes the details of a case the client has titled", async () => {

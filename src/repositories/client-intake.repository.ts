@@ -1,5 +1,9 @@
 import prisma from "../lib/prisma";
 import type { CaseIntake } from "../types/client-intake";
+import { applyFactEdits } from "../utils/client-question-turn";
+import { openPlan } from "./case-questions.repository";
+import { introducesSelf, participantKind } from "../utils/client-intake-extract";
+import { openIntakeMessages } from "../utils/intake-message-content";
 
 /** What ClientIntakeSvc.generateInner reads to build the prompt: the case's own fields, its
  * parties, and its ACTIVE documents. Caller-scoped by caseId alone — same as
@@ -18,6 +22,7 @@ export interface ClientIntakeCaseSource {
   clientSide: "CLAIMANT" | "RESPONDENT" | null;
   notes: string | null;
   lawyerReadiness: unknown;
+  clientQuestions?: { plan: string | null } | null;
   parties: { name: string; designation: string }[];
   /** clientNote is sealed: open with openDocumentNote. */
   documents: { id: string; name: string; ragStatus: string; clientNote: string | null; clientNoteBy?: "AI" | "CLIENT" | null; noteDisposition?: string | null }[];
@@ -38,6 +43,7 @@ export default class ClientIntakeRepo {
         clientSide: true,
         notes: true,
         lawyerReadiness: true,
+        clientQuestions: { select: { plan: true } },
         parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } },
         documents: { where: { status: "ACTIVE" }, select: { id: true, name: true, ragStatus: true, clientNote: true, clientNoteBy: true, noteDisposition: true }, orderBy: { createdAt: "asc" } },
       },
@@ -45,7 +51,27 @@ export default class ClientIntakeRepo {
   }
 
   static async find(caseId: string) {
-    return prisma.caseClientIntake.findUnique({ where: { caseId } });
+    const row = await prisma.caseClientIntake.findUnique({ where: { caseId }, include: { case: { select: {
+      clientQuestions: { select: { plan: true } },
+      intakeMessages: { where: { role: "user" }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1, select: { id: true, content: true } },
+    } } } });
+    if (!row) return null;
+    const { case: source, ...stored } = row;
+    if (stored.data) {
+      const data = stored.data as unknown as CaseIntake;
+      const turns = openPlan(source.clientQuestions?.plan ?? null)?.turns ?? [];
+      const opening = openIntakeMessages(source.intakeMessages)[0]?.content;
+      // Older extractions can contain the opposite of what the opening story explicitly said.
+      // Correct the reading before deriving the lists that the client and lawyer see.
+      for (const person of data.people ?? []) {
+        if (opening && participantKind(person) === "opponent" && introducesSelf(opening, person.name)) {
+          person.kind = "unknown";
+          if (participantKind({ role: person.role }) === "opponent") person.role = person.text = "unknown";
+        }
+      }
+      applyFactEdits(data, turns);
+    }
+    return stored;
   }
 
   /** Written once a run produces usable content, or is given up on with `data: null` after a

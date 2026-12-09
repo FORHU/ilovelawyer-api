@@ -26,4 +26,5 @@ mirror-api/
 
 # Local audit indexes for rotated application logs
 .*-audit.json
+/plans/
 scripts/seed-demo-kr-lawyer.ts
