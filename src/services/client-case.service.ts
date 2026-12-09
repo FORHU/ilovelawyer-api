@@ -361,6 +361,7 @@ export default class ClientCaseSvc {
     const caseAreas = await CaseAreaSvc.forCase(input.areas, [], workspace.tenantCode);
     const { credits } = (await ClientBillingSvc.pricing(userId)).case;
     const region = (workspace.tenantCode === "UK" ? regionOf(input) : undefined) ?? { ukJurisdiction: null, outsideUk: false };
+    const language = defaultCaseLanguage(workspace.tenantCode);
     const created = await CaseSvc.create(firmScope(workspace.id), userId, workspace.role, {
       caseName: input.title,
       caseAreas,
@@ -371,7 +372,7 @@ export default class ClientCaseSvc {
       clientSide: input.side ?? null,
       parties: (input.others ?? []).map((o) => ({ name: o.name, designation: o.role })),
       ...(input.notes ? { notes: input.notes } : {}),
-      language: defaultCaseLanguage(workspace.tenantCode),
+      ...(language ? { language } : {}),
       clientCredits: credits,
     });
     // No Consultation pre-created here anymore — the intake pipeline has no thread/session

@@ -22,6 +22,7 @@ export default class CaseCtrl {
     const { error, value } = createCaseSchema.validate(req.body);
     if (error) throw new HttpError(error.message, 400);
 
+    const language = defaultCaseLanguage(workspaceOf(req).tenantCode);
     const result = await CaseSvc.create(workspaceOf(req), req.user.userId, workspaceOf(req).role, {
       ...(normalizeCaseBody(value) as {
         caseName: string;
@@ -33,7 +34,7 @@ export default class CaseCtrl {
         parties?: PartyInput[];
         confidential?: boolean;
       }),
-      language: defaultCaseLanguage(workspaceOf(req).tenantCode),
+      ...(language ? { language } : {}),
     });
     return res.status(201).json(result);
   }
