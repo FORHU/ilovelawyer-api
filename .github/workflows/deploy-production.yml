@@ -54,6 +54,19 @@ name: Deploy Production
 # brand ends up half-migrated.
 
 on:
+  # Production tracks `production`, as dev tracks `main`. Promotion is a merge from
+  # main into production, so production is always a subset of main.
+  #
+  # A hotfix committed straight to `production` is silently reverted by the next
+  # promotion unless it is merged back into main. Merge it back the same day.
+  #
+  # This trigger is a convention, not a control: `forhu-deploy` carries no `ref`
+  # condition in its trust policy, so any branch could still assume it from a
+  # dispatch. What actually holds the line is the deployment-branch rule on the
+  # `production` environment, which permits only this branch. If that rule is ever
+  # removed, nothing below enforces it.
+  push:
+    branches: [production]
   workflow_dispatch:
     inputs:
       ref:
@@ -61,7 +74,10 @@ on:
         required: false
 
 concurrency:
-  group: ilovelawyer-prod-api-dev-host
+  # Was ilovelawyer-prod-api-dev-host. Production moved off the dev host on
+  # 2026-11-06 and INSTANCE_ID below is the production box, so the old name
+  # described a layout that no longer exists.
+  group: ilovelawyer-prod
   cancel-in-progress: false
 
 env:
