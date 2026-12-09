@@ -1,9 +1,8 @@
 import { workspaceOf } from "../utils/workspace";
 import { Request, Response } from "express";
 import EventSvc from "../services/event.service";
-import HttpError from "../utils/http-error";
 import prisma from "../lib/prisma";
-import { createEventSchema, updateEventSchema, updateEventByGoogleIdSchema } from "../validation/event.validation";
+import { createEventSchema, updateEventSchema, updateEventByGoogleIdSchema, eventValidationError } from "../validation/event.validation";
 
 async function getUserEmail(userId: string): Promise<string> {
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
@@ -33,7 +32,7 @@ export default class EventCtrl {
 
   static async create(req: Request, res: Response) {
     const { error, value } = createEventSchema.validate(req.body);
-    if (error) throw new HttpError(error.message, 400);
+    if (error) throw eventValidationError(error);
 
     const event = await EventSvc.create(workspaceOf(req), req.user.userId, value);
     return res.status(201).json({ event });
@@ -41,7 +40,7 @@ export default class EventCtrl {
 
   static async updateById(req: Request, res: Response) {
     const { error, value } = updateEventSchema.validate(req.body);
-    if (error) throw new HttpError(error.message, 400);
+    if (error) throw eventValidationError(error);
 
     const email = await getUserEmail(req.user.userId);
     const result = await EventSvc.updateById(req.params.id, workspaceOf(req), req.user.userId, email, value);
@@ -50,7 +49,7 @@ export default class EventCtrl {
 
   static async updateByGoogleEventId(req: Request, res: Response) {
     const { error, value } = updateEventByGoogleIdSchema.validate(req.body);
-    if (error) throw new HttpError(error.message, 400);
+    if (error) throw eventValidationError(error);
 
     const email = await getUserEmail(req.user.userId);
     const result = await EventSvc.updateByGoogleEventId(req.params.googleEventId, workspaceOf(req), req.user.userId, email, value);
