@@ -139,6 +139,24 @@ describe("unreadable files notice (ilovelawyer-client#316)", () => {
       });
     }
 
+    for (const tenantCode of ["UK", "KR"] as const) {
+      it(`${tenantCode}: a file whose stored copy is gone is listed as couldn't be processed, and reported to the lawyer's count`, async () => {
+        const { workspace, source, add, docs } = await clientCase(tenantCode).then(async (c) => ({ ...c, docs: { ready: await c.add("contract.pdf", "READY") } }));
+        const vanished = await add("photo.jpg", "READY");
+        await prisma.file.update({ where: { id: vanished.file!.id }, data: { deletedAt: new Date() } });
+
+        const preview = await consultationPreview(workspace, source.id);
+        expect(preview.documents.map((d) => d.id)).to.deep.equal([docs.ready.id]);
+        expect(preview.excludedDocuments).to.deep.equal([{ id: vanished.id, name: "photo.jpg", reason: "PROCESSING_FAILED" }]);
+
+        const lawyerId = await makeUser(tenantCode);
+        const frozen = await prisma.$transaction((tx) =>
+          freezeDisclosure(tx, workspace, source.id, lawyerId, { summaryVersion: preview.summaryVersion, sharedDocumentIds: [docs.ready.id], shareConversation: false }, [], preview),
+        );
+        expect(readDisclosure(frozen.stored).unreadableDocumentIds).to.deep.equal([vanished.id]);
+      });
+    }
+
     it("PH: the request form's endpoint lists the same files, though PH has no consultation preview", async () => {
       const { workspace, source, docs } = await mixedCase("PH");
       const failure = await consultationPreview(workspace, source.id).catch((e: HttpError) => e);
@@ -181,7 +199,7 @@ describe("unreadable files notice (ilovelawyer-client#316)", () => {
         const shared = await prisma.document.findMany({ where: { caseId }, select: { name: true } });
         expect(shared.map((d) => d.name).sort()).to.deep.equal(["contract.pdf", "letter.docx"]);
 
-        const lawyerCase = await CaseSvc.getById(caseId, ownScope(lawyerId), lawyerId);
+        const lawyerCase = await CaseSvc.getDetail(caseId, ownScope(lawyerId), lawyerId);
         // payslip, voice, scan (FAILED) + gone (no object) + photo (copy failed). The archived file
         // was never the client's to share.
         expect(lawyerCase.unsharedClientDocumentCount).to.equal(5);
@@ -194,7 +212,7 @@ describe("unreadable files notice (ilovelawyer-client#316)", () => {
     it("a lawyer's own case not built from a client's has no count", async () => {
       const lawyerId = await makeUser("UK");
       const own = await prisma.case.create({ data: { caseName: "My own matter", userId: lawyerId } });
-      const result = await CaseSvc.getById(own.id, ownScope(lawyerId), lawyerId);
+      const result = await CaseSvc.getDetail(own.id, ownScope(lawyerId), lawyerId);
       expect(result.unsharedClientDocumentCount).to.equal(null);
     });
 
@@ -227,16 +245,32 @@ describe("unreadable files notice (ilovelawyer-client#316)", () => {
 
         const shared = await prisma.document.findMany({ where: { caseId: owned.id }, select: { name: true } });
         expect(shared.map((d) => d.name).sort()).to.deep.equal(["contract.pdf", "letter.docx"]);
-        const lawyerCase = await CaseSvc.getById(owned.id, ownScope(lawyerId), lawyerId);
+        const lawyerCase = await CaseSvc.getDetail(owned.id, ownScope(lawyerId), lawyerId);
         // 3 unreadable at send + receipt.png's failed copy; diary.pdf was the client's choice.
         expect(lawyerCase.unsharedClientDocumentCount).to.equal(4);
         expect(unselected.id).to.not.be.oneOf(selection);
 
         // A retried copy that succeeds is shared after all, and drops out of the count.
         await deliverApprovedHandoff(owned.id);
-        expect((await CaseSvc.getById(owned.id, ownScope(lawyerId), lawyerId)).unsharedClientDocumentCount).to.equal(3);
+        expect((await CaseSvc.getDetail(owned.id, ownScope(lawyerId), lawyerId)).unsharedClientDocumentCount).to.equal(3);
       });
     }
+
+    it("a handoff case built before the count existed shows no count rather than a partial one", async () => {
+      const { source, add } = await clientCase("KR");
+      const flaky = await add("receipt.png", "READY");
+      const lawyerId = await makeUser("KR");
+      const owned = await prisma.case.create({ data: { caseName: "상담 요청", userId: lawyerId, copiedFromCaseId: source.id, copiedAt: new Date() } });
+      await prisma.$transaction((tx) => captureApprovedHandoff(tx, source, owned.id, new Date()));
+      await prisma.case.update({ where: { id: owned.id }, data: { unsharedClientDocumentCount: null } });
+      failingKeys = new Set([flaky.file!.s3Key!]);
+      try {
+        await deliverApprovedHandoff(owned.id);
+      } finally {
+        failingKeys = new Set();
+      }
+      expect((await CaseSvc.getDetail(owned.id, ownScope(lawyerId), lawyerId)).unsharedClientDocumentCount).to.equal(null);
+    });
 
     it("KR: a full approval (no selection) counts every unreadable file it left behind", async () => {
       const { source, docs } = await mixedCase("KR");
@@ -247,7 +281,7 @@ describe("unreadable files notice (ilovelawyer-client#316)", () => {
 
       const shared = await prisma.document.findMany({ where: { caseId: owned.id }, select: { name: true } });
       expect(shared.map((d) => d.name).sort()).to.deep.equal(["contract.pdf", "letter.docx"]);
-      const lawyerCase = await CaseSvc.getById(owned.id, ownScope(lawyerId), lawyerId);
+      const lawyerCase = await CaseSvc.getDetail(owned.id, ownScope(lawyerId), lawyerId);
       expect(lawyerCase.unsharedClientDocumentCount).to.equal(3);
       expect(docs.archived.status).to.equal("ARCHIVED");
     });

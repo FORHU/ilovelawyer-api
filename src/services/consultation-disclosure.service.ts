@@ -36,19 +36,27 @@ export interface ExcludedDocument {
   reason: ExcludedReason;
 }
 
+type StoredFile = { s3Key: string | null; deletedAt: Date | null; fileStatus: string | null } | null;
+/** A document whose stored object is gone can't be shared, whatever its read status. */
+const hasObject = (file: StoredFile) => !!file?.s3Key && !file.deletedAt && file.fileStatus !== "FOR_DELETION";
+
 /** The case's files that can't be read, or are still being read, and so won't (or may not) reach
- * the lawyer (ilovelawyer-client#316). FAILED files carry #193's failureReason; PENDING ones are
- * still being read when the client sends. Only unreadable files: a READY file the client leaves
- * unselected is never here. On UK/KR a PENDING file can still be selected (it's in the preview's
- * `documents`), so the client app shows it only when it's selected. */
+ * the lawyer (ilovelawyer-client#316). FAILED files carry #193's failureReason; one whose stored
+ * object is gone couldn't be processed either; PENDING ones are still being read when the client
+ * sends. Only unreadable files: a READY file the client leaves unselected is never here. On UK/KR a
+ * PENDING file can still be selected (it's in the preview's `documents`), so the client app shows
+ * it only when it's selected. */
 export function excludedFrom(
-  documents: { id: string; name: string; ragStatus: string; failureReason: string | null }[],
+  documents: { id: string; name: string; ragStatus: string; failureReason: string | null; file: StoredFile }[],
 ): ExcludedDocument[] {
   return documents.flatMap((d): ExcludedDocument[] => {
+    if (d.ragStatus === "FAILED") {
+      const reason = d.failureReason === "CORRUPTED" || d.failureReason === "UNSUPPORTED" ? d.failureReason : "PROCESSING_FAILED";
+      return [{ id: d.id, name: d.name, reason }];
+    }
+    if (!hasObject(d.file)) return [{ id: d.id, name: d.name, reason: "PROCESSING_FAILED" }];
     if (d.ragStatus === "PENDING") return [{ id: d.id, name: d.name, reason: "PENDING" }];
-    if (d.ragStatus !== "FAILED") return [];
-    const reason = d.failureReason === "CORRUPTED" || d.failureReason === "UNSUPPORTED" ? d.failureReason : "PROCESSING_FAILED";
-    return [{ id: d.id, name: d.name, reason }];
+    return [];
   });
 }
 
@@ -60,7 +68,13 @@ export async function excludedDocuments(workspace: ClientWorkspace, caseId: stri
     select: {
       documents: {
         where: { status: "ACTIVE", organizationId: workspace.id },
-        select: { id: true, name: true, ragStatus: true, failureReason: true },
+        select: {
+          id: true,
+          name: true,
+          ragStatus: true,
+          failureReason: true,
+          file: { select: { s3Key: true, deletedAt: true, fileStatus: true } },
+        },
         orderBy: { id: "asc" },
       },
     },
@@ -134,13 +148,7 @@ export async function consultationPreview(
     documentNames: source.documents.map((d) => d.name),
   });
   const documents = source.documents
-    .filter(
-      (d) =>
-        d.ragStatus !== "FAILED" &&
-        d.file?.s3Key &&
-        !d.file.deletedAt &&
-        d.file.fileStatus !== "FOR_DELETION",
-    )
+    .filter((d) => d.ragStatus !== "FAILED" && hasObject(d.file))
     .map(({ id, name }) => ({ id, name }));
   const caseAreas = (await CaseAreaSvc.listActive(workspace.tenantCode, db))
     .filter((area) => source.caseAreas.includes(area.code))

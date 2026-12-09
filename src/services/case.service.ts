@@ -103,11 +103,15 @@ export default class CaseSvc {
     const caseRecord = await CaseRepo.findById(id, scope);
     if (!caseRecord) throw new HttpError("Case not found", 404);
     const [withContext] = await CaseRepo.withCopyContext([caseRecord], userId);
-    // Studio → Documents notes the client's files that couldn't be shared (ilovelawyer-client#316).
-    return {
-      ...withContext,
-      unsharedClientDocumentCount: await unsharedClientDocumentCount(id, caseRecord.unsharedClientDocumentCount),
-    };
+    return withContext;
+  }
+
+  /** getById for the case page (GET /api/my-cases/:id), where Studio → Documents notes the client's
+   * files that couldn't be shared (ilovelawyer-client#316). Kept off getById, which chat and other
+   * callers use only as an access check. */
+  static async getDetail(id: string, scope: WorkspaceScope, userId: string) {
+    const found = await CaseSvc.getById(id, scope, userId);
+    return { ...found, unsharedClientDocumentCount: await unsharedClientDocumentCount(id, found.unsharedClientDocumentCount) };
   }
 
   /** update/archive/unarchive (and their bulk forms, which loop these) take the same bar as

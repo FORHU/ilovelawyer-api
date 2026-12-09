@@ -61,7 +61,7 @@ export default class CaseCtrl {
   }
 
   static async getById(req: Request, res: Response) {
-    const result = await CaseSvc.getById(req.params.id, workspaceOf(req), req.user.userId);
+    const result = await CaseSvc.getDetail(req.params.id, workspaceOf(req), req.user.userId);
     return res.status(200).json(result);
   }
 

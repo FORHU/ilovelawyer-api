@@ -63,7 +63,9 @@ export default class CaseSeedSvc {
     const prepared: PreparedDocument[] = [];
     for (const doc of sourceDocuments) {
       const file = doc.file;
-      if (!file?.s3Key) {
+      // A file deleted on the client's side is as gone as one never stored (consultationPreview and
+      // captureApprovedHandoff treat it the same way).
+      if (!file?.s3Key || file.deletedAt || file.fileStatus === "FOR_DELETION") {
         unshared++;
         continue;
       }
