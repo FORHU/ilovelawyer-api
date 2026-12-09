@@ -6,6 +6,7 @@ import { issueScope, renewalContext, renewScoped } from "../markets/kr/scoped-co
 import { renewalSchema, scopeSchema } from "../validation/client-request.validation";
 import { consultationPreview } from "../services/consultation-disclosure.service";
 import ClientRequestSvc from "../services/client-request.service";
+import ClientRequestNotifySvc from "../services/client-request-notify.service";
 import QuotationPaymentSvc from "../services/quotation-payment.service";
 import EngagementMessageSvc from "../services/engagement-message.service";
 import EngagementEvidenceSvc, { type EvidenceActor } from "../services/engagement-evidence.service";
@@ -87,7 +88,8 @@ export default class ClientRequestCtrl {
     if (clientWorkspaceOf(req).tenantCode !== "KR") throw new HttpError("Unavailable", 404);
     if (["approvalConsent","expectedGenerationId","sharedDocumentIds","shareConversation","summaryVersion"].some(k=>k in (req.body ?? {}))) {
       const body = validate(renewalSchema,req.body,"CONSENT_REQUIRED");
-      await renewScoped(clientWorkspaceOf(req),req.user.userId,req.params.id,body);
+      const changed = await renewScoped(clientWorkspaceOf(req), req.user.userId, req.params.id, body);
+      if (changed) ClientRequestNotifySvc.approvalConsentUpdated(req.params.id, body.lawyerId);
       res.json(await ClientRequestSvc.get(req.user.userId,req.params.id));
       return;
     }

@@ -72,6 +72,11 @@ function logFailures(results: PromiseSettledResult<unknown>[], message: string, 
  * ClientRequestSweepQueue runs the timed parts every minute.
  */
 export default class ClientRequestNotifySvc {
+  static approvalConsentUpdated(requestId: string, lawyerId: string) {
+    const updated: ClientRequestUpdatedEvent = { requestId, status: "CLAIMED", updatedAt: new Date().toISOString() };
+    emitToUser(lawyerId, "client-request:updated", updated);
+  }
+
   /** Tells every lawyer matching the request about it: live, in the bell and by email. The number
    * told, or 0 when it was already announced or isn't routed with a brief yet. */
   static async announce(requestId: string, now: Date = new Date()): Promise<number> {
