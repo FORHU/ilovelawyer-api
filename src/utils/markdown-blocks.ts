@@ -62,7 +62,7 @@ function indentWidth(whitespace: string): number {
 
 function splitTableRow(line: string): string[] {
   const trimmed = line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
-  return trimmed.split(/(?<!\\)\|/).map((cell) => runsToPlainText(parseInline(cell.replace(/\\\|/g, "|"))));
+  return trimmed.split(/(?<!\\)\|/).map((cell) => inlineToPlainText(cell.replace(/\\\|/g, "|")));
 }
 
 function isTableStart(lines: string[], i: number): boolean {
@@ -77,10 +77,17 @@ interface OpenItem {
   lines: string[];
 }
 
+export interface MarkdownBlockOptions {
+  /** Keep each line's leading whitespace (a drafted document's indented signature or notary block).
+   * Off for the brief, where every paragraph is flowing text. */
+  keepIndent?: boolean;
+}
+
 /** Reads markdown into blocks. Headings, paragraphs, bulleted/numbered (and nested) lists and pipe
  * tables are recognized; fences, rules and blockquote markers are dropped (see stripMarkdownNoise). */
-export function markdownToBlocks(content: string): MarkdownBlock[] {
+export function markdownToBlocks(content: string, options: MarkdownBlockOptions = {}): MarkdownBlock[] {
   const lines = stripMarkdownNoise(content).split("\n");
+  const clean = (line: string) => (options.keepIndent ? line.trimEnd() : line.trim());
   const blocks: MarkdownBlock[] = [];
 
   let paragraph: string[] = [];
@@ -120,7 +127,7 @@ export function markdownToBlocks(content: string): MarkdownBlock[] {
     if (heading) {
       flushParagraph();
       flushList();
-      blocks.push({ type: "heading", depth: heading[1]!.length, text: runsToPlainText(parseInline(heading[2]!)) });
+      blocks.push({ type: "heading", depth: heading[1]!.length, text: inlineToPlainText(heading[2]!) });
       blankBefore = false;
       continue;
     }
@@ -138,7 +145,10 @@ export function markdownToBlocks(content: string): MarkdownBlock[] {
       continue;
     }
 
-    const item = LIST_ITEM_RE.exec(line);
+    // As in CommonMark, a numbered item can only interrupt a paragraph when it starts at 1, so a
+    // hard-wrapped line that begins "2024. The contract…" stays part of its paragraph.
+    const listMatch = LIST_ITEM_RE.exec(line);
+    const item = listMatch && !(paragraph.length > 0 && listMatch[3] !== undefined && Number(listMatch[3]) !== 1) ? listMatch : null;
     if (item) {
       flushParagraph();
       const indent = indentWidth(item[1]!);
@@ -171,14 +181,14 @@ export function markdownToBlocks(content: string): MarkdownBlock[] {
       // A line right under an item (lazy continuation) or indented to its text belongs to it;
       // anything else after a blank line ends the list.
       if (!blankBefore || indent >= current.contentIndent) {
-        current.lines.push(line.trim());
+        current.lines.push(clean(line));
         blankBefore = false;
         continue;
       }
       flushList();
     }
 
-    paragraph.push(line.trim());
+    paragraph.push(clean(line));
     blankBefore = false;
   }
 
@@ -197,16 +207,30 @@ const PH_OPEN = "\u0001";
 const PH_CLOSE = "\u0002";
 const PLACEHOLDER_RE = /\u0001(\d+)\u0002/;
 
-type Atom = { kind: "literal"; text: string } | { kind: "link"; label: string; href?: string; citation: boolean };
+type Atom = { kind: "literal"; text: string } | { kind: "link"; runs: InlineRun[]; href?: string; citation: boolean };
 
 const ANY_ANCHOR_RE = /<a\b[^>]*>([\s\S]*?)<\/a>/gi;
 const ANY_MD_LINK_RE = /!?\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\(([^)\s]*)(?:\s+"[^"]*")?\)/g;
 const CODE_SPAN_RE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/g;
 const ESCAPE_RE = /\\([\\`*_{}[\]()#+\-.!|>~])/g;
 const BREAK_TAG_RE = /<br\s*\/?>/gi;
-const HTML_TAG_RE = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/g;
+// Known HTML element names only, so a drafter's `<Full Name>` placeholder or a "<5 years" stays.
+const HTML_TAG_RE =
+  /<\/?(?:a|abbr|b|blockquote|br|caption|center|cite|code|col|colgroup|dd|del|details|div|dl|dt|em|figcaption|figure|font|h[1-6]|hr|i|img|ins|kbd|li|mark|ol|p|pre|q|s|section|small|span|strike|strong|sub|summary|sup|table|tbody|td|tfoot|th|thead|tr|u|ul)(?=[\s/>])(?:\s[^<>]*)?\/?>/gi;
 const STRIKE_RE = /~~(?=\S)([\s\S]*?\S)~~/g;
-const CITATION_LABEL_RE = /\s(Law|Jurisprudence)[*_]*\s*$/i;
+const JURISPRUDENCE_SUFFIX_RE = /\sJurisprudence[*_]*\s*$/i;
+const LAW_SUFFIX_RE = /\sLaw[*_]*\s*$/i;
+const LIBRARY_HREF_RE = /^\/homepage\/library\//;
+
+/** Whether a link is one of the chat's citations (shown as the authority's name only, in italics).
+ * A `legal-ref` anchor always is. Otherwise the model's label suffix decides: " Jurisprudence" is
+ * never part of a real link text, but " Law" can be ("Family Law"), so it only counts when the
+ * label names a numbered instrument ("Labor Code Art. 294 Law") or the href is a Library route. */
+function isCitationLink(label: string, href: string | undefined, legalRefClass: boolean): boolean {
+  if (legalRefClass || JURISPRUDENCE_SUFFIX_RE.test(label)) return true;
+  if (!LAW_SUFFIX_RE.test(label)) return false;
+  return /\d/.test(label) || (href !== undefined && LIBRARY_HREF_RE.test(href));
+}
 const LEGAL_REF_CLASS_RE = /\bclass\s*=\s*["'][^"']*\blegal-ref\b/i;
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
@@ -366,7 +390,7 @@ function emit(nodes: Node[]): InlineRun[] {
         push({ text: atom.text, bold: bold > 0, italic: italic > 0 });
         continue;
       }
-      for (const run of parseInline(atom.label)) {
+      for (const run of atom.runs) {
         push({
           text: run.text,
           bold: run.bold || bold > 0,
@@ -401,10 +425,13 @@ export function parseInline(source: string): InlineRun[] {
     atoms.push(atom);
     return `${PH_OPEN}${atoms.length - 1}${PH_CLOSE}`;
   };
-  const link = (rawLabel: string, href: string | undefined, citationClass: boolean): string => {
-    const label = rawLabel.replace(HTML_TAG_RE, "");
-    const citation = citationClass || CITATION_LABEL_RE.test(label);
-    return hold({ kind: "link", label: citation ? citationLabel(label) : label, href, citation });
+  // A label is parsed right away against the same atoms, so a code span or escape inside it (held
+  // as a placeholder by then) keeps its text.
+  const link = (rawLabel: string, rawHref: string | undefined, legalRefClass: boolean): string => {
+    const label = rawLabel.replace(BREAK_TAG_RE, " ").replace(HTML_TAG_RE, "").replace(STRIKE_RE, "$1");
+    const citation = isCitationLink(label, rawHref, legalRefClass);
+    const href = rawHref && /^https?:\/\//i.test(rawHref) ? rawHref : undefined;
+    return hold({ kind: "link", runs: parseNodes(citation ? citationLabel(label) : label, atoms), href, citation });
   };
 
   const prepared = source
@@ -412,14 +439,20 @@ export function parseInline(source: string): InlineRun[] {
     .replace(CODE_SPAN_RE, (_full, _ticks: string, code: string) => hold({ kind: "literal", text: code.trim() }))
     .replace(ESCAPE_RE, (_full, ch: string) => hold({ kind: "literal", text: ch }))
     .replace(HTML_LINK_RE, (full: string, href: string, label: string) => link(label, href, LEGAL_REF_CLASS_RE.test(full)))
-    .replace(ANY_ANCHOR_RE, (full: string, label: string) => link(label, undefined, LEGAL_REF_CLASS_RE.test(full)))
+    .replace(ANY_ANCHOR_RE, (full: string, label: string) =>
+      link(label, /\bhref\s*=\s*["']([^"']*)["']/i.exec(full)?.[1], LEGAL_REF_CLASS_RE.test(full)),
+    )
     .replace(MD_LINK_RE, (_full, label: string, href: string) => link(label, href, false))
-    .replace(ANY_MD_LINK_RE, (_full, label: string) => link(label, undefined, false))
+    .replace(ANY_MD_LINK_RE, (_full, label: string, href: string) => link(label, href, false))
     .replace(BREAK_TAG_RE, " ")
     .replace(HTML_TAG_RE, "")
     .replace(STRIKE_RE, "$1");
 
-  const nodes = tokenize(prepared, atoms);
+  return parseNodes(prepared, atoms);
+}
+
+function parseNodes(source: string, atoms: Atom[]): InlineRun[] {
+  const nodes = tokenize(source, atoms);
   matchEmphasis(nodes);
   return emit(nodes);
 }
@@ -449,16 +482,9 @@ export function listItemLabels(list: Extract<MarkdownBlock, { type: "list" }>): 
   });
 }
 
-/** Any markdown/HTML reduced to one line of plain text: markers dropped, anchors reduced to their
- * label, list items and paragraphs joined by spaces. For table cells and headings. */
-export function markdownToPlainText(content: string): string {
-  if (!content) return "";
-  const pieces: string[] = [];
-  for (const block of markdownToBlocks(content)) {
-    if (block.type === "heading") pieces.push(block.text);
-    else if (block.type === "paragraph") pieces.push(runsToPlainText(block.runs));
-    else if (block.type === "list") pieces.push(...listItemLabels(block).map((label, i) => label + runsToPlainText(block.items[i]!.runs)));
-    else pieces.push(...[block.headers, ...block.rows].map((row) => row.join(" | ")));
-  }
-  return pieces.filter(Boolean).join(" ");
+/** One value's inline markdown/HTML reduced to plain text: emphasis markers dropped, anchors
+ * reduced to their label. Inline only — a value such as "> 30 days", "- PHP 5,000" or "---" is
+ * data, not a blockquote, list item or rule, so it is kept as written. For table cells. */
+export function inlineToPlainText(content: string): string {
+  return content ? runsToPlainText(parseInline(content)) : "";
 }

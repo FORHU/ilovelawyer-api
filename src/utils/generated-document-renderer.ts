@@ -1,6 +1,7 @@
 import { Document, Paragraph, TextRun, HeadingLevel, Packer, Footer, AlignmentType } from "docx";
 import PDFDocument from "pdfkit";
 import { listItemLabels, markdownToBlocks, type InlineRun } from "./markdown-blocks";
+import { toWinAnsi } from "./case-brief-pdf-renderer";
 
 // Renders chat-wonder's drafted legal text (affidavits, pleadings, contracts) as a plain document.
 // Deliberately separate from the case-brief renderers: those wrap a BriefDocument in a cover page
@@ -31,7 +32,7 @@ function splitLines(runs: InlineRun[]): InlineRun[][] {
 /** A draft is printed as written, so lists and tables stay as lines of text — only the markdown
  * markers go (shared parsing: markdown-blocks.ts). */
 function toBlocks(content: string): Block[] {
-  return markdownToBlocks(content).map((block): Block => {
+  return markdownToBlocks(content, { keepIndent: true }).map((block): Block => {
     switch (block.type) {
       case "heading":
         return { type: "heading", text: block.text };
@@ -94,8 +95,6 @@ export async function renderGeneratedDocx(content: string): Promise<Buffer> {
   return Packer.toBuffer(wordDoc);
 }
 
-// pdfkit's built-in fonts are WinAnsi only — the peso sign isn't in that set and renders as junk.
-const toWinAnsi = (text: string) => text.replace(/₱/g, "PHP ");
 
 export function renderGeneratedPdf(content: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
