@@ -11,8 +11,14 @@ import {
   TableOfContents,
   WidthType,
   PageBreak,
+  ExternalHyperlink,
+  LevelFormat,
+  AlignmentType,
+  type ILevelsOptions,
+  type INumberingOptions,
+  type ParagraphChild,
 } from "docx";
-import type { BriefBlock, BriefDocument } from "./case-brief-document";
+import type { BriefBlock, BriefDocument, InlineRun } from "./case-brief-document";
 
 const DISCLAIMER = "AI-assisted draft — counsel must review.";
 
@@ -59,7 +65,85 @@ function tableFromBlock(block: Extract<BriefBlock, { type: "table" }>): Table {
   return new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: [headerRow, ...dataRows] });
 }
 
-function paragraphsFromBlocks(blocks: BriefBlock[]): (Paragraph | Table)[] {
+/** Runs → Word runs. A link becomes a real ExternalHyperlink, styled (color + underline) inline so
+ * it reads as a link whatever styles the opening app has. */
+function runsToChildren(runs: InlineRun[]): ParagraphChild[] {
+  return runs
+    .filter((run) => run.text.length > 0)
+    .map((run) => {
+      if (!run.link) return new TextRun({ text: run.text, bold: run.bold, italics: run.italic });
+      return new ExternalHyperlink({
+        link: run.link,
+        children: [
+          new TextRun({
+            text: run.text,
+            bold: run.bold,
+            italics: run.italic,
+            style: "Hyperlink",
+            color: "1A56B0",
+            underline: {},
+          }),
+        ],
+      });
+    });
+}
+
+const MAX_LIST_LEVEL = 8;
+
+/** One Word numbering definition: each level bulleted (• at the top, ◦ nested) or decimal. */
+function listLevels(orderedByLevel: boolean[], start: number): ILevelsOptions[] {
+  return Array.from({ length: MAX_LIST_LEVEL + 1 }, (_, level) => {
+    const ordered = orderedByLevel[level] ?? false;
+    return {
+      level,
+      format: ordered ? LevelFormat.DECIMAL : LevelFormat.BULLET,
+      text: ordered ? `%${level + 1}.` : level === 0 ? "•" : "◦",
+      start: level === 0 ? start : 1,
+      alignment: AlignmentType.LEFT,
+      style: { paragraph: { indent: { left: 360 * (level + 2), hanging: 360 } } },
+    };
+  });
+}
+
+/** Word list numbering for one document. A list's items all share one definition (so a nested
+ * numbered level restarts under each parent item, as Word does natively), keyed by the list's
+ * shape — which levels are numbered — and its first number. Every list block also gets its own
+ * numbering instance, so a numbered list restarts instead of continuing the previous list's count. */
+class ListNumbering {
+  private instance = 0;
+  private readonly definitions = new Map<string, ILevelsOptions[]>();
+
+  /** The numbering reference and a fresh instance for one list block. */
+  forList(block: Extract<BriefBlock, { type: "list" }>): { reference: string; instance: number } {
+    const orderedByLevel: boolean[] = [];
+    for (const item of block.items) {
+      const level = Math.min(item.level, MAX_LIST_LEVEL);
+      orderedByLevel[level] ??= item.ordered;
+    }
+    const levels = Array.from({ length: orderedByLevel.length }, (_, i) => orderedByLevel[i] ?? false);
+    const start = levels[0] ? block.start : 1;
+    const reference = `brief-list-${levels.map((o) => (o ? "d" : "b")).join("")}-${start}`;
+    if (!this.definitions.has(reference)) this.definitions.set(reference, listLevels(levels, start));
+    return { reference, instance: ++this.instance };
+  }
+
+  config(): INumberingOptions["config"] {
+    return [...this.definitions].map(([reference, levels]) => ({ reference, levels }));
+  }
+}
+
+function listParagraphs(block: Extract<BriefBlock, { type: "list" }>, numbering: ListNumbering): Paragraph[] {
+  const { reference, instance } = numbering.forList(block);
+  return block.items.map(
+    (item) =>
+      new Paragraph({
+        numbering: { reference, level: Math.min(item.level, MAX_LIST_LEVEL), instance },
+        children: runsToChildren(item.runs),
+      }),
+  );
+}
+
+function paragraphsFromBlocks(blocks: BriefBlock[], numbering: ListNumbering): (Paragraph | Table)[] {
   const out: (Paragraph | Table)[] = [];
   for (const block of blocks) {
     switch (block.type) {
@@ -69,8 +153,17 @@ function paragraphsFromBlocks(blocks: BriefBlock[]): (Paragraph | Table)[] {
       case "heading2":
         out.push(new Paragraph({ heading: HeadingLevel.HEADING_2, text: block.text }));
         break;
+      case "heading3":
+        out.push(new Paragraph({ heading: HeadingLevel.HEADING_3, text: block.text }));
+        break;
+      case "heading4":
+        out.push(new Paragraph({ heading: HeadingLevel.HEADING_4, text: block.text }));
+        break;
       case "paragraph":
-        out.push(new Paragraph({ children: [new TextRun({ text: block.text, italics: block.italic })] }));
+        out.push(new Paragraph({ children: runsToChildren(block.runs) }));
+        break;
+      case "list":
+        out.push(...listParagraphs(block, numbering));
         break;
       case "notGenerated":
         out.push(
@@ -96,15 +189,18 @@ export async function renderBriefToDocx(doc: BriefDocument): Promise<Buffer> {
     new Paragraph({ text: `Last Refreshed: ${formatDate(doc.cover.lastRefreshedAt)}` }),
     new Paragraph({ children: [new TextRun({ text: DISCLAIMER, italics: true })] }),
     new Paragraph({ children: [new PageBreak()] }),
-    new TableOfContents("Table of Contents", { hyperlink: true, headingStyleRange: "1-2" }),
+    // 1-3: the section titles, their fixed subheadings and the AI text's own top-level headings.
+    new TableOfContents("Table of Contents", { hyperlink: true, headingStyleRange: "1-3" }),
   ];
 
+  const numbering = new ListNumbering();
   for (const section of doc.sections) {
     children.push(new Paragraph({ heading: HeadingLevel.HEADING_1, text: section.title }));
-    children.push(...paragraphsFromBlocks(section.blocks));
+    children.push(...paragraphsFromBlocks(section.blocks, numbering));
   }
 
   const wordDoc = new Document({
+    numbering: { config: numbering.config() },
     sections: [
       {
         footers: {

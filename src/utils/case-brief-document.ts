@@ -3,11 +3,26 @@ import { AI_FINDING_NOTE, AI_PROCEDURE_NOTE } from "../constants";
 import type { CaseSnapshotResult } from "../services/case-snapshot.service";
 import type { ReconstructionClaim } from "./case-reconstruction-claims-parse";
 import type { RedTeamClaim } from "./red-team-claims-parse";
+import { markdownToBlocks, markdownToPlainText, mergeRuns, parseInline, type InlineRun } from "./markdown-blocks";
 
+export type { InlineRun } from "./markdown-blocks";
+
+export interface BriefListItem {
+  /** 0 for a top-level item, 1+ for nested items. */
+  level: number;
+  ordered: boolean;
+  runs: InlineRun[];
+}
+
+/** heading1/heading2 are the brief's own section titles and fixed subheadings; heading3/heading4
+ * are the AI text's own headings (see aiBlocks). Paragraphs and list items hold inline runs. */
 export type BriefBlock =
   | { type: "heading1"; text: string }
   | { type: "heading2"; text: string }
-  | { type: "paragraph"; text: string; italic?: boolean }
+  | { type: "heading3"; text: string }
+  | { type: "heading4"; text: string }
+  | { type: "paragraph"; runs: InlineRun[] }
+  | { type: "list"; ordered: boolean; start: number; items: BriefListItem[] }
   | { type: "notGenerated"; reason?: string }
   | { type: "table"; headers: string[]; rows: string[][] };
 
@@ -49,13 +64,62 @@ function notGenerated(reason?: string): BriefBlock {
   return { type: "notGenerated", reason };
 }
 
-function paragraphsFrom(text: string): BriefBlock[] {
-  return text
-    .split(/\n\n+/)
-    .map((p) => p.trim())
-    .filter(Boolean)
-    .map((text) => ({ type: "paragraph", text }) as BriefBlock);
+/** A paragraph of plain text — for text the brief writes itself, which holds no markdown. */
+export function textParagraph(text: string): BriefBlock {
+  return { type: "paragraph", runs: [{ text }] };
 }
+
+/** A paragraph is one flowing line of text in the brief: the model's single line breaks are soft. */
+function softBreaks(runs: InlineRun[]): InlineRun[] {
+  return runs.map((run) => ({ ...run, text: run.text.replace(/[ \t]*\n[ \t]*/g, " ") }));
+}
+
+/** AI-written markdown → brief blocks. The AI's headings map by relative depth inside this one text
+ * — its shallowest heading is Heading 3, the next level Heading 4, anything deeper stays Heading 4
+ * — so they always sit under the brief's own Heading 1 section titles and Heading 2 subheadings. */
+export function aiBlocks(text: string): BriefBlock[] {
+  const blocks = markdownToBlocks(text);
+  const depths = blocks.flatMap((b) => (b.type === "heading" ? [b.depth] : []));
+  const shallowest = depths.length ? Math.min(...depths) : 0;
+  return blocks.map((block): BriefBlock => {
+    switch (block.type) {
+      case "heading":
+        return { type: block.depth === shallowest ? "heading3" : "heading4", text: block.text };
+      case "paragraph":
+        return { type: "paragraph", runs: softBreaks(block.runs) };
+      case "list":
+        return {
+          type: "list",
+          ordered: block.ordered,
+          start: block.start,
+          items: block.items.map((item) => ({ level: item.level, ordered: item.ordered, runs: softBreaks(item.runs) })),
+        };
+      case "table":
+        return { type: "table", headers: block.headers, rows: block.rows };
+    }
+  });
+}
+
+/** One line of AI text as runs, for a label or a gap. A leading list marker is dropped, since the
+ * line already sits in its own paragraph or list item. */
+function inlineRuns(text: string): InlineRun[] {
+  return softBreaks(parseInline(text.trim().replace(/^([-*+]|\d{1,9}[.)])\s+/, "")));
+}
+
+/** A finding / strategy row: its label, then its notes after an em dash, then the AI tag. Notes
+ * that are more than one paragraph (a list, several paragraphs) follow as their own blocks. */
+function labelledBlocks(label: string, notes: string | null, tag: string): BriefBlock[] {
+  const noteBlocks = notes ? aiBlocks(notes) : [];
+  const inlineNotes = noteBlocks.length === 1 && noteBlocks[0]!.type === "paragraph" ? noteBlocks[0]!.runs : null;
+  const runs: InlineRun[] = [...inlineRuns(label)];
+  if (inlineNotes) runs.push({ text: " — " }, ...inlineNotes);
+  if (tag) runs.push({ text: tag });
+  const paragraph: BriefBlock = { type: "paragraph", runs: mergeRuns(runs) };
+  return inlineNotes || noteBlocks.length === 0 ? [paragraph] : [paragraph, ...noteBlocks];
+}
+
+/** Table cells are plain text: markdown markers dropped, citation anchors reduced to their label. */
+const cell = (text: string) => markdownToPlainText(text);
 
 /** `reconstruction.claims`/`redTeamAssessment.claims` are `Prisma.JsonValue` at the type level —
  * never trust the shape blindly, since a hand-edited narrative (see CaseReconstructionRepo)
@@ -73,7 +137,9 @@ function isAttributionClaim(row: unknown): row is ReconstructionClaim | RedTeamC
 
 function attributionRows(claims: unknown): string[][] | null {
   if (!Array.isArray(claims)) return null;
-  const rows = claims.filter(isAttributionClaim).map((c) => [c.text, c.category, c.sourceLabel ?? "—"]);
+  const rows = claims
+    .filter(isAttributionClaim)
+    .map((c) => [cell(c.text), c.category, c.sourceLabel ? cell(c.sourceLabel) : "—"]);
   return rows.length > 0 ? rows : null;
 }
 
@@ -95,7 +161,7 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
     const narrative = reconstruction?.narrative?.trim();
     sections.push({
       title: "Facts",
-      blocks: narrative ? paragraphsFrom(narrative) : [notGenerated()],
+      blocks: narrative ? aiBlocks(narrative) : [notGenerated()],
     });
   }
 
@@ -107,9 +173,9 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
       title: "For the Court / From the Other Side",
       blocks: [
         { type: "heading2", text: "For the Court" },
-        ...(court ? paragraphsFrom(court) : [notGenerated()]),
+        ...(court ? aiBlocks(court) : [notGenerated()]),
         { type: "heading2", text: "From the Other Side" },
-        ...(opposing ? paragraphsFrom(opposing) : [notGenerated()]),
+        ...(opposing ? aiBlocks(opposing) : [notGenerated()]),
       ],
     });
   }
@@ -117,9 +183,19 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
   // Gaps + Attribution table (one section, per the plan — a gap list plus the reconstruction's
   // sentence-level GROUNDED/INFERENCE/UNSUPPORTED attribution, not "Claims" — see CONTEXT.md).
   {
-    const gaps = reconstruction?.gaps ?? [];
+    // Each gap is one bullet; a gap the model already wrote as "- …" loses its own marker.
+    const gaps = (reconstruction?.gaps ?? []).filter((g) => g.trim());
     const gapBlocks: BriefBlock[] =
-      gaps.length > 0 ? gaps.map((g) => ({ type: "paragraph", text: g }) as BriefBlock) : [notGenerated()];
+      gaps.length > 0
+        ? [
+            {
+              type: "list",
+              ordered: false,
+              start: 1,
+              items: gaps.map((g) => ({ level: 0, ordered: false, runs: inlineRuns(g) })),
+            },
+          ]
+        : [notGenerated()];
 
     const rows = attributionRows(reconstruction?.claims);
     const attributionBlocks: BriefBlock[] = rows
@@ -155,8 +231,8 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
       }
       for (const item of items) {
         const tag = aiTag(item.notes, AI_FINDING_NOTE, item.sourceLabel);
-        const notesText = item.notes && item.notes !== AI_FINDING_NOTE ? ` — ${item.notes}` : "";
-        blocks.push({ type: "paragraph", text: `${item.label}${notesText}${tag}` });
+        const notes = item.notes && item.notes !== AI_FINDING_NOTE ? item.notes : null;
+        blocks.push(...labelledBlocks(item.label, notes, tag));
       }
     }
 
@@ -169,10 +245,10 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
     const blocks: BriefBlock[] =
       strategyItems.length === 0
         ? [notGenerated()]
-        : strategyItems.map((item) => {
+        : strategyItems.flatMap((item) => {
             const tag = aiTag(item.notes, AI_PROCEDURE_NOTE, item.sourceLabel);
-            const notesText = item.notes && item.notes !== AI_PROCEDURE_NOTE ? ` — ${item.notes}` : "";
-            return { type: "paragraph", text: `${item.label}${notesText}${tag}` };
+            const notes = item.notes && item.notes !== AI_PROCEDURE_NOTE ? item.notes : null;
+            return labelledBlocks(item.label, notes, tag);
           });
 
     sections.push({ title: "Recommended Approach", blocks });
@@ -185,7 +261,7 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
     const rows = attributionRows(redTeam?.claims);
     const blocks: BriefBlock[] = content
       ? [
-          ...paragraphsFrom(content),
+          ...aiBlocks(content),
           { type: "heading2", text: "Attribution" },
           rows ? { type: "table", headers: ATTRIBUTION_HEADERS, rows } : notGenerated(),
         ]
@@ -206,11 +282,11 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
               type: "table",
               headers: ["Fact", "Document A", "Value A", "Document B", "Value B", "Confidence"],
               rows: contradictions.map((c) => [
-                c.factKey,
+                cell(c.factKey),
                 documentNameById.get(c.leftDocumentId) ?? c.leftDocumentId,
-                c.leftValue,
+                cell(c.leftValue),
                 documentNameById.get(c.rightDocumentId) ?? c.rightDocumentId,
-                c.rightValue,
+                cell(c.rightValue),
                 c.confidence.toFixed(2),
               ]),
             },
@@ -230,10 +306,10 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
               type: "table",
               headers: ["Quoted Text", "Cited Reference", "Status", "Resolved Authority"],
               rows: citations.map((c) => [
-                c.quotedText,
-                c.citedReference ?? "—",
+                cell(c.quotedText),
+                c.citedReference ? cell(c.citedReference) : "—",
                 c.status,
-                c.resolvedAuthority?.title ?? "Unresolved",
+                c.resolvedAuthority?.title ? cell(c.resolvedAuthority.title) : "Unresolved",
               ]),
             },
           ];
