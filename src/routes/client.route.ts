@@ -9,8 +9,10 @@ import quotationsRemoved from "../middleware/quotations-removed.middleware";
 import requireClientAccount from "../middleware/require-client-account.middleware";
 import requireConsent from "../middleware/require-consent.middleware";
 import { requireClientAi, requireClientRequests } from "../middleware/require-client-site-feature.middleware";
+import { clientAiUnlimited } from "../constants/client-sites.constants";
 import clientTimeline from "./client-timeline.route";
 import ClientCaseCtrl from "../controllers/client-case.controller";
+import ClientUploadCtrl from "../controllers/client-upload.controller";
 import ClientRequestCtrl from "../controllers/client-request.controller";
 import caseLawyerInviteRoute from "./case-lawyer-invite.route";
 import ClientDictationCtrl from "../controllers/client-dictation.controller";
@@ -83,6 +85,17 @@ const gmailSuggestLimiter = rateLimit({
   max: 10,
   keyGenerator: (req) => req.user.userId,
   message: { message: "You've asked the AI for email suggestions a lot just now. Try again in a few minutes, or search yourself." },
+});
+
+// A KR client's chat takes no credits (clientAiUnlimited), so this is what bounds it: messages to
+// the AI per account, text and voice together. Other sites are bounded by their credits instead.
+// Must run after requireClientAccount, which sets the workspace it reads.
+export const krChatLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 30,
+  keyGenerator: (req) => req.user.userId,
+  skip: (req) => !clientAiUnlimited(clientWorkspaceOf(req).tenantCode),
+  message: { message: "You've sent a lot of messages just now. Wait a few minutes and try again.", code: "CHAT_RATE_LIMITED" },
 });
 
 /** The client app (ilovelawyer-client): a client's own cases, their AI chat and their documents.
@@ -178,19 +191,36 @@ router.delete("/cases/:caseId", asyncHandler(ClientCaseCtrl.remove));
 router.post("/cases/:caseId/archive", asyncHandler(ClientCaseCtrl.archive));
 router.post("/cases/:caseId/unarchive", asyncHandler(ClientCaseCtrl.unarchive));
 router.get("/cases/:caseId/messages", asyncHandler(ClientCaseCtrl.listMessages));
-router.post("/cases/:caseId/messages", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendMessage));
+router.post("/cases/:caseId/messages", requireClientAi, krChatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendMessage));
 // Stop an answer (its credit comes back) and delete a message (#568). Neither asks the AI anything,
 // so neither needs AI-processing consent.
 router.post("/cases/:caseId/messages/:messageId/cancel", asyncHandler(ClientCaseCtrl.cancelMessage));
 router.delete("/cases/:caseId/messages/:messageId", asyncHandler(ClientCaseCtrl.deleteMessage));
 router.post("/cases/:caseId/voice-messages/presign", requireClientAi, asyncHandler(ClientCaseCtrl.presignVoiceMessage));
-router.post("/cases/:caseId/voice-messages", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendVoiceMessage));
+router.post("/cases/:caseId/voice-messages", requireClientAi, krChatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendVoiceMessage));
 router.post("/cases/:caseId/documents/presign", asyncHandler(ClientCaseCtrl.presignDocument));
 router.post("/cases/:caseId/documents", asyncHandler(ClientCaseCtrl.addDocument));
 // The Documents tab's row actions (#574). Retry reads the file again like an upload does, so like
 // an upload it needs no AI-processing consent.
 router.delete("/cases/:caseId/documents/:documentId", asyncHandler(ClientCaseCtrl.removeDocument));
 router.get("/cases/:caseId/documents/:documentId/url", asyncHandler(ClientCaseCtrl.documentUrl));
+
+// The same uploads and nested folders as the lawyer app (ClientUploadSvc): batch presign/confirm,
+// large files in parts, no size limit. The single-file routes above stay for the mobile app.
+router.post("/cases/:caseId/uploads/presign", asyncHandler(ClientUploadCtrl.presign));
+router.post("/cases/:caseId/uploads/multipart/complete", asyncHandler(ClientUploadCtrl.completeMultipart));
+router.post("/cases/:caseId/uploads/cancel", asyncHandler(ClientUploadCtrl.cancel));
+router.post("/cases/:caseId/uploads/confirm", asyncHandler(ClientUploadCtrl.confirm));
+router.post("/cases/:caseId/documents/move", asyncHandler(ClientUploadCtrl.moveDocuments));
+router.get("/cases/:caseId/folders", asyncHandler(ClientUploadCtrl.listFolders));
+router.get("/cases/:caseId/folders/archived", asyncHandler(ClientUploadCtrl.listArchivedFolders));
+router.post("/cases/:caseId/folders", asyncHandler(ClientUploadCtrl.createFolder));
+router.post("/cases/:caseId/folders/tree", asyncHandler(ClientUploadCtrl.createFolderTree));
+router.get("/cases/:caseId/folders/:folderId/path", asyncHandler(ClientUploadCtrl.folderPath));
+router.patch("/cases/:caseId/folders/:folderId", asyncHandler(ClientUploadCtrl.updateFolder));
+router.post("/cases/:caseId/folders/:folderId/archive", asyncHandler(ClientUploadCtrl.archiveFolder));
+router.post("/cases/:caseId/folders/:folderId/unarchive", asyncHandler(ClientUploadCtrl.unarchiveFolder));
+router.delete("/cases/:caseId/folders/:folderId", asyncHandler(ClientUploadCtrl.deleteFolder));
 router.post("/cases/:caseId/documents/:documentId/retry", asyncHandler(ClientCaseCtrl.retryDocument));
 // The Overview tab (#45/#572): a client-shaped summary, read for free and regenerated through a
 // small job of its own — see ClientOverviewSvc. Generate reads documents already on the case, so
@@ -233,6 +263,7 @@ router.get("/lawyers", requireClientRequests, asyncHandler(ClientLawyerCtrl.list
 router.get("/lawyers/:id", requireClientRequests, asyncHandler(ClientLawyerCtrl.get));
 
 // Asking for a lawyer on one of the client's cases (the UK client-to-lawyer hand-off).
+router.post("/cases/:caseId/consultation-consent-scope", requireClientRequests, asyncHandler(ClientRequestCtrl.scope));
 router.get("/cases/:caseId/consultation-preview", asyncHandler(ClientRequestCtrl.preview));
 router.get("/lawyer-requests/consent", asyncHandler(ClientRequestCtrl.consent));
 router.get("/lawyer-requests/eligibility", requireClientRequests, asyncHandler(ClientRequestCtrl.eligibility));
@@ -262,6 +293,10 @@ router.post("/lawyer-requests/:id/feedback", asyncHandler(ClientRequestCtrl.feed
 router.get("/lawyer-requests/:id/messages", asyncHandler(ClientRequestCtrl.messages));
 router.post("/lawyer-requests/:id/messages", asyncHandler(ClientRequestCtrl.postMessage));
 router.post("/lawyer-requests/:id/messages/read", asyncHandler(ClientRequestCtrl.readMessages));
+router.get("/lawyer-requests/:id/evidence/eligible", asyncHandler(ClientRequestCtrl.eligibleEvidence));
+router.get("/lawyer-requests/:id/evidence", asyncHandler(ClientRequestCtrl.evidence));
+router.get("/lawyer-requests/:id/evidence/:shareId/file", asyncHandler(ClientRequestCtrl.evidenceFile));
+router.post("/lawyer-requests/:id/evidence/:shareId/withdraw", asyncHandler(ClientRequestCtrl.withdrawEvidence));
 
 // A client inviting their own lawyer onto a case (client-invites-own-lawyer), by link or email.
 router.use("/lawyer-invites", caseLawyerInviteRoute);

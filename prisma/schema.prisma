@@ -211,6 +211,10 @@ model User {
   clientPayments              ClientPayment[]
   caseLawyerInvitesSent       CaseLawyerInvite[]  @relation("CaseLawyerInviteClient")
   caseLawyerInvitesAccepted   CaseLawyerInvite[]  @relation("CaseLawyerInviteAcceptedBy")
+  // A platform admin's invitations to lawyers (LawyerInviteSvc), and the one this lawyer accepted:
+  // having one is what makes the account an invited lawyer.
+  lawyerInvitesSent           LawyerInvite[]      @relation("LawyerInviteAdmin")
+  lawyerInvite                LawyerInvite?       @relation("LawyerInviteAccepted")
   supportTickets              SupportTicket[]
   accountAiTopUps             AccountAiTopUp[]
   clientRequestProfile        LawyerClientProfile?
@@ -240,6 +244,18 @@ model Session {
   @@index([userId])
 }
 
+model ClientUploadReceipt {
+  caseId      String
+  workspaceId String
+  clientId    String
+  keyHash     String
+  inputHash   String
+  response    Json
+  case        Case   @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@id([caseId, workspaceId, clientId, keyHash])
+}
+
 model DocumentUploadGrant {
   // Stored with Document.clientNote encryption so confirmation can move the ciphertext atomically.
   pendingDateSuggestion String? @db.Text
@@ -267,6 +283,7 @@ model DocumentUploadGrant {
 }
 
 model File {
+  engagementEvidenceShares    EngagementEvidenceShare[]
   approvedTransfers ApprovedHandoffTransfer[]
   id                          String                     @id @default(uuid())
   filename                    String?
@@ -1051,6 +1068,7 @@ enum ClientSide {
 }
 
 model Case {
+  clientUploadReceipts ClientUploadReceipt[]
   approvedHandoff ApprovedHandoff?
   clientEvidenceReferences ClientEvidenceReference[]
   clientDocumentFolders ClientDocumentFolder[]
@@ -1089,6 +1107,7 @@ model Case {
   caseAreas             String[]                 @default([])
   clientCaseAreas       String[]                 @default([])
   language              String                   @default("en")
+  audioOverviewLanguage AudioOverviewLanguage?
   notes                 String?                  @db.Text
   lastRefreshedAt       DateTime?
   status                CaseStatus               @default(ACTIVE)
@@ -1162,6 +1181,11 @@ model Case {
   @@index([organizationId])
   @@index([organizationId, status])
   @@index([copiedFromCaseId])
+}
+
+enum AudioOverviewLanguage {
+  Korean
+  English
 }
 
 enum ClientPaymentKind {
@@ -1531,7 +1555,49 @@ model KrRequestConsent {
   @@id([requestId, lawyerId, purpose])
 }
 
+model KrConsentGeneration {
+  id String @id @default(uuid())
+  requestId String
+  request ClientRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  clientId String
+  workspaceId String
+  tenant String
+  caseId String
+  lawyerId String
+  consentVersion String
+  sharingVersion String
+  scopeDigest String
+  summaryVersion String
+  snapshot String @db.Text
+  renewalDigest String?
+  staleAt DateTime?
+  acceptedAt DateTime @default(now())
+  receipts KrGenerationReceipt[]
+  @@index([requestId])
+}
+
+model KrGenerationReceipt {
+  generationId String
+  purpose String
+  version String
+  generation KrConsentGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  @@id([generationId, purpose])
+}
+
+model KrConsentIntent {
+  workspaceId String
+  clientId String
+  key String
+  digest String
+  requestId String @unique
+  request ClientRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  @@id([workspaceId,clientId,key])
+}
+
 model ClientRequest {
+  currentGenerationId String?
+  consentGenerations KrConsentGeneration[]
+  consentIntent KrConsentIntent?
   disclosure    String? @db.Text
   sharingConsents KrRequestConsent[]
   conflictNames String[] @default([])
@@ -1649,10 +1715,70 @@ model EngagementMessage {
   claim    ClientRequestClaim? @relation(fields: [claimId], references: [id], onDelete: SetNull)
   author   User?               @relation(fields: [authorId], references: [id], onDelete: SetNull)
   document Document?           @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  evidenceShare EngagementEvidenceShare?
 
   @@index([requestId, createdAt])
   @@index([claimId, createdAt])
   @@index([authorId])
+}
+
+model EngagementEvidenceShare {
+  id               String   @id @default(uuid())
+  messageId        String   @unique
+  requestId        String
+  senderId         String
+  recipientId      String
+  consentVersion   String
+  revisionId       String
+  sourceFileId     String?
+  storageVersionId String
+  filename         String
+  contentType      String
+  evidenceDate     String?
+  idempotencyKey   String
+  inputDigest      String
+  grantId          String?
+  createdAt        DateTime @default(now())
+  message          EngagementMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  sourceFile       File? @relation(fields: [sourceFileId], references: [id], onDelete: SetNull)
+  grant            EngagementEvidenceGrant? @relation(fields: [grantId], references: [id], onDelete: Restrict)
+
+  @@unique([requestId, senderId, idempotencyKey])
+  @@index([requestId, createdAt, id])
+  @@index([sourceFileId])
+  @@index([grantId])
+}
+
+enum EngagementEvidenceProcessingState {
+  PENDING
+  PROCESSING
+  READY
+  FAILED
+}
+
+model EngagementEvidenceGrant {
+  id               String   @id @default(uuid())
+  activeKey        String?  @unique
+  tenantCode       String
+  requestId        String
+  claimId          String
+  matterId         String
+  senderId         String
+  recipientId      String
+  organizationId   String?
+  revisionId       String
+  storageVersionId String
+  withdrawnAt      DateTime?
+  processingState  EngagementEvidenceProcessingState @default(PENDING)
+  attempts         Int      @default(0)
+  leaseUntil       DateTime?
+  nextAttemptAt    DateTime @default(now())
+  extractedText    String?  @db.Text
+  shares           EngagementEvidenceShare[]
+  outlooks         CaseOutlookEvidenceGrant[]
+
+  @@index([matterId, recipientId])
+  @@index([processingState, nextAttemptAt])
 }
 
 // The client's rating of the lawyer after an engagement closes (#519), once per request.
@@ -2197,6 +2323,7 @@ model Document {
   language             String    @default("en")
   pageCount            Int?
   extractionMethod     String?
+  extractionRevision   String?
   ocrAttempted         Boolean   @default(false)
   isExhibit            Boolean   @default(false)
   witnessesExtractedAt DateTime?
@@ -2831,11 +2958,23 @@ model CaseOutlook {
   // fingerprint matches the newest row keeps it instead of asking the model again. Null on rows
   // from before the column, so their next run always writes a new row.
   inputFingerprint String?
+  sharedSourceTracked Boolean @default(false)
   createdAt        DateTime        @default(now())
 
   case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  evidenceGrants CaseOutlookEvidenceGrant[]
 
   @@index([caseId, createdAt])
+}
+
+model CaseOutlookEvidenceGrant {
+  outlookId String
+  grantId   String
+  outlook   CaseOutlook @relation(fields: [outlookId], references: [id], onDelete: Cascade)
+  grant     EngagementEvidenceGrant @relation(fields: [grantId], references: [id], onDelete: Restrict)
+
+  @@id([outlookId, grantId])
+  @@index([grantId])
 }
 
 enum RiskStatus {
@@ -3222,6 +3361,7 @@ enum OfficialTextSource {
   PH_LAW
   UK_LEGISLATION
   UK_JUDGMENT
+  KR_LIBRARY
 }
 
 model CitationCheck {
@@ -3249,6 +3389,8 @@ model CitationCheck {
   // attempted or when no confident match exists; resolutionConfidence is null in both cases too.
   resolvedLawId        String?
   resolutionConfidence Float?
+  // Korean Library identity, version and lookup outcome. Independent of quote validity.
+  krAuthority          Json?
 
   // Pinpoint reference (e.g. "para. 4" or "p. 15") — lawyer-entered, or auto-detected for UK
   // via a live search of the resolved judgment's actual text (see grepJudgment); never a guess.
@@ -3453,6 +3595,7 @@ model CaseAuthority {
   rationale     String?          @db.Text
   findingId     String?
   resolvedLawId String?
+  krAuthority   Json?
   source        AuthoritySource  @default(MANUAL)
   // Jev's second opinion on `stance` (see authority-stance-jev.ts) — never overwrites it; the panel
   // only offers it when it disagrees. Null when the USE_JEV_AUTHORITY flag is off or Jev failed.
@@ -3820,6 +3963,7 @@ model CaseChangeSummary {
   firstAnalysis    Boolean   @default(false)
   // CaseChangeDeltas (types/case-change.ts), one entry per pane the refresh tracks.
   perPaneDeltas    Json
+  refreshOutcome   Json?
   // When the run began (createdAt is when it saved). Lawyers' edits between the previous run's
   // save and this start are "edits since the previous run". Null on rows from before it existed.
   startedAt        DateTime?
@@ -4182,6 +4326,7 @@ model Tenant {
   paymentPlans              PaymentPlan[]
   clientPromos              ClientPromo[]
   payoutSettings            PayoutSettings?
+  lawyerInvites             LawyerInvite[]
 }
 
 // Admin-editable settings scoped to one Tenant (PH / UK) — one row per (tenant, key).
@@ -4817,6 +4962,10 @@ model AiGenerationJob {
   /// is treated as abandoned no matter how long legitimate runs of its kind take. Null until the
   /// work starts (a job still waiting in the queue), which falls back to an age check on startedAt.
   heartbeatAt DateTime?
+  /// Case refresh only. Survives job resets so automatic delivery can resume eligible steps.
+  refreshProgress Json?
+  refreshWorkerId String?
+  refreshOutcome  Json?
 
   @@unique([subjectId, kind])
   @@index([subjectId])
@@ -5013,6 +5162,45 @@ model SupportOutcome {
   @@index([createdAt, kind])
   @@index([tenantCode, createdAt, kind])
   @@index([flowId])
+}
+
+enum LawyerInviteStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+}
+
+// A platform admin's invitation to one lawyer, on one site (LawyerInviteSvc, docs/adr/0023). The
+// lawyer's account claims it when its email is verified on that site: the account is approved and
+// made solo, and its first Lawyer Application is verified on submission, with no admin review. Their
+// free trial (trialDays, the admin's choice) starts then. Expired is computed from expiresAt, never
+// stored. The emailed token is kept only as its sha256 (tokenHash).
+model LawyerInvite {
+  id           String             @id @default(uuid())
+  // normalizeEmail()d, like User.email.
+  email        String
+  tenantId     String
+  tokenHash    String             @unique
+  trialDays    Int
+  status       LawyerInviteStatus @default(PENDING)
+  expiresAt    DateTime
+  // Null once the inviting admin's account is deleted; the audit log keeps who it was.
+  invitedById  String?
+  acceptedById String?            @unique
+  acceptedAt   DateTime?
+  revokedAt    DateTime?
+  lastSentAt   DateTime           @default(now())
+  // For other admins only; never shown to the lawyer.
+  note         String?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  tenant     Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  invitedBy  User?  @relation("LawyerInviteAdmin", fields: [invitedById], references: [id], onDelete: SetNull)
+  acceptedBy User?  @relation("LawyerInviteAccepted", fields: [acceptedById], references: [id], onDelete: SetNull)
+
+  @@index([email, tenantId, status])
+  @@index([tenantId, createdAt])
 }
 
 enum CaseLawyerInviteStatus {

@@ -1,10 +1,10 @@
 import crypto from "crypto";
 import path from "path";
-import type { Prisma } from "@prisma/client";
+import type { Document, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import type { ClientWorkspace } from "./client-case.service";
 import { saveEvidenceDate } from "./client-timeline.service";
-import { lockClientFolderCase } from "./client-document-folder.service";
+import { lockClientFolderCase, topLevelFolderFor } from "./client-document-folder.service";
 import DocumentRepo from "../repositories/document.repository";
 import FilesRepo from "../repositories/files.repository";
 import FolderRepo from "../repositories/folder.repository";
@@ -18,7 +18,6 @@ import { CONTENT_SNIFF_BYTES, contentMatchesExtension, extensionOf, heicToJpeg }
 import logger from "../utils/logger";
 import { extractText } from "../utils/document-text-extraction";
 import HttpError from "../utils/http-error";
-import { assertBatchWithinLimit } from "../utils/upload-batch-limit";
 import CaseAccess from "../utils/case-access";
 // Cycle with chat.service (it imports mapDocumentToDto from here) — safe, both are only used
 // inside function bodies.
@@ -35,6 +34,8 @@ export interface EvidenceDraftFields {
   evidenceSource: "FILE" | "GMAIL";
   evidenceSuggestionId?: string;
 }
+
+type OnBatchCreated = (tx: Prisma.TransactionClient, docs: Document[]) => Promise<void>;
 
 /** Flattens the related File row's fileUrl onto the Document, matching the Swagger `UserDocument`
  * contract (a top-level `fileUrl`, not a nested `file` object) — see docs/adr for the fileUrl gap
@@ -55,10 +56,16 @@ export async function mapDocumentToDto<
   return { ...rest, fileUrl };
 }
 
+/** How long a case document's /files link works. An hour, so a preview, a long recording being
+ * played and sought through, or a viewer tab left open keep working. Expiry is no longer what
+ * guards access: FilesSvc.resolve re-checks on every open that the person the link was issued to
+ * can still open the case (CaseAccess.canOpenCaseFile). */
+export const DOCUMENT_LINK_SECONDS = 3600;
+
 /** Carries the original filename in the token so the browser saves the document under it (the
  * S3 key is a timestamp, and without a filename the save dialog falls back to the JWT itself).
  * Inline, not attachment: Studio's Documents tile previews this same URL in an <iframe>. */
-export function documentFileUrl(s3Key: string, filename: string | null, ref: { id: string; caseId?: string | null }, expiresIn = 300): string {
+export function documentFileUrl(s3Key: string, filename: string | null, ref: { id: string; caseId?: string | null }, expiresIn = DOCUMENT_LINK_SECONDS): string {
   if (ref.caseId && s3Key.startsWith(`documents/cases/${ref.caseId}/approved/`)) {
     return `/api/auth/approved-original/${encodeURIComponent(ref.caseId)}/${encodeURIComponent(ref.id)}`;
   }
@@ -168,7 +175,6 @@ export default class DocumentSvc {
     caseId?: string,
     consultationId?: string,
   ) {
-    assertBatchWithinLimit(files.map((file) => file.fileSize));
     // Checked once for the batch's shared caseId/consultationId, not per file.
     await DocumentSvc.assertCanUploadTo(scope, userId, caseId, consultationId);
     return Promise.all(
@@ -267,7 +273,10 @@ export default class DocumentSvc {
       const note = grant?.pendingClientNote;
       const noteFields = note == null ? {} : { clientNote: note || null, clientNoteBy: "CLIENT" as const };
       const {timelineEvent,...documentFields}=draft ?? {};
-      const created = await DocumentRepo.create(organizationId, userId, { ...documentFields, ...noteFields, ...(clientFolder && { category: clientFolder.name, clientCategorySet: true }), name: verified.name, fileId: file.id, caseId: data.caseId,
+      // A client upload into a named folder (the old flat-folder flow the mobile app uses): the
+      // case's top-level folder of that name, made for it if missing (client upload parity, phase 2).
+      const folderId = clientFolder && data.caseId ? await topLevelFolderFor(tx, data.caseId, clientFolder.name, userId) : undefined;
+      const created = await DocumentRepo.create(organizationId, userId, { ...documentFields, ...noteFields, ...(clientFolder && { category: clientFolder.name, clientCategorySet: true, folderId }), name: verified.name, fileId: file.id, caseId: data.caseId,
         consultationId: data.consultationId, mimeType: verified.contentType, fileSize: verified.fileSize }, tx);
       if (timelineEvent && data.caseId) await saveEvidenceDate(tx,data.caseId,created.id,timelineEvent);
       if (draft?.evidenceSuggestionId) {
@@ -284,17 +293,15 @@ export default class DocumentSvc {
   /** Bulk variant of `create()` — confirms several files uploaded to S3 in one transaction.
    * Extraction is queued when either caseId or consultationId is given. Per item, `folderId`,
    * `category` and `documentType` are stored as given (the lawyer upload endpoints check the
-   * folder first); a folder or category means extraction skips AI categorization. `batchLimit:
-   * false` skips the 1 GB per-request check — the lawyer upload endpoints have no size limit. */
+   * folder first); a folder or category means extraction skips AI categorization. No size limit. */
   static async createMany(
     scope: WorkspaceScope,
     userId: string,
     items: { key: string; name: string; contentType?: string; fileSize?: number; folderId?: string | null; category?: string; documentType?: string }[],
     caseId?: string,
     consultationId?: string,
-    options: { batchLimit?: boolean } = {},
+    onCreated?: OnBatchCreated,
   ) {
-    if (options.batchLimit !== false) assertBatchWithinLimit(items.map((item) => item.fileSize));
     await DocumentSvc.assertCanUploadTo(scope, userId, caseId, consultationId);
     const documentOrganizationId = await DocumentSvc.organizationFor(scope, caseId, consultationId);
     const originals = items;
@@ -320,6 +327,7 @@ export default class DocumentSvc {
       }));
 
       const createdDocuments = await DocumentRepo.createManyAndReturn(userDocumentData, tx);
+      await onCreated?.(tx, createdDocuments);
       return { createdDocuments, files };
     }, { timeout: DOCUMENT_CONFIRM_TX_TIMEOUT_MS });
 

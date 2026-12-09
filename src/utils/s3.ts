@@ -79,7 +79,7 @@ export async function listS3Objects(prefix: string): Promise<{ key: string; last
 }
 
 /** Server-side copy within the bucket — the bytes never pass through the API. */
-export async function copyS3Object(sourceKey: string, destinationKey: string): Promise<void> {
+export async function copyS3Object(sourceKey: string, destinationKey: string, versionId?: string): Promise<void> {
   if (!AWS_S3_BUCKET) {
     throw new Error("AWS_S3_BUCKET is not configured");
   }
@@ -88,7 +88,7 @@ export async function copyS3Object(sourceKey: string, destinationKey: string): P
       Bucket: AWS_S3_BUCKET,
       Key: destinationKey,
       // CopySource is "<bucket>/<key>", URL-encoded per path segment.
-      CopySource: `${AWS_S3_BUCKET}/${sourceKey.split("/").map(encodeURIComponent).join("/")}`,
+      CopySource: `${AWS_S3_BUCKET}/${sourceKey.split("/").map(encodeURIComponent).join("/")}${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`,
     }),
   );
 }
@@ -198,9 +198,14 @@ export async function getObjectStream(key: string): Promise<{ body: Readable; co
 }
 
 /** Range-aware stream for originals that require fresh browser authorization on every read. */
-export async function getOriginalStream(key: string, range?: string) {
-  const object = await client.send(new GetObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key, Range: range }));
+export async function getOriginalStream(key: string, range?: string, versionId?: string) {
+  const object = await client.send(new GetObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key, Range: range, VersionId: versionId }));
   return { body: object.Body as Readable, length: object.ContentLength, range: object.ContentRange };
+}
+
+export async function headOriginal(key: string, versionId?: string) {
+  const object = await client.send(new HeadObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key, VersionId: versionId }));
+  return { versionId: object.VersionId, length: object.ContentLength };
 }
 
 /** Streams an object to a temp file — document extraction reads uploads (up to 1 GB) this way

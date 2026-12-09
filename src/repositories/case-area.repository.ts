@@ -7,8 +7,8 @@ const ORDER = [{ sortOrder: "asc" }, { name: "asc" }] satisfies Prisma.CaseAreaO
 
 export default class CaseAreaRepo {
   /** Every area on the site, switched-off ones too, in picker order. */
-  static async list(country: LawyerCountry): Promise<CaseArea[]> {
-    return prisma.caseArea.findMany({ where: { country }, orderBy: ORDER });
+  static async list(country: LawyerCountry, db: Prisma.TransactionClient = prisma): Promise<CaseArea[]> {
+    return db.caseArea.findMany({ where: { country }, orderBy: ORDER });
   }
 
   static async find(id: string) {

@@ -24,6 +24,16 @@ describe("planAiProcedureItems", () => {
     expect(plan.create.map((i) => i.label)).to.deep.equal(["Subpoena emails"]);
   });
 
+  it("leaves the plan alone when a run only produced to-dos", () => {
+    const plan = planAiProcedureItems(
+      [row("plan", "Press the payment gap", false, "STRATEGY"), row("old", "Old task", false, "TODO")],
+      [{ kind: "TODO", label: "New task", sourceLabel: null }],
+      ["TODO"],
+    );
+    expect(plan.remove).to.deep.equal(["old"]);
+    expect(plan.create.map((i) => i.label)).to.deep.equal(["New task"]);
+  });
+
   it("does not cap how many items a case can hold", () => {
     const incoming = Array.from({ length: 250 }, (_, i) => ({ kind: "TODO", label: `Task ${i}`, sourceLabel: null }));
     expect(planAiProcedureItems([], incoming).create).to.have.length(250);

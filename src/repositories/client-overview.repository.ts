@@ -22,6 +22,12 @@ export default class ClientOverviewRepo {
     });
   }
 
+  /** The site of the case's workspace (UK, KR, …), or null when it has none. */
+  static async tenantCodeOf(caseId: string): Promise<string | null> {
+    const row = await prisma.case.findUnique({ where: { id: caseId }, select: { organization: { select: { tenant: { select: { code: true } } } } } });
+    return row?.organization?.tenant.code ?? null;
+  }
+
   /** Atomically claims one of today's runs against the daily cap (D1): creates the row at count 1
    * on a case with none yet, rolls `runDay`/`runsOnDay` over to 1 on a new UK day, or increments
    * when still under CLIENT_OVERVIEW_DAILY_CAP today. Returns null (nothing claimed, nothing

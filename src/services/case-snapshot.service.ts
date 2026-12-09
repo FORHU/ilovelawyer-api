@@ -5,6 +5,7 @@ import EvidenceRepo from "../repositories/evidence.repository";
 import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
 import CitationCheckRepo from "../repositories/citation-check.repository";
 import CaseAuthorityRepo from "../repositories/case-authority.repository";
+import { savedKrAuthority } from "../legal/law-source/kr/kr-authority";
 import ProceduralDeadlineRepo from "../repositories/procedural-deadline.repository";
 import OrganizationRepo from "../repositories/organization.repository";
 import DocumentRepo from "../repositories/document.repository";
@@ -34,9 +35,30 @@ import { OutlookDriver } from "../utils/case-outlook-parse";
 import { summarizeAuthorities } from "../utils/authority-summary";
 import { computeDamagesSummary } from "../utils/damages-compute";
 import { CASE_TREND_WEEKS, OUTLOOK_DISCLAIMER, OUTLOOK_HISTORY_LIMIT } from "../constants";
+import type { EvidenceActor } from "./engagement-evidence.service";
+import { studioOutlookEnabled } from "../utils/engagement-evidence-policy";
 
 export default class CaseSnapshotSvc {
-  static async get(caseId: string, userId: string) {
+  private static async selectOutlook(caseId: string, actor?: EvidenceActor) {
+    if (!actor || !studioOutlookEnabled(actor.tenantCode)) {
+      const [outlook, history] = await Promise.all([
+        CaseOutlookRepo.latest(caseId), CaseOutlookRepo.history(caseId, OUTLOOK_HISTORY_LIMIT),
+      ]);
+      return { outlook, history, sharedEvidence: [], hasSharedOutlooks: false };
+    }
+    const rows = await CaseOutlookRepo.visible(caseId, actor, OUTLOOK_HISTORY_LIMIT);
+    const outlook = rows[0] ?? null;
+    const sharedEvidence = outlook?.evidenceGrants.flatMap(({ grant }) => {
+      const receipt = grant.shares[0];
+      return receipt ? [{
+        sourceId: grant.id, shareId: receipt.id, requestId: grant.requestId, filename: receipt.filename,
+        contentType: receipt.contentType, sharedAt: receipt.createdAt,
+      }] : [];
+    }) ?? [];
+    return { outlook, history: rows, sharedEvidence, hasSharedOutlooks: rows.some(row => row.sharedSourceTracked) };
+  }
+
+  static async get(caseId: string, userId: string, evidenceActor?: EvidenceActor) {
     const caseRecord = await CaseAccess.loadAccessibleCase(caseId, userId);
     // Findings generated in an older format regenerate in the background (no-op when current).
     // Run as the viewer: the creator may have left the organization or deleted their account.
@@ -68,8 +90,7 @@ export default class CaseSnapshotSvc {
       staleness,
       requiredConfirmations,
       latestMindMap,
-      outlook,
-      outlookHistory,
+      { outlook, history: outlookHistory, sharedEvidence, hasSharedOutlooks },
       caseMindMap,
       tenantCode,
       latestChangeSummary,
@@ -99,8 +120,7 @@ export default class CaseSnapshotSvc {
       CaseGraphRepo.listStaleForCase(caseId),
       CaseAccess.requiredConfirmations(caseId),
       ChatRepo.findLatestMindMapCreatedAtForCase(caseId),
-      CaseOutlookRepo.latest(caseId),
-      CaseOutlookRepo.history(caseId, OUTLOOK_HISTORY_LIMIT),
+      CaseSnapshotSvc.selectOutlook(caseId, evidenceActor),
       MindMapRepo.findCaseMapMeta(caseId),
       // Only picks the damages currency here; a case with no organization falls back to PHP
       // rather than failing the whole snapshot.
@@ -144,10 +164,20 @@ export default class CaseSnapshotSvc {
       };
     });
 
-    const resolvedLawIds = [...citations, ...authorities].map((c) => c.resolvedLawId).filter((id): id is string => !!id);
+    const resolvedLawIds = tenantCode === "KR"
+      ? []
+      : [...citations, ...authorities].map((c) => c.resolvedLawId).filter((id): id is string => !!id);
     const resolvedLaws = await LawRepo.findManyByIds(resolvedLawIds);
     const lawById = new Map(resolvedLaws.map((law) => [law.id, law]));
-    const withResolvedAuthority = <T extends { resolvedLawId: string | null }>(row: T) => {
+    const withResolvedAuthority = <T extends { resolvedLawId: string | null; krAuthority: unknown }>(row: T) => {
+      if (tenantCode === "KR") {
+        const source = savedKrAuthority(row.krAuthority);
+        const verified = source && source.lawId === row.resolvedLawId ? source : null;
+        return {
+          ...row,
+          resolvedAuthority: verified ? { lawId: verified.lawId, title: verified.title, jurisUrl: verified.url } : null,
+        };
+      }
       const law = row.resolvedLawId ? lawById.get(row.resolvedLawId) : undefined;
       return { ...row, resolvedAuthority: law ? { lawId: law.id, title: law.title, jurisUrl: law.jurisUrl } : null };
     };
@@ -253,11 +283,13 @@ export default class CaseSnapshotSvc {
             confidence: outlook.confidence,
             rationale: outlook.rationale,
             drivers: outlook.drivers as unknown as OutlookDriver[],
+            ...(sharedEvidence.length > 0 && { sharedEvidence }),
             createdAt: outlook.createdAt,
             disclaimer: OUTLOOK_DISCLAIMER,
           }
         : null,
-      outlookHistory,
+      outlookHistory: outlookHistory.map(({ id, band, confidence, createdAt }) => ({ id, band, confidence, createdAt })),
+      ...(hasSharedOutlooks && { hasSharedOutlooks }),
       // What the last analysis refresh changed, pane by pane (CaseChangeRun) — the Terminal's
       // "What changed" modal. Null until the case's first refresh after it shipped.
       latestChangeSummary,

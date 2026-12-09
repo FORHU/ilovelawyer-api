@@ -1,3 +1,4 @@
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import CaseChangeReads from "./case-change-reads";
 import { diffDamages } from "../utils/case-change-delta";
@@ -10,6 +11,7 @@ import OrganizationRepo from "../repositories/organization.repository";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import CaseGraphSvc from "./case-graph.service";
 import { getDamagesExtractPromptBuilder } from "../legal/prompt-registry";
+import { krAnalysisLocale, krAnalysisOutputLanguage } from "../legal/kr/prompts/output-language";
 import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun, TraceRun } from "./trace-collector.service";
 import { damageHeadKey, extractDamageHeads, isExcludedOnUkCriminalCase, parseDamageEstimates } from "../utils/damages-extract-parse";
@@ -101,10 +103,11 @@ export default class DamagesExtractSvc {
    * `rereadAll` (a run the lawyer started) first marks every document unread, under the lock, so
    * documents read before — whose first read found nothing — are read again. Dismissed entries
    * stay dismissed and existing ones aren't duplicated. */
-  static async extractAllPending(caseId: string, userId: string, opts: { rereadAll?: boolean } = {}): Promise<{ batches: number }> {
+  static async extractAllPending(caseId: string, userId: string, opts: { rereadAll?: boolean; continueInRefresh?: boolean } = {}): Promise<{ batches: number; hasMore?: boolean }> {
     if (!opts.rereadAll && (await DocumentRepo.listPendingDamagesExtraction(caseId)).length === 0) return { batches: 0 };
     let batches = 0;
     const hasMore = await AiGenerationLockSvc.run(caseId, "damagesExtract", async () => {
+      await assertCaseRefreshCurrent(caseId);
       if (opts.rereadAll) await DocumentRepo.clearDamagesExtracted(caseId);
       let more = true;
       while (more && batches < MAX_BATCHES_PER_REFRESH) {
@@ -113,8 +116,8 @@ export default class DamagesExtractSvc {
       }
       return more;
     });
-    if (hasMore) DamagesExtractSvc.schedule(caseId, userId);
-    return { batches };
+    if (hasMore && !opts.continueInRefresh) DamagesExtractSvc.schedule(caseId, userId);
+    return opts.continueInRefresh ? { batches, hasMore } : { batches };
   }
 
   /** The Damages pane's own Regenerate: read new documents for damage items, then re-rate every
@@ -180,6 +183,7 @@ export default class DamagesExtractSvc {
     const header = await CaseRepo.findPromptHeader(caseId);
     const perDocChars = Math.max(1000, Math.min(MAX_DOC_CHARS, Math.floor(MAX_TOTAL_DOC_CHARS / batch.length)));
     const fullTexts = await DocumentChunkRepo.findFullTextsByDocuments(batch.map((d) => d.id), { maxCharsPerDocument: perDocChars });
+    const replyLanguage = tenantCode === "KR" ? krAnalysisLocale(header?.language) : undefined;
     const criminal = isCriminalCase(header ?? {});
     const ukCriminal = tenantCode === "UK" && criminal;
     // Suggestions still waiting for the lawyer that a UK criminal case can't carry — proposed before
@@ -200,11 +204,11 @@ export default class DamagesExtractSvc {
       criminal,
       existingHeads: existing.map((h) => `${h.kind} — ${h.title}${h.amount != null ? `: ${h.amount}` : ""}`),
       documents: promptDocs,
-    });
+    }, replyLanguage);
 
     // One trace run for the batch's extraction, its price estimates and its vetting round.
     const trace = newTraceRun("damagesExtract", caseId, userId);
-    const result = await DamagesExtractSvc.ask(prompt, tenantCode, trace);
+    const result = await DamagesExtractSvc.ask(prompt, tenantCode, trace, replyLanguage);
 
     // Quotes are checked against the full text, not the clipped prompt copy — same as witnesses.
     const proposed = extractDamageHeads(result.content, fullTexts, docs);
@@ -212,7 +216,7 @@ export default class DamagesExtractSvc {
     if (proposed === undefined) throw new HttpError("Chat Wonder returned no [DAMAGES] block", 502);
     // Jev reviews every proposal before anything is saved; a rejected figure goes back to Chat
     // Wonder once for the right one (or is dropped), so nothing questionable reaches the panel.
-    const vetted = await DamagesExtractSvc.vetWithJev(caseId, proposed, { tenantCode, fullTexts, docs, promptDocs, trace });
+    const vetted = await DamagesExtractSvc.vetWithJev(caseId, proposed, { tenantCode, fullTexts, docs, promptDocs, trace, language: replyLanguage });
     // The prompt tells the model a criminal court awards no civil heads; this holds it to that.
     const inScope = ukCriminal ? vetted.filter((h) => !isExcludedOnUkCriminalCase(h)) : vetted;
     // What the lawyer deleted or renamed is never proposed again.
@@ -233,7 +237,7 @@ export default class DamagesExtractSvc {
         ...unpricedFound.map((h) => ({ title: h.title, description: h.description, quote: h.quote })),
         ...unpricedWaiting.map((e) => ({ title: e.title, description: e.description, quote: e.sourceQuote })),
       ],
-      { tenantCode, caseName: header?.caseName ?? "Untitled case", venue: tenantCode === "UK" ? header?.ukJurisdiction || "England and Wales" : "the Philippines", promptDocs, trace },
+      { tenantCode, caseName: header?.caseName ?? "Untitled case", venue: tenantCode === "UK" ? header?.ukJurisdiction || "England and Wales" : tenantCode === "KR" ? "South Korea" : "the Philippines", language: replyLanguage, promptDocs, trace },
     );
     for (const h of unpricedFound) {
       const estimate = estimates.get(damageHeadKey(h.kind, h.title));
@@ -280,6 +284,7 @@ export default class DamagesExtractSvc {
     }
     const created = [];
     for (const h of fresh) {
+      await assertCaseRefreshCurrent(caseId);
       const row = await DamageClaimRepo.createFromAi(caseId, {
         kind: h.kind,
         title: h.title,
@@ -293,6 +298,7 @@ export default class DamagesExtractSvc {
       await CaseGraphSvc.ensureNode(caseId, "DAMAGE_CLAIM", row.id);
       created.push(row);
     }
+    await assertCaseRefreshCurrent(caseId);
     await DocumentRepo.markDamagesExtracted(batch.map((d) => d.id));
 
     if (created.length > 0 || filled.length > 0 || withdrawn.length > 0) {
@@ -332,6 +338,7 @@ export default class DamagesExtractSvc {
    * can't carry (isExcludedOnUkCriminalCase). Returns their ids. */
   private static async withdrawExcludedSuggestions(caseId: string): Promise<string[]> {
     const waiting = (await DamageClaimRepo.list(caseId)).filter((h) => h.source === "AI" && !h.accepted && isExcludedOnUkCriminalCase(h));
+    await assertCaseRefreshCurrent(caseId);
     for (const h of waiting) await DamageClaimRepo.delete(h.id, caseId);
     if (waiting.length) logger.info("Damages extract: withdrew suggestions a criminal case can't carry", { caseId, count: waiting.length });
     return waiting.map((h) => h.id);
@@ -343,12 +350,13 @@ export default class DamagesExtractSvc {
   private static async estimateMissing(
     caseId: string,
     heads: { title: string; description: string | null; quote: string | null }[],
-    ctx: { tenantCode: TenantCode; caseName: string; venue: string; promptDocs: { id: string; name: string; text: string }[]; trace?: TraceRun },
+    ctx: { tenantCode: TenantCode; caseName: string; venue: string; language?: string; promptDocs: { id: string; name: string; text: string }[]; trace?: TraceRun },
   ): Promise<Map<string, { amount: number; basis: string }>> {
     if (heads.length === 0) return new Map();
     try {
       const prompt = buildDamagesEstimatePrompt({ caseName: ctx.caseName, venue: ctx.venue, heads, documents: ctx.promptDocs });
-      const estimates = parseDamageEstimates((await DamagesExtractSvc.ask(prompt, ctx.tenantCode, ctx.trace)).content);
+      const request = ctx.tenantCode === "KR" ? `${prompt}\n${krAnalysisOutputLanguage(ctx.language)} Keep each title verbatim and express estimates in KRW.` : prompt;
+      const estimates = parseDamageEstimates((await DamagesExtractSvc.ask(request, ctx.tenantCode, ctx.trace, ctx.language)).content);
       logger.info("Damages extract: estimates", { caseId, asked: heads.length, got: estimates.size });
       return estimates;
     } catch (err) {
@@ -363,9 +371,9 @@ export default class DamagesExtractSvc {
    * resolveOnAnswerEnd skips the post-answer extras (timeline, map, reasoning) this call never uses,
    * and skipLegalVerify skips the quotation/contradiction audit, which would only add a rewrite
    * round to a [DAMAGES] block. Retried once on a fresh session. */
-  private static async ask(prompt: string, tenantCode: TenantCode, trace?: TraceRun): Promise<{ content: string }> {
+  private static async ask(prompt: string, tenantCode: TenantCode, trace?: TraceRun, replyLanguage?: string): Promise<{ content: string }> {
     const call = (sessionId: string) =>
-      streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, {
+      streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, {
         resolveOnAnswerEnd: true,
         skipLegalVerify: true,
         trace,
@@ -395,6 +403,7 @@ export default class DamagesExtractSvc {
       docs: CaseDoc[];
       /** The same documents as the prompt shows them: handle, name, clipped text. */
       promptDocs: { id: string; name: string; text: string }[];
+      language?: string;
       /** The batch's trace run, so vetting adds to the same entry as the extraction. */
       trace?: TraceRun;
     },
@@ -418,7 +427,8 @@ export default class DamagesExtractSvc {
         })),
         documents: ctx.promptDocs.filter((d) => citedHandles.has(d.id)),
       });
-      const reply = await DamagesExtractSvc.ask(prompt, ctx.tenantCode, ctx.trace);
+      const request = ctx.tenantCode === "KR" ? `${prompt}\n${krAnalysisOutputLanguage(ctx.language)} Keep each title verbatim.` : prompt;
+      const reply = await DamagesExtractSvc.ask(request, ctx.tenantCode, ctx.trace, ctx.language);
       corrected = (extractDamageHeads(reply.content, ctx.fullTexts, ctx.docs) ?? []).filter((h) =>
         rejectedKeys.has(damageHeadKey(h.kind, h.title)),
       );

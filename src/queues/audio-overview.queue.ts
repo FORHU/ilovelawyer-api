@@ -41,6 +41,12 @@ export default class AudioOverviewQueue {
   private static active = 0;
   private static memoryWait: WaitItem[] = [];
 
+  static async enqueueRecording(overviewId: string): Promise<boolean> {
+    const claimed = await ChatRepo.beginAudioOverviewRecording(overviewId);
+    if (claimed) this.enqueue(overviewId);
+    return claimed;
+  }
+
   /** `overviewId`: the MessageAudioOverview row to render (chat-made or case-owned). */
   static enqueue(overviewId: string): void {
     if (!overviewId) return;

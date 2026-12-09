@@ -1,0 +1,6 @@
+<mj-text font-size="22px" line-height="30px" font-weight="bold" color="#0b0b0f">Your free trial has started</mj-text>
+<mj-text>Hello {{name}},</mj-text>
+<mj-text>Thanks for completing your lawyer application. Your {{trialDays}}-day free trial of ilovelawyer has started and ends on {{endsOn}}.</mj-text>
+<mj-text>Before it ends you can choose a plan to keep using the AI and creating cases.</mj-text>
+<mj-button href="{{appLink}}">Open ilovelawyer</mj-button>
+<mj-text>Or copy and paste this link: {{appLink}}</mj-text>

@@ -31,6 +31,8 @@ async function assertTarget(req: Request, id: string, param: string) {
     if (record && !path.endsWith("/export") && await prisma.organizationMember.findFirst({
       where: { userId: id, organization: { tenantId: { not: tenant.id } } }, select: { id: true },
     })) throw new HttpError("This action affects an organization in another tenant", 409);
+  } else if (path.startsWith("/lawyer-invites/")) {
+    record = await prisma.lawyerInvite.findFirst({ where: owned, select: { id: true } });
   } else if (path.startsWith("/lawyer-verifications/")) {
     record = await prisma.lawyerClientProfile.findFirst({ where: { userId: id, country: tenant.code }, select: { userId: true } });
   } else if (path.startsWith("/practice-areas/")) record = await prisma.practiceArea.findFirst({ where: { id, country: tenant.code }, select: { id: true } });
@@ -54,7 +56,7 @@ export function registerTenantParams(router: Router) {
     next();
   });
   for (const [path, key] of [
-    ["/lawyer-verifications", "site"], ["/practice-areas", "country"],
+    ["/lawyer-verifications", "site"], ["/lawyer-invites", "site"], ["/practice-areas", "country"],
     ["/case-areas", "country"], ["/lawyer-subscriptions", "tenant"],
   ]) router.get(path, (req, _res, next) => {
     const tenant = getAdminTenant();

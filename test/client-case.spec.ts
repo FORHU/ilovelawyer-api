@@ -21,6 +21,7 @@ import DocumentRepo from "../src/repositories/document.repository";
 import ClientRequestRepo from "../src/repositories/client-request.repository";
 import ClientRequestSvc from "../src/services/client-request.service";
 import ClientRequestNotifySvc from "../src/services/client-request-notify.service";
+import ClientCaseDeletionSvc from "../src/services/client-case-deletion.service";
 import CaseAreaRepo from "../src/repositories/case-area.repository";
 import requireClientAccount from "../src/middleware/require-client-account.middleware";
 import clientRoute from "../src/routes/client.route";
@@ -277,7 +278,7 @@ describe("Client app cases", () => {
       expect(dto.areas).to.deep.equal([{ code: "EMPLOYMENT", name: "Employment" }]);
       expect(dto.others).to.deep.equal([{ id: "p1", name: "Acme Ltd", role: "Opposing party" }]);
       expect(dto.documents).to.deep.equal([
-        { category: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null, failureReason: null, note: null, noteBy: null, id: "d1", name: "Contract.pdf", status: "READY", syncStatus: "done", size: null, uploadedAt: new Date("2026-10-20"), createdAt: new Date("2026-10-20") },
+        { category: null, folderId: null, folderName: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null, failureReason: null, note: null, noteBy: null, id: "d1", name: "Contract.pdf", status: "READY", syncStatus: "done", size: null, uploadedAt: new Date("2026-10-20"), createdAt: new Date("2026-10-20") },
       ]);
     });
 
@@ -379,6 +380,38 @@ describe("Client app cases", () => {
       await ClientCaseSvc.sendMessage(workspace, "u1", "case-1", "What are my rights?");
       expect(calls.enqueue).to.deep.equal([workspace, "u1", "case-1", "What are my rights?", undefined]);
       expect(calls.findManyForCase).to.equal(undefined);
+    });
+
+    describe("KR has no chat credit limit (#291)", () => {
+      const kr: ClientWorkspace = { ...workspace, tenantCode: "KR" };
+
+      it("sends a message without spending a credit, even with none left", async () => {
+        (ClientPaymentRepo as any).spendCredit = async () => false;
+        await ClientCaseSvc.sendMessage(kr, "u1", "case-1", "What are my rights?");
+        expect(calls.enqueue).to.deep.equal([kr, "u1", "case-1", "What are my rights?", undefined]);
+      });
+
+      it("sends a voice message without spending a credit", async () => {
+        (ClientPaymentRepo as any).spendCredit = async () => false;
+        await ClientCaseSvc.sendVoiceMessage(kr, "u1", "case-1", "voice-messages/case-1/a.webm");
+        expect(calls.enqueue).to.not.equal(undefined);
+      });
+
+      it("refunds nothing when the message can't be queued", async () => {
+        let refunded = 0;
+        (ClientPaymentRepo as any).addCredits = async () => ++refunded;
+        (IntakeChatSvc as any).enqueueIntakeGeneration = async () => {
+          throw new Error("queue down");
+        };
+        await ClientCaseSvc.sendMessage(kr, "u1", "case-1", "Hi").catch(() => {});
+        expect(creditsSpent).to.equal(0);
+        expect(refunded).to.equal(0);
+      });
+
+      it("still refuses a UK message with no credits left", async () => {
+        (ClientPaymentRepo as any).spendCredit = async () => false;
+        expect(await errorOf(ClientCaseSvc.sendMessage(workspace, "u1", "case-1", "Hi"))).to.deep.include({ status: 402, code: "OUT_OF_CREDITS" });
+      });
     });
 
     describe("sending documents with a message", () => {
@@ -573,6 +606,84 @@ describe("Client app cases", () => {
         expect(calls.caseArchive).to.equal(undefined);
       });
 
+      describe("KR: archive first, and never withdraw for the client (#1087)", () => {
+        const kr: ClientWorkspace = { ...workspace, tenantCode: "KR" };
+        let state: { status: string; clientPurgeAt: Date | null } | null;
+        let undo: (() => void)[];
+        beforeEach(() => {
+          state = { status: "ARCHIVED", clientPurgeAt: null };
+          undo = [stash(ClientCaseRepo, ["removalState"]), stash(ClientCaseDeletionSvc, ["schedule", "deleteNow", "deleteImmediately"])];
+          (ClientCaseRepo as any).removalState = async () => state;
+          (ClientCaseDeletionSvc as any).schedule = async (...args: unknown[]) => void (calls.schedule = args);
+          (ClientCaseDeletionSvc as any).deleteNow = async (...args: unknown[]) => void (calls.deleteNow = args);
+          (ClientCaseDeletionSvc as any).deleteImmediately = async (...args: unknown[]) => void (calls.deleteImmediately = args);
+        });
+        afterEach(() => undo.forEach((f) => f()));
+
+        it("refuses to archive while a request is up, or a lawyer has accepted it, and withdraws nothing", async () => {
+          const expected: [string, string][] = [
+            ["REQUESTED", "CASE_HAS_OPEN_REQUEST"],
+            ["ROUTED", "CASE_HAS_OPEN_REQUEST"],
+            ["CLAIMED", "CASE_HAS_OPEN_REQUEST"],
+            ["QUOTED", "CASE_HAS_OPEN_REQUEST"],
+            ["CONFIRMED", "CASE_HAS_ACTIVE_ENGAGEMENT"],
+            ["ENGAGED", "CASE_HAS_ACTIVE_ENGAGEMENT"],
+          ];
+          for (const [status, code] of expected) {
+            live = { id: "req-1", status };
+            expect(await errorOf(ClientCaseSvc.archive(kr, "u1", "case-1"))).to.deep.equal({ status: 409, code });
+          }
+          expect(calls.withdraw).to.equal(undefined);
+          expect(calls.caseArchive).to.equal(undefined);
+          live = null;
+          await ClientCaseSvc.archive(kr, "u1", "case-1");
+          expect(calls.caseArchive).to.not.equal(undefined);
+        });
+
+        it("refuses to delete an active case, and deletes an archived one for good at once, never in 30 days", async () => {
+          state = { status: "ACTIVE", clientPurgeAt: null };
+          expect(await errorOf(ClientCaseSvc.remove(kr, "u1", "case-1", true))).to.deep.equal({ status: 409, code: "CASE_NOT_ARCHIVED" });
+          expect(await errorOf(ClientCaseSvc.remove(kr, "u1", "case-1"))).to.deep.equal({ status: 409, code: "CASE_NOT_ARCHIVED" });
+          expect(calls.deleteImmediately).to.equal(undefined);
+          state = { status: "ARCHIVED", clientPurgeAt: null };
+          for (const now of [true, false]) {
+            calls.deleteImmediately = undefined as never;
+            await ClientCaseSvc.remove(kr, "u1", "case-1", now);
+            expect(calls.deleteImmediately).to.deep.equal(["org-personal", "u1", "case-1"]);
+          }
+          expect(calls.schedule).to.equal(undefined);
+          expect(calls.deleteNow).to.equal(undefined);
+        });
+
+        it("refuses an archived case that still has an open request from before", async () => {
+          live = { id: "req-1", status: "ROUTED" };
+          expect(await errorOf(ClientCaseSvc.remove(kr, "u1", "case-1", true))).to.deep.equal({ status: 409, code: "CASE_HAS_OPEN_REQUEST" });
+          expect(calls.deleteImmediately).to.equal(undefined);
+        });
+
+        it("deletes at once a case left pending deletion from before, whatever its status", async () => {
+          state = { status: "ACTIVE", clientPurgeAt: new Date() };
+          await ClientCaseSvc.remove(kr, "u1", "case-1");
+          expect(calls.deleteImmediately).to.deep.equal(["org-personal", "u1", "case-1"]);
+        });
+
+        it("answers 404 for a KR case that is not the client's", async () => {
+          state = null;
+          expect(await errorOf(ClientCaseSvc.remove(kr, "u1", "case-1", true))).to.deep.include({ status: 404 });
+        });
+
+        it("leaves UK unchanged: an active case is deleted, and archiving withdraws an uncommitted request", async () => {
+          await ClientCaseSvc.remove(workspace, "u1", "case-1", true);
+          expect(calls.deleteNow).to.deep.equal(["org-personal", "u1", "case-1"]);
+          await ClientCaseSvc.remove(workspace, "u1", "case-1");
+          expect(calls.schedule).to.deep.equal(["org-personal", "u1", "case-1"]);
+          expect(calls.deleteImmediately).to.equal(undefined);
+          live = { id: "req-1", status: "ROUTED" };
+          await ClientCaseSvc.archive(workspace, "u1", "case-1");
+          expect(calls.withdraw).to.deep.equal(["u1", "req-1"]);
+        });
+      });
+
       it("answers 404 for a case that is not the client's", async () => {
         row = null;
         expect(await errorOf(ClientCaseSvc.rollbackCreatedCase(workspace, "u1", "case-1"))).to.deep.include({ status: 404 });
@@ -618,6 +729,20 @@ describe("Client app cases", () => {
 
         await ClientCaseSvc.addDocument(workspace, "u1", "case-1", file);
 
+        expect(emitted).to.deep.equal([]);
+      });
+
+      it("keeps ordinary and confirmed staged uploads private in named KR consultations", async () => {
+        (ClientRequestRepo as any).findEngagedLawyerForCase = async () => ({
+          requestId: "req-1", lawyerId: "lawyer-1", requestedLawyerId: "lawyer-1",
+          client: { id: "u1", name: "Jamie Lee" }, consentVersion: "kr-2026-12-06-consultation-v2",
+          selectiveDisclosure: true,
+        });
+        const emitted: unknown[] = [];
+        (socket as any).emitToUser = (...args: unknown[]) => emitted.push(args);
+        const koreanWorkspace = { ...workspace, tenantCode: "KR" as const };
+        await ClientCaseSvc.addDocument(koreanWorkspace, "u1", "case-1", file);
+        await ClientCaseSvc.addDocument(koreanWorkspace, "u1", "case-1", file, { evidenceDraftId: "draft-1", evidenceSource: "FILE" });
         expect(emitted).to.deep.equal([]);
       });
     });
@@ -745,6 +870,7 @@ describe("Client app cases", () => {
       "GET /cases/:caseId/questions",
       "POST /cases/:caseId/questions",
       "POST /cases/:caseId/questions/answer",
+      "POST /cases/:caseId/questions/conversation",
       "POST /cases/:caseId/questions/skip",
       "GET /cases/:caseId",
       "PATCH /cases/:caseId",
@@ -761,6 +887,20 @@ describe("Client app cases", () => {
       "POST /cases/:caseId/documents",
       "DELETE /cases/:caseId/documents/:documentId",
       "GET /cases/:caseId/documents/:documentId/url",
+      "POST /cases/:caseId/uploads/presign",
+      "POST /cases/:caseId/uploads/multipart/complete",
+      "POST /cases/:caseId/uploads/cancel",
+      "POST /cases/:caseId/uploads/confirm",
+      "POST /cases/:caseId/documents/move",
+      "GET /cases/:caseId/folders",
+      "GET /cases/:caseId/folders/archived",
+      "POST /cases/:caseId/folders",
+      "POST /cases/:caseId/folders/tree",
+      "GET /cases/:caseId/folders/:folderId/path",
+      "PATCH /cases/:caseId/folders/:folderId",
+      "POST /cases/:caseId/folders/:folderId/archive",
+      "POST /cases/:caseId/folders/:folderId/unarchive",
+      "DELETE /cases/:caseId/folders/:folderId",
       "POST /cases/:caseId/documents/:documentId/retry",
       "GET /cases/:caseId/overview",
       "POST /cases/:caseId/overview/generate",
@@ -780,6 +920,7 @@ describe("Client app cases", () => {
       "POST /cases/:caseId/gmail-suggestions",
       "GET /lawyers",
       "GET /lawyers/:id",
+      "POST /cases/:caseId/consultation-consent-scope",
       "GET /cases/:caseId/consultation-preview",
       "GET /lawyer-requests/consent",
       "GET /lawyer-requests/eligibility",
@@ -801,6 +942,10 @@ describe("Client app cases", () => {
       "GET /lawyer-requests/:id/messages",
       "POST /lawyer-requests/:id/messages",
       "POST /lawyer-requests/:id/messages/read",
+      "GET /lawyer-requests/:id/evidence/eligible",
+      "GET /lawyer-requests/:id/evidence",
+      "GET /lawyer-requests/:id/evidence/:shareId/file",
+      "POST /lawyer-requests/:id/evidence/:shareId/withdraw",
       "GET /lawyer-invites/",
       "POST /lawyer-invites/link",
       "POST /lawyer-invites/email",

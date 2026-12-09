@@ -57,7 +57,7 @@ const mapped = <T>(ids: Map<string, string>, id: T | null) => (id ? (ids.get(id 
  */
 export default class CaseCopySvc {
   /** Overridable in tests, which have no S3. */
-  static copyObject: (sourceKey: string, destinationKey: string) => Promise<void> = copyS3Object;
+  static copyObject: (sourceKey: string, destinationKey: string, versionId?: string) => Promise<void> = copyS3Object;
 
   /** Returns the copy's case id. Reuses a copy already made since the original last changed, so a
    * retried job — or leaving, rejoining and leaving again without changes — doesn't duplicate it. */

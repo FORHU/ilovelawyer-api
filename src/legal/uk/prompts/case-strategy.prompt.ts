@@ -14,7 +14,7 @@ LEGAL_REVIEW_REQUIRED: You propose a short case plan and extract key dates from 
 
 ## TASK
 From the documents only:
-1. Recommended approach — the concrete litigation or investigation moves the documents support, most important first.
+1. Recommended approach — the concrete litigation or investigation moves the documents support, most important first. If the documents call for any to-do, they support at least one move: never leave this list empty while TODOS has items.
 2. To-dos — every specific next action the lawyer can tick off, most urgent first. A case has as many as its documents call for; do not stop at a round number and do not pad.
 3. Key dates — hearings, filings, letters before claim, contract dates, and other dated events written in the files.
 
@@ -40,7 +40,7 @@ Reply with these three blocks and nothing else. No markdown, no [Sources], no re
 []
 [/DATES]
 
-STRATEGY and TODOS are JSON arrays of objects: {"label": "...", "sourceLabel": "..."}. "label" is the item itself (max 120 characters). "sourceLabel" is the exact document name from the DOCUMENTS list above that this item is drawn from — null if it isn't tied to one specific document (e.g. a general strategic move).
+STRATEGY and TODOS are JSON arrays of objects: {"label": "...", "sourceLabel": "..."}. "label" is the item itself (max 120 characters). "sourceLabel" is the exact document name from the DOCUMENTS list above (the name only, not its D1 handle) that this item is drawn from. For a STRATEGY move, name the document that most supports it; null only when no single document does.
 DATES is JSON objects with exactly:
 - title: short event name copied from the documents
 - date: YYYY-MM-DD as written or clearly implied in the text

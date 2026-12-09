@@ -8,7 +8,7 @@ const CLIENT_CASE_INCLUDE = {
   parties: { orderBy: { id: "asc" } },
   documents: {
     where: { status: "ACTIVE" },
-    select: { id: true, name: true, category: true, documentType: true, failureReason: true, evidenceSuggestionId: true, evidenceSource: true, ragStatus: true, fileSize: true, createdAt: true, ...noteFields },
+    select: { id: true, name: true, category: true, folderId: true, folder: { select: { name: true } }, documentType: true, failureReason: true, evidenceSuggestionId: true, evidenceSource: true, ragStatus: true, fileSize: true, createdAt: true, ...noteFields },
     orderBy: { createdAt: "asc" },
   },
   consultations: {
@@ -38,6 +38,11 @@ export default class ClientCaseRepo {
   /** Active or archived: for restoring and deleting an archived case. */
   static async findAnyById(id: string, organizationId: string) {
     return prisma.case.findFirst({ where: { id, organizationId, clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
+  }
+
+  /** Whether the case is archived, or already pending deletion: what a KR delete checks first (#1087). */
+  static async removalState(id: string, organizationId: string, userId: string) {
+    return prisma.case.findFirst({ where: { id, organizationId, userId }, select: { status: true, clientPurgeAt: true } });
   }
 
   /** Forgets the stored check, so the next read asks Jev again (the case's details changed). */

@@ -44,6 +44,14 @@ import { getPresignedUploadUrl } from "../utils/s3";
 import { randomUUID } from "crypto";
 import { evidenceSyncStatus } from "../utils/evidence-sync-status";
 import { suggestNextEvidence } from "../utils/chatWonder";
+import { supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
+
+type EngagedLawyer = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>;
+
+function usesExplicitEvidenceSharing(tenantCode: TenantCode, engaged: EngagedLawyer): boolean {
+  return engaged.requestedLawyerId === engaged.lawyerId &&
+    supportsExplicitEvidence(tenantCode, engaged.consentVersion, engaged.selectiveDisclosure);
+}
 
 /** The client's personal workspace, as clientWorkspaceOf(req) gives it. */
 export interface ClientWorkspace {
@@ -111,10 +119,17 @@ const LAWYER_HELD: ClientRequestStatus[] = ["CLAIMED", "QUOTED", "CONFIRMED", "E
 const isHeld = (live: { status: ClientRequestStatus; lawyersOn?: number }) => LAWYER_HELD.includes(live.status) || (live.lawyersOn ?? 0) > 0;
 const LAWYER_COMMITTED: ClientRequestStatus[] = ["CONFIRMED", "ENGAGED"];
 
+/** KR (#1087): a case is archived before it's deleted, and a case with an open lawyer request (still
+ * up for request, or accepted by a lawyer) can't be archived: nothing is withdrawn on the client's
+ * behalf. UK and PH keep withdrawing an uncommitted request when the case is set aside. */
+const archiveFirst = (workspace: ClientWorkspace) => workspace.tenantCode === "KR";
+
 /** A document as the client app lists it. A Document has no upload time of its own: it's made when
  * the upload is confirmed, so createdAt is when it was uploaded. createdAt stays for older apps. */
-function toDocumentDto(d: {
+export function toDocumentDto(d: {
   category?: string | null;
+  folderId?: string | null;
+  folder?: { name: string } | null;
   documentType?: string | null;
   evidenceSuggestionId?: string | null;
   evidenceSource?: string | null;
@@ -131,6 +146,11 @@ function toDocumentDto(d: {
     // The evidence step's note on it: drafted by the AI ("AI") until the client writes their own
     // ("CLIENT"). Null note with noteBy "AI" means the AI had nothing useful to say.
     category: d.category ?? null,
+    // The folder it's in (Folder, shared with the lawyer app); null = the case's top level.
+    folderId: d.folderId ?? null,
+    // Its folder's name, for the Folder column; null at the top level, or where the caller didn't
+    // load it (a single upload or retry — the case refetch that follows fills it in).
+    folderName: d.folder?.name ?? null,
     documentType: d.documentType ?? null,
     evidenceSuggestionId: d.evidenceSuggestionId ?? null,
     evidenceSource: d.evidenceSource ?? null,
@@ -434,7 +454,8 @@ export default class ClientCaseSvc {
   /** Sets the case aside. Out of the client's list, restorable. */
   static async archive(workspace: ClientWorkspace, userId: string, caseId: string) {
     await ClientCaseSvc.load(workspace, caseId);
-    await ClientCaseSvc.stepAsideRequest(userId, caseId);
+    if (archiveFirst(workspace)) await ClientCaseSvc.assertNoOpenRequest(caseId);
+    else await ClientCaseSvc.stepAsideRequest(userId, caseId);
     await CaseSvc.archive(caseId, firmScope(workspace.id), userId);
   }
 
@@ -445,8 +466,29 @@ export default class ClientCaseSvc {
     return ClientCaseSvc.get(workspace, caseId);
   }
 
-  static async remove(workspace: ClientWorkspace, userId: string, caseId: string) {
-    return ClientCaseDeletionSvc.schedule(workspace.id, userId, caseId);
+  /** Deletes the case: in 30 days, or `now`. On KR the case must be archived first (a case left
+   * pending deletion from before #1087 counts too), and it is always deleted for good at once: KR has
+   * no 30-day hold. */
+  static async remove(workspace: ClientWorkspace, userId: string, caseId: string, now = false) {
+    if (archiveFirst(workspace)) {
+      const state = await ClientCaseRepo.removalState(caseId, workspace.id, userId);
+      if (!state) throw new HttpError("Case not found", 404);
+      if (!state.clientPurgeAt && state.status !== "ARCHIVED") throw new HttpError("사건을 먼저 보관한 뒤 삭제할 수 있습니다.", 409, "CASE_NOT_ARCHIVED");
+      // An archived case can't take a new request, so this only catches one left over from before #1087.
+      await ClientCaseSvc.assertNoOpenRequest(caseId);
+      return ClientCaseDeletionSvc.deleteImmediately(workspace.id, userId, caseId);
+    }
+    return now ? ClientCaseDeletionSvc.deleteNow(workspace.id, userId, caseId) : ClientCaseDeletionSvc.schedule(workspace.id, userId, caseId);
+  }
+
+  /** KR: refuses (409) while the case has an open lawyer request, rather than withdrawing it. */
+  private static async assertNoOpenRequest(caseId: string) {
+    const live = await ClientRequestRepo.findLiveForCase(caseId);
+    if (!live) return;
+    if (LAWYER_COMMITTED.includes(live.status)) {
+      throw new HttpError("변호사가 이 사건을 수락했습니다. 변호사 탭에서 의뢰를 종료한 뒤 다시 시도해 주세요.", 409, "CASE_HAS_ACTIVE_ENGAGEMENT", { requestId: live.id, status: live.status });
+    }
+    throw new HttpError("이 사건에 진행 중인 변호사 요청이 있습니다. 변호사 탭에서 요청을 철회한 뒤 다시 시도해 주세요.", 409, "CASE_HAS_OPEN_REQUEST", { requestId: live.id, status: live.status });
   }
 
   /** Undo a failed creation before the client has been given the case. */
@@ -507,11 +549,12 @@ export default class ClientCaseSvc {
     await ClientCaseSvc.load(workspace, caseId);
     const ids = [...new Set(documentIds)];
     if (ids.length) await ClientCaseSvc.assertAttachable(workspace, caseId, ids);
-    await ClientBillingSvc.spendCredit(caseId);
+    const charged = ClientBillingSvc.chargesChatCredits(workspace.tenantCode);
+    if (charged) await ClientBillingSvc.spendCredit(caseId);
     try {
       return await IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, text, ids.length ? ids : undefined);
     } catch (err) {
-      await ClientBillingSvc.refundCredit(caseId);
+      if (charged) await ClientBillingSvc.refundCredit(caseId);
       throw err;
     }
   }
@@ -628,11 +671,12 @@ export default class ClientCaseSvc {
   static async sendVoiceMessage(workspace: ClientWorkspace, userId: string, caseId: string, audioKey: string) {
     assertClientAiOpen(workspace.tenantCode);
     await ClientCaseSvc.load(workspace, caseId);
-    await ClientBillingSvc.spendCredit(caseId);
+    const charged = ClientBillingSvc.chargesChatCredits(workspace.tenantCode);
+    if (charged) await ClientBillingSvc.spendCredit(caseId);
     try {
       return await IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, "[Voice message — transcribing…]", undefined, audioKey);
     } catch (err) {
-      await ClientBillingSvc.refundCredit(caseId);
+      if (charged) await ClientBillingSvc.refundCredit(caseId);
       throw err;
     }
   }
@@ -658,13 +702,10 @@ export default class ClientCaseSvc {
         logger.warn("Client add document: failed to link evidence to its gap", { err, caseId, documentId: doc.id, missingEvidenceId });
       });
     }
-    // Heads-up only: the engaged lawyer's own Case (ClientRequestClaim.lawyerCaseId) is a one-time
-    // seed from when they were engaged, so this document does NOT reach it, and since seeding
-    // replaced CaseAccess they can't open it on the client's case either. Sharing new documents with
-    // the lawyer (e.g. through the engagement thread) is a follow-up; until then this event must not
-    // be presented as "the lawyer can see it".
+    // Eligible named engagements announce documents through explicit Send in the engagement
+    // thread. The legacy event is still used by older workflows.
     const engaged = await ClientRequestRepo.findEngagedLawyerForCase(caseId);
-    if (engaged) {
+    if (engaged && !usesExplicitEvidenceSharing(workspace.tenantCode, engaged)) {
       const event: EngagementDocumentAddedEvent = {
         requestId: engaged.requestId,
         caseId,
@@ -686,7 +727,7 @@ export default class ClientCaseSvc {
     // The proof it was added for (the evidence step) is asked for again.
     await MissingEvidenceRepo.clearFilledByDocument(caseId, doc.id);
     const engaged = await ClientRequestRepo.findEngagedLawyerForCase(caseId);
-    if (engaged) {
+    if (engaged && !usesExplicitEvidenceSharing(workspace.tenantCode, engaged)) {
       const event: EngagementDocumentRemovedEvent = { requestId: engaged.requestId, caseId, documentId: doc.id, filename: doc.name };
       emitToUser(engaged.lawyerId, CLIENT_HANDOFF_SOCKET_EVENTS.ENGAGEMENT_DOCUMENT_REMOVED, event);
     }

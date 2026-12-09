@@ -64,11 +64,12 @@ router.get(
 // decision — a lawyer sees how much of their plan they've used, not a balance to watch drain);
 // { limited: false } for an account with no allowance at all (not LAWYER-owned). trialEnded: locked
 // because a solo lawyer's free trial is over and they don't subscribe; trialEndsAt is when it ends.
+// unlimitedUntil: an invited lawyer's trial, with no AI ceiling until then (docs/adr/0023).
 router.get(
   "/me/ai-allowance",
   asyncHandler(async (req, res) => {
-    const { limited, locked, consumedPct, trialEnded, trialEndsAt } = await AccountLimitsSvc.allowanceInfo(req.user!.userId);
-    res.json({ limited, locked, consumedPct, trialEnded, trialEndsAt });
+    const { limited, locked, consumedPct, trialEnded, trialEndsAt, unlimitedUntil } = await AccountLimitsSvc.allowanceInfo(req.user!.userId);
+    res.json({ limited, locked, consumedPct, trialEnded, trialEndsAt, unlimitedUntil });
   }),
 );
 router.post("/me/privacy-notice-seen", asyncHandler(async (req, res) => {

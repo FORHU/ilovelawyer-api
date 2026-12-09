@@ -1,6 +1,6 @@
 import { openField, sealField } from "../utils/field-crypto";
 import { CLIENT_REQUEST_DIRECT_WINDOW_MS } from "../constants/client-request.constants";
-import { isKrConsultationVersion, KR_CONSULTATION_VERSIONS, krSharingVersion } from "../markets/kr/consultation";
+import { isKrConsultationVersion, KR_SCOPED_CONSENT, KR_CONSULTATION_VERSIONS, krSharingVersion } from "../markets/kr/consultation";
 import HttpError from "../utils/http-error";
 import { ClaimOutcome, ClientRequestStatus, PassReason, Prisma, type CompletionConfirmedBy, type LawyerExit } from "@prisma/client";
 import prisma from "../lib/prisma";
@@ -145,6 +145,9 @@ export default class ClientRequestRepo {
       where: { caseId, status: "ENGAGED", ...(excludeRequestId ? { id: { not: excludeRequestId } } : {}) },
       select: {
         id: true,
+        consentVersion: true,
+        disclosure: true,
+        requestedLawyerId: true,
         client: { select: { id: true, name: true, username: true } },
         // The engaged lawyer's claim: confirming ends it ENGAGED (OrganizationChargeRepo.settle).
         claims: { where: { outcome: "ENGAGED" }, select: { lawyerId: true } },
@@ -152,7 +155,14 @@ export default class ClientRequestRepo {
     });
     const lawyerId = request?.claims[0]?.lawyerId;
     if (!request || !lawyerId) return null;
-    return { requestId: request.id, lawyerId, client: { id: request.client.id, name: request.client.name || request.client.username } };
+    return {
+      requestId: request.id,
+      lawyerId,
+      client: { id: request.client.id, name: request.client.name || request.client.username },
+      consentVersion: request.consentVersion,
+      selectiveDisclosure: request.disclosure !== null,
+      requestedLawyerId: request.requestedLawyerId,
+    };
   }
 
   /** The engagement a lawyer's workspace copy belongs to (#515), with who to tell about its AI
@@ -413,12 +423,16 @@ export default class ClientRequestRepo {
 
   /** mine: requests the lawyer holds (an open claim) or is engaged on. history: the ones they held
    * that ended, including an engagement once it's closed. Most recently changed first. */
-  static async listHeldBy(lawyerId: string, view: "mine" | "history", page: number, limit: number) {
+  static async listHeldBy(lawyerId: string, view: "mine" | "history", page: number, limit: number, organizationId?:string|null) {
     const engaged = { claims: { some: { lawyerId, outcome: "ENGAGED" as const } } };
     const where: Prisma.ClientRequestWhereInput =
       view === "mine"
         ? { OR: [{ claims: { some: { lawyerId, outcome: null } } }, { status: "ENGAGED", ...engaged }] }
         : { OR: [{ claims: { some: { lawyerId, outcome: { in: ENDED_OUTCOMES } } } }, { status: { not: "ENGAGED" }, ...engaged }] };
+    if (organizationId !== undefined) where.AND = [{ OR: [
+      {consentVersion:{not:KR_SCOPED_CONSENT}},
+      {requestedLawyerId:lawyerId,claims:{some:{lawyerId,organizationId}}},
+    ]}];
     const [total, data] = await prisma.$transaction([
       prisma.clientRequest.count({ where }),
       prisma.clientRequest.findMany({ where, orderBy: [{ updatedAt: "desc" }, { id: "asc" }], skip: (page - 1) * limit, take: limit, include: FOR_LAWYER }),
@@ -504,7 +518,7 @@ export default class ClientRequestRepo {
   static async recordApprovalConsents(clientId: string, id: string, lawyerId: string, receipts: {purpose: string; version: string}[]) {
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw(Prisma.sql`SELECT id FROM "ClientRequest" WHERE id = ${id} AND "clientId" = ${clientId} FOR UPDATE`);
-      const request = await tx.clientRequest.findFirst({ where: { id, clientId, requestedLawyerId: lawyerId, consentVersion: { in: KR_CONSULTATION_VERSIONS }, status: "ROUTED", claims: { some: { lawyerId, outcome: null, expiresAt: { gt: new Date() } } } }, select: { id: true, disclosure: true } });
+      const request = await tx.clientRequest.findFirst({ where: { id, clientId, requestedLawyerId: lawyerId, consentVersion: { in: KR_CONSULTATION_VERSIONS, not: KR_SCOPED_CONSENT }, status: "ROUTED", claims: { some: { lawyerId, outcome: null, expiresAt: { gt: new Date() } } } }, select: { id: true, disclosure: true } });
       if (!request) throw new HttpError("상담 요청을 확인하세요.", 409, "INVALID_REQUEST_STATUS");
       if (receipts.some(r => r.version !== krSharingVersion(!!request.disclosure))) throw new HttpError("Review the current consent before approval.", 409, "CONSENT_VERSION_STALE");
       await tx.krRequestConsent.createMany({ data: receipts.map((r) => ({ ...r, requestId: id, lawyerId })), skipDuplicates: true });

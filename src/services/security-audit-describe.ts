@@ -246,6 +246,8 @@ function targetText(event: SecurityAuditEvent, names: AuditNames): string {
       const [tenant, code] = id.split(":");
       return `${tenant} promo code ${code}`;
     }
+    case "lawyer_invite":
+      return "A lawyer invitation";
     default:
       return "";
   }

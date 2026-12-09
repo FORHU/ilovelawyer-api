@@ -112,6 +112,30 @@ export default class ClientCaseDeletionSvc {
     await this.purge(id, now, { erased: true });
   }
 
+  /** KR (#1087): deleted for good at once, never held for 30 days. The chats are erased first, so if
+   * anything fails the case is left exactly as it was (archived) to try again. The caller has checked
+   * it has no open lawyer request, so nothing is withdrawn and no lawyer is told. */
+  static async deleteImmediately(organizationId: string, userId: string, id: string) {
+    const owned = { id, organizationId, userId };
+    if (!(await prisma.case.findFirst({ where: owned, select: { id: true } }))) throw missing();
+    await eraseRuntimeSessions(id);
+    const now = new Date();
+    const claim = await prisma.case.updateMany({ where: { ...owned, clientPurgeStarted: false }, data: { clientPurgeAt: now, clientPurgeStarted: true } });
+    if (!claim.count) throw missing();
+    const putBack = () => prisma.case.updateMany({ where: { id }, data: { clientPurgeAt: null, clientPurgeStarted: false, deletionNotify: Prisma.DbNull } });
+    try {
+      await this.purge(id, now, { erased: true });
+    } catch (err) {
+      await putBack();
+      throw err;
+    }
+    // purge skips a case it doesn't own (not a client's personal case): never leave it half-marked.
+    if (await prisma.case.count({ where: { id } })) {
+      await putBack();
+      throw erasureUnavailable(TRY_LATER);
+    }
+  }
+
   static async purge(id: string, now: Date, { erased = false } = {}) {
     const due = { id, clientPurgeAt: { lte: now }, organization: { isPersonal: true }, user: { role: "USER" as const } };
     // Erase before marking it started, so a failed erasure leaves nothing half-done for the next run.

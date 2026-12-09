@@ -17,6 +17,7 @@ import DocumentExtractionQueue from "../src/queues/document-extraction.queue";
 import * as socket from "../src/lib/socket";
 import { CLIENT_DOCUMENT_LINK_SECONDS } from "../src/constants/client-case.constants";
 import { firmScope } from "../src/utils/workspace";
+import { CLIENT_REQUEST_DIRECT_CONSENT_VERSION } from "../src/constants/client-request.constants";
 
 const workspace: ClientWorkspace = { id: "org-personal", role: "OWNER", tenantCode: "UK" };
 
@@ -37,7 +38,11 @@ describe("Client document actions", () => {
   let emitted: unknown[][];
   let statusSet: unknown[] | null;
   let enqueued: string[];
-  let engaged: { requestId: string; lawyerId: string; client: { id: string; name: string } } | null;
+  let engaged: (Pick<NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>, "requestId" | "lawyerId" | "client"> & {
+    requestedLawyerId?: string;
+    consentVersion?: string;
+    selectiveDisclosure?: boolean;
+  }) | null;
 
   const call = (method: "get" | "post" | "delete", path: string, as = "client") =>
     request(app)[method](`/api/client/cases/case-1/documents/${path}`).set({ Authorization: `Bearer ${loginToken(as).accessToken}` });
@@ -138,6 +143,16 @@ describe("Client document actions", () => {
       await call("delete", "d1");
       expect(emitted).to.deep.equal([]);
     });
+
+    it("suppresses identifying events for eligible UK selective engagements", async () => {
+      engaged = {
+        requestId: "req-1", lawyerId: "lawyer-1", requestedLawyerId: "lawyer-1",
+        client: { id: "client", name: "Sam Client" },
+        consentVersion: `${CLIENT_REQUEST_DIRECT_CONSENT_VERSION}-selective-v2`, selectiveDisclosure: true,
+      };
+      expect((await call("delete", "d1")).status).to.equal(204);
+      expect(emitted).to.deep.equal([]);
+    });
   });
 
   describe("GET /cases/:caseId/documents/:documentId/url", () => {
@@ -193,6 +208,8 @@ describe("Client document actions", () => {
         note: null,
         noteBy: null,
         category: null,
+        folderId: null,
+        folderName: null,
         documentType: null,
         evidenceSuggestionId: null,
         evidenceSource: null,
@@ -230,8 +247,8 @@ describe("Client document actions", () => {
       const ph = await ClientCaseSvc.get({ ...workspace, tenantCode: "PH" }, "case-1");
       expect(ph.documents[0]).not.to.have.property("noteReview");
       expect(dto.documents).to.deep.equal([
-        { id: "d1", name: "Payslip.pdf", status: "READY", syncStatus: "done", size: 2048, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null, category: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null },
-        { id: "d2", name: "Letter.pdf", status: "PENDING", syncStatus: "processing", size: null, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null, category: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null },
+        { id: "d1", name: "Payslip.pdf", status: "READY", syncStatus: "done", size: 2048, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null, category: null, folderId: null, folderName: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null },
+        { id: "d2", name: "Letter.pdf", status: "PENDING", syncStatus: "processing", size: null, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null, category: null, folderId: null, folderName: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null },
       ]);
     });
   });

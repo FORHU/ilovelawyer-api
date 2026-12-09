@@ -45,6 +45,8 @@ router.post("/:id/ai-top-ups", asyncHandler(ClientRequestLawyerCtrl.topUp));
 router.get("/:id/messages", asyncHandler(ClientRequestLawyerCtrl.messages));
 router.post("/:id/messages", asyncHandler(ClientRequestLawyerCtrl.postMessage));
 router.post("/:id/messages/read", asyncHandler(ClientRequestLawyerCtrl.readMessages));
+router.get("/:id/evidence", asyncHandler(ClientRequestLawyerCtrl.evidence));
+router.get("/:id/evidence/:shareId/file", asyncHandler(ClientRequestLawyerCtrl.evidenceFile));
 // The lawyer's side of closing the engagement (#519). The client's side is /client/lawyer-requests/:id/end.
 router.post("/:id/close", asyncHandler(ClientRequestLawyerCtrl.close));
 

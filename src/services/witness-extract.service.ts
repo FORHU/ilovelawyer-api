@@ -1,3 +1,5 @@
+import { krAnalysisLocale } from "../legal/kr/prompts/output-language";
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseAccess from "../utils/case-access";
 import CaseRepo from "../repositories/case.repository";
 import DocumentRepo from "../repositories/document.repository";
@@ -53,7 +55,7 @@ export default class WitnessExtractSvc {
   /** The analysis refresh's witness step (CaseRefreshSvc): reads every pending document, batch
    * after batch, under one "witnessExtract" lock. Throws 409 when a queued run holds the lock —
    * the refresh then skips to scoring. Past MAX_BATCHES_PER_REFRESH, the rest goes to the queue. */
-  static async extractAllPending(caseId: string, userId: string): Promise<{ batches: number }> {
+  static async extractAllPending(caseId: string, userId: string, opts: { continueInRefresh?: boolean } = {}): Promise<{ batches: number; hasMore?: boolean }> {
     if ((await DocumentRepo.listPendingWitnessExtraction(caseId)).length === 0) return { batches: 0 };
     let batches = 0;
     const hasMore = await AiGenerationLockSvc.run(caseId, "witnessExtract", async () => {
@@ -64,8 +66,8 @@ export default class WitnessExtractSvc {
       }
       return more;
     });
-    if (hasMore) WitnessExtractSvc.schedule(caseId, userId);
-    return { batches };
+    if (hasMore && !opts.continueInRefresh) WitnessExtractSvc.schedule(caseId, userId);
+    return opts.continueInRefresh ? { batches, hasMore } : { batches };
   }
 
   /** Run by AiGenerationQueue's worker. */
@@ -99,6 +101,7 @@ export default class WitnessExtractSvc {
     const tenantCode = await CaseAccess.resolveTenantCode(caseId);
     const header = await CaseRepo.findPromptHeader(caseId);
     const perDocChars = Math.max(1000, Math.min(MAX_DOC_CHARS, Math.floor(MAX_TOTAL_DOC_CHARS / batch.length)));
+    const replyLanguage = tenantCode === "KR" ? krAnalysisLocale(header?.language) : undefined;
     const fullTexts = await DocumentChunkRepo.findFullTextsByDocuments(batch.map((d) => d.id), { maxCharsPerDocument: perDocChars });
     const existing = await WitnessRepo.list(caseId);
 
@@ -109,7 +112,7 @@ export default class WitnessExtractSvc {
       ukJurisdiction: header?.ukJurisdiction,
       existingWitnesses: existing.map((w) => w.name),
       documents: batch.map((d) => ({ id: d.id, name: d.name, text: (fullTexts.get(d.id) ?? "").slice(0, perDocChars) })),
-    });
+    }, replyLanguage);
 
     // Streaming WS path, not the blocking REST call — same reason as RedTeamSvc (Cloudflare 524).
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
@@ -117,10 +120,10 @@ export default class WitnessExtractSvc {
     let sessionId = await getChatWonderSessionId();
     let result: { content: string };
     try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     } catch {
       sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }
 
     // Quotes are checked against the full text, not the clipped prompt copy — a quote the model
@@ -133,6 +136,7 @@ export default class WitnessExtractSvc {
     const fresh = found.filter((w) => !knownKeys.has(witnessNameKey(w.name)));
     const created = [];
     for (const w of fresh) {
+      await assertCaseRefreshCurrent(caseId);
       const row = await WitnessRepo.createFromAi(caseId, {
         name: w.name,
         role: w.role,
@@ -143,6 +147,7 @@ export default class WitnessExtractSvc {
       await CaseGraphSvc.ensureNode(caseId, "WITNESS", row.id);
       created.push(row.id);
     }
+    await assertCaseRefreshCurrent(caseId);
     await DocumentRepo.markWitnessesExtracted(batch.map((d) => d.id));
 
     logger.info("Witness extract: batch done", {

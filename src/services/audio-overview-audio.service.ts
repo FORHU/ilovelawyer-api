@@ -5,7 +5,6 @@ import logger from "../utils/logger";
 import { uploadToS3 } from "../utils/s3";
 import { AudioOverviewTurn } from "../utils/response-parser";
 import { mergeTurnsToMp3 } from "../utils/audio-overview-render";
-import { neuralVoiceFor } from "../utils/audio-overview-voices";
 import { AUDIO_OVERVIEW_OUTPUT_PREFIX } from "../constants";
 
 export default class AudioOverviewAudioSvc {
@@ -22,9 +21,10 @@ export default class AudioOverviewAudioSvc {
       logger.error("Audio Overview: no MessageAudioOverview row to render", { key });
       return;
     }
+    // The durable row may already have been handled by startup recovery or an earlier delivery.
+    if (row.caseId && row.audioStatus !== "IN_PROGRESS") return;
     const id = row.id;
     try {
-
       const turns = row.turns as unknown as AudioOverviewTurn[];
       if (!Array.isArray(turns) || turns.length === 0) {
         await ChatRepo.updateAudioOverviewAudio(id, { audioStatus: "FAILED" });
@@ -34,8 +34,8 @@ export default class AudioOverviewAudioSvc {
       logger.info("Audio Overview: rendering started", { id, turns: turns.length });
       const { buffer, turnTimings, sentenceTimings, wordTimings } = await mergeTurnsToMp3(
         turns,
-        neuralVoiceFor(row.voiceHostA),
-        neuralVoiceFor(row.voiceHostB),
+        row.voiceHostA,
+        row.voiceHostB,
       );
 
       const s3Key = `${AUDIO_OVERVIEW_OUTPUT_PREFIX}${id}-${randomUUID()}.mp3`;

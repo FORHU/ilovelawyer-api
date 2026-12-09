@@ -21,6 +21,7 @@ export function extractCitationGrounds(
   text: string,
   citationIds: Set<string>,
   claimIds: Set<string>,
+  rejectInvalidRows = false,
 ): ParsedCitationGround[] | undefined {
   const cleaned = stripChatWonderNoise(text);
   const closed = cleaned.match(/\[GROUNDS\]([\s\S]*?)\[\/GROUNDS\]/i);
@@ -38,12 +39,18 @@ export function extractCitationGrounds(
   const seen = new Set<string>();
   const results: ParsedCitationGround[] = [];
   for (const row of parsed) {
-    if (!row || typeof row !== "object") continue;
+    if (!row || typeof row !== "object") {
+      if (rejectInvalidRows) return undefined;
+      continue;
+    }
     const r = row as Record<string, unknown>;
     const citationCheckId = typeof r.citationId === "string" ? r.citationId.trim() : "";
     const claimId = typeof r.claimId === "string" ? r.claimId.trim() : "";
     const role = typeof r.role === "string" ? (r.role.trim().toUpperCase() as GroundRole) : null;
-    if (!citationIds.has(citationCheckId) || !claimIds.has(claimId) || !role || !ROLES.includes(role)) continue;
+    if (!citationIds.has(citationCheckId) || !claimIds.has(claimId) || !role || !ROLES.includes(role)) {
+      if (rejectInvalidRows) return undefined;
+      continue;
+    }
     const key = `${citationCheckId}:${claimId}`;
     if (seen.has(key)) continue;
     seen.add(key);

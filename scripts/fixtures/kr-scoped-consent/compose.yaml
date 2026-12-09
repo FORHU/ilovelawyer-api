@@ -1,0 +1,28 @@
+name: kr1111-consent-fixture
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: fixture1111
+      POSTGRES_DB: kr1111
+    ports: ["127.0.0.1:15491:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:16381:6379"]
+  storage:
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: fixture1111
+      MINIO_ROOT_PASSWORD: fixture1111-local
+    ports: ["127.0.0.1:19261:9000"]
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.211.111.0/28

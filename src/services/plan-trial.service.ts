@@ -22,7 +22,7 @@ type TrialUser = Prisma.UserGetPayload<{ select: typeof USER_SELECT }>;
 
 /** The day, in the lawyer's own region: "Friday 6 November 2026", or on KR the Korean convention
  * the KR site uses in every language, "2026년 11월 6일 금요일". */
-function formatDay(date: Date, tenantCode: string | undefined): string {
+export function formatDay(date: Date, tenantCode: string | undefined): string {
   const locale = tenantCode === "KR" ? "ko-KR" : "en-GB";
   return date.toLocaleDateString(locale, { dateStyle: "full", timeZone: TIME_ZONES[tenantCode ?? ""] ?? "Europe/London" });
 }

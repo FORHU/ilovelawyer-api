@@ -576,8 +576,8 @@ export const clientAppPaths: Paths = {
       security,
       responses: {
         200: {
-          description: "Upload limits",
-          content: json({ type: "object", properties: { upload: { type: "object", properties: { extensions: { type: "array", items: { type: "string" } }, maxBytes: { type: "integer" } } } } }),
+          description: "The file types uploads accept (no size limit)",
+          content: json({ type: "object", properties: { upload: { type: "object", properties: { extensions: { type: "array", items: { type: "string" } } } } } }),
         },
       },
     },
@@ -745,13 +745,13 @@ export const clientAppPaths: Paths = {
     delete: {
       tags: [TAG],
       summary: "Delete the case, its chat and documents",
-      description: "Withdraws an open lawyer request first. Payments stay on record and credits are not refunded.",
+      description: "Withdraws an open lawyer request first. Payments stay on record and credits are not refunded. On KR (#1087) the case must be archived first, nothing is withdrawn, and it is deleted for good at once (no 30-day hold, with or without ?now); a 503 CASE_ERASURE_UNAVAILABLE leaves it archived to try again.",
       security,
       parameters: [caseId],
       responses: {
         204: { description: "Deleted" },
         404: err("Not one of this client's cases"),
-        409: err("CASE_HAS_ACTIVE_ENGAGEMENT: a lawyer is confirmed or engaged; end the engagement first"),
+        409: err("CASE_HAS_ACTIVE_ENGAGEMENT: a lawyer is confirmed or engaged; end the engagement first. KR only: CASE_NOT_ARCHIVED (archive it first), CASE_HAS_OPEN_REQUEST"),
       },
     },
   },
@@ -761,7 +761,7 @@ export const clientAppPaths: Paths = {
       summary: "Set the case aside (out of the list, restorable)",
       security,
       parameters: [caseId],
-      responses: { 204: { description: "Archived" }, 404: err("Not one of this client's cases"), 409: err("CASE_HAS_ACTIVE_ENGAGEMENT") },
+      responses: { 204: { description: "Archived" }, 404: err("Not one of this client's cases"), 409: err("CASE_HAS_ACTIVE_ENGAGEMENT; KR only: CASE_HAS_OPEN_REQUEST (a request is still up, withdraw it first; KR never withdraws it for you)") },
     },
   },
   "/client/cases/{caseId}/unarchive": {
@@ -927,7 +927,7 @@ export const clientAppPaths: Paths = {
       tags: [TAG],
       summary: "Step 1 of an upload: a URL to PUT the file to S3",
       description:
-        "#159: evidence images and PDFs use this same upload path as any other document — there is no separate evidence-only endpoint. Supported extensions: pdf, doc, docx, xlsx, xlsm, xlam, txt, jpg, jpeg, png, webp, heic, mp3, mp4, m4a, wav (document-upload.constants.ts's ALLOWED_DOCUMENT_EXTENSIONS, enforced server-side regardless of what the client already filters to). Size limit: 1 GB total per presign/confirm request (DOCUMENT_UPLOAD_BATCH_MAX_BYTES) — also the effective largest single file, since there's no separate per-file cap.",
+        "#159: evidence images and PDFs use this same upload path as any other document — there is no separate evidence-only endpoint. Supported extensions: pdf, doc, docx, xlsx, xlsm, xlam, txt, jpg, jpeg, png, webp, heic, mp3, mp4, m4a, wav (document-upload.constants.ts's ALLOWED_DOCUMENT_EXTENSIONS, enforced server-side regardless of what the client already filters to). No size limit (decided 2026-12-07).",
       security,
       parameters: [caseId],
       requestBody: {
@@ -986,7 +986,7 @@ export const clientAppPaths: Paths = {
       parameters: [caseId, documentId],
       responses: {
         200: {
-          description: "A same-origin /files/<token> path, good for five minutes. Fetch a new one for each open.",
+          description: "A same-origin /files/<token> path, good for an hour while the client can still open the case (checked on every open). Fetch a new one for each open.",
           content: json({ type: "object", properties: { url: { type: "string" }, expiresAt: { type: "string", format: "date-time" } } }),
         },
         404: err("Not one of this client's cases, or not a document on it"),

@@ -1,5 +1,9 @@
 import { Request, Response } from "express";
+import { workspaceOf } from "../utils/workspace";
 import { approvedHandoff } from "../markets/kr/approved-handoff";
+import EngagementEvidenceSvc from "../services/engagement-evidence.service";
+import { studioOutlookEnabled } from "../utils/engagement-evidence-policy";
+import { studioEvidencePageSchema } from "../validation/client-request.validation";
 import CaseSnapshotSvc from "../services/case-snapshot.service";
 import CaseTimelineSvc from "../services/case-timeline.service";
 import CaseRiskSvc from "../services/case-risk.service";
@@ -44,6 +48,7 @@ import { AI_GENERATION_KINDS, AiGenerationKind } from "../constants";
 import HttpError from "../utils/http-error";
 import { FindingCategory } from "@prisma/client";
 import { getTenantContext } from "../utils/tenant-context";
+import CaseAccess from "../utils/case-access";
 import logger from "../utils/logger";
 import {
   createTimelineSchema,
@@ -83,6 +88,7 @@ import {
   exportBriefSchema,
   exportBriefHistorySchema,
   audioOverviewHistorySchema,
+  setAudioOverviewLanguageSchema,
   listDecisionsSchema,
   disputeDecisionSchema,
   createTheorySchema,
@@ -100,8 +106,10 @@ import { AnnotationKind, AnnotationTargetType, DecisionStatus } from "@prisma/cl
 
 export default class CaseTerminalCtrl {
   static async snapshot(req: Request, res: Response) {
-    const result = await CaseSnapshotSvc.get(req.params.caseId, req.user.userId);
-    return res.status(200).json(result);
+    const workspace = workspaceOf(req);
+    const result = await CaseSnapshotSvc.get(req.params.caseId, req.user.userId,
+      workspace.guest ? undefined : { ...workspace, side: "LAWYER" });
+    return res.set("Cache-Control", "private, no-store").status(200).json(result);
   }
 
   /** Queued via AiGenerationQueue (SQS) rather than run inline — the refresh chains three
@@ -113,9 +121,9 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CaseRefreshSvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueueLawyerAction({ kind: "caseRefresh", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "caseRefresh");
-    return res.status(202).json(status);
+    AiGenerationQueue.enqueueLawyerAction({ kind: "caseRefresh", caseId, userId, caseRefreshStartedAt: status?.startedAt.toISOString() });
+    return res.status(202).json(AiGenerationLockSvc.serializeStatus(status));
   }
 
   /** GET /api/my-cases/:caseId/ai-jobs/:kind — polled by every case-scoped Generate/Refresh/
@@ -128,7 +136,7 @@ export default class CaseTerminalCtrl {
       throw new HttpError(`Unknown AI generation kind: ${kind}`, 400);
     }
     const result = await AiGenerationLockSvc.getStatusForCase(req.params.caseId, req.user.userId, kind as AiGenerationKind);
-    return res.status(200).json(result);
+    return res.status(200).json(AiGenerationLockSvc.serializeStatus(result));
   }
 
   /** The case's change summaries, newest first — what each analysis refresh changed. */
@@ -163,6 +171,16 @@ export default class CaseTerminalCtrl {
     const retry = req.method === "POST";
     if (retry && typeof req.body?.sourceId !== "string") throw new HttpError("A snapshot source ID is required", 400);
     return res.status(200).json(await approvedHandoff(req.params.caseId, req.user.userId, retry ? req.body.sourceId : undefined));
+  }
+
+  static async studioEvidence(req: Request, res: Response) {
+    res.set("Cache-Control", "private, no-store");
+    const workspace = workspaceOf(req);
+    if (workspace.guest) throw new HttpError("Evidence not found", 404, "EVIDENCE_NOT_FOUND");
+    const { error, value } = studioEvidencePageSchema.validate(req.query, { stripUnknown: true });
+    if (error) throw new HttpError(error.message, 400);
+    const { limit, cursor } = value;
+    res.json(await EngagementEvidenceSvc.listForMatter({ ...workspace, side: "LAWYER" }, req.params.caseId, limit, cursor));
   }
 
   static async listTimeline(req: Request, res: Response) {
@@ -357,20 +375,16 @@ export default class CaseTerminalCtrl {
     return res.status(200).json(result);
   }
 
-  /** Citation Map covers PH (juris.ph) and UK (UK Legal MCP) — every other tenantCode gets a
-   * 501, same defense-in-depth pattern as LawCtrl.search; the frontend gates the panel the same
-   * way via config/tenant-codes. */
   static async citationMap(req: Request, res: Response) {
-    const { tenantCode } = getTenantContext(req);
-    if (tenantCode !== "PH" && tenantCode !== "UK") {
-      throw new HttpError("Citation Map is not available for this jurisdiction — coming soon", 501);
-    }
+    const { caseId } = req.params;
+    const userId = req.user.userId;
+    await CaseAccess.loadAccessibleCase(caseId, userId);
+    const tenantCode = await CaseAccess.resolveTenantCode(caseId);
     const seed =
-      tenantCode === "UK"
-        ? await UkCitationMapSvc.getSeed(req.params.caseId, req.user.userId)
-        : await CitationMapSvc.getSeed(req.params.caseId, req.user.userId);
-    // getSeed has already checked case access. Claims and their authority links feed the list view.
-    const grounds = await CitationGroundSvc.forSeed(req.params.caseId);
+      tenantCode === "KR" ? await CitationMapSvc.getKrSeed(caseId, userId)
+        : tenantCode === "UK" ? await UkCitationMapSvc.getSeed(caseId, userId)
+          : await CitationMapSvc.getSeed(caseId, userId);
+    const grounds = await CitationGroundSvc.forSeed(caseId);
     return res.status(200).json({ ...seed, ...grounds });
   }
 
@@ -389,8 +403,8 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CitationGroundSvc.beginQueuedMap(caseId, userId);
-    AiGenerationQueue.enqueueLawyerAction({ kind: "citationGrounds", caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, "citationGrounds");
+    AiGenerationQueue.enqueueLawyerAction({ kind: "citationGrounds", caseId, userId, citationGroundsStartedAt: status?.startedAt.toISOString() });
     return res.status(202).json(status);
   }
 
@@ -804,7 +818,11 @@ export default class CaseTerminalCtrl {
     const { caseId } = req.params;
     const userId = req.user.userId;
     await CaseOutlookAiSvc.beginQueued(caseId, userId);
-    AiGenerationQueue.enqueueLawyerAction({ kind: "caseOutlookGenerate", caseId, userId });
+    const { organizationId, tenantCode, guest } = workspaceOf(req);
+    AiGenerationQueue.enqueueLawyerAction({
+      kind: "caseOutlookGenerate", caseId, userId,
+      ...(!guest && studioOutlookEnabled(tenantCode) && { sharedOutlookWorkspace: { organizationId, tenantCode } }),
+    });
     return res.status(202).json(await AiGenerationLockSvc.getStatus(caseId, "caseOutlook"));
   }
 
@@ -836,7 +854,14 @@ export default class CaseTerminalCtrl {
    * case analysis's, or one asked for in chat/Studio), or null. The Terminal's Audio Overview pane
    * reads this instead of following the newest consultation. */
   static async latestAudioOverview(req: Request, res: Response) {
-    const result = await AudioOverviewSvc.latest(req.params.caseId, req.user.userId);
+    const result = await AudioOverviewSvc.latest(req.params.caseId, req.user.userId, workspaceOf(req).tenantCode);
+    return res.status(200).json(result);
+  }
+
+  static async setAudioOverviewLanguage(req: Request, res: Response) {
+    const { error, value } = setAudioOverviewLanguageSchema.validate(req.body);
+    if (error) throw new HttpError(error.message, 400);
+    const result = await AudioOverviewSvc.setLanguage(req.params.caseId, req.user.userId, value.audioOverviewLanguage);
     return res.status(200).json(result);
   }
 

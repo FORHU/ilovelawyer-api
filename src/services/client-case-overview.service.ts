@@ -13,6 +13,7 @@ import { computeReadySetFingerprint, diffDocumentIds, mindMapDocumentIds } from 
 import { isJobStale } from "../utils/ai-generation-lock.utils";
 import { sectionStatus } from "../utils/client-overview-status";
 import { CLIENT_OVERVIEW_DAILY_CAP } from "../config";
+import { clientAiUnlimited } from "../constants/client-sites.constants";
 import type { CaseOverview, OverviewPane, OverviewPoint } from "../types/client-overview";
 
 const ALL_PANES: OverviewPane[] = ["strategy", "findings", "missingEvidence"];
@@ -75,7 +76,8 @@ export default class ClientCaseOverviewSvc {
       generatedAt: generatedAt ? generatedAt.toISOString() : null,
       job: liveJob ? { startedAt: liveJob.startedAt.toISOString(), panesDone: runningPanesDone! } : null,
       changedSince: change ? { added: change.added.length, removed: change.removed.length } : null,
-      updates: { allowed: !liveJob, leftToday: Math.max(0, CLIENT_OVERVIEW_DAILY_CAP - usedToday(stored)) },
+      // A KR case is never capped (clientAiUnlimited), so it always has the full day's count left.
+      updates: { allowed: !liveJob, leftToday: clientAiUnlimited(workspace.tenantCode) ? CLIENT_OVERVIEW_DAILY_CAP : Math.max(0, CLIENT_OVERVIEW_DAILY_CAP - usedToday(stored)) },
       sections: {
         summary: status("strategy", !!summary),
         timeline: status("strategy", timeline.length > 0),

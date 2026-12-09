@@ -1,0 +1,7 @@
+<mj-text font-size="22px" line-height="30px" font-weight="bold" color="#0b0b0f">You're invited to ilovelawyer</mj-text>
+<mj-text>Hello,</mj-text>
+<mj-text>ilovelawyer has invited you to join as a solo lawyer, with a {{trialDays}}-day free trial.</mj-text>
+<mj-text>Create your account with this email address and fill in your lawyer application. Because we invited you, there's no review to wait for: your free trial starts as soon as your application is in.</mj-text>
+<mj-button href="{{signupLink}}">Create your account</mj-button>
+<mj-text>Or copy and paste this link: {{signupLink}}</mj-text>
+<mj-text>This invitation expires on {{expiresOn}}.</mj-text>

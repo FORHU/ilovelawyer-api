@@ -1,12 +1,10 @@
 import DocumentRepo from "../repositories/document.repository";
 import CaseRepo from "../repositories/case.repository";
-import CaseReconstructionRepo from "../repositories/case-reconstruction.repository";
+import CaseAccess from "../utils/case-access";
 import AiGenerationLockSvc from "../services/ai-generation-lock.service";
 import ClientOverviewSvc from "../services/client-overview.service";
 import ClientIntakeSvc from "../services/client-intake.service";
 import { computeReadySetFingerprint } from "../utils/ready-set-fingerprint";
-import WitnessExtractSvc from "../services/witness-extract.service";
-import DamagesExtractSvc from "../services/damages-extract.service";
 import ConsentSvc from "../services/consent.service";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
@@ -40,14 +38,30 @@ const QUIET_SECONDS = 20;
 export function scheduleCasePostExtraction(caseId: string, userId: string): void {
   void (async () => {
     try {
-      // Dynamic import to avoid a circular top-level import — see ai-generation.queue.ts's
-      // RUNNERS comment for the other half of this.
-      const AiGenerationQueue = (await import("./ai-generation.queue")).default;
-      AiGenerationQueue.enqueue({ kind: "casePostExtraction", caseId, userId }, QUIET_SECONDS);
+      if (!(await CaseRepo.exists(caseId))) return;
+      if (await DocumentRepo.countPendingExtractionByCase(caseId) || await CaseRepo.isClientWorkspaceCase(caseId)) {
+        await enqueueTrigger(caseId, userId, QUIET_SECONDS);
+        return;
+      }
+      const [docs, previousFingerprint] = await Promise.all([
+        DocumentRepo.listAllByCase(caseId), CaseRepo.getReadySetFingerprint(caseId),
+      ]);
+      const CaseRefreshSvc = (await import("../services/case-refresh.service")).default;
+      const { nextAt } = await CaseRefreshSvc.automaticEligibility(caseId, docs, previousFingerprint);
+      if (Number.isFinite(nextAt)) await enqueueTrigger(caseId, userId, retryDelay(nextAt));
     } catch (err) {
       logger.error("Case post-extraction: failed to schedule via AiGenerationQueue", { err, caseId, userId });
     }
   })();
+}
+
+async function enqueueTrigger(caseId: string, userId: string, delaySeconds: number) {
+  const AiGenerationQueue = (await import("./ai-generation.queue")).default;
+  AiGenerationQueue.enqueue({ kind: "casePostExtraction", caseId, userId }, delaySeconds);
+}
+
+function retryDelay(nextAt: number) {
+  return Math.max(QUIET_SECONDS, Math.ceil((nextAt - Date.now()) / 1000));
 }
 
 /** Run by AiGenerationQueue's worker once a "casePostExtraction" message's SQS delay elapses.
@@ -71,7 +85,7 @@ export async function runCasePostExtraction(caseId: string, userId: string): Pro
 
     const pending = await DocumentRepo.countPendingExtractionByCase(caseId);
     if (pending > 0) {
-      scheduleCasePostExtraction(caseId, userId);
+      await enqueueTrigger(caseId, userId, QUIET_SECONDS);
       return;
     }
 
@@ -113,75 +127,35 @@ export async function runCasePostExtraction(caseId: string, userId: string): Pro
       return;
     }
 
-    if (readySetChanged) {
-      // Reuses the exact same pipeline (contradictions + case strategy + case findings + AI
-      // timeline->Evidence promotion) the lawyer's "Refresh analysis" button runs — see
-      // CaseRefreshSvc.refreshInner — so Legal Issues / Strengths / Weaknesses / Attack /
-      // Defense stop sitting stale until someone clicks it. There is deliberately no second,
-      // independent implementation of that pipeline here.
-      // A pane's own Regenerate is running: wait for it rather than overlap (ADR 0018). Same
-      // QUIET_SECONDS backoff as the branches around it, so the corpus change isn't lost.
-      if (await AiGenerationLockSvc.runningPaneJob(caseId)) {
-        scheduleCasePostExtraction(caseId, userId);
-        return;
-      }
-      try {
-        await AiGenerationLockSvc.begin(caseId, "caseRefresh");
-      } catch (err) {
-        // A manual "Refresh analysis" click (or another pending auto-trigger) is already
-        // running this exact job — reschedule rather than dropping the corpus change on the
-        // floor, so a change that lands mid-refresh still gets picked up once the current run
-        // finishes (same QUIET_SECONDS backoff as the "still pending" branch above, not a tight
-        // retry loop). At most one caseRefresh job for this case is ever IN_PROGRESS at a time.
-        if (err instanceof HttpError && err.statusCode === 409) {
-          scheduleCasePostExtraction(caseId, userId);
-          return;
-        }
-        throw err;
-      }
+    await CaseAccess.assertCanEdit(caseId, userId);
+    const CaseRefreshSvc = (await import("../services/case-refresh.service")).default;
+    const eligible = await CaseRefreshSvc.automaticEligibility(caseId, docs, previousFingerprint);
+    if (eligible.nextAt > Date.now()) return;
 
-      const CaseRefreshSvc = (await import("../services/case-refresh.service")).default;
-      // runQueued closes out the lock (DONE/FAILED) itself via AiGenerationLockSvc.finishWith —
-      // same as the controller's queued HTTP path (CaseTerminalCtrl.refresh).
-      // refreshInner itself persists the fingerprint on success (see CaseRefreshSvc) — shared
-      // with the manual "Refresh analysis" path, so a manual click also counts as "the last
-      // successful refresh" for this skip-check, not just an auto-triggered one.
-      await CaseRefreshSvc.runQueued(caseId, userId, "post-extraction");
-      logger.info("Case refresh completed", { caseId, userId, source: "auto" });
-    } else {
-      // Witnesses and damages are read inside the refresh (its first wave) so the next wave
-      // scores and re-rates all of them. With no refresh this time, their queued jobs still
-      // backfill documents never read for them (witnessesExtractedAt / damagesExtractedAt) — a
-      // quick no-op when there are none.
-      WitnessExtractSvc.schedule(caseId, userId);
-      DamagesExtractSvc.schedule(caseId, userId);
-      // Archiving/unarchiving a document leaves the case's READY set — and so the rest of the
-      // analysis — alone, but the case mind map leaves archived documents out (it follows chat
-      // grounding; see mindMapDocumentIds). Bring just the map back in step when its document set
-      // moved without the READY set moving — or build it when the case never got a first map.
-      const { default: CaseMindMapSvc, isCaseMindMapBusy } = await import("../services/case-mind-map.service");
-      if ((await CaseMindMapSvc.documentsChangedSinceBuild(caseId)) || (await CaseMindMapSvc.needsFirstMap(caseId))) {
-        try {
-          await CaseMindMapSvc.generateFromDocuments(caseId, userId);
-        } catch (err) {
-          // A map build (a Regenerate, or the refresh's own) is already running — one coalesced
-          // map-only retry after it, however many archive/unarchive clicks land meanwhile.
-          if (isCaseMindMapBusy(err)) await CaseMindMapSvc.scheduleResync(caseId, userId);
-          else logger.warn("Case post-extraction: mind map resync failed", { err, caseId });
-        }
-      }
+    if (await AiGenerationLockSvc.runningPaneJob(caseId)) {
+      await enqueueTrigger(caseId, userId, QUIET_SECONDS);
+      return;
+    }
+    try {
+      await AiGenerationLockSvc.begin(caseId, "caseRefresh", eligible.row);
+    } catch (err) {
+      if (!(err instanceof HttpError && err.statusCode === 409)) throw err;
+      await enqueueTrigger(caseId, userId, QUIET_SECONDS);
+      return;
     }
 
-    // Case Reconstruction is now a step of the refresh above (CaseReconstructionSvc.autoRegenerate),
-    // so a changed READY set already (re)generated it. This catches the one case the refresh
-    // skips: an unchanged READY set on a case that still has no narrative — e.g. an earlier
-    // attempt at its first one failed. A cheap existence read, checked regardless of readySetChanged.
-    const existingReconstruction = await CaseReconstructionRepo.get(caseId);
-    if (!existingReconstruction) {
-      const CaseReconstructionSvc = (await import("../services/case-reconstruction.service")).default;
-      await CaseReconstructionSvc.autoRegenerate(caseId, userId).catch((err) => {
-        logger.warn("Post-extraction case reconstruction failed", { err, caseId, userId });
-      });
+    try {
+      await CaseRefreshSvc.runQueued(caseId, userId, "post-extraction");
+    } finally {
+      // Only the worker that attempted a refresh schedules follow-ups. Duplicate messages
+      // during a cooldown above simply return. Re-read the corpus for edits made mid-run.
+      const [liveDocs, lastFingerprint] = await Promise.all([
+        DocumentRepo.listAllByCase(caseId), CaseRepo.getReadySetFingerprint(caseId),
+      ]);
+      const { nextAt } = await CaseRefreshSvc.automaticEligibility(caseId, liveDocs, lastFingerprint);
+      if (Number.isFinite(nextAt)) {
+        await enqueueTrigger(caseId, userId, retryDelay(nextAt));
+      }
     }
   } catch (err) {
     logger.error("Case refresh failed", { err, caseId, userId, source: "auto" });

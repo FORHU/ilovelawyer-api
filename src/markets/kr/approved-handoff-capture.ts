@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { confirmedDocumentNote } from "../../repositories/document-note.repository";
 import { presentClientEvent } from "../../services/client-timeline.service";
-import { openIntakeField, sealIntakeField } from "../../utils/intake-field-crypto";
+import { encryptIntakeField, openIntakeField, sealIntakeField } from "../../utils/intake-field-crypto";
 import { caseScope, scopeWhere } from "../../utils/workspace";
 import type { EventFields, Link } from "../../validation/client-timeline.validation";
 
@@ -23,6 +23,7 @@ export type SnapshotContext = {
   sources: Source[];
 };
 export type TransferMetadata = {
+  versionId?: string;
   sourceDocumentId: string;
   key: string;
   name: string;
@@ -50,6 +51,7 @@ export async function captureApprovedHandoff(
   ownedId: string,
   capturedAt: Date,
   selectedIds?: string[],
+  pins?: {id: string; fileId: string; key: string; versionId: string}[],
 ) {
   const caseId = source.id;
   const [docs, references, reviewed] = await Promise.all([
@@ -88,7 +90,10 @@ export async function captureApprovedHandoff(
       transferId,
     });
     if (transferId && file?.s3Key) {
+      const pin = pins?.find(p => p.id === doc.id);
+      if (pins && (!pin || pin.key !== file.s3Key || pin.fileId !== file.id || !pin.versionId)) throw new Error("Reviewed object mapping unavailable");
       const metadata: TransferMetadata = {
+        ...(pin && {versionId: pin.versionId}),
         sourceDocumentId: doc.id,
         key: file.s3Key,
         name: doc.name,
@@ -104,10 +109,11 @@ export async function captureApprovedHandoff(
         destinationId: randomUUID(),
         sourceFileId: file.id,
         status,
-        metadata: pack(metadata, "metadata"),
+        metadata: pin ? encryptIntakeField(JSON.stringify(metadata), "ApprovedHandoff.metadata") : pack(metadata, "metadata"),
       });
     }
   }
+  if (pins && transfers.length !== pins.length) throw new Error("Reviewed transfer unavailable");
   for (const ref of references) {
     const attachment = ref.documentId ? sources.get(sourceKey("DOCUMENT", ref.documentId)) : undefined;
     const note = openIntakeField(ref.note, "ClientEvidenceReference.note") ?? null;
@@ -150,6 +156,6 @@ export async function captureApprovedHandoff(
       return { id: event.id, title, explanation, people, date, datePrecision, approximate, disputed, sourceIds };
     });
   const context: SnapshotContext = { events, sources: [...sources.values()] };
-  await tx.approvedHandoff.create({ data: { caseId: ownedId, capturedAt, context: pack(context, "context") } });
+  await tx.approvedHandoff.create({ data: { caseId: ownedId, capturedAt, context: pins ? encryptIntakeField(JSON.stringify(context), "ApprovedHandoff.context") : pack(context, "context") } });
   if (transfers.length) await tx.approvedHandoffTransfer.createMany({ data: transfers });
 }

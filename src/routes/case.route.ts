@@ -55,6 +55,7 @@ router.get("/:caseId/change-summaries/:summaryId/edits-before", asyncHandler(Cas
 router.get("/:caseId/manual-edits", asyncHandler(CaseTerminalCtrl.listManualEdits));
 
 router.get("/:caseId/approved-handoff", asyncHandler(CaseTerminalCtrl.approvedHandoff));
+router.get("/:caseId/studio-evidence", asyncHandler(CaseTerminalCtrl.studioEvidence));
 router.post("/:caseId/approved-handoff/retry", asyncHandler(CaseTerminalCtrl.approvedHandoff));
 router.get("/:caseId/timeline", asyncHandler(CaseTerminalCtrl.listTimeline));
 router.post("/:caseId/timeline", asyncHandler(CaseTerminalCtrl.createTimeline));
@@ -166,6 +167,7 @@ router.get("/:caseId/export", asyncHandler(CaseTerminalCtrl.exportBrief));
 router.get("/:caseId/export/history", asyncHandler(CaseTerminalCtrl.exportBriefHistory));
 router.get("/:caseId/audio-overview/history", asyncHandler(CaseTerminalCtrl.audioOverviewHistory));
 router.get("/:caseId/audio-overview/latest", asyncHandler(CaseTerminalCtrl.latestAudioOverview));
+router.patch("/:caseId/audio-overview/language", asyncHandler(CaseTerminalCtrl.setAudioOverviewLanguage));
 router.post("/:caseId/audio-overview/generate", requireConsent("AI_PROCESSING"), asyncHandler(CaseTerminalCtrl.generateAudioOverview));
 router.post("/:caseId/audio-overview/:overviewId/recording", asyncHandler(CaseTerminalCtrl.retryAudioOverviewRecording));
 router.get("/:caseId/decisions", asyncHandler(CaseTerminalCtrl.listDecisions));

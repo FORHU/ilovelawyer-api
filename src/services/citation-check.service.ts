@@ -2,7 +2,7 @@ import ManualEditLog from "./manual-edit-log.service";
 import { fieldChanges } from "../utils/manual-edit-changes";
 import CaseAccess from "../utils/case-access";
 import CitationCheckRepo from "../repositories/citation-check.repository";
-import { evaluateCitation } from "../utils/citation-validity";
+import { evaluateCitation, hasExactQuote } from "../utils/citation-validity";
 import LegalRagRepo from "../repositories/legal-rag.repository";
 import LawRepo from "../repositories/law.repository";
 import OrganizationRepo from "../repositories/organization.repository";
@@ -12,10 +12,11 @@ import { parseCitedReference } from "./citation-map.service";
 import { classifyProposition } from "../utils/citation-proposition";
 import { detectPinpoint } from "../utils/citation-pinpoint";
 import { fetchOfficialText, FetchedOfficialText, legislationWarnings } from "../utils/citation-source-text";
-import { CitationSourceWarning, OfficialTextSource } from "@prisma/client";
+import { CitationCheck, CitationSourceWarning, CitationValidityStatus, OfficialTextSource } from "@prisma/client";
 import HttpError from "../utils/http-error";
 import { TenantCode } from "../types/tenant-code";
 import { ResolvedCitationAuthority } from "../types/citation-check.types";
+import { lookupKrAuthority, savedKrAuthority } from "../legal/law-source/kr/kr-authority";
 
 /** How the change log names a citation: its reference, else the start of the quoted text. */
 function citationLabel(row: { citedReference: string | null; quotedText: string }): string {
@@ -137,9 +138,10 @@ export default class CitationCheckSvc {
       { ...merged, officialTextSource, officialTextRef, pinpoint: body.pinpoint },
       tenantCode,
       tenantCode === "UK" ? await CaseAccess.resolveUkJurisdiction(caseId) : null,
+      existing,
     );
 
-    const row = await CitationCheckRepo.update(id, caseId, { ...merged, ...evaluated.fields });
+    const row = await CitationCheckRepo.update(id, caseId, { ...merged, ...evaluated.fields }, tenantCode === "KR" ? existing.checkedAt : undefined);
     if (!row) throw new HttpError("Citation not found", 404);
 
     await OrganizationRepo.writeAudit({ caseId, actorId: userId, action: "citation.update", payload: { id, status: row.status } });
@@ -178,7 +180,9 @@ export default class CitationCheckSvc {
     tenantCode: TenantCode,
     /** The case's UK legal system (Case.ukJurisdiction), for #365's extent warning. */
     ukJurisdiction: string | null = null,
+    previous?: CitationCheck,
   ) {
+    if (tenantCode === "KR") return CitationCheckSvc.evaluateKr(input, previous);
     const citedReference = input.citedReference ?? undefined;
     // Separate from the quote-vs-source text match below: does the cited authority itself
     // actually exist? Reuses the same resolution engine Citation Map uses (LawSvc.search for
@@ -244,6 +248,61 @@ export default class CitationCheckSvc {
         sourceWarnings: warnings.map((w) => w.code as CitationSourceWarning),
       },
       authority: resolved.authority,
+    };
+  }
+
+  private static async evaluateKr(
+    input: {
+      quotedText: string;
+      citedReference?: string | null;
+      officialText: string | null;
+      officialTextSource: OfficialTextSource | null;
+      pinpoint?: string | null;
+    },
+    previous?: CitationCheck,
+  ) {
+    const sameReference = !!input.citedReference && input.citedReference.trim() === previous?.citedReference?.trim();
+    const prior = sameReference ? savedKrAuthority(previous?.krAuthority) : null;
+    const priorPassage = prior && previous?.officialTextSource === "KR_LIBRARY" ? previous.officialText : null;
+    const lookup = prior && priorPassage
+      ? { verification: prior, passage: priorPassage }
+      : await lookupKrAuthority(input.citedReference);
+    const { passage } = lookup;
+    const verification = lookup.verification.status === "VERIFIED" ? lookup.verification : prior ?? lookup.verification;
+    const manualText = input.officialTextSource === "LAWYER" || input.officialTextSource === null ? input.officialText : null;
+    const sameVerifiedQuote = !!prior && verification === prior && previous?.quotedText === input.quotedText && previous.status === "VALID";
+    const matches = passage ? hasExactQuote(passage, input.quotedText) : sameVerifiedQuote;
+    const authority = verification.status === "VERIFIED"
+      ? { lawId: verification.lawId, title: verification.title, jurisUrl: verification.url }
+      : null;
+    const status: CitationValidityStatus = matches ? "VALID" : passage ? "INVALID" : "UNVERIFIED";
+    const notes = matches
+      ? "The quotation appears in the verified Korean source passage. Claim support is a separate assessment."
+      : passage
+        ? "The quotation was not found in the verified Korean source passage."
+        : verification.status === "VERIFIED"
+          ? "The Korean authority was verified. Its source passage is unavailable for this quotation check."
+          : verification.status === "UNAVAILABLE"
+            ? "The Korean Library is unavailable. Try the citation check again later."
+            : "No exact Korean authority match was verified.";
+
+    return {
+      fields: {
+        officialText: manualText ?? passage,
+        officialTextSource: manualText ? input.officialTextSource : passage ? "KR_LIBRARY" as const : null,
+        officialTextRef: passage && !manualText && verification.status === "VERIFIED" ? verification.passageRef : null,
+        status,
+        notes,
+        resolvedLawId: authority?.lawId ?? null,
+        resolutionConfidence: authority ? 1 : null,
+        krAuthority: prior && lookup.verification.status !== "VERIFIED"
+          ? { ...prior, lastAttempt: lookup.verification.status }
+          : verification,
+        pinpoint: input.pinpoint?.trim() || null,
+        propositionType: matches ? "QUOTED" as const : null,
+        sourceWarnings: [],
+      },
+      authority,
     };
   }
 

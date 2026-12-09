@@ -1,3 +1,5 @@
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import CaseChangeReads from "./case-change-reads";
 import { diffStrategy } from "../utils/case-change-delta";
@@ -8,7 +10,13 @@ import ProceduralDeadlineRepo from "../repositories/procedural-deadline.reposito
 import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { getCaseStrategyPromptBuilder } from "../legal/prompt-registry";
-import { extractCaseStrategy, attachKeyDateDocuments } from "../utils/case-strategy-parse";
+import {
+  extractCaseStrategy,
+  attachKeyDateDocuments,
+  attachItemSources,
+  pickStrategy,
+  strategyNeedsRetry,
+} from "../utils/case-strategy-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import CaseTimelineSvc from "./case-timeline.service";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
@@ -16,6 +24,7 @@ import OrganizationRepo from "../repositories/organization.repository";
 import { STRATEGY_GENERATED_ACTION } from "../utils/strategy-staleness";
 import { checkStrategyItems, isCaseStrategyJevEnabled } from "../utils/case-strategy-jev";
 import logger from "../utils/logger";
+import HttpError from "../utils/http-error";
 
 export default class CaseStrategySvc {
   /** Fast half of a lawyer-triggered refresh of the Case Strategy panel — access check + claiming
@@ -44,9 +53,9 @@ export default class CaseStrategySvc {
     );
   }
 
-  static async generateFromDocuments(caseId: string, userId?: string) {
+  static async generateFromDocuments(caseId: string, userId?: string, opts: { requireComplete?: boolean } = {}) {
     if (userId) await CaseAccess.assertCanEdit(caseId, userId);
-    return AiGenerationLockSvc.run(caseId, "caseStrategy", () => CaseStrategySvc.generateFromDocumentsInner(caseId, userId));
+    return AiGenerationLockSvc.run(caseId, "caseStrategy", () => CaseStrategySvc.generateFromDocumentsInner(caseId, userId, opts.requireComplete));
   }
 
   /** Judges the plan's recommended-approach items against the case data (case-strategy-jev.ts) and
@@ -68,7 +77,7 @@ export default class CaseStrategySvc {
     }
   }
 
-  private static async generateFromDocumentsInner(caseId: string, userId?: string) {
+  private static async generateFromDocumentsInner(caseId: string, userId?: string, requireComplete?: boolean) {
     const tStart = Date.now();
     const tenantCode = await CaseAccess.resolveTenantCode(caseId);
     const ukJurisdiction = tenantCode === "UK" ? await CaseAccess.resolveUkJurisdiction(caseId) : null;
@@ -83,7 +92,8 @@ export default class CaseStrategySvc {
     // Documents are listed, and excerpts headed, by a short handle (D1, D2, …): a key date's
     // documentId is copied back far more reliably than a 36-character id, which the model garbles
     // often enough that most dates lost their source. resolveDocumentRef maps it back below.
-    const prompt = `${buildCaseStrategyPrompt(docsForPrompt(ready), ukJurisdiction)}
+    const replyLanguage = await krCaseAnalysisLanguage(caseId, tenantCode);
+    const prompt = `${buildCaseStrategyPrompt(docsForPrompt(ready), ukJurisdiction, replyLanguage)}
 
 ${wrapExtractedText("Use only these excerpts and the attached case documents.", excerptsWithHandles(pack.text, ready))}
 `;
@@ -96,7 +106,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     const tCallStart = Date.now();
     let usedSessionRetry = false;
     try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     } catch (err) {
       logger.warn("Chat Wonder case strategy: first call failed, retrying with a new session", {
         err,
@@ -105,7 +115,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       });
       usedSessionRetry = true;
       sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }
     const callMs = Date.now() - tCallStart;
     logger.info("Chat Wonder case strategy: main call done", { caseId, durationMs: callMs, usedSessionRetry, packMs });
@@ -113,22 +123,34 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     const text = result.content;
     let parsed = extractCaseStrategy(text);
 
-    // The [DATES] block is one of three the model must produce in the same reply — if it came
-    // back missing/unparseable this time, retry once before giving up on the timeline update
-    // rather than silently leaving it stale (strategy/todos from the first reply are kept either
-    // way, since those parsed fine). This retry is a second full round-trip — the likeliest place
-    // for a slow run to double its own latency, hence the explicit timing.
+    // The model must produce three blocks in the same reply. If [DATES] came back missing, or the
+    // plan ([STRATEGY]) came back missing, unreadable, or empty beside a list of to-dos, retry
+    // once before giving up, rather than leaving the timeline stale or the Recommended approach
+    // blank. Whatever the first reply did get right is kept; the retry only fills the gaps. This
+    // is a second full round-trip — the likeliest place for a slow run to double its own latency,
+    // hence the explicit timing.
     let datesRetryMs: number | null = null;
-    if (parsed && parsed.dates === undefined) {
-      logger.warn("Chat Wonder case strategy reply: DATES block missing, retrying once", { caseId });
+    if (parsed && (parsed.dates === undefined || strategyNeedsRetry(parsed))) {
+      logger.warn("Chat Wonder case strategy reply: incomplete, retrying once", {
+        caseId,
+        datesMissing: parsed.dates === undefined,
+        strategyMissing: parsed.strategy === undefined,
+        strategyEmpty: parsed.strategy?.length === 0,
+      });
       const tRetryStart = Date.now();
       try {
         const retrySessionId = await getChatWonderSessionId();
-        const retryResult = await streamChatWonderMessage(retrySessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+        const retryResult = await streamChatWonderMessage(retrySessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
         const retryParsed = extractCaseStrategy(retryResult.content);
-        if (retryParsed?.dates !== undefined) parsed = { ...parsed, dates: retryParsed.dates };
+        if (retryParsed) {
+          parsed = {
+            strategy: pickStrategy(parsed.strategy, retryParsed.strategy),
+            todos: parsed.todos ?? retryParsed.todos,
+            dates: parsed.dates ?? retryParsed.dates,
+          };
+        }
       } catch (err) {
-        logger.warn("Chat Wonder case strategy: DATES retry failed", { err, caseId, durationMs: Date.now() - tRetryStart });
+        logger.warn("Chat Wonder case strategy: retry failed", { err, caseId, durationMs: Date.now() - tRetryStart });
       }
       datesRetryMs = Date.now() - tRetryStart;
     }
@@ -139,8 +161,8 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       chunkCount: pack.chunkIds.length,
       factChunkCount: pack.factCount,
       replyChars: text.length,
-      strategyCount: parsed?.strategy.length ?? null,
-      todoCount: parsed?.todos.length ?? null,
+      strategyCount: parsed?.strategy?.length ?? null,
+      todoCount: parsed?.todos?.length ?? null,
       dateCount: parsed?.dates?.length ?? null,
       packMs,
       callMs,
@@ -148,15 +170,26 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       totalMsSoFar: Date.now() - tStart,
     });
 
+    if (requireComplete && parsed?.dates === undefined) {
+      throw new HttpError("Chat Wonder returned an incomplete case strategy", 502, "REFRESH_INVALID_OUTPUT");
+    }
     if (!parsed) return ProceduralDeadlineRepo.listProcedureItems(caseId);
 
-    if (parsed.strategy.length > 0 || parsed.todos.length > 0) {
+    await assertCaseRefreshCurrent(caseId);
+    // A list replaces the saved one only when it came back with items: a missing or empty plan
+    // (even after the retry) leaves the current Recommended approach in place rather than
+    // blanking it, and likewise for the to-dos.
+    const strategy = attachItemSources(parsed.strategy ?? [], ready);
+    const todos = attachItemSources(parsed.todos ?? [], ready);
+    const kinds = [...(strategy.length ? ["STRATEGY"] : []), ...(todos.length ? ["TODO"] : [])];
+    if (kinds.length) {
       const items = [
-        ...parsed.strategy.map((item) => ({ kind: "STRATEGY", label: item.label, sourceLabel: item.sourceLabel })),
-        ...parsed.todos.map((item) => ({ kind: "TODO", label: item.label, sourceLabel: item.sourceLabel })),
+        ...strategy.map((item) => ({ kind: "STRATEGY", label: item.label, sourceLabel: item.sourceLabel })),
+        ...todos.map((item) => ({ kind: "TODO", label: item.label, sourceLabel: item.sourceLabel })),
       ];
-      await ProceduralDeadlineRepo.replaceAiProcedureItems(caseId, items);
+      await ProceduralDeadlineRepo.replaceAiProcedureItems(caseId, items, kinds);
     }
+    if (!strategy.length) logger.warn("Chat Wonder case strategy: no plan items after retry, existing plan kept", { caseId });
 
     if (parsed.dates === undefined) {
       logger.warn("Chat Wonder case strategy: DATES block missing after retry, timeline left unchanged", { caseId });
@@ -175,6 +208,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
         });
       }
       const tWriteStart = Date.now();
+      await assertCaseRefreshCurrent(caseId);
       await CaseTimelineSvc.replaceDocumentDates(caseId, ready.map((doc) => doc.id), dates, userId);
       logger.info("Chat Wonder case strategy: timeline write done", { caseId, durationMs: Date.now() - tWriteStart });
     }
@@ -184,7 +218,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       caseId,
       actorId: userId,
       action: STRATEGY_GENERATED_ACTION,
-      payload: { strategy: parsed.strategy.length, todos: parsed.todos.length, dates: parsed.dates?.length ?? null },
+      payload: { strategy: strategy.length, todos: todos.length, dates: parsed.dates?.length ?? null },
     });
     logger.info("Chat Wonder case strategy: total", { caseId, totalMs: Date.now() - tStart });
     return ProceduralDeadlineRepo.listProcedureItems(caseId);

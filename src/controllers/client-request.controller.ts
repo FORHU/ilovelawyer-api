@@ -1,12 +1,19 @@
 import { Request, Response } from "express";
 import type { ObjectSchema } from "joi";
+import prisma from "../lib/prisma";
+import { KR_SCOPED_CONSENT } from "../markets/kr/consultation";
+import { issueScope, renewalContext, renewScoped } from "../markets/kr/scoped-consent";
+import { renewalSchema, scopeSchema } from "../validation/client-request.validation";
 import { consultationPreview } from "../services/consultation-disclosure.service";
 import ClientRequestSvc from "../services/client-request.service";
 import QuotationPaymentSvc from "../services/quotation-payment.service";
 import EngagementMessageSvc from "../services/engagement-message.service";
+import EngagementEvidenceSvc, { type EvidenceActor } from "../services/engagement-evidence.service";
 import HttpError from "../utils/http-error";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import {
+  engagementEvidencePageSchema,
+  withdrawEvidenceSchema,
   approvalConsentSchema,
   clientRequestConsentSchema,
   clientRequestEligibilitySchema,
@@ -24,9 +31,14 @@ import {
   postEngagementMessageSchema,
 } from "../validation/client-request.validation";
 
-function validate<T>(schema: ObjectSchema<T>, input: unknown): T {
+function evidenceActor(req: Request): EvidenceActor {
+  const workspace = clientWorkspaceOf(req);
+  return { side: "CLIENT", userId: req.user.userId, organizationId: workspace.id, tenantCode: workspace.tenantCode };
+}
+
+function validate<T>(schema: ObjectSchema<T>, input: unknown, code?:string): T {
   const { error, value } = schema.validate(input, { stripUnknown: true, convert: true });
-  if (error) throw new HttpError(error.message, 400);
+  if (error) throw new HttpError(error.message, 400, code);
   return value;
 }
 
@@ -37,10 +49,19 @@ export default class ClientRequestCtrl {
     res.json(await consultationPreview(clientWorkspaceOf(req), req.params.caseId));
   }
 
+  static async scope(req:Request,res:Response) {
+    res.json(await issueScope(clientWorkspaceOf(req),req.user.userId,req.params.caseId,validate(scopeSchema,req.body)));
+  }
+
   static async consent(req: Request, res: Response) {
-    const { direct, selective } = validate(clientRequestConsentSchema, req.query);
+    const { direct, selective, requestId } = validate(clientRequestConsentSchema, req.query);
     // In the client's site's words (Korean on KR).
-    res.status(200).json(ClientRequestSvc.consent(direct, clientWorkspaceOf(req).tenantCode, selective));
+    const ws = clientWorkspaceOf(req);
+    if (requestId) {
+      if (!direct || !selective) throw new HttpError("Consultation unavailable",404);
+      await renewalContext(prisma,ws,req.user.userId,requestId);
+    }
+    res.status(200).json(ClientRequestSvc.consent(direct, ws.tenantCode, selective, !!requestId));
   }
 
   static async eligibility(req: Request, res: Response) {
@@ -49,8 +70,8 @@ export default class ClientRequestCtrl {
   }
 
   static async create(req: Request, res: Response) {
-    const input = validate(createClientRequestSchema, req.body);
-    res.status(201).json(await ClientRequestSvc.create(clientWorkspaceOf(req), req.user.userId, input));
+    const input = validate(createClientRequestSchema, req.body, req.body?.consentVersion === KR_SCOPED_CONSENT || req.body?.approvalConsent ? "CONSENT_REQUIRED" : undefined);
+    res.status(201).json(await ClientRequestSvc.create(clientWorkspaceOf(req), req.user.userId, input, req.get("Idempotency-Key")));
   }
 
   static async list(req: Request, res: Response) {
@@ -64,6 +85,12 @@ export default class ClientRequestCtrl {
 
   static async approvalConsents(req: Request, res: Response) {
     if (clientWorkspaceOf(req).tenantCode !== "KR") throw new HttpError("Unavailable", 404);
+    if (["approvalConsent","expectedGenerationId","sharedDocumentIds","shareConversation","summaryVersion"].some(k=>k in (req.body ?? {}))) {
+      const body = validate(renewalSchema,req.body,"CONSENT_REQUIRED");
+      await renewScoped(clientWorkspaceOf(req),req.user.userId,req.params.id,body);
+      res.json(await ClientRequestSvc.get(req.user.userId,req.params.id));
+      return;
+    }
     const body = validate(approvalConsentSchema, req.body);
     res.status(200).json(await ClientRequestSvc.approvalConsents(req.user.userId, req.params.id, body));
   }
@@ -126,14 +153,38 @@ export default class ClientRequestCtrl {
   static async messages(req: Request, res: Response) {
     const { claimId, ...query } = validate(listEngagementMessagesSchema, req.query);
     const thread = await EngagementMessageSvc.forClient(req.user.userId, req.params.id, claimId);
-    res.status(200).json(await EngagementMessageSvc.list(thread, "CLIENT", query));
+    res.set("Cache-Control", "private, no-store").status(200).json(await EngagementMessageSvc.list(thread, "CLIENT", query, evidenceActor(req)));
   }
 
   static async postMessage(req: Request, res: Response) {
     const { claimId } = validate(engagementThreadSchema, req.query);
     const body = validate(postEngagementMessageSchema, req.body ?? {});
     const thread = await EngagementMessageSvc.forClient(req.user.userId, req.params.id, claimId);
-    res.status(201).json(await EngagementMessageSvc.post(thread, "CLIENT", req.user.userId, body));
+    const key = req.get("Idempotency-Key");
+    const message = body.expectedRevisionId !== undefined || key !== undefined
+      ? await EngagementMessageSvc.postEvidence(thread, evidenceActor(req), body, key)
+      : await EngagementMessageSvc.post(thread, "CLIENT", req.user.userId, body);
+    res.set("Cache-Control", "private, no-store").status(201).json(message);
+  }
+
+  static async eligibleEvidence(req: Request, res: Response) {
+    const { cursor, limit } = validate(engagementEvidencePageSchema, req.query);
+    res.set("Cache-Control", "private, no-store").json(await EngagementEvidenceSvc.picker(evidenceActor(req), req.params.id, limit, cursor));
+  }
+
+  static async evidence(req: Request, res: Response) {
+    const { cursor, limit } = validate(engagementEvidencePageSchema, req.query);
+    res.set("Cache-Control", "private, no-store").json(await EngagementEvidenceSvc.list(evidenceActor(req), req.params.id, limit, cursor));
+  }
+
+  static async evidenceFile(req: Request, res: Response) {
+    await EngagementEvidenceSvc.stream(evidenceActor(req), req, res);
+  }
+
+  static async withdrawEvidence(req: Request, res: Response) {
+    const { expectedGrantId } = validate(withdrawEvidenceSchema, req.body);
+    await EngagementEvidenceSvc.withdraw(evidenceActor(req), req.params.id, req.params.shareId, expectedGrantId);
+    res.set("Cache-Control", "private, no-store").status(204).end();
   }
 
   static async readMessages(req: Request, res: Response) {

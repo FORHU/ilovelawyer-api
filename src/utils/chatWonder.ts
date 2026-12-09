@@ -1,3 +1,4 @@
+import type { AudioOverviewLanguage } from "@prisma/client";
 import { maskResidentNumbers } from "./kr-resident-number";
 import type { CaseDamagesChatContext } from "../services/damage-claim.service";
 import axios from "axios";
@@ -135,6 +136,7 @@ export async function callChatWonderRest(
    * streamChatWonderMessage's opts.trace, and closes it with the reply's "why this answer". */
   opts?: {
     audience?: "clients" | "lawyers";
+    replyLanguage?: string;
     trace?: TraceRun;
     /** Who the usage row for this call is for (LlmUsage, epic #399). Defaults to `trace`'s source,
      * case and user, then "unknown". */
@@ -154,6 +156,7 @@ export async function callChatWonderRest(
     // Wire field name is `jurisdiction` — chat-wonder-v2-api's own contract (the_server.py::
     // process_persona), unrelated to our internal TenantCode rename.
     jurisdiction?: TenantCode;
+    reply_language?: string;
     trace_turn_id?: string;
   } = {
     client_app: opts?.audience === "clients",
@@ -161,6 +164,7 @@ export async function callChatWonderRest(
     user_input: prompt,
   };
   if (tenantCode) payload.jurisdiction = tenantCode;
+  if (opts?.replyLanguage) payload.reply_language = opts.replyLanguage;
   const caseId = opts?.usage?.caseId ?? opts?.trace?.caseId;
   if (caseId) payload.case_id = caseId;
   if (opts?.trace) payload.trace_turn_id = opts.trace.turnId;
@@ -726,6 +730,8 @@ function streamChatWonderMessageOnce(
    * rewrite round. */
   opts?: {
     resolveOnAnswerEnd?: boolean;
+    /** Separate script generator locale. Earlier Chat Wonder builds ignore unknown fields. */
+    audioOverviewLanguage?: AudioOverviewLanguage;
     mindMapRequested?: boolean;
     mindMapContext?: string;
     skipLegalVerify?: boolean;
@@ -754,6 +760,10 @@ function streamChatWonderMessageOnce(
     /** Internal: set by streamChatWonderMessage, filled in here as the call runs. */
     usageProbe?: ChatWonderUsageProbe;
     pin?: Awaited<ReturnType<typeof resolveLawyerTierPin>>;
+    /** Overrides STRUCTURED_DATA_WAIT_MS for this call's post-`__END__` wait — for a caller
+     * whose extra runs reliably longer than the generic budget (AudioOverviewSvc's
+     * AUDIO_OVERVIEW_WAIT_MS; see its comment for the measured timings behind that number). */
+    structuredDataWaitMs?: number;
   },
 ): Promise<ChatWonderStreamResult> {
   userInput = maskResidentNumbers(userInput, tenantCode);
@@ -884,12 +894,13 @@ function streamChatWonderMessageOnce(
         finish();
         return;
       }
+      const waitBudgetMs = opts?.structuredDataWaitMs ?? STRUCTURED_DATA_WAIT_MS;
       logger.info("Chat Wonder: __END__ frame received, waiting for structured data", {
         sessionId,
         timeToEndFrameMs: endFrameAt - streamStartedAt,
-        structuredDataWaitBudgetMs: STRUCTURED_DATA_WAIT_MS,
+        structuredDataWaitBudgetMs: waitBudgetMs,
       });
-      postEndTimer = setTimeout(() => finish(), STRUCTURED_DATA_WAIT_MS);
+      postEndTimer = setTimeout(() => finish(), waitBudgetMs);
     };
 
     ws.onopen = () => {
@@ -912,6 +923,7 @@ function streamChatWonderMessageOnce(
             case_document_manifest?: { id: string; name: string; category: string | null }[];
             case_document_texts?: { id: string; name: string; text: string }[];
             reply_language?: string;
+            audio_overview_language?: AudioOverviewLanguage;
             jurisdiction?: TenantCode;
             mind_map_requested?: boolean;
             case_mind_map_context?: string;
@@ -930,6 +942,9 @@ function streamChatWonderMessageOnce(
           }
           if (replyLanguage) {
             payload.reply_language = replyLanguage;
+          }
+          if (opts?.audioOverviewLanguage) {
+            payload.audio_overview_language = opts.audioOverviewLanguage;
           }
           // chat-wonder-v2-api#145 (CW-6): the only thing that tells chat-wonder which tenant's
           // allowed-language set to clamp the reply to — mirrors callChatWonderRest's existing

@@ -11,8 +11,10 @@ import { getAdminTenant, tenantOwnership } from "../context/admin-tenant";
 
 /** Tables left out of a user's export on purpose.
  * - Session: refresh tokens, which are credentials, not the user's data.
- * - TenantSetting: operator configuration; the user only appears as "last edited by". */
-export const EXPORT_EXCLUDED_MODELS: ReadonlySet<string> = new Set(["Session", "TenantSetting"]);
+ * - TenantSetting: operator configuration; the user only appears as "last edited by".
+ * - LawyerInvite: an operator record. For the admin who sent invites it would hand over other
+ *   people's addresses; for the invited lawyer it holds nothing User doesn't already (their email). */
+export const EXPORT_EXCLUDED_MODELS: ReadonlySet<string> = new Set(["Session", "TenantSetting", "LawyerInvite"]);
 
 /** Tables where only the rows the user themselves caused belong in their export. Their other
  * rows (other people acting on the user's case) are not the user's data. */

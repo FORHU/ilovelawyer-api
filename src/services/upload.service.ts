@@ -43,7 +43,7 @@ export type LawyerPresignItem =
 
 /** Seconds a lawyer upload's URL and grant stay valid: an hour plus the file's time at a slow
  * line's rate, at most a day. */
-export function lawyerUploadExpirySeconds(fileSize: number): number {
+export function uploadExpirySeconds(fileSize: number): number {
   return Math.min(LAWYER_UPLOAD_MAX_EXPIRY_SECONDS, 3600 + Math.ceil(fileSize / LAWYER_UPLOAD_MIN_RATE_BYTES_PER_SECOND));
 }
 
@@ -55,12 +55,13 @@ export function multipartPartSize(fileSize: number): number {
 }
 
 /**
- * The lawyer app's upload endpoints (folder upload plan, phases 2–3): the same presign → S3 PUT →
+ * The upload pipeline behind the lawyer app's /api/lawyer/uploads and the client app's
+ * /api/client/cases/:caseId/uploads (client upload parity plan): the same presign → S3 PUT →
  * confirm pipeline as /api/documents, but with no size limit at all — not per file, per upload, per
  * lawyer or per plan (decided 2026-12-04). Each file can name a folder, and large files go up in parts
- * (S3 multipart upload). The client app and the old endpoints keep their 1 GB checks.
+ * (S3 multipart upload).
  */
-export default class LawyerUploadSvc {
+export default class UploadSvc {
   /** Each named folder must be in the upload's case, or — with no case — its consultation. */
   static async assertFoldersFit(folderIds: (string | null | undefined)[], caseId?: string, consultationId?: string) {
     const ids = [...new Set(folderIds.filter((id): id is string => !!id))];
@@ -96,9 +97,9 @@ export default class LawyerUploadSvc {
     consultationId?: string,
   ): Promise<LawyerPresignItem[]> {
     await DocumentSvc.assertCanUploadTo(scope, userId, caseId, consultationId);
-    await LawyerUploadSvc.assertFoldersFit(files.map((f) => f.folderId), caseId, consultationId);
+    await UploadSvc.assertFoldersFit(files.map((f) => f.folderId), caseId, consultationId);
     const planned = files.map((file) => {
-      const expiresIn = lawyerUploadExpirySeconds(file.fileSize);
+      const expiresIn = uploadExpirySeconds(file.fileSize);
       return { file, key: DocumentSvc.newUploadKey(userId, file.filename, caseId, consultationId), expiresIn, expiresAt: new Date(Date.now() + expiresIn * 1000) };
     });
     // The grants confirm checks each file against (destination, name, size, type, folder).
@@ -117,7 +118,7 @@ export default class LawyerUploadSvc {
     });
 
     try {
-      return await Promise.all(planned.map(({ file, key, expiresIn }) => LawyerUploadSvc.sign(key, file, expiresIn)));
+      return await Promise.all(planned.map(({ file, key, expiresIn }) => UploadSvc.sign(key, file, expiresIn)));
     } catch (err) {
       // Nothing can be uploaded against these grants now.
       await prisma.documentUploadGrant.updateMany({ where: { key: { in: planned.map((p) => p.key) }, userId }, data: { cancelledAt: new Date() } });
@@ -137,7 +138,7 @@ export default class LawyerUploadSvc {
   /** Assembles a multipart upload's parts into the object, before confirm. S3 checks the upload
    * id belongs to the key. */
   static async completeMultipart(userId: string, key: string, uploadId: string, parts: { partNumber: number; etag: string }[]) {
-    await LawyerUploadSvc.openGrant(userId, key);
+    await UploadSvc.openGrant(userId, key);
     try {
       await completeMultipartUpload(key, uploadId, parts);
     } catch (err) {
@@ -165,7 +166,7 @@ export default class LawyerUploadSvc {
   /** Files already in S3 become documents, each checked against its grant from presign. */
   static async confirm(scope: WorkspaceScope, userId: string, items: LawyerConfirmItem[], caseId?: string, consultationId?: string) {
     // A folder deleted since presign: refuse rather than fail on the foreign key.
-    await LawyerUploadSvc.assertFoldersFit(items.map((i) => i.folderId), caseId, consultationId);
-    return DocumentSvc.createMany(scope, userId, items, caseId, consultationId, { batchLimit: false });
+    await UploadSvc.assertFoldersFit(items.map((i) => i.folderId), caseId, consultationId);
+    return DocumentSvc.createMany(scope, userId, items, caseId, consultationId);
   }
 }

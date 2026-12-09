@@ -5,6 +5,7 @@ import helmet from "helmet";
 import swaggerUi from "swagger-ui-express";
 import router from "./routes";
 import CaseLawyerInviteCtrl from "./controllers/case-lawyer-invite.controller";
+import LawyerInviteCtrl from "./controllers/lawyer-invite.controller";
 import ForhuPaymentWebhookCtrl from "./controllers/forhu-payment-webhook.controller";
 import asyncHandler from "./utils/async-handler";
 import KrAiTransferNoticeSvc from "./services/kr-ai-transfer-notice.service";
@@ -78,6 +79,16 @@ const previewLimiter = rateLimit({
   message: { message: "Too many attempts. Try again in a few minutes." },
 });
 app.post("/api/case-lawyer-invites/:token/preview", previewLimiter, asyncHandler(CaseLawyerInviteCtrl.preview));
+
+// The lawyer app's sign-up page reading an admin's lawyer invite (LawyerInviteSvc): public and outside
+// the /api router like the lookup above. Per IP, tighter than the global limit: an unknown token and a
+// replaced one answer the same 404, and this keeps guessing slow.
+const lawyerInviteLookupLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  message: { message: "Too many attempts. Try again in a few minutes." },
+});
+app.get("/api/lawyer-invites/:token", lawyerInviteLookupLimiter, asyncHandler(LawyerInviteCtrl.lookup));
 
 // Use router for routing
 app.use("/api", router);

@@ -4,6 +4,7 @@ import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 import { openField, sealField } from "../utils/field-crypto";
 import { emitToUser } from "../lib/socket";
+import EngagementEvidenceSvc, { type EvidenceActor } from "./engagement-evidence.service";
 import {
   CLIENT_HANDOFF_SOCKET_EVENTS,
   type EngagementDocumentAddedEvent,
@@ -65,7 +66,7 @@ function toDto(row: Row, hired: boolean): EngagementMessage | null {
       side: row.side,
     },
     body,
-    document: row.document
+    document: row.document && !row.evidenceShare
       ? { id: row.document.id, filename: row.document.name, submittedBy: { id: row.document.userId, name: nameOf(row.document.user) }, submittedAt: row.document.createdAt.toISOString() }
       : null,
     createdAt: row.createdAt.toISOString(),
@@ -103,14 +104,43 @@ export default class EngagementMessageSvc {
   }
 
   /** A page of the thread, oldest first, and how many of the other side's messages `side` hasn't read. */
-  static async list(thread: Thread, side: Side, query: { page: number; limit: number }) {
+  static async list(thread: Thread, side: Side, query: { page: number; limit: number }, actor?: EvidenceActor) {
     const readAt = side === "LAWYER" ? thread.claim.lawyerReadAt : thread.claim.clientReadAt;
     const hired = thread.claim.outcome === "ENGAGED";
     const [{ total, data }, unread] = await Promise.all([
       EngagementMessageRepo.list(thread.claim.id, query.page, query.limit),
       EngagementMessageRepo.countFrom(thread.claim.id, other(side) as EngagementMessageSide, readAt),
     ]);
-    return { total, unread, data: data.flatMap((row) => toDto(row, hired) ?? []) };
+    const scope = actor && await EngagementEvidenceSvc.scope(actor, thread.id, thread.claim.id);
+    const messages = await Promise.all(data.map(async row => {
+      const message = toDto(row, hired);
+      if (!message || !row.evidenceShare || !scope) return message;
+      return { ...message, attachment: await EngagementEvidenceSvc.attachment(scope, row.evidenceShare.id, actor) };
+    }));
+    return { total, unread, data: messages.filter(message => message !== null), evidenceSharing: !!scope };
+  }
+
+  static async postEvidence(thread: Thread, actor: EvidenceActor, input: {
+    body?: string; documentId?: string; expectedRevisionId?: string;
+  }, key: string | undefined) {
+    if (!input.documentId || !input.expectedRevisionId || !key || !/^[A-Za-z0-9._:-]{1,128}$/.test(key)) {
+      throw new HttpError("A document, revision and retry key are required", 400, "EVIDENCE_SHARE_INPUT");
+    }
+    const body = input.body?.trim() ?? "";
+    const { share, created } = await EngagementEvidenceSvc.create(actor, thread.id, thread.claim.id, {
+      documentId: input.documentId, expectedRevisionId: input.expectedRevisionId, key, body, sealedBody: sealField(body, BODY, true),
+    });
+    const row = await EngagementMessageRepo.byId(share.messageId);
+    const message = toDto(row, true)!;
+    if (created) {
+      const event: EngagementMessageEvent = { requestId: thread.id, claimId: thread.claim.id, message };
+      emitToUser(share.recipientId, CLIENT_HANDOFF_SOCKET_EVENTS.ENGAGEMENT_MESSAGE, event);
+    }
+    const scope = await EngagementEvidenceSvc.scope(actor, thread.id, thread.claim.id);
+    const attachment = await EngagementEvidenceSvc.attachment(scope, share.id, actor);
+    // Storage lookup can outlast a concurrent closure or consent change.
+    const currentScope = attachment && await EngagementEvidenceSvc.scope(actor, thread.id, thread.claim.id);
+    return { ...message, attachment: currentScope && currentScope.consentVersion === share.consentVersion ? attachment : null };
   }
 
   /** Marks the thread read for `side`, now. */

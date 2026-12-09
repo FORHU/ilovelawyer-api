@@ -1,7 +1,7 @@
 import { flagCaseFiles } from "./case-file-cleanup";
 import prisma from "../lib/prisma";
 import CaseAccess from "../utils/case-access";
-import { CaseStatus, ClientSide, Prisma } from "@prisma/client";
+import { AudioOverviewLanguage, CaseStatus, ClientSide, Prisma } from "@prisma/client";
 import { getStableProxyFileUrl } from "../utils/s3";
 import { organizationIdOf, scopeWhere, type WorkspaceScope } from "../utils/workspace";
 
@@ -313,11 +313,19 @@ export default class CaseRepo {
     return prisma.case.findUnique({ where: { id }, select: { language: true } });
   }
 
+  static async findAudioOverviewLanguage(id: string) {
+    return prisma.case.findUnique({ where: { id }, select: { audioOverviewLanguage: true } });
+  }
+
+  static async updateAudioOverviewLanguage(id: string, audioOverviewLanguage: AudioOverviewLanguage | null) {
+    return prisma.case.update({ where: { id }, data: { audioOverviewLanguage }, select: { audioOverviewLanguage: true } });
+  }
+
   /** Unscoped, same as findLanguage — the case header a background AI prompt opens with. */
   static async findPromptHeader(id: string) {
     return prisma.case.findUnique({
       where: { id },
-      select: { caseName: true, actionType: true, jurisdiction: true, ukJurisdiction: true },
+      select: { caseName: true, actionType: true, jurisdiction: true, ukJurisdiction: true, language: true },
     });
   }
 

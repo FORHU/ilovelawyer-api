@@ -1,3 +1,4 @@
+import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import ManualEditLog from "./manual-edit-log.service";
 import { fieldChanges } from "../utils/manual-edit-changes";
 import CaseAccess from "../utils/case-access";
@@ -245,6 +246,7 @@ export default class EvidenceIntelligenceSvc {
       dropped: delta.droppedCount,
       jevClassified: natures.size,
     });
+    await assertCaseRefreshCurrent(caseId);
     return { rows: await EvidenceRepo.replaceContradictions(caseId, rows), delta };
   }
 

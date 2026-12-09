@@ -115,15 +115,34 @@ describe("ClientOverviewSvc", () => {
       expect(error?.status).to.equal(429);
       expect(error?.code).to.equal("OVERVIEW_DAILY_LIMIT");
     });
+
+    it("on KR, runs with the budget spent and today's cap used, and counts nothing (#291)", async () => {
+      (AiGenerationLockSvc as any).getStatus = async () => null;
+      (AiGenerationLockSvc as any).begin = async () => {};
+      (LlmUsageRepo as any).sumCostUsd = async () => CLIENT_OVERVIEW_AI_BUDGET_USD;
+      let claims = 0;
+      (ClientOverviewRepo as any).claimDailyRun = async () => (claims++, null);
+      expect(await ClientOverviewSvc.beginQueued({ ...workspace, tenantCode: "KR" }, "u1", CASE_ID)).to.equal(READ_DTO);
+      expect(claims).to.equal(0);
+    });
   });
 
   describe("beginAuto — the first-document trigger", () => {
     beforeEach(() => {
-      stash(ClientOverviewRepo, ["find", "claimDailyRun"]);
+      stash(ClientOverviewRepo, ["find", "claimDailyRun", "tenantCodeOf"]);
       stash(LlmUsageRepo, ["sumCostUsd"]);
       stash(AiGenerationLockSvc, ["begin"]);
+      (ClientOverviewRepo as any).tenantCodeOf = async () => "UK";
       (LlmUsageRepo as any).sumCostUsd = async () => 0;
       (AiGenerationLockSvc as any).begin = async () => {};
+    });
+
+    it("on KR, runs with the budget spent and today's cap used (#291)", async () => {
+      (ClientOverviewRepo as any).tenantCodeOf = async () => "KR";
+      (ClientOverviewRepo as any).find = async () => null;
+      (LlmUsageRepo as any).sumCostUsd = async () => CLIENT_OVERVIEW_AI_BUDGET_USD;
+      (ClientOverviewRepo as any).claimDailyRun = async () => null;
+      expect(await ClientOverviewSvc.beginAuto(CASE_ID)).to.equal(true);
     });
 
     it("runs once, the first time, when nothing has ever been generated", async () => {

@@ -35,7 +35,14 @@ async function transfer(caseId: string, id: string) {
       const key = `documents/cases/${caseId}/approved/${row.destinationId}${extname(original.key)}`;
       let status: TransferStatus = "AVAILABLE";
       try {
-        await CaseCopySvc.copyObject(original.key, key);
+        if (original.versionId !== undefined) {
+          if (!original.versionId || original.versionId === "null") throw new Error("Missing immutable version");
+          await tx.$queryRaw`SELECT id FROM "Document" WHERE id = ${original.sourceDocumentId} FOR SHARE`;
+          await tx.$queryRaw`SELECT id FROM "File" WHERE id = ${row.sourceFileId} FOR SHARE`;
+          const source = await tx.document.findFirst({where: { id: original.sourceDocumentId, status: "ACTIVE", fileId: row.sourceFileId, file: {deletedAt: null, OR: [{fileStatus:null}, {fileStatus:{not:"FOR_DELETION"}}], s3Key: original.key} }, select: {id:true}});
+          if (!source) status = "MISSING";
+          else await CaseCopySvc.copyObject(original.key, key, original.versionId);
+        } else await CaseCopySvc.copyObject(original.key, key);
       } catch (error) {
         status = absentObject(error) ? "MISSING" : "COPY_FAILED";
       }
