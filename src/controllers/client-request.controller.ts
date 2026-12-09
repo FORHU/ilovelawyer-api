@@ -4,7 +4,7 @@ import prisma from "../lib/prisma";
 import { KR_SCOPED_CONSENT } from "../markets/kr/consultation";
 import { issueScope, renewalContext, renewScoped } from "../markets/kr/scoped-consent";
 import { renewalSchema, scopeSchema } from "../validation/client-request.validation";
-import { consultationPreview } from "../services/consultation-disclosure.service";
+import { consultationPreview, excludedDocuments } from "../services/consultation-disclosure.service";
 import ClientRequestSvc from "../services/client-request.service";
 import ClientRequestNotifySvc from "../services/client-request-notify.service";
 import QuotationPaymentSvc from "../services/quotation-payment.service";
@@ -48,6 +48,10 @@ function validate<T>(schema: ObjectSchema<T>, input: unknown, code?:string): T {
 export default class ClientRequestCtrl {
   static async preview(req: Request, res: Response) {
     res.json(await consultationPreview(clientWorkspaceOf(req), req.params.caseId));
+  }
+
+  static async excludedDocuments(req: Request, res: Response) {
+    res.json(await excludedDocuments(clientWorkspaceOf(req), req.params.caseId));
   }
 
   static async scope(req:Request,res:Response) {

@@ -21,10 +21,54 @@ export interface ConsultationDisclosure {
   clientNote?: string;
   summary: string;
   documentIds: string[];
+  /** The case's FAILED files when the client sent, which they were told won't reach the lawyer
+   * (ilovelawyer-client#316) — counted into the lawyer's unsharedClientDocumentCount. Absent on
+   * disclosures frozen before it. */
+  unreadableDocumentIds?: string[];
   transcript: IntakePackageMessage[];
   conflictNames: string[];
   lawyerId: string;
 }
+export type ExcludedReason = "CORRUPTED" | "UNSUPPORTED" | "PROCESSING_FAILED" | "PENDING";
+export interface ExcludedDocument {
+  id: string;
+  name: string;
+  reason: ExcludedReason;
+}
+
+/** The case's files that can't be read, or are still being read, and so won't (or may not) reach
+ * the lawyer (ilovelawyer-client#316). FAILED files carry #193's failureReason; PENDING ones are
+ * still being read when the client sends. Only unreadable files: a READY file the client leaves
+ * unselected is never here. On UK/KR a PENDING file can still be selected (it's in the preview's
+ * `documents`), so the client app shows it only when it's selected. */
+export function excludedFrom(
+  documents: { id: string; name: string; ragStatus: string; failureReason: string | null }[],
+): ExcludedDocument[] {
+  return documents.flatMap((d): ExcludedDocument[] => {
+    if (d.ragStatus === "PENDING") return [{ id: d.id, name: d.name, reason: "PENDING" }];
+    if (d.ragStatus !== "FAILED") return [];
+    const reason = d.failureReason === "CORRUPTED" || d.failureReason === "UNSUPPORTED" ? d.failureReason : "PROCESSING_FAILED";
+    return [{ id: d.id, name: d.name, reason }];
+  });
+}
+
+/** excludedFrom for any tenant's client case — what PH's request form loads, since PH has no
+ * consultation preview (GET /api/client/cases/:caseId/excluded-documents). */
+export async function excludedDocuments(workspace: ClientWorkspace, caseId: string) {
+  const source = await prisma.case.findFirst({
+    where: { id: caseId, organizationId: workspace.id, status: "ACTIVE", clientPurgeAt: null },
+    select: {
+      documents: {
+        where: { status: "ACTIVE", organizationId: workspace.id },
+        select: { id: true, name: true, ragStatus: true, failureReason: true },
+        orderBy: { id: "asc" },
+      },
+    },
+  });
+  if (!source) throw new HttpError("Case not found", 404);
+  return { excludedDocuments: excludedFrom(source.documents) };
+}
+
 export function readDisclosure(stored: string): ConsultationDisclosure {
   const json = openField(stored, "ClientRequest.disclosure");
   if (!json)
@@ -55,6 +99,7 @@ export async function consultationPreview(
           id: true,
           name: true,
           ragStatus: true,
+          failureReason: true,
           file: { select: { s3Key: true, deletedAt: true, fileStatus: true } },
         },
         orderBy: { id: "asc" },
@@ -106,7 +151,11 @@ export async function consultationPreview(
       JSON.stringify([caseId, requestSummary, caseAreas, summary, documents]),
     )
     .digest("hex");
-  return { requestSummary, caseAreas, summary, summaryVersion, documents };
+  // Not in summaryVersion: a file finishing its read would otherwise send the client back to
+  // review an unchanged summary (SUMMARY_CHANGED). A file that fails drops out of `documents`,
+  // which already changes the version.
+  const excludedDocuments = excludedFrom(source.documents);
+  return { requestSummary, caseAreas, summary, summaryVersion, documents, excludedDocuments };
 }
 
 export async function freezeDisclosure(
@@ -163,6 +212,7 @@ export async function freezeDisclosure(
     summary: preview.summary,
     clientNote: workspace.tenantCode === "UK" ? input.note?.trim() ?? "" : "",
     documentIds,
+    unreadableDocumentIds: preview.excludedDocuments.filter((d) => d.reason !== "PENDING").map((d) => d.id),
     transcript,
     conflictNames: names,
     lawyerId,

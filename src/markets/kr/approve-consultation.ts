@@ -127,7 +127,7 @@ function recordApproval(a: Approval) {
         notes: disclosure ? disclosure.summary : source.notes,
       },
     });
-    await captureApprovedHandoff(tx, source, owned.id, now, disclosure?.documentIds, accepted?.snapshot.pins);
+    await captureApprovedHandoff(tx, source, owned.id, now, disclosure?.documentIds, accepted?.snapshot.pins, disclosure?.unreadableDocumentIds);
     const claim = await tx.clientRequestClaim.updateMany({
       where: {
         id: a.claimId,

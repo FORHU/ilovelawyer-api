@@ -1081,6 +1081,11 @@ model Case {
   copiedFromCaseId      String?
   copiedFromOrgName     String?
   copiedAt              DateTime?
+  /// Set when CaseSeedSvc.seed builds a lawyer's case from a client's: how many of the client's
+  /// ACTIVE documents weren't shared into it because they couldn't be read (ragStatus FAILED), had
+  /// no stored object, or failed to copy in S3 (ilovelawyer-client#316). Null on every other case.
+  /// Approved-handoff cases (KR, UK/KR selective) derive the same count from their transfers instead.
+  unsharedClientDocumentCount Int?
   /// Lifetime count of invited-lawyer-preview analysis runs against this case (invited-lawyer-preview
   /// plan, T3). Counted per Case rather than per CaseLawyerInvite, because createInvite mints a new
   /// invite row on every call — a per-invite cap costs nothing to bypass. Checked against a small

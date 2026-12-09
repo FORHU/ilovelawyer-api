@@ -88,6 +88,14 @@ export async function deliverApprovedHandoff(caseId: string) {
   for (let i = 0; i < pending.length; i += 3) await Promise.all(pending.slice(i, i + 3).map((row) => transfer(caseId, row.id)));
 }
 
+/** How many of the client's documents never reached this lawyer's case (ilovelawyer-client#316):
+ * the count recorded when it was seeded or captured, plus any approved transfer that has since
+ * failed to copy or found its original gone. Null when the case wasn't built from a client's. */
+export async function unsharedClientDocumentCount(caseId: string, recorded: number | null) {
+  const failed = await prisma.approvedHandoffTransfer.count({ where: { caseId, status: { in: ["COPY_FAILED", "MISSING"] } } });
+  return recorded === null && !failed ? null : (recorded ?? 0) + failed;
+}
+
 export async function approvedHandoff(caseId: string, userId: string, retrySource?: string) {
   const owned = await CaseAccess.loadAccessibleCase(caseId, userId);
   if (retrySource !== undefined) {

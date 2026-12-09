@@ -13,6 +13,7 @@ import { IncomingCaseDocument, CaseWithParties } from "../types/case.types";
 import { CasePermission, CaseStatus, OrganizationRole } from "@prisma/client";
 import SecurityAuditSvc from "./security-audit.service";
 import AccountLimitsSvc from "./account-limits.service";
+import { unsharedClientDocumentCount } from "../markets/kr/approved-handoff";
 import type { WorkspaceScope } from "../utils/workspace";
 
 export default class CaseSvc {
@@ -102,7 +103,11 @@ export default class CaseSvc {
     const caseRecord = await CaseRepo.findById(id, scope);
     if (!caseRecord) throw new HttpError("Case not found", 404);
     const [withContext] = await CaseRepo.withCopyContext([caseRecord], userId);
-    return withContext;
+    // Studio → Documents notes the client's files that couldn't be shared (ilovelawyer-client#316).
+    return {
+      ...withContext,
+      unsharedClientDocumentCount: await unsharedClientDocumentCount(id, caseRecord.unsharedClientDocumentCount),
+    };
   }
 
   /** update/archive/unarchive (and their bulk forms, which loop these) take the same bar as
