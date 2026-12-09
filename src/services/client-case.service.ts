@@ -45,6 +45,7 @@ import { randomUUID } from "crypto";
 import { evidenceSyncStatus } from "../utils/evidence-sync-status";
 import { suggestNextEvidence } from "../utils/chatWonder";
 import { supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
+import { defaultCaseLanguage } from "../utils/case-analysis-language";
 
 type EngagedLawyer = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>;
 
@@ -370,6 +371,7 @@ export default class ClientCaseSvc {
       clientSide: input.side ?? null,
       parties: (input.others ?? []).map((o) => ({ name: o.name, designation: o.role })),
       ...(input.notes ? { notes: input.notes } : {}),
+      language: defaultCaseLanguage(workspace.tenantCode),
       clientCredits: credits,
     });
     // No Consultation pre-created here anymore — the intake pipeline has no thread/session

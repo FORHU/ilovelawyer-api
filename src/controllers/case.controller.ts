@@ -7,6 +7,7 @@ import HttpError from "../utils/http-error";
 import { PartyInput } from "../repositories/case.repository";
 import { IncomingCaseDocument } from "../types/case.types";
 import { normalizeCaseBody } from "../utils/case.utils";
+import { defaultCaseLanguage } from "../utils/case-analysis-language";
 import {
   createCaseSchema,
   listCasesSchema,
@@ -21,15 +22,18 @@ export default class CaseCtrl {
     const { error, value } = createCaseSchema.validate(req.body);
     if (error) throw new HttpError(error.message, 400);
 
-    const result = await CaseSvc.create(workspaceOf(req), req.user.userId, workspaceOf(req).role, normalizeCaseBody(value) as {
-      caseName: string;
-      actionType?: string;
-      jurisdiction?: string;
-      ukJurisdiction?: string;
-      clientSide?: ClientSide | null;
-      notes?: string;
-      parties?: PartyInput[];
-      confidential?: boolean;
+    const result = await CaseSvc.create(workspaceOf(req), req.user.userId, workspaceOf(req).role, {
+      ...(normalizeCaseBody(value) as {
+        caseName: string;
+        actionType?: string;
+        jurisdiction?: string;
+        ukJurisdiction?: string;
+        clientSide?: ClientSide | null;
+        notes?: string;
+        parties?: PartyInput[];
+        confidential?: boolean;
+      }),
+      language: defaultCaseLanguage(workspaceOf(req).tenantCode),
     });
     return res.status(201).json(result);
   }
