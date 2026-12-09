@@ -8,7 +8,7 @@ import { PDFParse } from "pdf-parse";
 import { aiBlocks, buildBriefDocument, type BriefBlock, type BriefDocument } from "../src/utils/case-brief-document";
 import { renderBriefToPdf, usesKoreanFont } from "../src/utils/case-brief-pdf-renderer";
 import { renderBriefToDocx } from "../src/utils/case-brief-docx-renderer";
-import { markdownToBlocks, markdownToPlainText, parseInline } from "../src/utils/markdown-blocks";
+import { inlineToPlainText, markdownToBlocks, parseInline } from "../src/utils/markdown-blocks";
 import { sampleSnapshot, type SampleJurisdiction } from "./support/case-brief-samples";
 
 type ListBlock = Extract<BriefBlock, { type: "list" }>;
@@ -139,6 +139,36 @@ describe("markdown-blocks inline parsing", () => {
     ]);
   });
 
+  it("keeps angle-bracket text that isn't HTML (placeholders, comparisons)", () => {
+    expect(parseInline("I, <Full Name>, of legal age, for <5 years")).to.deep.equal([
+      { text: "I, <Full Name>, of legal age, for <5 years" },
+    ]);
+  });
+
+  it("a code span or escape inside a link label keeps its text", () => {
+    expect(parseInline("[`clause 9.4` \\*x\\*](https://x.example/a)")).to.deep.equal([
+      { text: "clause 9.4 *x*", link: "https://x.example/a" },
+    ]);
+  });
+
+  it("an ordinary link ending in 'Law' keeps its label; a numbered instrument is a citation", () => {
+    expect(parseInline("[Family Law](https://example.org/family-law)")).to.deep.equal([
+      { text: "Family Law", link: "https://example.org/family-law" },
+    ]);
+    expect(parseInline("[Republic Act No. 11232 Law](https://lawphil.net/ra11232)")).to.deep.equal([
+      { text: "Republic Act No. 11232", italic: true, link: "https://lawphil.net/ra11232" },
+    ]);
+  });
+
+  it("table-cell cleanup is inline only: data that looks like block markdown is kept", () => {
+    for (const value of ["> 30 days", "- PHP 5,000", "+ 10%", "# of units", "---"]) {
+      expect(inlineToPlainText(value), value).to.equal(value);
+    }
+    expect(
+      inlineToPlainText('**bold** <a href="https://x.example" class="legal-ref law">RA 1 Law</a>'),
+    ).to.equal("bold RA 1");
+  });
+
   it("emphasis wrapping a link carries over to the link text", () => {
     expect(parseInline("**See [X](https://a.example/x)**")).to.deep.equal([
       { text: "See ", bold: true },
@@ -151,7 +181,19 @@ describe("markdown-blocks block parsing", () => {
   it("drops fences, rules and blockquote markers but keeps their text", () => {
     const blocks = markdownToBlocks("```markdown\n> quoted **text**\n\n---\n\n* * *\n\nafter\n```");
     expect(blocks.map((b) => b.type)).to.deep.equal(["paragraph", "paragraph"]);
-    expect(markdownToPlainText("```\n> quoted **text**\n---\nafter\n```")).to.equal("quoted text after");
+  });
+
+  it("a wrapped line starting with a year stays in its paragraph; only 1. may interrupt one", () => {
+    expect(markdownToBlocks("Signed in May\n2024. The employer then left.").map((b) => b.type)).to.deep.equal(["paragraph"]);
+    expect(markdownToBlocks("Steps:\n1. File\n2. Serve").map((b) => b.type)).to.deep.equal(["paragraph", "list"]);
+  });
+
+  it("keepIndent keeps a drafted line's leading whitespace", () => {
+    const [p] = markdownToBlocks("                    JUAN DELA CRUZ\n                    Affiant", { keepIndent: true });
+    expect(p).to.deep.equal({
+      type: "paragraph",
+      runs: [{ text: "                    JUAN DELA CRUZ\n                    Affiant" }],
+    });
   });
 
   it("reads a GFM pipe table into a table block with plain-text cells", () => {
@@ -332,6 +374,13 @@ describe("case brief rendering smoke test (PDF + DOCX)", function () {
     expect(text).to.include("하자 보수 의무의 이행 여부");
   });
 
+  it("PH Helvetica PDF prints the peso sign as PHP instead of a junk glyph", async () => {
+    const brief = buildBriefDocument(sampleSnapshot("PH"));
+    brief.sections[0]!.blocks.push({ type: "paragraph", runs: [{ text: "Backwages of ₱420,000." }] });
+    const text = await pdfText(await renderBriefToPdf(brief));
+    expect(text).to.include("Backwages of PHP 420,000.");
+  });
+
   it("PH and UK keep Helvetica", () => {
     expect(usesKoreanFont(buildBriefDocument(sampleSnapshot("PH")))).to.equal(false);
     expect(usesKoreanFont(buildBriefDocument(sampleSnapshot("UK")))).to.equal(false);
@@ -359,5 +408,18 @@ describe("case brief rendering smoke test (PDF + DOCX)", function () {
     }
     expect(numbering).to.include('w:val="decimal"');
     expect(numbering).to.include('w:val="bullet"');
+  });
+
+  it("DOCX: a nested item of another kind than its level's first item keeps its own marker", async () => {
+    const brief = buildBriefDocument(sampleSnapshot("UK"));
+    brief.sections[0]!.blocks = aiBlocks("1. a\n   - x\n2. b\n   1. y");
+    const { document, numbering } = await docxXml(await renderBriefToDocx(brief));
+    const abstractOf = (text: string) => {
+      const paragraph = document.split("</w:p>").find((p) => p.includes(`>${text}</w:t>`))!;
+      const numId = /<w:numId w:val="(\d+)"\/>/.exec(paragraph)![1];
+      return new RegExp(`<w:num w:numId="${numId}"[^>]*><w:abstractNumId w:val="(\\d+)"/`).exec(numbering)![1];
+    };
+    // x (bullet) and y (number) sit at the same level but use different definitions.
+    expect(abstractOf("x")).to.not.equal(abstractOf("y"));
   });
 });
