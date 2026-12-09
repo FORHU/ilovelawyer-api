@@ -3,11 +3,16 @@ import { AI_FINDING_NOTE, AI_PROCEDURE_NOTE } from "../constants";
 import type { CaseSnapshotResult } from "../services/case-snapshot.service";
 import type { ReconstructionClaim } from "./case-reconstruction-claims-parse";
 import type { RedTeamClaim } from "./red-team-claims-parse";
+import { parseMarkdownBlocks, type InlineRun } from "./markdown-brief-parse";
+
+export type { InlineRun };
 
 export type BriefBlock =
   | { type: "heading1"; text: string }
   | { type: "heading2"; text: string }
-  | { type: "paragraph"; text: string; italic?: boolean }
+  | { type: "heading3"; text: string }
+  | { type: "paragraph"; runs: InlineRun[] }
+  | { type: "list"; ordered: boolean; items: InlineRun[][] }
   | { type: "notGenerated"; reason?: string }
   | { type: "table"; headers: string[]; rows: string[][] };
 
@@ -49,12 +54,11 @@ function notGenerated(reason?: string): BriefBlock {
   return { type: "notGenerated", reason };
 }
 
-function paragraphsFrom(text: string): BriefBlock[] {
-  return text
-    .split(/\n\n+/)
-    .map((p) => p.trim())
-    .filter(Boolean)
-    .map((text) => ({ type: "paragraph", text }) as BriefBlock);
+/** Plain, non-AI-authored text (a gap, a finding label, a procedure item) — never run through
+ * markdown/HTML parsing, since it isn't markdown; it still needs the `paragraph` block's `runs`
+ * shape, just as a single unstyled run. */
+function plainParagraph(text: string): BriefBlock {
+  return { type: "paragraph", runs: [{ text }] };
 }
 
 /** `reconstruction.claims`/`redTeamAssessment.claims` are `Prisma.JsonValue` at the type level —
@@ -95,7 +99,7 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
     const narrative = reconstruction?.narrative?.trim();
     sections.push({
       title: "Facts",
-      blocks: narrative ? paragraphsFrom(narrative) : [notGenerated()],
+      blocks: narrative ? parseMarkdownBlocks(narrative) : [notGenerated()],
     });
   }
 
@@ -107,9 +111,9 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
       title: "For the Court / From the Other Side",
       blocks: [
         { type: "heading2", text: "For the Court" },
-        ...(court ? paragraphsFrom(court) : [notGenerated()]),
+        ...(court ? parseMarkdownBlocks(court) : [notGenerated()]),
         { type: "heading2", text: "From the Other Side" },
-        ...(opposing ? paragraphsFrom(opposing) : [notGenerated()]),
+        ...(opposing ? parseMarkdownBlocks(opposing) : [notGenerated()]),
       ],
     });
   }
@@ -118,8 +122,7 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
   // sentence-level GROUNDED/INFERENCE/UNSUPPORTED attribution, not "Claims" — see CONTEXT.md).
   {
     const gaps = reconstruction?.gaps ?? [];
-    const gapBlocks: BriefBlock[] =
-      gaps.length > 0 ? gaps.map((g) => ({ type: "paragraph", text: g }) as BriefBlock) : [notGenerated()];
+    const gapBlocks: BriefBlock[] = gaps.length > 0 ? gaps.map(plainParagraph) : [notGenerated()];
 
     const rows = attributionRows(reconstruction?.claims);
     const attributionBlocks: BriefBlock[] = rows
@@ -156,7 +159,7 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
       for (const item of items) {
         const tag = aiTag(item.notes, AI_FINDING_NOTE, item.sourceLabel);
         const notesText = item.notes && item.notes !== AI_FINDING_NOTE ? ` — ${item.notes}` : "";
-        blocks.push({ type: "paragraph", text: `${item.label}${notesText}${tag}` });
+        blocks.push(plainParagraph(`${item.label}${notesText}${tag}`));
       }
     }
 
@@ -172,7 +175,7 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
         : strategyItems.map((item) => {
             const tag = aiTag(item.notes, AI_PROCEDURE_NOTE, item.sourceLabel);
             const notesText = item.notes && item.notes !== AI_PROCEDURE_NOTE ? ` — ${item.notes}` : "";
-            return { type: "paragraph", text: `${item.label}${notesText}${tag}` };
+            return plainParagraph(`${item.label}${notesText}${tag}`);
           });
 
     sections.push({ title: "Recommended Approach", blocks });
@@ -185,7 +188,7 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
     const rows = attributionRows(redTeam?.claims);
     const blocks: BriefBlock[] = content
       ? [
-          ...paragraphsFrom(content),
+          ...parseMarkdownBlocks(content),
           { type: "heading2", text: "Attribution" },
           rows ? { type: "table", headers: ATTRIBUTION_HEADERS, rows } : notGenerated(),
         ]

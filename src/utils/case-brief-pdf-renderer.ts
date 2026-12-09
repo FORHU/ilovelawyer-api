@@ -1,5 +1,5 @@
 import PDFDocument from "pdfkit";
-import type { BriefBlock, BriefDocument } from "./case-brief-document";
+import type { BriefBlock, BriefDocument, InlineRun } from "./case-brief-document";
 
 const DISCLAIMER = "AI-assisted draft — counsel must review.";
 const PAGE_MARGIN = 50;
@@ -69,6 +69,37 @@ function drawTable(doc: PDFKit.PDFDocument, headers: string[], rows: string[][])
   doc.moveDown(0.5);
 }
 
+function fontForRun(run: InlineRun): string {
+  if (run.bold && run.italic) return "Helvetica-BoldOblique";
+  if (run.bold) return "Helvetica-Bold";
+  if (run.italic) return "Helvetica-Oblique";
+  return "Helvetica";
+}
+
+/** Writes inline runs on one logical line: `continued: true` on every run but the last chains
+ * them without a line break between, so bold/italic/link runs can share a line with plain text. */
+function drawRuns(doc: PDFKit.PDFDocument, runs: InlineRun[]) {
+  runs.forEach((run, i) => {
+    doc.font(fontForRun(run)).text(run.text, {
+      continued: i < runs.length - 1,
+      link: run.link,
+      underline: !!run.link,
+    });
+  });
+}
+
+const LIST_INDENT = 16;
+
+function drawList(doc: PDFKit.PDFDocument, block: Extract<BriefBlock, { type: "list" }>) {
+  doc.fontSize(10);
+  block.items.forEach((item, i) => {
+    const marker = block.ordered ? `${i + 1}. ` : "• ";
+    doc.text(marker, { continued: true, indent: LIST_INDENT });
+    drawRuns(doc, item);
+  });
+  doc.moveDown(0.4);
+}
+
 function drawBlock(doc: PDFKit.PDFDocument, block: BriefBlock) {
   switch (block.type) {
     case "heading1":
@@ -79,12 +110,17 @@ function drawBlock(doc: PDFKit.PDFDocument, block: BriefBlock) {
       doc.font("Helvetica-Bold").fontSize(13).text(block.text);
       doc.moveDown(0.2);
       break;
+    case "heading3":
+      doc.font("Helvetica-Bold").fontSize(12).text(block.text);
+      doc.moveDown(0.2);
+      break;
     case "paragraph":
-      doc
-        .font(block.italic ? "Helvetica-Oblique" : "Helvetica")
-        .fontSize(10)
-        .text(block.text);
+      doc.fontSize(10);
+      drawRuns(doc, block.runs);
       doc.moveDown(0.4);
+      break;
+    case "list":
+      drawList(doc, block);
       break;
     case "notGenerated":
       doc

@@ -2,6 +2,7 @@ import {
   Document,
   Paragraph,
   TextRun,
+  ExternalHyperlink,
   HeadingLevel,
   Table,
   TableRow,
@@ -11,10 +12,12 @@ import {
   TableOfContents,
   WidthType,
   PageBreak,
+  LevelFormat,
 } from "docx";
-import type { BriefBlock, BriefDocument } from "./case-brief-document";
+import type { BriefBlock, BriefDocument, InlineRun } from "./case-brief-document";
 
 const DISCLAIMER = "AI-assisted draft — counsel must review.";
+const ORDERED_LIST_REFERENCE = "case-brief-ordered-list";
 
 function formatDate(date: Date | null): string {
   return date ? date.toISOString().slice(0, 10) : "—";
@@ -59,6 +62,19 @@ function tableFromBlock(block: Extract<BriefBlock, { type: "table" }>): Table {
   return new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: [headerRow, ...dataRows] });
 }
 
+/** A link run becomes an `ExternalHyperlink` wrapping a styled `TextRun`; docx has no "run that is
+ * sometimes a link" primitive, so the two cases return different element types to the same
+ * `children: (TextRun | ExternalHyperlink)[]` slot every caller below uses. */
+function docxRunFromInline(run: InlineRun): TextRun | ExternalHyperlink {
+  if (run.link) {
+    return new ExternalHyperlink({
+      link: run.link,
+      children: [new TextRun({ text: run.text, bold: run.bold, italics: run.italic, style: "Hyperlink" })],
+    });
+  }
+  return new TextRun({ text: run.text, bold: run.bold, italics: run.italic });
+}
+
 function paragraphsFromBlocks(blocks: BriefBlock[]): (Paragraph | Table)[] {
   const out: (Paragraph | Table)[] = [];
   for (const block of blocks) {
@@ -69,8 +85,22 @@ function paragraphsFromBlocks(blocks: BriefBlock[]): (Paragraph | Table)[] {
       case "heading2":
         out.push(new Paragraph({ heading: HeadingLevel.HEADING_2, text: block.text }));
         break;
+      case "heading3":
+        out.push(new Paragraph({ heading: HeadingLevel.HEADING_3, text: block.text }));
+        break;
       case "paragraph":
-        out.push(new Paragraph({ children: [new TextRun({ text: block.text, italics: block.italic })] }));
+        out.push(new Paragraph({ children: block.runs.map(docxRunFromInline) }));
+        break;
+      case "list":
+        for (const item of block.items) {
+          out.push(
+            new Paragraph({
+              children: item.map(docxRunFromInline),
+              bullet: block.ordered ? undefined : { level: 0 },
+              numbering: block.ordered ? { reference: ORDERED_LIST_REFERENCE, level: 0 } : undefined,
+            }),
+          );
+        }
         break;
       case "notGenerated":
         out.push(
@@ -105,6 +135,14 @@ export async function renderBriefToDocx(doc: BriefDocument): Promise<Buffer> {
   }
 
   const wordDoc = new Document({
+    numbering: {
+      config: [
+        {
+          reference: ORDERED_LIST_REFERENCE,
+          levels: [{ level: 0, format: LevelFormat.DECIMAL, text: "%1.", alignment: "start" }],
+        },
+      ],
+    },
     sections: [
       {
         footers: {
