@@ -93,6 +93,105 @@ describe("engagement thread (#517)", () => {
 
   afterEach(() => Object.assign(socket, { emitToUser: realEmit }));
 
+  describe("case workspace client conversation", () => {
+    const matterId = crypto.randomUUID();
+    const lookup = (id = matterId, actor = lawyerId) =>
+      request(app).get(`/api/my-cases/${id}/client-conversation`).set(asLawyer(actor));
+    const binding = () => ({ caseId: matterId, claimId });
+
+    beforeEach(async () => {
+      await prisma.case.create({ data: { id: matterId, caseName: "Assigned matter", userId: lawyerId, copiedFromCaseId: caseId } });
+      await prisma.clientRequestClaim.update({ where: { id: claimId }, data: { lawyerCaseId: matterId } });
+    });
+
+    afterEach(async () => {
+      await prisma.case.deleteMany({ where: { id: matterId } });
+    });
+
+    it("opens the exact linked history even with a newer claim and preserves receipts and socket IDs", async () => {
+      const later = await prisma.clientRequestClaim.create({ data: { lawyerId, requestId, claimedAt: new Date(Date.now() + 1000), expiresAt: new Date(), outcome: "RELEASED" } });
+      const descriptor = await lookup().expect(200).expect("Cache-Control", "private, no-store");
+      expect(descriptor.body).to.deep.equal({ requestId, claimId, clientName: "Clara Client", closed: false, ended: false });
+      await prisma.document.update({ where: { id: documentId }, data: { ragStatus: "READY" } });
+      await client.post({ body: "Original", documentId }, clientId, claimId).expect(201);
+      expect((await lawyer.list().expect(200)).body.data).to.be.empty;
+      const thread = (await lawyer.list().query(binding()).expect(200)).body;
+      expect(thread.unread).to.equal(1);
+      expect(thread.data[0].document.id).to.equal(documentId);
+      await lawyer.read().query(binding()).expect(204);
+      expect((await lawyer.list().query(binding()).expect(200)).body.unread).to.equal(0);
+      const sent = await lawyer.post({ body: "Received" }).query(binding()).expect(201);
+      expect(sent.body.claimId).to.equal(claimId);
+      expect(emitted.at(-1)?.payload.claimId).to.equal(claimId);
+      expect((await client.list(clientId, claimId).expect(200)).body.data.at(-1).id).to.equal(sent.body.id);
+      expect(await prisma.engagementMessage.count({ where: { claimId: later.id } })).to.equal(0);
+    });
+
+    it("requires both IDs on each operation and rechecks the matter, including on read", async () => {
+      for (const op of [() => lawyer.list(), () => lawyer.post({ body: "Test" }), () => lawyer.read()]) {
+        await op().query({ claimId }).expect(400);
+        await op().query({ caseId: matterId }).expect(400);
+        await op().query({ ...binding(), claimId: crypto.randomUUID() }).expect(404);
+        await op().query({ ...binding(), caseId }).expect(404);
+      }
+      await lookup().expect(200);
+      await prisma.case.update({ where: { id: matterId }, data: { userId: otherLawyerId } });
+      await lookup().expect(404);
+      await lawyer.list().query(binding()).expect(404);
+      await lawyer.post({ body: "Denied" }).query(binding()).expect(404);
+      await lawyer.read().query(binding()).expect(404);
+      const claim = await prisma.clientRequestClaim.findUniqueOrThrow({ where: { id: claimId } });
+      expect(claim.lawyerReadAt).to.equal(null);
+      expect(await prisma.engagementMessage.count({ where: { claimId } })).to.equal(0);
+    });
+
+    it("rejects guessed matters, other participants, mismatched tenants and ambiguous links", async () => {
+      await lookup(crypto.randomUUID()).expect(404);
+      await lookup(matterId, otherLawyerId).expect(404);
+      await lookup(matterId, clientId).expect(404);
+      await prisma.clientRequest.update({ where: { id: requestId }, data: { tenantId: crypto.randomUUID() } });
+      await lookup().expect(404);
+      await prisma.clientRequest.update({ where: { id: requestId }, data: { tenantId: null } });
+      await prisma.clientRequestClaim.create({ data: { lawyerId: otherLawyerId, requestId, lawyerCaseId: matterId, expiresAt: new Date() } });
+      await lookup().expect(404);
+      await lawyer.list().query(binding()).expect(404);
+    });
+
+    it("requires the assigned firm and current access to its confidential matter", async () => {
+      const tenant = await prisma.tenant.findUniqueOrThrow({ where: { code: "UK" } });
+      const firm = await prisma.organization.create({ data: {
+        tenantId: tenant.id, name: "Thread firm", slug: crypto.randomUUID(), createdById: otherLawyerId,
+        members: { create: { userId: lawyerId, role: "MEMBER", status: "ACCEPTED" } },
+      } });
+      const headers = { ...auth(lawyerId), "X-Organization-Id": firm.id };
+      try {
+        await prisma.case.update({ where: { id: matterId }, data: { organizationId: firm.id } });
+        await prisma.clientRequestClaim.update({ where: { id: claimId }, data: { organizationId: firm.id } });
+        await lookup().set(headers).expect(200);
+        await lookup().expect(404);
+        await lawyer.list().query(binding()).expect(404);
+        await prisma.case.update({ where: { id: matterId }, data: { confidential: true } });
+        await lookup().set(headers).expect(404);
+        await lawyer.post({ body: "Now inaccessible" }).set(headers).query(binding()).expect(404);
+        await lawyer.read().set(headers).query(binding()).expect(404);
+      } finally {
+        await prisma.organization.delete({ where: { id: firm.id } });
+      }
+    });
+
+    it("keeps closed and ended history read-only and the pre-hire client anonymous", async () => {
+      await prisma.clientRequest.update({ where: { id: requestId }, data: { status: "CLOSED" } });
+      expect((await lookup().expect(200)).body).to.include({ closed: true, ended: false });
+      await lawyer.list().query(binding()).expect(200);
+      expect((await lawyer.post({ body: "After close" }).query(binding()).expect(409)).body.code).to.equal("ENGAGEMENT_CLOSED");
+      await beforeHire();
+      expect((await lookup().expect(200)).body.clientName).to.equal("Client");
+      await prisma.clientRequestClaim.update({ where: { id: claimId }, data: { outcome: "NOT_CHOSEN" } });
+      expect((await lookup().expect(200)).body).to.include({ closed: false, ended: true, clientName: "Client" });
+      expect((await lawyer.post({ body: "After release" }).query(binding()).expect(409)).body.code).to.equal("THREAD_CLOSED");
+    });
+  });
+
   it("carries a message from the lawyer to the client, live, with who wrote it", async () => {
     const { body } = await lawyer.post({ body: "  Please send me your contract.  " }).expect(201);
     expect(body).to.deep.include({ requestId, claimId, body: "Please send me your contract.", document: null });

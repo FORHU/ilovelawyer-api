@@ -76,6 +76,10 @@ const threadParams: Parameter[] = [
 const claimParam: Parameter[] = [
   { name: "claimId", in: "query", schema: { type: "string", format: "uuid" }, description: "The lawyer's thread (LawyerOffer.claimId). Left out: the hired lawyer's." },
 ];
+const matterBinding: Parameter[] = ["caseId", "claimId"].map(name => ({
+  name, in: "query", schema: { type: "string", format: "uuid" },
+  description: "Supply caseId and claimId together to open the thread linked to this lawyer workspace case.",
+}));
 const threadPage: Schema = {
   type: "object",
   properties: {
@@ -1469,7 +1473,7 @@ export const clientHandoffPaths: Paths = {
       summary: "Your thread with the client, oldest first",
       description:
         "Open from joining (phase 5b), for your latest claim on the request (404 if you never joined it). Still readable once your claim ends or the engagement closes. Until you're hired, the client's messages show as \"Client\".",
-      parameters: [...requestId, ...threadParams],
+      parameters: [...requestId, ...threadParams, ...matterBinding],
       responses: { 200: ok("Messages", threadPage), 403: LAWYER_ONLY, 404: NOT_FOUND, 409: BAD_STATUS },
     }),
     post: op({
@@ -1478,7 +1482,7 @@ export const clientHandoffPaths: Paths = {
       summary: "Post in the thread",
       description:
         "While you're on the request, or engaged. The lawyer can't add documents to the client's case (read-only), so no documentId here. The client gets engagement:message. Encrypted at rest. Posting marks the thread read for you.",
-      parameters: requestId,
+      parameters: [...requestId, ...matterBinding],
       body: { type: "object", required: ["body"], properties: { body: { type: "string", maxLength: 5000 } } },
       responses: { 201: ok("Posted", ref("EngagementMessage")), 400: err("No text"), 403: LAWYER_ONLY, 404: NOT_FOUND, 409: err("ENGAGEMENT_CLOSED or THREAD_CLOSED (your claim ended)") },
     }),
@@ -1489,7 +1493,7 @@ export const clientHandoffPaths: Paths = {
       issue: "ilovelawyer-api#517", built: true,
       summary: "Mark the thread read",
       description: "The client's messages up to now stop counting as unread (the Messages button's count).",
-      parameters: requestId,
+      parameters: [...requestId, ...matterBinding],
       responses: { 204: { description: "Marked read" }, 403: LAWYER_ONLY, 404: NOT_FOUND },
     }),
   },
