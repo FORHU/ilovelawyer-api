@@ -72,6 +72,9 @@ export interface CaseData {
   clientSide?: ClientSide | null;
   notes?: string | null;
   parties?: PartyInput[];
+  /** The language the case's AI analysis panels answer in (Case.language). Unset falls through to
+   * the column's own "en" default — only KR-tenant creation sets this, to "ko". */
+  language?: string;
 }
 
 export default class CaseRepo {
