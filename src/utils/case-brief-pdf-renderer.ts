@@ -1,8 +1,111 @@
 import PDFDocument from "pdfkit";
-import type { BriefBlock, BriefDocument } from "./case-brief-document";
+import type { BriefBlock, BriefDocument, InlineRun } from "./case-brief-document";
+import { listItemLabels } from "./markdown-blocks";
+import { SUMMARY_FONT_BOLD, SUMMARY_FONT_REGULAR } from "./client-case-summary-pdf-renderer";
 
 const DISCLAIMER = "AI-assisted draft — counsel must review.";
 const PAGE_MARGIN = 50;
+const TEXT_COLOR = "#000000";
+const LINK_COLOR = "#1a56b0";
+const LIST_INDENT = 14;
+const LIST_MARKER_WIDTH = 16;
+
+/** The four faces the brief draws with. */
+export interface BriefFonts {
+  regular: string;
+  bold: string;
+  italic: string;
+  boldItalic: string;
+}
+
+const HELVETICA: BriefFonts = {
+  regular: "Helvetica",
+  bold: "Helvetica-Bold",
+  italic: "Helvetica-Oblique",
+  boldItalic: "Helvetica-BoldOblique",
+};
+
+// Pretendard (SIL OFL 1.1, the same files the client case summary PDF uses) has Hangul glyphs,
+// which the built-in PDF fonts lack. It has no italic face, so italic text (citations included)
+// falls back to the upright face; citations stay recognizable by their link color and underline.
+const PRETENDARD: BriefFonts = {
+  regular: "Brief-Regular",
+  bold: "Brief-Bold",
+  italic: "Brief-Regular",
+  boldItalic: "Brief-Bold",
+};
+
+const HANGUL_RE = /[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]/;
+
+/** A KR brief, or any brief holding Korean text, is drawn in Pretendard; every other brief keeps
+ * Helvetica. Decided once for the whole document so the faces never mix mid-page. */
+export function usesKoreanFont(document: BriefDocument): boolean {
+  const jurisdiction = document.cover.jurisdiction ?? "";
+  return /^\s*kr\s*$|korea/i.test(jurisdiction) || HANGUL_RE.test(JSON.stringify(document));
+}
+
+function fontFor(fonts: BriefFonts, run: InlineRun): string {
+  if (run.bold) return run.italic ? fonts.boldItalic : fonts.bold;
+  return run.italic ? fonts.italic : fonts.regular;
+}
+
+/** Draws runs as one wrapped paragraph. pdfkit carries a `continued: true` chain's width/indent
+ * over from its first call only, and every other option over from the previous call unless set
+ * again — so position and width go on the first call, `link`/`underline` are set on every call
+ * (null/false when the run isn't a link), and the last run ends the chain with continued: false. */
+function drawRuns(
+  doc: PDFKit.PDFDocument,
+  fonts: BriefFonts,
+  runs: InlineRun[],
+  size: number,
+  at?: { x: number; y: number; width: number },
+) {
+  const parts = runs.filter((r) => r.text.length > 0);
+  if (parts.length === 0) parts.push({ text: "" });
+  parts.forEach((run, i) => {
+    doc
+      .font(fontFor(fonts, run))
+      .fontSize(size)
+      .fillColor(run.link ? LINK_COLOR : TEXT_COLOR);
+    const options: PDFKit.Mixins.TextOptions = {
+      continued: i < parts.length - 1,
+      link: run.link ?? null,
+      underline: !!run.link,
+    };
+    if (i === 0 && at) doc.text(run.text, at.x, at.y, { ...options, width: at.width });
+    else doc.text(run.text, options);
+  });
+  doc.fillColor(TEXT_COLOR);
+}
+
+/** Bulleted / numbered list with a hanging indent: the marker sits in its own column and wrapped
+ * lines align with the item's text, not the marker. • for top-level bullets, ◦ for nested ones. */
+function drawList(doc: PDFKit.PDFDocument, fonts: BriefFonts, block: Extract<BriefBlock, { type: "list" }>) {
+  const labels = listItemLabels(block);
+  const right = doc.page.width - PAGE_MARGIN;
+  block.items.forEach((item, i) => {
+    doc.font(fonts.regular).fontSize(10);
+    // Keep the marker and the first line together: a marker alone at the foot of a page would
+    // leave its text to start on the next one.
+    if (doc.y + doc.currentLineHeight(true) > doc.page.height - doc.page.margins.bottom) doc.addPage();
+    const markerX = PAGE_MARGIN + LIST_INDENT * item.level;
+    const textX = markerX + LIST_MARKER_WIDTH + (item.ordered ? 4 : 0);
+    const y = doc.y;
+    if (item.ordered) {
+      doc.fillColor(TEXT_COLOR).text(labels[i]!.trim(), markerX, y, { width: textX - markerX, lineBreak: false });
+    } else {
+      // Drawn rather than typed: "◦" isn't in Helvetica's WinAnsi set and would print as junk.
+      const centerY = y + doc.currentLineHeight() / 2 - 0.5;
+      const bullet = doc.circle(markerX + 3, centerY, item.level === 0 ? 1.8 : 1.6);
+      if (item.level === 0) bullet.fill(TEXT_COLOR);
+      else bullet.lineWidth(0.7).stroke(TEXT_COLOR);
+    }
+    drawRuns(doc, fonts, item.runs, 10, { x: textX, y, width: right - textX });
+    doc.moveDown(0.2);
+  });
+  doc.x = PAGE_MARGIN;
+  doc.moveDown(0.3);
+}
 
 function formatDate(date: Date | null): string {
   return date ? date.toISOString().slice(0, 10) : "—";
@@ -33,14 +136,14 @@ export function measureRowHeight(doc: PDFKit.PDFDocument, cells: string[], width
 /** pdfkit has no table primitive — this hand-rolls a fixed-column-width row renderer. A row that
  * would cross the bottom margin moves to a new page (pdfkit would otherwise split it mid-cell),
  * and the header row repeats at the top of each continuation page. */
-function drawTable(doc: PDFKit.PDFDocument, headers: string[], rows: string[][]) {
+function drawTable(doc: PDFKit.PDFDocument, fonts: BriefFonts, headers: string[], rows: string[][]) {
   const usableWidth = doc.page.width - PAGE_MARGIN * 2;
   const widths = columnWidths(headers, usableWidth);
   const xs = widths.map((_, i) => PAGE_MARGIN + widths.slice(0, i).reduce((a, b) => a + b, 0));
   const bottomLimit = () => doc.page.height - PAGE_MARGIN;
 
   const drawRow = (cells: string[], bold: boolean) => {
-    doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(9);
+    doc.font(bold ? fonts.bold : fonts.regular).fontSize(9);
     const rowHeight = measureRowHeight(doc, cells, widths);
     const startY = doc.y;
     cells.forEach((cell, i) => {
@@ -56,7 +159,7 @@ function drawTable(doc: PDFKit.PDFDocument, headers: string[], rows: string[][])
 
   drawRow(headers, true);
   for (const row of rows) {
-    doc.font("Helvetica").fontSize(9);
+    doc.font(fonts.regular).fontSize(9);
     const needed = measureRowHeight(doc, row, widths) + ROW_GAP;
     const fresh = doc.y <= doc.page.margins.top + 1;
     // A row taller than a whole page can't fit anywhere — start it on a fresh page and let it run.
@@ -66,29 +169,39 @@ function drawTable(doc: PDFKit.PDFDocument, headers: string[], rows: string[][])
     }
     drawRow(row, false);
   }
+  doc.x = PAGE_MARGIN;
   doc.moveDown(0.5);
 }
 
-function drawBlock(doc: PDFKit.PDFDocument, block: BriefBlock) {
+function drawBlock(doc: PDFKit.PDFDocument, fonts: BriefFonts, block: BriefBlock) {
   switch (block.type) {
     case "heading1":
-      doc.font("Helvetica-Bold").fontSize(16).text(block.text);
+      doc.font(fonts.bold).fontSize(16).text(block.text);
       doc.moveDown(0.3);
       break;
     case "heading2":
-      doc.font("Helvetica-Bold").fontSize(13).text(block.text);
+      doc.font(fonts.bold).fontSize(13).text(block.text);
       doc.moveDown(0.2);
       break;
+    case "heading3":
+      doc.moveDown(0.2);
+      doc.font(fonts.bold).fontSize(12).text(block.text);
+      doc.moveDown(0.2);
+      break;
+    case "heading4":
+      doc.font(fonts.bold).fontSize(11).text(block.text);
+      doc.moveDown(0.15);
+      break;
     case "paragraph":
-      doc
-        .font(block.italic ? "Helvetica-Oblique" : "Helvetica")
-        .fontSize(10)
-        .text(block.text);
+      drawRuns(doc, fonts, block.runs, 10);
       doc.moveDown(0.4);
+      break;
+    case "list":
+      drawList(doc, fonts, block);
       break;
     case "notGenerated":
       doc
-        .font("Helvetica-Oblique")
+        .font(fonts.italic)
         .fontSize(10)
         .fillColor("#666666")
         .text(block.reason ?? "Not generated.");
@@ -96,7 +209,7 @@ function drawBlock(doc: PDFKit.PDFDocument, block: BriefBlock) {
       doc.moveDown(0.4);
       break;
     case "table":
-      drawTable(doc, block.headers, block.rows);
+      drawTable(doc, fonts, block.headers, block.rows);
       break;
   }
 }
@@ -108,6 +221,13 @@ export function renderBriefToPdf(document: BriefDocument): Promise<Buffer> {
     doc.on("data", (chunk: Buffer) => chunks.push(chunk));
     doc.on("end", () => resolve(Buffer.concat(chunks)));
     doc.on("error", reject);
+
+    let fonts = HELVETICA;
+    if (usesKoreanFont(document)) {
+      doc.registerFont(PRETENDARD.regular, SUMMARY_FONT_REGULAR);
+      doc.registerFont(PRETENDARD.bold, SUMMARY_FONT_BOLD);
+      fonts = PRETENDARD;
+    }
 
     const footerText = `${document.cover.caseName} — ${formatDate(document.cover.generatedAt)} — ${DISCLAIMER}`;
     const drawFooter = () => {
@@ -127,7 +247,7 @@ export function renderBriefToPdf(document: BriefDocument): Promise<Buffer> {
       doc.page.margins.bottom = 0;
       const bottom = doc.page.height - PAGE_MARGIN + 15;
       doc
-        .font("Helvetica")
+        .font(fonts.regular)
         .fontSize(8)
         .fillColor("#666666")
         .text(footerText, PAGE_MARGIN, bottom, {
@@ -142,22 +262,22 @@ export function renderBriefToPdf(document: BriefDocument): Promise<Buffer> {
     doc.on("pageAdded", drawFooter);
     drawFooter(); // pageAdded doesn't fire for the first page created by the constructor
 
-    doc.font("Helvetica-Bold").fontSize(22).text(document.cover.caseName);
+    doc.font(fonts.bold).fontSize(22).text(document.cover.caseName);
     doc
-      .font("Helvetica")
+      .font(fonts.regular)
       .fontSize(11)
       .text(`Action Type: ${document.cover.actionType ?? "—"}`)
       .text(`Jurisdiction: ${document.cover.jurisdiction ?? "—"}`)
       .text(`Generated: ${formatDate(document.cover.generatedAt)}`)
       .text(`Last Refreshed: ${formatDate(document.cover.lastRefreshedAt)}`);
-    doc.font("Helvetica-Oblique").fontSize(10).text(DISCLAIMER);
+    doc.font(fonts.italic).fontSize(10).text(DISCLAIMER);
     doc.moveDown(1);
 
     for (const section of document.sections) {
       doc.addPage();
-      doc.font("Helvetica-Bold").fontSize(18).text(section.title);
+      doc.font(fonts.bold).fontSize(18).text(section.title);
       doc.moveDown(0.5);
-      for (const block of section.blocks) drawBlock(doc, block);
+      for (const block of section.blocks) drawBlock(doc, fonts, block);
     }
 
     doc.end();
