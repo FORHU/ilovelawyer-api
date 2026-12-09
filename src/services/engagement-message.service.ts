@@ -1,6 +1,7 @@
 import type { EngagementMessageSide } from "@prisma/client";
 import EngagementMessageRepo from "../repositories/engagement-message.repository";
 import HttpError from "../utils/http-error";
+import type { Workspace } from "../utils/workspace";
 import logger from "../utils/logger";
 import { openField, sealField } from "../utils/field-crypto";
 import { emitToUser } from "../lib/socket";
@@ -83,6 +84,26 @@ function toDto(row: Row, hired: boolean): EngagementMessage | null {
  * what the other side wrote since they last read it (ClientRequestClaim.lawyerReadAt / clientReadAt).
  */
 export default class EngagementMessageSvc {
+  static async forMatter(ws: Workspace, caseId: string, expected?: { requestId: string; claimId: string }) {
+    const thread = await EngagementMessageRepo.findForMatter(ws, caseId);
+    if (!thread || (expected && (expected.requestId !== thread.id || expected.claimId !== thread.claim.id))) throw NOT_FOUND();
+    // A hired claim with a pre-hire request status is inconsistent. The normal
+    // message DTO uses the claim outcome to reveal the author, so fail closed.
+    if (thread.claim.outcome === "ENGAGED" && thread.status !== "ENGAGED" && thread.status !== "CLOSED") throw NOT_FOUND();
+    return thread;
+  }
+
+  static async clientConversation(ws: Workspace, caseId: string) {
+    const thread = await this.forMatter(ws, caseId);
+    const state = stateOf(thread);
+    const discloseName = !thread.selective && (state === "ENGAGED" || state === "CLOSED");
+    return {
+      requestId: thread.id, claimId: thread.claim.id,
+      clientName: discloseName ? nameOf(thread.client) : ANONYMOUS_CLIENT,
+      closed: state === "CLOSED", ended: state === "ENDED",
+    };
+  }
+
   /** The lawyer's thread on a request: their latest claim on it. 404 when they never joined it. */
   static async forLawyer(lawyerId: string, requestId: string): Promise<Thread> {
     const thread = await EngagementMessageRepo.findForLawyer(requestId, lawyerId);
