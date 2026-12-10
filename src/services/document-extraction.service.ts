@@ -169,6 +169,49 @@ export default class DocumentExtractionSvc {
       // Also resets a re-run FAILED row's badge back to "indexing" on a connected client.
       DocumentExtractionSvc.emit(doc, "document:started", "PENDING");
 
+      const isImage = isImageDocument(doc.mimeType, doc.name);
+      // Kicked off now, run concurrently with the download/OCR below instead of after it: the
+      // two are independent AI calls, and DocumentExtractionQueue runs one document at a time
+      // for the whole platform (CONCURRENCY=1), so adding their latencies together — instead of
+      // taking the slower of the two — multiplies straight into every other document queued
+      // behind this one. Gated on doc.fileSize (the DB's recorded size at upload time, the same
+      // value this already fell back to below) rather than the download's measured byte count,
+      // which isn't known until after the download this is meant to run alongside.
+      let visionPromise: Promise<string | null> = Promise.resolve(null);
+      if (isImage && doc.file.s3Key) {
+        if (tenantCode !== "KR" && (doc.fileSize ?? 0) <= VISION_FALLBACK_MAX_BYTES) {
+          // #159: a case-evidence image gets the structured extraction (sender/date/amount for an
+          // email screenshot, falling back to the same free-text description otherwise) instead of
+          // the plain describeImage call — same vision-fallback slot, richer result when the photo
+          // is an email/message screenshot. Non-case images (no caseId) keep the plain call.
+          visionPromise = doc.caseId
+            ? extractEvidenceFacts(doc.file.s3Key, doc.name, {
+                userId: doc.userId,
+                caseId: doc.caseId,
+                consultationId: doc.consultationId,
+              }).then((result) =>
+                result?.facts
+                  ? [
+                      "This is an email or message screenshot. Facts the AI read from it:",
+                      result.facts.sender ? `Sender: ${result.facts.sender}` : null,
+                      result.facts.date ? `Date: ${result.facts.date}` : null,
+                      result.facts.amount ? `Amount: ${result.facts.amount}` : null,
+                      result.facts.agreement ? `What was agreed: ${result.facts.agreement}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join("\n")
+                  : (result?.description ?? null),
+              )
+            : describeImage(doc.file.s3Key, doc.name, {
+                userId: doc.userId,
+                caseId: doc.caseId,
+                consultationId: doc.consultationId,
+              });
+        } else if ((doc.fileSize ?? 0) > VISION_FALLBACK_MAX_BYTES) {
+          logger.warn("Document extraction: image exceeds vision fallback size limit, skipping", { documentId, bytes: doc.fileSize });
+        }
+      }
+
       // Stage timings — the only way to tell "this document is slow because of OCR/rate
       // limiting/queue backlog" apart from each other after the fact, since none of that
       // showed up as elapsed time anywhere before this.
@@ -216,51 +259,32 @@ export default class DocumentExtractionSvc {
         pageCount: pages.length,
       });
       let trimmedPages = pages.map((p) => ({ ...p, text: p.text.trim() })).filter((p) => p.text.length > 0);
-      if (trimmedPages.length === 0 && isImageDocument(doc.mimeType, doc.name) && doc.file.s3Key) {
-        const downloadedBytes = download?.bytes ?? doc.fileSize ?? 0;
-        let description: string | null = null;
-        if (tenantCode !== "KR" && downloadedBytes <= VISION_FALLBACK_MAX_BYTES) {
-          // #159: a case-evidence image gets the structured extraction (sender/date/amount for an
-          // email screenshot, falling back to the same free-text description otherwise) instead of
-          // the plain describeImage call — same vision-fallback slot, richer result when the photo
-          // is an email/message screenshot. Non-case images (no caseId) keep the plain call.
-          if (doc.caseId) {
-            const result = await extractEvidenceFacts(doc.file.s3Key, doc.name, {
-              userId: doc.userId,
-              caseId: doc.caseId,
-              consultationId: doc.consultationId,
-            });
-            description = result?.facts
-              ? [
-                  "This is an email or message screenshot. Facts the AI read from it:",
-                  result.facts.sender ? `Sender: ${result.facts.sender}` : null,
-                  result.facts.date ? `Date: ${result.facts.date}` : null,
-                  result.facts.amount ? `Amount: ${result.facts.amount}` : null,
-                  result.facts.agreement ? `What was agreed: ${result.facts.agreement}` : null,
-                ]
-                  .filter(Boolean)
-                  .join("\n")
-              : (result?.description ?? null);
-          } else {
-            description = await describeImage(doc.file.s3Key, doc.name, {
-              userId: doc.userId,
-              caseId: doc.caseId,
-              consultationId: doc.consultationId,
-            });
-          }
-        } else if (downloadedBytes > VISION_FALLBACK_MAX_BYTES) {
-          logger.warn("Document extraction: image exceeds vision fallback size limit, skipping", { documentId, bytes: downloadedBytes });
-        }
-        if (description) {
+      // Vision is attempted for every image, not just one OCR read no text in: OCR finding a
+      // few characters (a timestamp overlay, a sign, a barcode) says nothing about whether the
+      // rest of the photo — the actual scene, damage, injury — has anything worth reading
+      // visually. Running both and merging their output means a sign/label's text and the
+      // scene it's attached to are never mutually exclusive in what gets indexed.
+      if (isImage && doc.file.s3Key) {
+        const ocrText = trimmedPages.map((p) => p.text).join("\n");
+        const description = await visionPromise;
+        if (description && ocrText) {
+          trimmedPages = [{
+            pageNumber: 1,
+            text: `[AI-generated visual description of this photo — it may be imperfect]\n\n${description}\n\n[Text read from the photo by OCR]\n\n${ocrText}`,
+          }];
+          method = "mixed";
+        } else if (description) {
           trimmedPages = [{
             pageNumber: 1,
             text: `[AI-generated visual description — this photo had no machine-readable text; the AI produced the description below from the image and it may be imperfect]\n\n${description}`,
           }];
           method = "vision";
-        } else {
+        } else if (!ocrText) {
           logger.info("Document extraction: image has no readable text and no vision description, indexing it by name", { documentId, name: doc.name });
           trimmedPages = [{ pageNumber: 1, text: imageWithoutTextPlaceholder(doc.name) }];
         }
+        // else: OCR found text but vision produced no description (skipped, unavailable, or
+        // failed) — trimmedPages already holds that OCR text, method stays "ocr".
       }
 
       trimmedPages = trimmedPages.map(page => ({ ...page, text: maskResidentNumbers(page.text, tenantCode) }));
@@ -270,9 +294,9 @@ export default class DocumentExtractionSvc {
         ocrAttempted,
       });
 
-      // Empty extraction (scanned PDF with failed OCR) counts as failed, not ready. An image with
-      // empty OCR text always gets a vision description or the placeholder above — it never
-      // reaches here. Only a genuinely empty non-image document does.
+      // Empty extraction (scanned PDF with failed OCR) counts as failed, not ready. An image
+      // always gets a vision description, OCR text, or the placeholder above — it never reaches
+      // here. Only a genuinely empty non-image document does.
       if (trimmedPages.length === 0) {
         logger.warn("Document extraction: no text extracted", { documentId, name: doc.name, ocrAttempted });
         await DocumentExtractionSvc.setStatus(documentId, "FAILED", "document:failed", "PROCESSING_FAILED");

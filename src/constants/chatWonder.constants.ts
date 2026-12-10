@@ -10,6 +10,15 @@ export const CHAT_WONDER_SESSION_TIMEOUT_MS = 10_000;
  * comment on the 524 this same blocking-REST pattern produces for longer generations) so a
  * dead connection fails on our side with a clear error instead of a raw proxy timeout. */
 export const CHAT_WONDER_REST_TIMEOUT_MS = 90_000;
+/** describeImage/extractEvidenceFacts's own timeout, well under CHAT_WONDER_REST_TIMEOUT_MS
+ * above: DocumentExtractionQueue runs one document at a time for the whole platform
+ * (CONCURRENCY=1), and since document-extraction.service.ts now calls one of these for every
+ * image upload (not just the minority OCR found no text in), a slow or degraded call parks that
+ * single worker — and so every other document queued behind it, case or no case — for however
+ * long it's given. 90s of that per image is a platform-wide backlog risk; this call is also a
+ * best-effort enrichment (its own caller already treats any failure as "no description," never
+ * a failed upload), so there's nothing worth waiting 90s for here. */
+export const CHAT_WONDER_VISION_TIMEOUT_MS = 20_000;
 
 /** A case whose READY documents total at most this many characters of extracted text is sent to
  * chat-wonder whole (`case_document_texts`) alongside the ranked chunks, so the model has every

@@ -22,6 +22,7 @@ import {
   STRUCTURED_DATA_WAIT_MS,
   CHAT_WONDER_SESSION_TIMEOUT_MS,
   CHAT_WONDER_REST_TIMEOUT_MS,
+  CHAT_WONDER_VISION_TIMEOUT_MS,
   CASE_FULL_TEXT_INLINE_CHARS,
   OMIT_EMBEDDING_RANKING,
 } from "../constants";
@@ -315,7 +316,7 @@ export async function describeImage(
         ...route.fields, image_url: imageUrl,
         filename,
       },
-      { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS },
+      { headers: route.headers, timeout: CHAT_WONDER_VISION_TIMEOUT_MS },
     );
     description = typeof data?.description === "string" ? data.description.trim() : "";
     success = true;
@@ -363,7 +364,7 @@ export async function extractEvidenceFacts(
     const { data } = await axios.post(
       `${CHAT_WONDER_API_URL}/api/legal/extract-evidence-facts`,
       { ...route.fields, image_url: imageUrl, filename },
-      { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS },
+      { headers: route.headers, timeout: CHAT_WONDER_VISION_TIMEOUT_MS },
     );
     if (!data?.success) return null;
     const facts =
