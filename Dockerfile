@@ -24,6 +24,13 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/package.json ./package.json
+
+# sc.judiciary.gov.ph (PH Supreme Court) sends its leaf certificate twice and omits the
+# GlobalSign intermediate that signed it. Node will not chase a missing intermediate, so
+# every jurisprudence PDF proxy and full-text fetch fails with UNABLE_TO_VERIFY_LEAF_SIGNATURE.
+# Supplying the intermediate keeps verification ON -- never NODE_TLS_REJECT_UNAUTHORIZED=0.
+# Intermediate valid to 2027-07-16. The court's leaf expires 2026-12-21 and may renew onto a
+# different chain, so re-test the fetch then: a renewal can make this file wrong, not just stale.
 COPY certs/gsgccr3evtlsca2025.pem /app/certs/
 ENV NODE_EXTRA_CA_CERTS=/app/certs/gsgccr3evtlsca2025.pem
 
