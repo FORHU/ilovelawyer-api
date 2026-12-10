@@ -42,6 +42,16 @@ export interface BriefDocument {
   sections: BriefSection[];
 }
 
+const HANGUL_RE = /[ᄀ-ᇿ㄰-㆏ꥠ-꥿가-힯ힰ-퟿]/;
+
+/** Whether a brief is a Korean one: a KR jurisdiction, or any Korean text in it. Decided once for
+ * the whole document. The PDF then draws it in Pretendard, and both the PDF and the DOCX use the
+ * upright face wherever italic would be: Hangul has no true italic, only a synthesized slant. */
+export function usesKoreanFont(document: BriefDocument): boolean {
+  const jurisdiction = document.cover.jurisdiction ?? "";
+  return /^\s*kr\s*$|korea/i.test(jurisdiction) || HANGUL_RE.test(JSON.stringify(document));
+}
+
 const ATTRIBUTION_HEADERS = ["Statement", "Category", "Source"];
 
 const FINDING_CATEGORY_LABELS: Record<FindingCategory, string> = {
