@@ -3,7 +3,7 @@ import { AI_FINDING_NOTE, AI_PROCEDURE_NOTE } from "../constants";
 import type { CaseSnapshotResult } from "../services/case-snapshot.service";
 import type { ReconstructionClaim } from "./case-reconstruction-claims-parse";
 import type { RedTeamClaim } from "./red-team-claims-parse";
-import { markdownToBlocks, markdownToPlainText, mergeRuns, parseInline, type InlineRun } from "./markdown-blocks";
+import { inlineToPlainText, markdownToBlocks, mergeRuns, parseInline, type InlineRun } from "./markdown-blocks";
 
 export type { InlineRun } from "./markdown-blocks";
 
@@ -40,6 +40,16 @@ export interface BriefDocument {
     lastRefreshedAt: Date | null;
   };
   sections: BriefSection[];
+}
+
+const HANGUL_RE = /[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]/;
+
+/** Whether a brief is a Korean one: a KR jurisdiction, or any Korean text in it. Decided once for
+ * the whole document. The PDF then draws it in Pretendard, and both the PDF and the DOCX use the
+ * upright face wherever italic would be: Hangul has no true italic, only a synthesized slant. */
+export function usesKoreanFont(document: BriefDocument): boolean {
+  const jurisdiction = document.cover.jurisdiction ?? "";
+  return /^\s*kr\s*$|korea/i.test(jurisdiction) || HANGUL_RE.test(JSON.stringify(document));
 }
 
 const ATTRIBUTION_HEADERS = ["Statement", "Category", "Source"];
@@ -118,8 +128,10 @@ function labelledBlocks(label: string, notes: string | null, tag: string): Brief
   return inlineNotes || noteBlocks.length === 0 ? [paragraph] : [paragraph, ...noteBlocks];
 }
 
-/** Table cells are plain text: markdown markers dropped, citation anchors reduced to their label. */
-const cell = (text: string) => markdownToPlainText(text);
+/** AI-written table cells are plain text: emphasis markers dropped, citation anchors reduced to
+ * their label. Names the system holds (document names, source labels, authority titles) are
+ * printed as stored. */
+const cell = (text: string) => inlineToPlainText(text);
 
 /** `reconstruction.claims`/`redTeamAssessment.claims` are `Prisma.JsonValue` at the type level —
  * never trust the shape blindly, since a hand-edited narrative (see CaseReconstructionRepo)
@@ -139,7 +151,7 @@ function attributionRows(claims: unknown): string[][] | null {
   if (!Array.isArray(claims)) return null;
   const rows = claims
     .filter(isAttributionClaim)
-    .map((c) => [cell(c.text), c.category, c.sourceLabel ? cell(c.sourceLabel) : "—"]);
+    .map((c) => [cell(c.text), c.category, c.sourceLabel ?? "—"]);
   return rows.length > 0 ? rows : null;
 }
 
@@ -309,7 +321,7 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
                 cell(c.quotedText),
                 c.citedReference ? cell(c.citedReference) : "—",
                 c.status,
-                c.resolvedAuthority?.title ? cell(c.resolvedAuthority.title) : "Unresolved",
+                c.resolvedAuthority?.title ?? "Unresolved",
               ]),
             },
           ];

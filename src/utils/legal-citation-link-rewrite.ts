@@ -7,9 +7,9 @@ import type { RelatedCase } from "./chatWonder";
 import { normalizeUkLegislationUrl, resolveUkCitationToLaw, resolveUkLegislationTitleToLaw } from "./uk-citation-resolution";
 import logger from "./logger";
 import { HTML_LINK_RE, MD_LINK_RE, stripCitationSuffix } from "./legal-citation-link-syntax";
+import { hasLibrary, libraryHref as buildLibraryHref, legislationSection } from "./law-library-href";
 
 export { stripCitationSuffix };
-import { hasLibrary, libraryHref as buildLibraryHref, legislationSection } from "./law-library-href";
 
 export interface CitationRewriteResult {
   content: string;
