@@ -42,7 +42,7 @@ export interface BriefDocument {
   sections: BriefSection[];
 }
 
-const HANGUL_RE = /[ᄀ-ᇿ㄰-㆏ꥠ-꥿가-힯ힰ-퟿]/;
+const HANGUL_RE = /[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]/;
 
 /** Whether a brief is a Korean one: a KR jurisdiction, or any Korean text in it. Decided once for
  * the whole document. The PDF then draws it in Pretendard, and both the PDF and the DOCX use the
