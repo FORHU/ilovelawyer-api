@@ -52,6 +52,7 @@ export async function captureApprovedHandoff(
   capturedAt: Date,
   selectedIds?: string[],
   pins?: {id: string; fileId: string; key: string; versionId: string}[],
+  unreadableIds: string[] = [],
 ) {
   const caseId = source.id;
   const [docs, references, reviewed] = await Promise.all([
@@ -114,6 +115,15 @@ export async function captureApprovedHandoff(
     }
   }
   if (pins && transfers.length !== pins.length) throw new Error("Reviewed transfer unavailable");
+  // ilovelawyer-client#316: the documents left behind at capture (unreadable, or with no stored
+  // object), plus the ones a selective request already left out as unreadable when the client sent
+  // (never a file the client merely didn't select). Copies that later fail are added when read
+  // (unsharedClientDocumentCount).
+  const leftOut = new Set(unreadableIds.filter((id) => !selectedIds?.includes(id)));
+  await tx.case.update({
+    where: { id: ownedId },
+    data: { unsharedClientDocumentCount: docs.length - transfers.length + leftOut.size },
+  });
   for (const ref of references) {
     const attachment = ref.documentId ? sources.get(sourceKey("DOCUMENT", ref.documentId)) : undefined;
     const note = openIntakeField(ref.note, "ClientEvidenceReference.note") ?? null;
