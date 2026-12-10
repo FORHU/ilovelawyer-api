@@ -1,5 +1,5 @@
 import PDFDocument from "pdfkit";
-import type { BriefBlock, BriefDocument, InlineRun } from "./case-brief-document";
+import { usesKoreanFont, type BriefBlock, type BriefDocument, type InlineRun } from "./case-brief-document";
 import { listItemLabels } from "./markdown-blocks";
 import { SUMMARY_FONT_BOLD, SUMMARY_FONT_REGULAR } from "./client-case-summary-pdf-renderer";
 
@@ -41,14 +41,9 @@ const PRETENDARD: BriefFonts = {
   encode: (text) => text,
 };
 
-const HANGUL_RE = /[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]/;
-
-/** A KR brief, or any brief holding Korean text, is drawn in Pretendard; every other brief keeps
- * Helvetica. Decided once for the whole document so the faces never mix mid-page. */
-export function usesKoreanFont(document: BriefDocument): boolean {
-  const jurisdiction = document.cover.jurisdiction ?? "";
-  return /^\s*kr\s*$|korea/i.test(jurisdiction) || HANGUL_RE.test(JSON.stringify(document));
-}
+// A KR brief, or any brief holding Korean text, is drawn in Pretendard; every other brief keeps
+// Helvetica. The rule lives with the document model so the DOCX renderer applies the same one.
+export { usesKoreanFont };
 
 function fontFor(fonts: BriefFonts, run: InlineRun): string {
   if (run.bold) return run.italic ? fonts.boldItalic : fonts.bold;
