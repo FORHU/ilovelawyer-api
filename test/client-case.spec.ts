@@ -922,6 +922,7 @@ describe("Client app cases", () => {
       "GET /lawyers/:id",
       "POST /cases/:caseId/consultation-consent-scope",
       "GET /cases/:caseId/consultation-preview",
+      "GET /cases/:caseId/excluded-documents",
       "GET /lawyer-requests/consent",
       "GET /lawyer-requests/eligibility",
       "POST /lawyer-requests",
