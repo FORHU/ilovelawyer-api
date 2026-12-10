@@ -4,7 +4,7 @@ import { S3Client } from "@aws-sdk/client-s3";
 import prisma from "../src/lib/prisma";
 import * as s3 from "../src/utils/s3";
 import DocumentSvc from "../src/services/document.service";
-import UploadSvc, { UPLOAD_NOT_FINISHED_MESSAGE, expectedMultipartParts } from "../src/services/upload.service";
+import UploadSvc, { UPLOAD_NOT_FINISHED_MESSAGE, expectedMultipartParts, isTransientS3Error } from "../src/services/upload.service";
 import ClientCaseSvc from "../src/services/client-case.service";
 import ClientEvidenceDraftSvc from "../src/services/client-evidence-draft.service";
 import ClientUploadCtrl from "../src/controllers/client-upload.controller";
@@ -53,6 +53,7 @@ function inTenant<T>(tenantCode: string, fn: () => T): T {
 
 /** A 250 MB upload: three parts, 100 + 100 + 50 MB. */
 const FILE_SIZE = 250 * MB;
+const noEtags = () => [{ partNumber: 1 }, { partNumber: 2 }, { partNumber: 3 }];
 const s3Parts = () => [
   { partNumber: 1, etag: '"s3-1"', size: 100 * MB },
   { partNumber: 2, etag: '"s3-2"', size: 100 * MB },
@@ -163,7 +164,7 @@ describe("UploadSvc.completeMultipart", () => {
     stub(s3, "listMultipartParts", async () => {
       throw Object.assign(new Error("NoSuchUpload"), { name: "NoSuchUpload" });
     });
-    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "nope", [{ partNumber: 1, etag: null }]));
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "nope", noEtags()));
     expect(error.code).to.equal("MULTIPART_INCOMPLETE");
     expect(aborted).to.deep.equal(["nope"]);
   });
@@ -172,9 +173,31 @@ describe("UploadSvc.completeMultipart", () => {
     stub(s3, "completeMultipartUpload", async () => {
       throw new Error("InvalidPart");
     });
-    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1, etag: '"bad"' }]));
+    const parts = [{ partNumber: 1, etag: '"a"' }, { partNumber: 2, etag: '"bad"' }, { partNumber: 3, etag: '"c"' }];
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", parts));
     expect(error.message).to.equal(UPLOAD_NOT_FINISHED_MESSAGE.en);
     expect(aborted).to.deep.equal(["up1"]);
+  });
+
+  it("refuses a part list with ETags that leaves a signed part out, and never completes it", async () => {
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1, etag: '"a"' }, { partNumber: 2, etag: '"b"' }]));
+    expect(error.code).to.equal("MULTIPART_INCOMPLETE");
+    expect(completed).to.deep.equal([]);
+    expect(aborted).to.deep.equal(["up1"]);
+  });
+
+  it("keeps the parts after a transient S3 error, so complete can be called again", async () => {
+    let calls = 0;
+    stub(s3, "completeMultipartUpload", async (key: string, uploadId: string, parts: any[]) => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error("SlowDown"), { name: "SlowDown", $metadata: { httpStatusCode: 503 } });
+      completed.push({ key, uploadId, parts });
+    });
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", noEtags()));
+    expect(error.message).to.equal(UPLOAD_NOT_FINISHED_MESSAGE.en);
+    expect(aborted).to.deep.equal([]);
+    await UploadSvc.completeMultipart("u1", "k1", "up1", noEtags());
+    expect(completed).to.have.length(1);
   });
 
   it("still fails when the abort itself fails, with the same message", async () => {
@@ -182,15 +205,15 @@ describe("UploadSvc.completeMultipart", () => {
     stub(s3, "abortMultipartUpload", async () => {
       throw new Error("network");
     });
-    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1 }]));
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", noEtags()));
     expect(error.code).to.equal("MULTIPART_INCOMPLETE");
   });
 
   it("gives the message in Korean on the KR tenant", async () => {
     inS3 = [];
-    const error = await errorOf(() => inTenant("KR", () => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1 }])));
+    const error = await errorOf(() => inTenant("KR", () => UploadSvc.completeMultipart("u1", "k1", "up1", noEtags())));
     expect(error.message).to.equal(UPLOAD_NOT_FINISHED_MESSAGE.ko);
-    const uk = await errorOf(() => inTenant("UK", () => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1 }])));
+    const uk = await errorOf(() => inTenant("UK", () => UploadSvc.completeMultipart("u1", "k1", "up1", noEtags())));
     expect(uk.message).to.equal(UPLOAD_NOT_FINISHED_MESSAGE.en);
   });
 
@@ -215,6 +238,22 @@ describe("UploadSvc.completeMultipart", () => {
     expect(completed).to.have.length(2);
     expect(completed.every((c) => c.parts.map((p) => p.etag).join() === '"s3-1","s3-2","s3-3"')).to.equal(true);
     expect(res.statusCode).to.equal(204);
+  });
+});
+
+describe("isTransientS3Error", () => {
+  const s3Error = (name: string, status?: number) => Object.assign(new Error(name), { name, $metadata: { httpStatusCode: status } });
+
+  it("treats 5xx, throttling and timeouts as transient", () => {
+    expect(isTransientS3Error(s3Error("InternalError", 500))).to.equal(true);
+    expect(isTransientS3Error(s3Error("SlowDown", 503))).to.equal(true);
+    expect(isTransientS3Error(s3Error("TimeoutError"))).to.equal(true);
+  });
+
+  it("treats 4xx and plain errors as final", () => {
+    expect(isTransientS3Error(s3Error("InvalidPart", 400))).to.equal(false);
+    expect(isTransientS3Error(s3Error("NoSuchUpload", 404))).to.equal(false);
+    expect(isTransientS3Error(new Error("boom"))).to.equal(false);
   });
 });
 

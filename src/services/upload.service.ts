@@ -65,6 +65,20 @@ export function expectedMultipartParts(fileSize: number): { partNumber: number; 
   return Array.from({ length: count }, (_, i) => ({ partNumber: i + 1, size: i === count - 1 ? fileSize - partSize * (count - 1) : partSize }));
 }
 
+/** A multipart upload that can't be completed as it stands: retrying complete won't help. */
+class MultipartGap extends Error {}
+
+/** An S3 error that a later attempt may not hit: a 5xx, throttling, or no response at all. A 4xx
+ * (InvalidPart, NoSuchUpload, EntityTooSmall, ...) and a MultipartGap are not. */
+export function isTransientS3Error(err: unknown): boolean {
+  if (err instanceof MultipartGap) return false;
+  const e = err as { $metadata?: { httpStatusCode?: number }; $retryable?: unknown; name?: string } | null;
+  if (e?.$retryable) return true;
+  if (e?.name && /throttl|slowdown|timeout|requesttimetooskewed/i.test(e.name)) return true;
+  const status = e?.$metadata?.httpStatusCode;
+  return status === undefined ? !!e?.name && /networking|ECONN|ETIMEDOUT|socket/i.test(e.name) : status >= 500;
+}
+
 /** One presigned file: a single PUT URL, or for a file over MULTIPART_THRESHOLD_BYTES a multipart
  * upload whose parts the browser PUTs one by one and then completes. */
 export type LawyerPresignItem =
@@ -166,38 +180,44 @@ export default class UploadSvc {
   }
 
   /** Assembles a multipart upload's parts into the object, before confirm. Only the caller's own
-   * open grant's key can be completed, and S3 checks the upload id belongs to the key. When every
-   * part came with its ETag those are sent as they are; when any part's ETag is missing (the
-   * browser couldn't read the header, issue #845) every part is taken from S3 ListParts instead.
-   * Any failure aborts the upload so its parts don't sit in the bucket, and the file has to be
-   * uploaded again. */
+   * open grant's key can be completed, and S3 checks the upload id belongs to the key. The part
+   * numbers sent must be exactly the parts the grant's file was signed for. When every part came
+   * with its ETag those are sent as they are; when any part's ETag is missing (the browser couldn't
+   * read the header, issue #845) every part is taken from S3 ListParts instead.
+   * A failure that retrying can't fix (a missing or wrong-size part, a part S3 refuses, an unknown
+   * upload) aborts the upload so its parts don't sit in the bucket, and the file has to be uploaded
+   * again. A transient S3 error (5xx, throttling, network) leaves the parts, so complete can be
+   * called again. */
   static async completeMultipart(userId: string, key: string, uploadId: string, parts: CompletedPartInput[]) {
     const grant = await UploadSvc.openGrant(userId, key);
     try {
-      const complete = parts.every((p) => p.etag)
-        ? parts.map((p) => ({ partNumber: p.partNumber, etag: p.etag! }))
-        : await UploadSvc.partsFromS3(key, uploadId, grant.fileSize, parts);
+      const expected = expectedMultipartParts(grant.fileSize);
+      const sent = parts.map((p) => p.partNumber).sort((a, b) => a - b);
+      if (sent.length !== expected.length || sent.some((n, i) => n !== i + 1)) {
+        throw new MultipartGap(`Parts sent (${sent.join(", ")}) are not the ${expected.length} parts the file was signed for`);
+      }
+      const fromS3 = !parts.every((p) => p.etag);
+      const complete = fromS3
+        ? await UploadSvc.partsFromS3(key, uploadId, expected)
+        : parts.map((p) => ({ partNumber: p.partNumber, etag: p.etag! }));
       await completeMultipartUpload(key, uploadId, complete);
+      if (fromS3) logger.info("Multipart upload completed from S3 ListParts (browser sent no ETag)", { key, parts: expected.length });
     } catch (err) {
-      logger.warn("Multipart upload completion failed", { key, uploadId, err });
-      await abortMultipartUpload(key, uploadId).catch((abortErr) => logger.warn("Multipart abort failed", { key, err: abortErr }));
+      const transient = isTransientS3Error(err);
+      logger.warn("Multipart upload completion failed", { key, uploadId, transient, err });
+      if (!transient) await abortMultipartUpload(key, uploadId).catch((abortErr) => logger.warn("Multipart abort failed", { key, err: abortErr }));
       throw uploadNotFinished();
     }
   }
 
-  /** Every part the grant's file was signed for, with the ETag S3 holds for it: only parts S3 lists
-   * for this upload are used, each must be there at its signed size, and the browser's part list
-   * must name no part the file doesn't have. Throws on any gap. */
-  private static async partsFromS3(key: string, uploadId: string, fileSize: number, sent: CompletedPartInput[]) {
-    const expected = expectedMultipartParts(fileSize);
-    const unknown = sent.filter((p) => p.partNumber > expected.length).map((p) => p.partNumber);
-    if (unknown.length) throw new Error(`Parts ${unknown.join(", ")} are not in a ${expected.length}-part upload`);
+  /** The ETag S3 holds for each expected part: only parts S3 lists for this upload are used, and
+   * each must be there at its signed size. Throws on any gap. */
+  private static async partsFromS3(key: string, uploadId: string, expected: { partNumber: number; size: number }[]) {
     const inS3 = new Map((await listMultipartParts(key, uploadId)).map((p) => [p.partNumber, p]));
     const missing = expected.filter((p) => !inS3.has(p.partNumber)).map((p) => p.partNumber);
-    if (missing.length) throw new Error(`S3 has no part ${missing.join(", ")} of ${expected.length}`);
+    if (missing.length) throw new MultipartGap(`S3 has no part ${missing.join(", ")} of ${expected.length}`);
     const wrongSize = expected.filter((p) => { const size = inS3.get(p.partNumber)!.size; return size !== null && size !== p.size; });
-    if (wrongSize.length) throw new Error(`S3's parts ${wrongSize.map((p) => p.partNumber).join(", ")} are not their signed size`);
-    logger.info("Multipart upload completed from S3 ListParts (browser sent no ETag)", { key, parts: expected.length });
+    if (wrongSize.length) throw new MultipartGap(`S3's parts ${wrongSize.map((p) => p.partNumber).join(", ")} are not their signed size`);
     return expected.map((p) => ({ partNumber: p.partNumber, etag: inS3.get(p.partNumber)!.etag }));
   }
 

@@ -46,7 +46,7 @@ while [[ $# -gt 0 ]]; do
     --no-expose-etag) STRIP=1; shift ;;
     --apply) APPLY=1; shift ;;
     --confirm-bucket) CONFIRM="$2"; shift 2 ;;
-    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -94,6 +94,10 @@ if [[ -n "$ORIGINS" ]]; then
     MaxAgeSeconds: 3000
   }]}')
 elif [[ "$STRIP" == 1 ]]; then
+  if [[ $(jq '.CORSRules | length' <<<"$CURRENT") == 0 ]]; then
+    echo "The bucket has no CORS rules, so there is no ETag to remove." >&2
+    exit 1
+  fi
   NEW=$(jq '{CORSRules: [.CORSRules[] | .ExposeHeaders = ((.ExposeHeaders // []) | map(select(ascii_downcase != "etag"))) | if (.ExposeHeaders | length) == 0 then del(.ExposeHeaders) else . end]}' <<<"$CURRENT")
 else
   if [[ $(jq '.CORSRules | length' <<<"$CURRENT") == 0 ]]; then
