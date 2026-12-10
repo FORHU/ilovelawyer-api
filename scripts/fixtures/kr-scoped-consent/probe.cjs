@@ -257,6 +257,7 @@ async function main() {
     expectedGenerationId: generation,
     approvalConsent: next.approvalConsent,
   };
+  const emit = require("node:test").mock.method(require("../../../src/lib/socket"), "emitToUser");
   const renewed = await C("post", detail + "/approval-consents", renewal);
   const current = renewed.approvalConsentState.generationId;
   assert.notEqual(current, generation);
@@ -265,6 +266,10 @@ async function main() {
       .approvalConsentState.generationId,
     current,
   );
+  const updates = () => emit.mock.calls.map(call => call.arguments)
+    .filter(([, event, payload]) => event === "client-request:updated" && payload.requestId === id);
+  assert.deepEqual(updates().map(([recipient]) => recipient), [lawyerId]);
+  assert.equal((await L("get", route)).approvalConsentState.generationId, current);
   await C(
     "post",
     detail + "/approval-consents",
@@ -281,6 +286,8 @@ async function main() {
     },
     409,
   );
+  assert.equal(updates().length, 1);
+  emit.mock.restore();
   await L(
     "post",
     route + "/approve",

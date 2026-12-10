@@ -2,6 +2,8 @@ import { CaseQuestionsStatus, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { openIntakeField, sealIntakeField } from "../utils/intake-field-crypto";
 import type { QuestionPlan } from "../utils/client-questions-plan";
+import IntakeChatRepo from "./intake-chat.repository";
+import HttpError from "../utils/http-error";
 
 /** Bound into the sealed value, as IntakeMessage's labels are. */
 export const CASE_QUESTIONS_PLAN = "CaseQuestions.plan";
@@ -15,7 +17,7 @@ export interface CaseQuestionsRow {
   updatedAt: Date;
 }
 
-function openPlan(stored: string | null): QuestionPlan | null {
+export function openPlan(stored: string | null): QuestionPlan | null {
   if (!stored) return null;
   const opened = openIntakeField(stored, CASE_QUESTIONS_PLAN);
   if (!opened) return null;
@@ -58,15 +60,57 @@ export default class CaseQuestionsRepo {
     });
   }
 
+  static async saveConversation(caseId: string, organizationId: string, userId: string, input: {
+    after: string | null; messageId: string; text?: string; reply: string; previous: CaseQuestionsRow | null; plan?: QuestionPlan;
+    place?: { jurisdiction?: string | null; ukJurisdiction?: string | null; outsideUk?: boolean };
+  }): Promise<boolean> {
+    return prisma.$transaction(async (tx) => {
+      if (!await IntakeChatRepo.appendConversation(tx, caseId, userId, input.after, input.messageId, input.text, input.reply)) return false;
+      if (input.plan) {
+        const plan = sealIntakeField(JSON.stringify(input.plan), CASE_QUESTIONS_PLAN, true);
+        const total = input.plan.questions.length;
+        const status: CaseQuestionsStatus = input.plan.questions.some((q) => q.status === "OPEN") ? "OPEN" : "DONE";
+        const data = { plan, total, status };
+        const written = input.previous
+          ? await tx.caseQuestions.updateMany({ where: { caseId, updatedAt: input.previous.updatedAt },
+            data: { ...data, updatedAt: new Date(Math.max(Date.now(), input.previous.updatedAt.getTime() + 1)) } })
+          : await tx.caseQuestions.createMany({ data: [{ caseId, ...data }], skipDuplicates: true });
+        if (!written.count) throw new HttpError("Your case has changed. Please try again.", 409, "QUESTION_NOT_CURRENT");
+      }
+      if (input.text || input.place) await tx.case.update({ where: { id: caseId, organizationId },
+        data: { ...input.place, lawyerReadiness: Prisma.DbNull } });
+      return true;
+    });
+  }
+
+  static async revise(caseId: string, seen: Date, data: { status: CaseQuestionsStatus; total: number; plan: QuestionPlan }): Promise<boolean> {
+    const updated = await prisma.caseQuestions.updateMany({
+      where: { caseId, updatedAt: seen },
+      data: { ...data, plan: sealIntakeField(JSON.stringify(data.plan), CASE_QUESTIONS_PLAN, true),
+        updatedAt: new Date(Math.max(Date.now(), seen.getTime() + 1)) },
+    });
+    return updated.count === 1;
+  }
+
   /** Saves an answer's change to the list only if nothing else saved one since `seen` (when it was
    * read): two quick answers never overwrite each other. False when another got there first. */
-  static async saveIfUnchanged(caseId: string, seen: Date, data: { status: CaseQuestionsStatus; plan: QuestionPlan }): Promise<boolean> {
-    const { count } = await prisma.caseQuestions.updateMany({
-      where: { caseId, updatedAt: seen },
-      // Set here rather than left to @updatedAt, which is the stamp the next answer compares against.
-      data: { status: data.status, plan: sealIntakeField(JSON.stringify(data.plan), CASE_QUESTIONS_PLAN, true), updatedAt: new Date() },
+  static async saveIfUnchanged(caseId: string, seen: Date, data: { status: CaseQuestionsStatus; total: number; plan: QuestionPlan }, exchange: {
+    userId: string; organizationId: string; asked: string; said: string; messageId: string; reply?: string;
+    place?: { ukJurisdiction?: string | null; outsideUk?: boolean; jurisdiction?: string | null };
+    refresh: boolean;
+  }): Promise<boolean> {
+    return prisma.$transaction(async (tx) => {
+      const { count } = await tx.caseQuestions.updateMany({
+        where: { caseId, updatedAt: seen },
+        data: { ...data, plan: sealIntakeField(JSON.stringify(data.plan), CASE_QUESTIONS_PLAN, true), updatedAt: new Date(Math.max(Date.now(), seen.getTime() + 1)) },
+      });
+      if (!count) return false;
+      await IntakeChatRepo.createExchange(tx, caseId, exchange.userId, exchange.asked, exchange.said, exchange.messageId, exchange.reply);
+      if (exchange.place || exchange.refresh) {
+        await tx.case.update({ where: { id: caseId, organizationId: exchange.organizationId }, data: { ...exchange.place, lawyerReadiness: Prisma.DbNull } });
+      }
+      return true;
     });
-    return count === 1;
   }
 
   /** Drops a list being written that failed or was abandoned, so the next start writes it again. */

@@ -10,6 +10,7 @@
  * list is fixed once written: its length is the "M" in "N of M details".
  */
 import type { TenantCode } from "../types/tenant-code";
+import type { QuestionTurn } from "./client-question-turn";
 import { CLIENT_STORY_MAX_LENGTH } from "../constants/client-case.constants";
 
 export const QUESTION_DETAILS = ["place", "otherSide", "relationship", "terms", "reasonGiven", "status", "witnesses", "goal"] as const;
@@ -55,10 +56,28 @@ export interface PlannedQuestion extends QuestionPrompt {
   answer: string | null;
   /** The follow-up actually asked, if any (absent on a list written before follow-ups were kept). */
   followUp?: AskedFollowUp | null;
+  /** A client message outside Questions later answered this outstanding question. */
+  storyAnswer?: { messageId: string; value: string };
 }
 
 /** A follow-up's id on the screen: its detail's, marked. */
 export const followUpId = (detail: QuestionDetail) => `${detail}.followUp`;
+
+const UK_TOWNS = {
+  "Northern Ireland": ["Belfast", "Derry", "Londonderry", "Lisburn", "Newry"],
+  Scotland: ["Edinburgh", "Glasgow", "Aberdeen", "Dundee", "Inverness"],
+  "England and Wales": ["London", "Manchester", "Birmingham", "Leeds", "Liverpool", "Bristol", "Sheffield", "Cardiff", "Swansea"],
+} as const;
+
+function ukTownMatches(text: string) {
+  return Object.entries(UK_TOWNS).flatMap(([region, towns]) =>
+    towns.filter((town) => new RegExp(`\\b${town}\\b`, "i").test(text)).map((town) => ({ town, region })));
+}
+
+export function singleUkTown(answer: string): string | undefined {
+  const matches = ukTownMatches(answer);
+  return matches.length === 1 ? matches[0]!.town : undefined;
+}
 
 /** The UK place chip a typed or spoken answer names, or null when it names none, or more than one
  * ("moved from Glasgow to London"): only a strong signal counts, as the client app's own
@@ -69,9 +88,10 @@ export function ukPlaceChipOf(answer: string): (typeof UK_PLACE_CHIPS)[number] |
   if (exact) return exact;
   const named = new Set<(typeof UK_PLACE_CHIPS)[number]>();
   if (/\b(?:outside the uk|abroad|overseas|not in the uk)\b/.test(text)) named.add("Outside the UK");
-  if (/\b(?:northern ireland|belfast|derry|londonderry)\b/.test(text)) named.add("Northern Ireland");
-  if (/\b(?:scotland|edinburgh|glasgow|aberdeen|dundee|inverness)\b/.test(text)) named.add("Scotland");
-  if (/(?<!\bnew )\bengland\b|(?<!\bnew south )\bwales\b|\b(?:london|manchester|birmingham|leeds|liverpool|bristol|sheffield|cardiff|swansea)\b/.test(text)) {
+  if (/\bnorthern ireland\b/.test(text)) named.add("Northern Ireland");
+  if (/\bscotland\b/.test(text)) named.add("Scotland");
+  for (const match of ukTownMatches(text)) named.add(match.region as keyof typeof UK_TOWNS);
+  if (/(?<!\bnew )\bengland\b|(?<!\bnew south )\bwales\b/.test(text)) {
     named.add("England and Wales");
   }
   return named.size === 1 ? [...named][0]! : null;
@@ -88,41 +108,18 @@ export function plannedFollowUp(question: PlannedQuestion, answer: string, tenan
   return { chip, followUp };
 }
 
-/** The small check on a typed or spoken answer: does it answer the question, or does it need one
- * more question to complete the detail? */
-export function buildAnswerCheckPrompt(input: { detail: QuestionDetail; question: string; answer: string; tenantCode: TenantCode; language: PlanLanguage }): string {
-  return `A client is answering questions about their legal problem before a lawyer reads it. You are not giving legal advice.
-
-The detail being asked for: ${DETAIL_GUIDE[input.detail].replace("{currency}", CURRENCY[input.tenantCode])}
-The question: ${input.question}
-The client's answer: ${input.answer}
-
-Does the answer give the detail? If it does, or if it plainly says the client doesn't know, it is complete. If it gives only part of it (for example "yes" when the names matter, or a job but no pay when both were asked), write one short follow-up question for the missing part, in ${LANGUAGE_NAME[input.language]} only, in plain everyday words with no legal terms, with a "why" sentence in ${LANGUAGE_NAME[input.language]} saying why their lawyer needs it (never a legal conclusion or advice), and 2 to 4 short chips in ${LANGUAGE_NAME[input.language]}.
-
-Reply with only this JSON and nothing else:
-{"complete": true, "followUp": null}
-or
-{"complete": false, "followUp": {"question": "", "why": "", "chips": []}}`;
-}
-
-/** The follow-up the check asks for, or null: complete, unparseable, no usable question, or written
- * in another language than the case's (then the next question just comes). */
-export function parseAnswerCheck(reply: string, language: PlanLanguage = "en"): QuestionPrompt | null {
-  const start = reply.indexOf("{");
-  const end = reply.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(reply.slice(start, end + 1)) as Record<string, unknown>;
-    if (parsed.complete !== false) return null;
-    const followUp = cleanPrompt(parsed.followUp);
-    return followUp ? inLanguage(followUp, language, null) : null;
-  } catch {
-    return null;
-  }
-}
-
 export interface QuestionPlan {
-  version: 1;
+  version: 1 | 2;
+  turns?: QuestionTurn[];
+  proposedTown?: string;
+  /** A town from the story whose UK region still needs an answer. */
+  knownTown?: string;
+  /** The intake reading already checked for a location while this question was open. */
+  storyPlaceCheckedAt?: string;
+  /** Earlier plans skipped the focused reading for a missing town. */
+  storyPlaceCheckVersion?: number;
+  /** The story reading used when assessing the remaining questions. */
+  accountCheckedAt?: string;
   questions: PlannedQuestion[];
   /** Details the AI found already answered, with its reason: logged, never asked. */
   dropped: { detail: QuestionDetail; because: string }[];
@@ -136,25 +133,27 @@ export interface OpenDetailsInput {
   place: { ukJurisdiction: string | null; outsideUk: boolean; where: string | null };
   /** formFields.missing. */
   missing: string[];
+  knownOpponent?: boolean;
+  knownGoal?: boolean;
+  knownStatus?: boolean;
   /** The readiness points the check found unmet; null when it hasn't run (or is switched off). */
   unmetReadiness: string[] | null;
 }
 
 /** The details still open for this case, in the fixed order. */
-export function openDetails({ tenantCode, place, missing, unmetReadiness }: OpenDetailsInput): QuestionDetail[] {
+export function openDetails({ tenantCode, place, missing, unmetReadiness, knownOpponent, knownGoal, knownStatus }: OpenDetailsInput): QuestionDetail[] {
   const lacks = (field: string) => missing.includes(field);
   const unmet = (key: string) => unmetReadiness?.includes(key) ?? false;
-  const placeOpen = tenantCode === "UK" ? (!place.ukJurisdiction && !place.outsideUk) || unmet("place") : !place.where?.trim();
+  const placeOpen = tenantCode === "UK" ? !place.outsideUk && (!place.ukJurisdiction || (!place.where?.trim() && unmet("place"))) : !place.where?.trim();
   const open: Record<QuestionDetail, boolean> = {
     place: placeOpen,
-    otherSide: lacks("parties") || unmet("otherSide"),
+    otherSide: !knownOpponent && (lacks("parties") || unmet("otherSide")),
     relationship: lacks("relationship"),
     terms: lacks("roleAndTerms"),
     reasonGiven: lacks("reasonGiven"),
-    // Not yet checked counts as open: the AI drops it if the story already says where things stand.
-    status: unmetReadiness === null || unmet("status"),
+    status: !knownStatus && (unmetReadiness === null || unmet("status")),
     witnesses: lacks("witnesses"),
-    goal: lacks("clientGoals") || unmet("goal"),
+    goal: !knownGoal && (lacks("clientGoals") || unmet("goal")),
   };
   return QUESTION_DETAILS.filter((detail) => open[detail]);
 }
@@ -292,7 +291,7 @@ function inLanguage(prompt: QuestionPrompt, language: PlanLanguage, fallback: Qu
 /** What each detail means, for the AI writing its question. */
 const DETAIL_GUIDE: Record<QuestionDetail, string> = {
   place:
-    "where it happened: the town or city. Only when the conversation doesn't already name one: if it does, drop this detail. The app words this question itself; give it 2 to 4 chips that are place names only (a city, province or district), starting with any the conversation mentions, then the most likely others. No follow-ups.",
+    "where it happened: the town, city or local area of the incident. Check whether the client's account identifies the site of the dispute: if it does, drop this detail. A home address, travel destination or assistant suggestion alone does not locate the incident. The app words the question itself; offer city, province or district names. No follow-ups.",
   otherSide: "who the problem is with: the person, business or organisation on the other side.",
   relationship: "how the client is connected to the other side, and since when (for example employed there since a date, renting from them since a date, a customer under a contract made on a date).",
   terms: "the client's role or position and the money or contract terms involved (job and pay; rent and how long the tenancy is; the price or contract value). Amount chips use {currency}.",
@@ -309,10 +308,10 @@ const CURRENCY: Record<TenantCode, string> = { UK: "pounds (£)", KR: "won (₩)
 export function conversationLines(messages: { role: string; content: string }[]): string {
   const kept = messages.filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim());
   const firstId = kept.findIndex((m) => m.role === "user");
-  return kept
-    .map((m, i) => `${m.role === "user" ? "Client" : "Assistant"}: ${m.content.trim().slice(0, i === firstId ? CLIENT_STORY_MAX_LENGTH : MESSAGE_MAX_CHARS)}`)
-    .slice(-CONVERSATION_MAX_MESSAGES)
-    .join("\n\n");
+  const lines = kept
+    .map((m, i) => `${m.role === "user" ? "Client" : "Assistant"}: ${m.content.trim().slice(0, i === firstId ? CLIENT_STORY_MAX_LENGTH : MESSAGE_MAX_CHARS)}`);
+  if (firstId >= 0 && firstId < lines.length - CONVERSATION_MAX_MESSAGES) return [lines[firstId], ...lines.slice(1 - CONVERSATION_MAX_MESSAGES)].join("\n\n");
+  return lines.slice(-CONVERSATION_MAX_MESSAGES).join("\n\n");
 }
 
 export function buildQuestionsPrompt(input: {
@@ -345,6 +344,7 @@ Write everything (every question, why, chip and follow-up) in ${language} only, 
 
 For each question:
 - question: one short question to the client, in plain everyday words, using what they already told you (their employer's or landlord's name, for example). Never ask two things at once.
+- Treat a self-introduction as the speaker's identity. Ask about the other side if only the client and a witness are named. Keep the total and any deduction distinct. Missing supporting evidence leaves the stated reason open unless the client also reports an explanation.
 - why: one short sentence saying why their lawyer needs this. Never a legal conclusion, a likely outcome, or advice.
 - In the question and the why, never use legal terms (such as jurisdiction, liability, claimant, statute): say it the way the client would.
 - chips: always 2 to 4 short likely answers (at most 5 words each) the client can tap, for every question. Never "I don't know", "Skip" or "Other": the screen has its own skip.
@@ -451,4 +451,4 @@ export function parseQuestionsReply(
 
 /** A version stamp for a stored list's shape (QuestionPlan.version), so a later change can tell
  * an old list apart. */
-export const QUESTION_PLAN_VERSION = 1 as const;
+export const QUESTION_PLAN_VERSION = 2 as const;

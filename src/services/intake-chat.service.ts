@@ -10,7 +10,7 @@ import IntakeChatGenerationQueue, { IntakeChatGenerationJob } from "../queues/in
 import { streamIntakeChatWonderMessage, getChatWonderSessionIdForIntake, IntakeGenerationCancelledError } from "../utils/intakeChatWonder";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import { excerptsWithHandles } from "../utils/case-document-handles";
-import { caseDetailsBlock, readinessBlock } from "../utils/client-intake-extract";
+import { caseDetailsBlock, intakeFacts, readinessBlock } from "../utils/client-intake-extract";
 import { redis } from "../lib/redis";
 import { emitToUser } from "../lib/socket";
 import { runInLlmUsageScope } from "../lib/llm-usage-scope";
@@ -56,9 +56,11 @@ export function earlierConversationBlock(rows: { id: string; role: string; conte
   // The client's first message is where they told what happened (a whole story, on the story-first
   // way in): repeated in full, where later messages are cut.
   const firstId = rows.find((m) => m.role === "user" && m.content.trim())?.id;
-  const before = (end < 0 ? rows : rows.slice(0, end))
-    .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim())
-    .slice(-EARLIER_CONVERSATION_MAX_MESSAGES);
+  const history = (end < 0 ? rows : rows.slice(0, end))
+    .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim());
+  const before = history.slice(-EARLIER_CONVERSATION_MAX_MESSAGES);
+  const first = history.find((m) => m.id === firstId);
+  if (first && !before.includes(first)) before[0] = first;
   if (!before.length) return "";
   const lines = before.map(
     (m) => `${m.role === "user" ? "Client" : "You"}: ${m.content.trim().slice(0, m.id === firstId ? CLIENT_STORY_MAX_LENGTH : EARLIER_CONVERSATION_MAX_CHARS_PER_MESSAGE)}`,
@@ -344,6 +346,8 @@ export default class IntakeChatSvc {
           row.parties.map((p) => ({ name: p.name, designation: p.designation })),
           job.tenantCode === "UK",
         );
+        const draft = await ClientIntakeSvc.get({ id: organizationId!, tenantCode: job.tenantCode, role: "OWNER" }, caseId);
+        caseContext += `\nCase file from earlier turns. The client's latest correction takes precedence:\n${JSON.stringify(intakeFacts(draft))}`;
       }
     } catch (err) {
       logger.warn("Intake chat generation: case-details grounding unavailable, continuing without it", { err, caseId });

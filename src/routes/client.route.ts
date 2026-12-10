@@ -190,6 +190,7 @@ router.post("/cases/:caseId/questions", requireClientAi, requireConsent("AI_PROC
 // An answer may ask the AI whether it's complete, so it needs the same consent; a skip asks nothing,
 // but the questions are an AI step all the same.
 router.post("/cases/:caseId/questions/answer", requireClientAi, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.answerQuestion));
+router.post("/cases/:caseId/questions/conversation", requireClientAi, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.converse));
 router.post("/cases/:caseId/questions/skip", requireClientAi, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.skipQuestion));
 router.get("/cases/:caseId", asyncHandler(ClientCaseCtrl.get));
 router.patch("/cases/:caseId", asyncHandler(ClientCaseCtrl.update));
@@ -271,6 +272,8 @@ router.get("/lawyers/:id", requireClientRequests, asyncHandler(ClientLawyerCtrl.
 // Asking for a lawyer on one of the client's cases (the UK client-to-lawyer hand-off).
 router.post("/cases/:caseId/consultation-consent-scope", requireClientRequests, asyncHandler(ClientRequestCtrl.scope));
 router.get("/cases/:caseId/consultation-preview", asyncHandler(ClientRequestCtrl.preview));
+// The files that won't (or may not) reach the lawyer, for every tenant's request form (ilovelawyer-client#316).
+router.get("/cases/:caseId/excluded-documents", asyncHandler(ClientRequestCtrl.excludedDocuments));
 router.get("/lawyer-requests/consent", asyncHandler(ClientRequestCtrl.consent));
 router.get("/lawyer-requests/eligibility", requireClientRequests, asyncHandler(ClientRequestCtrl.eligibility));
 // The named Korean request uses a catalogue-only brief. Other sites generate a brief with AI.

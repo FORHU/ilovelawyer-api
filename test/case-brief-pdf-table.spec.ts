@@ -3,7 +3,7 @@ import { describe, it } from "mocha";
 import PDFDocument from "pdfkit";
 import { PDFParse } from "pdf-parse";
 import { renderBriefToPdf, columnWidths, measureRowHeight } from "../src/utils/case-brief-pdf-renderer";
-import type { BriefDocument } from "../src/utils/case-brief-document";
+import { textParagraph, type BriefDocument } from "../src/utils/case-brief-document";
 
 const ATTRIBUTION_HEADERS = ["Statement", "Category", "Source"];
 const LONG_SOURCE = "RES-MEET-001_Minutes-of-Pre-Completion-Management-Update-Meeting.pdf";
@@ -107,5 +107,18 @@ describe("Case Brief PDF table layout", () => {
     const all = (await pagesOf(pdf)).join("\n");
     expect(all).to.include("ref0");
     expect(all).to.include("ref29");
+  });
+
+  it("run paragraphs and lists after a table keep their text", async () => {
+    const brief = briefWithTable(["Head", "Estimate"], [["Backwages", "PHP 420,000"]]);
+    brief.sections[0]!.blocks.push(
+      textParagraph("Plain line."),
+      { type: "paragraph", runs: [{ text: "After the table: " }, { text: "bold", bold: true }] },
+      { type: "list", ordered: true, start: 1, items: [{ level: 0, ordered: true, runs: [{ text: "first item" }] }] },
+    );
+    const all = (await pagesOf(await renderBriefToPdf(brief))).join("\n");
+    expect(all).to.include("Plain line.");
+    expect(all).to.include("After the table: bold");
+    expect(all).to.match(/1\.\s+first item/);
   });
 });

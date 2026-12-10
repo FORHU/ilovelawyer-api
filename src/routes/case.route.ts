@@ -6,6 +6,7 @@ import { resolveOrganizationAllowingGuests } from "../middleware/resolve-organiz
 import recordCaseItemDeletions from "../middleware/record-case-item-deletions.middleware";
 import { accountSpendLimit } from "../middleware/account-spend-limit.middleware";
 import CaseCtrl from "../controllers/case.controller";
+import ClientRequestLawyerCtrl from "../controllers/client-request-lawyer.controller";
 import CaseTerminalCtrl from "../controllers/case-terminal.controller";
 import TraceCtrl from "../controllers/trace.controller";
 import CaseEdgeCtrl from "../controllers/case-edge.controller";
@@ -55,6 +56,7 @@ router.get("/:caseId/change-summaries/:summaryId/edits-before", asyncHandler(Cas
 router.get("/:caseId/manual-edits", asyncHandler(CaseTerminalCtrl.listManualEdits));
 
 router.get("/:caseId/approved-handoff", asyncHandler(CaseTerminalCtrl.approvedHandoff));
+router.get("/:caseId/client-conversation", asyncHandler(ClientRequestLawyerCtrl.clientConversation));
 router.get("/:caseId/studio-evidence", asyncHandler(CaseTerminalCtrl.studioEvidence));
 router.post("/:caseId/approved-handoff/retry", asyncHandler(CaseTerminalCtrl.approvedHandoff));
 router.get("/:caseId/timeline", asyncHandler(CaseTerminalCtrl.listTimeline));

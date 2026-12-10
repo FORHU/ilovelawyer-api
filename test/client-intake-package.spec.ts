@@ -11,6 +11,7 @@ import IntakeChatRepo from "../src/repositories/intake-chat.repository";
 import MissingEvidenceRepo from "../src/repositories/missing-evidence.repository";
 import LawyerProfileRepo from "../src/repositories/lawyer-profile.repository";
 import SecurityAuditSvc from "../src/services/security-audit.service";
+import CaseAreaSvc from "../src/services/case-area.service";
 
 function stash<T extends object>(target: T, keys: (keyof T)[]) {
   const saved = keys.map((k) => [k, target[k]] as const);
@@ -45,6 +46,7 @@ describe("ClientRequestLawyerSvc.intakePackage", () => {
 
   beforeEach(() => {
     restore = [
+      stash(CaseAreaSvc, ["refsOf"]),
       stash(ClientRequestRepo, ["findForLawyer", "findForIntakePackage"]),
       stash(ClientIntakeRepo, ["find"]),
       stash(ChatRepo, ["listMessagesByConsultation"]),
@@ -83,6 +85,7 @@ describe("ClientRequestLawyerSvc.intakePackage", () => {
     // A case from before intake messages: its Interview is in its consultation.
     intakeMessages = [];
     suggestions = [];
+    CaseAreaSvc.refsOf = async () => [{ code: "EMPLOYMENT", name: "Employment" }];
     consultationReads = 0;
     securityAudits = [];
 
@@ -127,6 +130,15 @@ describe("ClientRequestLawyerSvc.intakePackage", () => {
     expect(pkg.documents).to.have.length(1);
     expect(pkg.documents[0]).to.include({ id: "d1", name: "Dismissal letter.pdf", status: "READY", category: "evidence" });
     expect(pkg.documents[0].url).to.be.a("string");
+  });
+
+  it("uses the client's corrected role and includes the landlord in the lawyer's case details", async () => {
+    found.case.parties = [{ name: "Priya", designation: "Opposing party" }];
+    const landlord = { name: "Mr Whitfield", kind: "opponent", role: "landlord" };
+    intakeStored.data.people = [{ name: "Priya", kind: "client", role: "tenant" }, landlord];
+    intakeStored.data.formFields = { opponents: [landlord] };
+    const pkg = await ClientRequestLawyerSvc.intakePackage(me, REQUEST_ID);
+    expect(pkg.caseDetails.otherParties).to.deep.equal([{ name: "Mr Whitfield", role: "landlord" }]);
   });
 
   it("reads the Interview from the case's intake messages (the story and the questions), not its old consultation", async () => {

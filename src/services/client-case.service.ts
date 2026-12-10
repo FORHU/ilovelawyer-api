@@ -45,6 +45,7 @@ import { randomUUID } from "crypto";
 import { evidenceSyncStatus } from "../utils/evidence-sync-status";
 import { suggestNextEvidence } from "../utils/chatWonder";
 import { supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
+import { defaultCaseLanguage } from "../utils/case-analysis-language";
 
 type EngagedLawyer = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>;
 
@@ -359,7 +360,8 @@ export default class ClientCaseSvc {
     // The site's own list: a KR case takes KR's areas.
     const caseAreas = await CaseAreaSvc.forCase(input.areas, [], workspace.tenantCode);
     const { credits } = (await ClientBillingSvc.pricing(userId)).case;
-    const region = regionOf(input)!;
+    const region = (workspace.tenantCode === "UK" ? regionOf(input) : undefined) ?? { ukJurisdiction: null, outsideUk: false };
+    const language = defaultCaseLanguage(workspace.tenantCode);
     const created = await CaseSvc.create(firmScope(workspace.id), userId, workspace.role, {
       caseName: input.title,
       caseAreas,
@@ -370,6 +372,7 @@ export default class ClientCaseSvc {
       clientSide: input.side ?? null,
       parties: (input.others ?? []).map((o) => ({ name: o.name, designation: o.role })),
       ...(input.notes ? { notes: input.notes } : {}),
+      ...(language ? { language } : {}),
       clientCredits: credits,
     });
     // No Consultation pre-created here anymore — the intake pipeline has no thread/session
@@ -394,12 +397,22 @@ export default class ClientCaseSvc {
      * which saves its own up-to-date result, so a second run would only repeat it. */
     { refreshIntake = true }: { refreshIntake?: boolean } = {},
   ) {
+    const data = await ClientCaseSvc.prepareChanges(workspace, caseId, input);
+    await CaseSvc.update(caseId, firmScope(workspace.id), userId, data);
+    await ClientCaseRepo.clearReadiness(caseId);
+    if (refreshIntake) {
+      void ClientIntakeSvc.scheduleAuto(caseId, userId, "case-details").catch((err) => logger.warn("Client intake: post-update schedule failed", { err, caseId }));
+    }
+    return ClientCaseSvc.get(workspace, caseId);
+  }
+
+  static async prepareChanges(workspace: ClientWorkspace, caseId: string, input: ClientCaseChanges): Promise<CaseData> {
     const row = await ClientCaseSvc.load(workspace, caseId);
     const picked = CaseAreaSvc.clientPicks(row);
     const caseAreas = input.areas === undefined ? undefined : await CaseAreaSvc.forCase(input.areas, picked, workspace.tenantCode);
     // `outsideUk: false` on its own only clears "outside the UK"; on a case in the UK it changes nothing.
-    let region = regionOf(input);
-    if (!region && input.outsideUk === false && row.outsideUk) region = { ukJurisdiction: null, outsideUk: false };
+    let region = workspace.tenantCode === "UK" ? regionOf(input) : undefined;
+    if (workspace.tenantCode === "UK" && !region && input.outsideUk === false && row.outsideUk) region = { ukJurisdiction: null, outsideUk: false };
     const live = await ClientRequestRepo.findLiveForCase(caseId);
     if (live) {
       const held = isHeld(live);
@@ -438,14 +451,7 @@ export default class ClientCaseSvc {
     if (input.notes !== undefined) data.notes = input.notes || null;
     if (input.others !== undefined) data.parties = input.others.map((o) => ({ name: o.name, designation: o.role }));
 
-    await CaseSvc.update(caseId, firmScope(workspace.id), userId, data);
-    await ClientCaseRepo.clearReadiness(caseId);
-    // The Intake tab's own trigger (ClientIntakeSvc): an edit to the case details is one of its
-    // three automatic refresh triggers. Fire-and-forget, same as the chat and document triggers.
-    if (refreshIntake) {
-      void ClientIntakeSvc.scheduleAuto(caseId, userId, "case-details").catch((err) => logger.warn("Client intake: post-update schedule failed", { err, caseId }));
-    }
-    return ClientCaseSvc.get(workspace, caseId);
+    return data;
   }
 
   /** Sets the case aside. Out of the client's list, restorable. */

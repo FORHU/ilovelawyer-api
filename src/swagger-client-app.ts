@@ -69,7 +69,7 @@ const intakeSource = {
   },
 };
 const intakeItem = { type: "object", properties: { id: { type: "string" }, text: { type: "string" }, sources: { type: "array", items: intakeSource } } };
-const intakePerson = { type: "object", properties: { ...intakeItem.properties, name: { type: "string" }, role: { type: "string" } } };
+const intakePerson = { type: "object", properties: { ...intakeItem.properties, name: { type: "string" }, role: { type: "string" }, kind: { type: "string", enum: ["client", "opponent", "witness", "other", "unknown"] } } };
 const intakeEvent = {
   type: "object",
   properties: { ...intakeItem.properties, date: { type: "string", nullable: true }, datePrecision: { type: "string", enum: ["DAY", "MONTH", "YEAR", "UNKNOWN"] } },
@@ -80,11 +80,15 @@ const intakeFormFields = {
     "#157: the ticket's named field groups for the question-loop UI's fill progress, matching the ticket's own case-draft screenshot (case title is set at case creation and isn't repeated here). Not a second AI call — parties/typeOfAction/venue are the deterministic case-creation form data; witnesses/timeline/clientGoals/relationship/roleAndTerms/reasonGiven are the already-extracted people/timeline/goals/relationship/roleAndTerms/reasonGiven split out. relationship/roleAndTerms/reasonGiven are deliberately generic across practice areas, not employment-specific.",
   properties: {
     parties: { type: "array", items: intakePerson },
+    opponents: { type: "array", items: intakePerson, description: "People identified as opposing the client." },
+    incidentTown: { ...intakeItem, nullable: true, properties: { ...intakeItem.properties,
+      ukJurisdiction: { type: "string", enum: ["England and Wales", "Scotland", "Northern Ireland"], nullable: true } } },
     witnesses: { type: "array", items: intakePerson },
     typeOfAction: { type: "array", items: { type: "string" }, description: "The case's own area names, e.g. \"Employment\" — set at case creation" },
     venue: { type: "string", nullable: true },
     timeline: { type: "array", items: intakeEvent },
     clientGoals: { type: "array", items: intakeItem },
+    currentStatus: { type: "array", items: intakeItem, description: "Client-reported developments, including offers and any stated outcome." },
     relationship: { type: "array", items: intakeItem, description: "The relationship the claim arises from, e.g. employee/employer, tenant/landlord" },
     roleAndTerms: { type: "array", items: intakeItem, description: "The client's role/position and the financial or contractual terms involved" },
     reasonGiven: { type: "array", items: intakeItem, description: "The reason the OTHER side gave for the disputed action, as stated — never inferred" },
@@ -1496,7 +1500,7 @@ export const clientAppPaths: Paths = {
       summary: "Where the case's questions are, without starting them",
       description: "A plain read for the case page's \"questions left\" banner: never writes a list or calls the AI. null when the case has no list yet, or it's still being written.",
       security,
-      parameters: [caseId],
+      parameters: [caseId, { in: "query", name: "mode", schema: { type: "string", enum: ["conversation"] }, description: "Return saved chronological messages and corrected case details." }],
       responses: {
         200: { description: "The same state as POST (status, total, answered, skipped, current, history), or null" },
         404: err("Case not found"),
@@ -1504,11 +1508,12 @@ export const clientAppPaths: Paths = {
     },
     post: {
       tags: [TAG],
-      summary: "The Questions step: start the details the case still needs, or pick them up where the client left off",
+      summary: "Open or resume case intake",
       description:
-        "The first call writes the case's list once: the details still open (from the intake reading's formFields.missing and the unmet lawyer-readiness points, from a fixed set, at most six, place first and what the client wants last), each worded for this client by one AI call. On a UK case with no part of the UK, the place question is the app's own, with fixed chips. Later calls return the same list. No chat credit is spent.",
+        "Conversation mode returns the saved thread and can write the first reply to a saved story. Clients using the older empty request body receive the planned questions. Both use the intake allowance.",
       security,
       parameters: [caseId],
+      requestBody: { required: false, content: json({ type: "object", properties: { mode: { type: "string", enum: ["conversation"] } } }) },
       responses: {
         200: {
           description: "Where the questions are. `total` is fixed when the list is written (0 when nothing needed asking, with status DONE).",
@@ -1516,6 +1521,7 @@ export const clientAppPaths: Paths = {
             type: "object",
             properties: {
               status: { type: "string", enum: ["OPEN", "DONE"] },
+              messages: { type: "array", items: { type: "object", properties: { id: { type: "string", format: "uuid" }, role: { type: "string", enum: ["user", "assistant"] }, text: { type: "string" } } } },
               total: { type: "integer" },
               answered: { type: "integer" },
               skipped: { type: "integer" },
@@ -1533,8 +1539,9 @@ export const clientAppPaths: Paths = {
               },
               history: {
                 type: "array",
-                items: { type: "object", properties: { id: { type: "string" }, question: { type: "string" }, why: { type: "string" }, answer: { type: "string", nullable: true }, skipped: { type: "boolean" } } },
+                items: { type: "object", properties: { id: { type: "string" }, question: { type: "string" }, why: { type: "string" }, answer: { type: "string", nullable: true }, skipped: { type: "boolean" }, value: { type: "string", nullable: true, description: "Accepted answer to this question. Null for an interruption." }, reply: { type: "string" }, messageId: { type: "string" } } },
               },
+              correctedDetails: { type: "object", additionalProperties: { type: "string" }, description: "Latest corrected case detail values keyed by detail." },
             },
           }),
         },
@@ -1546,12 +1553,23 @@ export const clientAppPaths: Paths = {
       },
     },
   },
+  "/client/cases/{caseId}/questions/conversation": {
+    post: {
+      tags: [TAG], security, parameters: [caseId], summary: "Send a case message and return the updated conversation",
+      requestBody: { required: true, content: json({ type: "object", required: ["after", "text"], properties: {
+        after: { type: "string", format: "uuid", nullable: true, description: "Last visible message ID, or null for an empty thread." },
+        text: { type: "string", minLength: 1, maxLength: 8000 },
+      } }) },
+      responses: { 200: { description: "Saved messages and current correctedDetails. Repeating the same message with the same cursor returns the saved result." },
+        402: err("Case intake allowance reached"), 403: err("Consent or case access required"), 409: err("The thread changed or a reply is pending"), 429: err("Too many messages") },
+    },
+  },
   "/client/cases/{caseId}/questions/answer": {
     post: {
       tags: [TAG],
       summary: "Answer the question the client is on",
       description:
-        "Kept on the list and in the case's chat (the question, then the answer), with no AI reply asked for. A place answer goes onto the case (a UK part of the UK, or outside the UK, then the town; a KR town). It may lead to one follow-up within the same detail: the list's own for that chip, or, for a typed or spoken answer that isn't a chip, one a small AI check asks for. After the last question the intake reading runs once and the lawyer readiness check is asked again next time. Returns the same state as POST .../questions.",
+        "Accepts a direct answer, an explicit correction, or both. A correction is acknowledged in the transcript and updates the case details. The current question remains open until answered or skipped. A confirmed place is also written to the case. Returns the same state as POST .../questions.",
       security,
       parameters: [caseId],
       requestBody: {
@@ -1573,6 +1591,8 @@ export const clientAppPaths: Paths = {
         404: err("Case not found"),
         409: err("QUESTIONS_NOT_STARTED, QUESTIONS_DONE, QUESTION_NOT_CURRENT (the screen is behind: read the state again), or TURN_IN_PROGRESS (a chat answer is being written)"),
         429: err("Too many answers in a short time"),
+        422: err("QUESTION_PLACE_UNCLEAR: clarify the corrected location"),
+        503: err("QUESTION_ANSWER_UNCLEAR: interpretation unavailable, safe to retry"),
       },
     },
   },

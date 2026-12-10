@@ -49,6 +49,7 @@ import {
   buildKRCaseStrategyPrompt,
   buildKRMindMapExpandPrompt,
   buildKRMindMapDocumentsPrompt,
+  KR_SOURCE_ANALYSIS_PROMPT,
 } from "./kr/prompts";
 
 /** Every getter below selects strictly by tenantCode — never by client input — and throws
@@ -203,6 +204,8 @@ export function getSourceAnalysisPromptTemplate(tenantCode: TenantCode): string 
       return PH_SOURCE_ANALYSIS_PROMPT;
     case "UK":
       return UK_SOURCE_ANALYSIS_PROMPT;
+    case "KR":
+      return KR_SOURCE_ANALYSIS_PROMPT;
     default:
       throw new HttpError(`No source-analysis prompt configured for tenantCode: ${tenantCode}`, 501);
   }

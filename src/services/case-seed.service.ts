@@ -49,8 +49,12 @@ export default class CaseSeedSvc {
     const source = await prisma.case.findUnique({ where: { id: sourceCaseId } });
     if (!source) throw new HttpError("Case not found", 404);
 
-    // #193: a document that couldn't be read isn't handed to the lawyer.
-    const sourceDocuments = (await DocumentRepo.listByCase(caseScope(source), sourceCaseId, "ACTIVE")).filter((d) => d.ragStatus !== "FAILED");
+    // #193: a document that couldn't be read isn't handed to the lawyer. Each one left behind,
+    // here or below, is counted so the lawyer is told some of the client's files weren't shared
+    // (ilovelawyer-client#316): the count can't be rebuilt later, once the client's case moves on.
+    const activeDocuments = await DocumentRepo.listByCase(caseScope(source), sourceCaseId, "ACTIVE");
+    const sourceDocuments = activeDocuments.filter((d) => d.ragStatus !== "FAILED");
+    let unshared = activeDocuments.length - sourceDocuments.length;
 
     const caseId = crypto.randomUUID();
 
@@ -59,13 +63,19 @@ export default class CaseSeedSvc {
     const prepared: PreparedDocument[] = [];
     for (const doc of sourceDocuments) {
       const file = doc.file;
-      if (!file?.s3Key) continue;
+      // A file deleted on the client's side is as gone as one never stored (consultationPreview and
+      // captureApprovedHandoff treat it the same way).
+      if (!file?.s3Key || file.deletedAt || file.fileStatus === "FOR_DELETION") {
+        unshared++;
+        continue;
+      }
       const fileId = crypto.randomUUID();
       const destinationKey = `documents/cases/${caseId}/${Date.now()}-${fileId.slice(0, 8)}${path.extname(file.s3Key)}`;
       try {
         await CaseCopySvc.copyObject(file.s3Key, destinationKey);
       } catch (err) {
         logger.warn("CaseSeedSvc: document copy failed, skipping", { err, sourceCaseId, documentId: doc.id });
+        unshared++;
         continue;
       }
       prepared.push({
@@ -97,6 +107,7 @@ export default class CaseSeedSvc {
           notes: source.notes,
           copiedFromCaseId: source.id,
           copiedAt: new Date(),
+          unsharedClientDocumentCount: unshared,
         },
       });
 

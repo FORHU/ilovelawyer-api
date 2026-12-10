@@ -10,6 +10,7 @@ import loginToken from "../src/utils/loginToken";
 import ClientQuestionsSvc, { stateOf } from "../src/services/client-questions.service";
 import ClientCaseSvc, { type ClientWorkspace } from "../src/services/client-case.service";
 import ClientIntakeSvc from "../src/services/client-intake.service";
+import CaseAccess from "../src/utils/case-access";
 import CaseQuestionsRepo, { CASE_QUESTIONS_PLAN } from "../src/repositories/case-questions.repository";
 import IntakeChatRepo from "../src/repositories/intake-chat.repository";
 import ClientCaseRepo from "../src/repositories/client-case.repository";
@@ -20,12 +21,10 @@ import { decryptIntakeField, encryptIntakeField } from "../src/utils/intake-fiel
 import {
   MAX_QUESTIONS,
   UK_PLACE_CHIPS,
-  buildAnswerCheckPrompt,
   buildQuestionsPrompt,
   capQuestions,
   conversationLines,
   openDetails,
-  parseAnswerCheck,
   parseQuestionsReply,
   plannedFollowUp,
   fitsLanguage,
@@ -33,9 +32,13 @@ import {
   ukPlaceChipOf,
   ukPlaceQuestion,
   type PlanLanguage,
+  type PlannedQuestion,
   type QuestionDetail,
   type QuestionPlan,
 } from "../src/utils/client-questions-plan";
+import { applyFactEdits, parseTurn } from "../src/utils/client-question-turn";
+import { deriveFormFields, parseIntakeReply } from "../src/utils/client-intake-extract";
+import LlmUsageRepo from "../src/repositories/llm-usage.repository";
 
 const stashed: (() => void)[] = [];
 function stash<T extends object>(target: T, keys: string[]) {
@@ -54,6 +57,23 @@ async function errorOf(promise: Promise<unknown>): Promise<{ status?: number; co
 
 const UK: ClientWorkspace = { id: "org-1", role: "OWNER", tenantCode: "UK" };
 const KR: ClientWorkspace = { ...UK, tenantCode: "KR" };
+
+describe("Korean conversation edits", () => {
+  const offer = (evidence: string, value: string) => parseTurn(JSON.stringify({
+    edits: [{ detail: "status", evidence, value }], reply: "제안 내용을 정리했어요.",
+  }), evidence, "ko", "", "", true);
+
+  it("checks won units and equivalent Korean currency notation before saving an edit", () => {
+    for (const [stated, same, changed] of [
+      ["50만 원", "500,000원", "55만 원"],
+      ["1억 2천만 원", "₩120,000,000", "1억 3천만 원"],
+      ["오십만 원", "50만원", "오백만 원"],
+    ]) {
+      expect(offer(`${stated}을 제안했어요.`, `${same} 제안`), stated).to.not.be.null;
+      expect(offer(`${stated}을 제안했어요.`, `${changed} 제안`), stated).to.be.null;
+    }
+  });
+});
 const CASE_ID = "case-1";
 const STORY = "My manager let me go on 3 March with no written notice. They still owe me two months' pay.";
 
@@ -63,6 +83,94 @@ const allMissing = ["parties", "witnesses", "typeOfAction", "venue", "timeline",
 describe("Client questions", () => {
   afterEach(() => {
     while (stashed.length) stashed.pop()!();
+  });
+
+  describe("conversation", () => {
+    it("reads the opening account, handles an interruption and a correction, and resumes without replaying either", async () => {
+      const story = "Hello, I'm Mika. My employer Vale Ltd in York held back £620. I want my wages.";
+      const parsed = parseIntakeReply(JSON.stringify({
+        people: [{ name: "Mika", role: "employee", kind: "client", sources: ["M1"] }, { name: "Vale Ltd", role: "employer", kind: "opponent", sources: ["M1"] }],
+        goals: [{ text: "Recover unpaid wages", sources: ["M1"] }], roleAndTerms: [{ text: "My employer Vale Ltd in York held back £620.", sources: ["M1"] }],
+      }), [], [{ id: "opening", role: "user", text: story, at: new Date() }])!;
+      const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: "York" }) };
+      const rows = [{ id: "opening", role: "user", content: story }];
+      let plan: QuestionPlan | undefined;
+      const response = (reply: string, edits: unknown[] = []) => JSON.stringify({ answer: null, reply, edits });
+      const text = "They offered £200. Can I add the payslip tomorrow?";
+      const correction = "Correction: £520 was withheld. Please pause here.";
+      const outputs = [
+        response("I’ve noted the wages Vale Ltd held back in York."),
+        JSON.stringify({ accepted: true }),
+        response("Yes, you can add it later.", [{ detail: "goal", value: "Recover unpaid wages and accept £200.", evidence: "They offered £200." }]),
+        JSON.stringify({ accepted: false, reason: "The offer is a status update. The client never said they accepted it or changed their goal." }),
+        response("Yes, you can add the payslip later. I’ve recorded their offer.", [{ detail: "status", value: "Vale Ltd offered £200.", evidence: "They offered £200." }]),
+        JSON.stringify({ accepted: true }),
+        response("I have corrected it.", [{ detail: "otherSide", value: "Mika", people: [{ name: "Mika", kind: "opponent" }], evidence: "Please pause here." }]),
+        response("I've updated the withheld amount to £520. We can pause here.", [{ detail: "terms", value: "£520 withheld", evidence: "£520 was withheld", replace: { before: "£620", after: "£520" } }]),
+        JSON.stringify({ accepted: true }),
+      ];
+      const prompts: string[] = [];
+      stash(ClientCaseSvc, ["load"]); stash(ClientIntakeSvc, ["get", "scheduleAuto"]);
+      stash(IntakeChatRepo, ["listByCase", "hasPendingTurn"]); stash(CaseQuestionsRepo, ["find", "saveConversation"]);
+      stash(chatWonder, ["callChatWonderRest", "getChatWonderSessionId"]); stash(IntakeChatSvc, ["forgetSession"]); stash(LlmUsageRepo, ["sumCostUsd"]);
+      (ClientCaseSvc as any).load = async () => ({ jurisdiction: "York", ukJurisdiction: "England and Wales", documents: [] });
+      (ClientIntakeSvc as any).get = async () => applyFactEdits(structuredClone(intake) as any, plan?.turns ?? []);
+      (ClientIntakeSvc as any).scheduleAuto = (IntakeChatSvc as any).forgetSession = async () => {};
+      (IntakeChatRepo as any).listByCase = async () => structuredClone(rows);
+      (IntakeChatRepo as any).hasPendingTurn = async () => false;
+      (LlmUsageRepo as any).sumCostUsd = async () => 0;
+      (CaseQuestionsRepo as any).find = async () => plan ? { plan: structuredClone(plan), updatedAt: new Date(1) } : null;
+      (CaseQuestionsRepo as any).saveConversation = async (_id: string, _org: string, _user: string, exchange: Parameters<typeof CaseQuestionsRepo.saveConversation>[3]) => {
+        expect(exchange.after).to.equal(rows.at(-1)?.id);
+        if (exchange.text) rows.push({ id: exchange.messageId, role: "user", content: exchange.text });
+        rows.push({ id: `reply-${rows.length}`, role: "assistant", content: exchange.reply });
+        if (exchange.plan) plan = structuredClone(exchange.plan);
+        return true;
+      };
+      (chatWonder as any).getChatWonderSessionId = async () => "session";
+      (chatWonder as any).callChatWonderRest = async (prompt: string) => {
+        prompts.push(prompt);
+        return { response: outputs.shift() };
+      };
+      const open = () => ClientQuestionsSvc.conversation(UK, "user", CASE_ID);
+      const send = (after: string, text: string) => ClientQuestionsSvc.conversation(UK, "user", CASE_ID, { after, text });
+      const first = await open();
+      expect(first.messages?.map((m) => m.text)).to.deep.equal([story, "I’ve noted the wages Vale Ltd held back in York."]);
+      expect(prompts[0]).to.include(story).and.include('"opponents":["Vale Ltd"]').and.include("Recover unpaid wages");
+      const cursor = first.messages!.at(-1)!.id;
+      const mixed = await send(cursor, text);
+      expect(mixed.correctedDetails).to.deep.equal({ status: "Vale Ltd offered £200." });
+      expect(await send(cursor, text)).to.deep.equal(mixed);
+      expect(await errorOf(send(cursor, "Some other message"))).to.deep.equal({ status: 409, code: "QUESTION_NOT_CURRENT" });
+      const paused = await send(mixed.messages!.at(-1)!.id, correction);
+      expect(outputs).to.be.empty;
+      expect(paused.messages?.at(-1)?.text).to.equal("I've updated the withheld amount to £520. We can pause here.");
+      expect(paused.current).to.be.null;
+      expect(paused.correctedDetails).to.deep.equal({ status: "Vale Ltd offered £200.", terms: "£520 withheld" });
+      expect(prompts.at(-1)).to.include("Vale Ltd offered £200.").and.include(text);
+      expect(await open()).to.deep.equal(paused);
+      expect(rows).to.have.length(6);
+    });
+
+    it("rejects an invented amount even when the model supplies a quote from the message", () => {
+      const text = "They offered £210.";
+      const raw = JSON.stringify({ reply: "I recorded the offer.", answer: null, edits: [{ detail: "status", value: "They offered £2,100.", evidence: text }] });
+      expect(parseTurn(raw, text, "en", "", "", true)).to.be.null;
+    });
+
+    it("uses only the reply when the opening file has already been read, even if the model repeats a wrong edit", () => {
+      const raw = JSON.stringify({ reply: "I’ve noted the dispute with the landlord in Leeds.", edits: [{ detail: "otherSide", value: "the tenant" }] });
+      expect(parseTurn(raw, "I'm the tenant.", "en", "", "", true, true)?.edits).to.deep.equal([]);
+    });
+
+    it("saves a supported edit when a model repeats the assistant reply in a legacy field or suggests a derived question", () => {
+      const text = "They offered £210.";
+      const reply = "I’ve recorded their offer.";
+      const raw = JSON.stringify({ reply, answer: reply, edits: [{ detail: "status", value: text, evidence: text }, { detail: "possibleNextDetails", value: "Upload proof?" }] });
+      const parsed = parseTurn(raw, text, "en", "", "", true);
+      expect(parsed?.answer).to.be.null;
+      expect(parsed?.edits.map((edit) => edit.detail)).to.deep.equal(["status"]);
+    });
   });
 
   describe("openDetails", () => {
@@ -90,6 +198,14 @@ describe("Client questions", () => {
     it("asks where things stand until the readiness check has said otherwise", () => {
       expect(openDetails({ tenantCode: "UK", place: noPlace, missing: [], unmetReadiness: null })).to.deep.equal(["status"]);
       expect(openDetails({ tenantCode: "UK", place: noPlace, missing: [], unmetReadiness: [] })).to.deep.equal([]);
+    });
+
+    it("skips the generic status question when the story already reports what happened next", () => {
+      for (const tenantCode of ["UK", "KR", "PH"] as const) {
+        for (const unmetReadiness of [null, ["status"]]) {
+          expect(openDetails({ tenantCode, place: noPlace, missing: [], knownStatus: true, unmetReadiness })).not.to.include("status");
+        }
+      }
     });
   });
 
@@ -263,13 +379,17 @@ describe("Client questions", () => {
     let released: number;
     let saved: any[];
     let prompts: string[];
+    let places: { town: string; region: string | null }[];
+    let refreshes: string[];
     let aiReply: unknown;
     let aiFails: boolean;
 
     beforeEach(() => {
-      stash(ClientCaseSvc, ["load"]);
-      stash(ClientIntakeSvc, ["get"]);
-      stash(CaseQuestionsRepo, ["find", "claim", "save", "release"]);
+      stash(ClientCaseSvc, ["load", "prepareChanges"]);
+      stash(CaseAccess, ["assertCanEdit"]);
+      stash(ClientCaseRepo, ["fillStoryPlace"]);
+      stash(ClientIntakeSvc, ["get", "scheduleAuto"]);
+      stash(CaseQuestionsRepo, ["find", "claim", "save", "release", "revise"]);
       stash(IntakeChatRepo, ["listByCase"]);
       stash(chatWonder, ["callChatWonderRest", "getChatWonderSessionId"]);
 
@@ -283,6 +403,19 @@ describe("Client questions", () => {
       claims = 0;
       released = 0;
       saved = [];
+      places = [];
+      refreshes = [];
+      (ClientIntakeSvc as any).scheduleAuto = async (_caseId: string, _userId: string, reason: string) => { refreshes.push(reason); };
+      (CaseAccess as any).assertCanEdit = async () => {};
+      (ClientCaseSvc as any).prepareChanges = async () => ({});
+      (ClientCaseRepo as any).fillStoryPlace = async (_row: unknown, _org: string, town: string, region: string | null) => {
+        places.push({ town, region });
+        return true;
+      };
+      (CaseQuestionsRepo as any).revise = async (_id: string, _seen: Date, change: unknown) => {
+        Object.assign(stored, change);
+        return true;
+      };
       prompts = [];
       aiFails = false;
       aiReply = {
@@ -318,6 +451,7 @@ describe("Client questions", () => {
       (chatWonder as any).callChatWonderRest = async (prompt: string) => {
         prompts.push(prompt);
         if (aiFails) throw new Error("Chat Wonder down");
+        if (prompt.startsWith("The client updated their account")) return { response: JSON.stringify({ covered: [] }) };
         return { response: JSON.stringify(aiReply) };
       };
     });
@@ -337,12 +471,131 @@ describe("Client questions", () => {
       expect(state.current!.chips).to.deep.equal([...UK_PLACE_CHIPS]);
     });
 
+    it("uses the incident town from the opening story without asking the client for it again", async () => {
+      const story = "I'm Priya. My landlord, Mr Whitfield, is keeping £1,120 of my £1,450 deposit after I moved out of 14 Alder Court in Leeds on 12 March 2026. He gave no invoices.";
+      (IntakeChatRepo as any).listByCase = async () => [{ id: "m1", role: "user", content: story }];
+      intake.formFields.incidentTown = { text: "Leeds", ukJurisdiction: "England and Wales", sources: [{ kind: "CLIENT", messageId: "m1" }] };
+      const state = await ClientQuestionsSvc.start(UK, "user-1", CASE_ID);
+      expect(state.current?.detail).to.equal("terms");
+      expect(saved[0].plan.questions.map((q: any) => q.detail)).not.to.include("place");
+      expect(places).to.deep.equal([{ town: "Leeds", region: "England and Wales" }]);
+      expect(state.history).to.deep.equal([]);
+    });
+
+    it("uses the town in the tenancy address when the initial extraction misses it", async () => {
+      const story = "I'm Priya. My landlord, Mr Whitfield, is keeping £1,120 of my £1,450 deposit after I moved out of 14 Alder Court in Leeds on 12 March 2026. He gave no invoices.";
+      (IntakeChatRepo as any).listByCase = async () => [{ id: "m1", role: "user", content: story }];
+      intake.generatedAt = "2026-12-07T07:00:00.000Z";
+      intake.formFields.incidentTown = null;
+      const planReply = aiReply;
+      (chatWonder as any).callChatWonderRest = async (prompt: string) => {
+        prompts.push(prompt);
+        return { response: JSON.stringify(prompt.includes("Extract the location") ? {
+          incidentTown: [{ text: "Leeds", sources: ["M1"], ukJurisdiction: "England and Wales" }],
+        } : planReply) };
+      };
+      const state = await ClientQuestionsSvc.start(UK, "user-1", CASE_ID);
+      expect(state.current?.id).to.equal("terms");
+      expect(places).to.deep.equal([{ town: "Leeds", region: "England and Wales" }]);
+      expect(prompts[0]).to.include(story);
+    });
+
+    for (const [story, town] of [
+      ["대구에서 교통사고가 났습니다.", "대구"],
+      ["The goods were delivered damaged at our shop in Gwangju.", "Gwangju"],
+    ]) {
+      it(`recovers ${town} from the opening KR story on an existing plan`, async () => {
+        await ClientQuestionsSvc.start(KR, "user-1", CASE_ID);
+        // A saved plan from before town recovery was available outside the UK.
+        stored.plan.questions.unshift({ ...ukPlaceQuestion(), question: "Which city or area?", chips: [], followUps: {} });
+        intake.generatedAt = new Date().toISOString();
+        intake.formFields.incidentTown = null;
+        (IntakeChatRepo as any).listByCase = async () => [{ id: "m1", role: "user", content: story }];
+        aiReply = { incidentTown: [{ text: town, sources: ["M1"], ukJurisdiction: "Scotland" }] };
+        const state = await ClientQuestionsSvc.start(KR, "user-1", CASE_ID);
+        expect(places).to.deep.equal([{ town, region: null }]);
+        expect(state.current?.detail).not.to.equal("place");
+        expect(state.history).to.deep.equal([]);
+        expect(await ClientQuestionsSvc.start(KR, "user-1", CASE_ID)).to.deep.equal(state);
+      });
+    }
+
+    it("repairs a saved location question from the original story without duplicating turns or calling again", async () => {
+      await ClientQuestionsSvc.start(UK, "user-1", CASE_ID);
+      stored.plan.version = 1;
+      intake.generatedAt = new Date().toISOString();
+      (IntakeChatRepo as any).listByCase = async () => [{ id: "m1", role: "user", content: "I live in London. The accident happened at work in Stirling." }];
+      aiReply = { incidentTown: [{ text: "Stirling", sources: ["M1"], ukJurisdiction: "Scotland" }] };
+      const repaired = await ClientQuestionsSvc.start(UK, "user-1", CASE_ID);
+      expect(places).to.deep.equal([{ town: "Stirling", region: "Scotland" }]);
+      expect(repaired).to.deep.include({ total: 3, answered: 0, history: [] });
+      expect(repaired.current?.id).to.equal("terms");
+      expect(await ClientQuestionsSvc.start(UK, "user-1", CASE_ID)).to.deep.equal(repaired);
+      expect(prompts.filter((p) => p.startsWith("Extract the location"))).to.have.length(1);
+      expect(refreshes).to.deep.equal(["case-details"]);
+    });
+
+    it("recognizes a place supplied in an updated story while the region question is still open", async () => {
+      intake.generatedAt = "2026-09-10T12:00:00.000Z";
+      intake.formFields.incidentTown = null;
+      expect((await ClientQuestionsSvc.start(UK, "user-1", CASE_ID)).current?.id).to.equal("place");
+      intake.generatedAt = "2026-09-10T13:00:00.000Z";
+      intake.formFields.incidentTown = { text: "Belfast", ukJurisdiction: "Northern Ireland", sources: [{ kind: "CLIENT", messageId: "m2" }] };
+      expect((await ClientQuestionsSvc.start(UK, "user-1", CASE_ID)).current?.id).to.equal("terms");
+      expect(places).to.deep.equal([{ town: "Belfast", region: "Northern Ireland" }]);
+    });
+
+    it("keeps an uncertain region open, carries forward the known town, and preserves a conflicting saved location", async () => {
+      intake.formFields.incidentTown = { text: "Newport", ukJurisdiction: null, sources: [{ kind: "CLIENT", messageId: "m1" }] };
+      expect((await ClientQuestionsSvc.start(UK, "user-1", CASE_ID)).current?.question).to.include("Newport");
+      expect(places).to.deep.equal([{ town: "Newport", region: null }]);
+      stored = null;
+      caseRow.jurisdiction = "Edinburgh";
+      caseRow.ukJurisdiction = "Scotland";
+      intake.completeness.criteria = [{ key: "place", met: false }];
+      expect((await ClientQuestionsSvc.start(UK, "user-1", CASE_ID)).current?.id).to.equal("terms");
+      expect(places).to.have.length(1);
+    });
+
+    it("retries planning if someone edited the case while the story location was being saved", async () => {
+      intake.formFields.incidentTown = { text: "Glasgow", ukJurisdiction: "Scotland", sources: [{ kind: "CLIENT", messageId: "m1" }] };
+      (ClientCaseRepo as any).fillStoryPlace = async () => false;
+      expect(await errorOf(ClientQuestionsSvc.start(UK, "user-1", CASE_ID))).to.deep.equal({ status: 409, code: "QUESTIONS_PREPARING" });
+      expect(stored).to.equal(null);
+    });
+
     it("comes back to the same list without writing it again", async () => {
       await ClientQuestionsSvc.start(UK, "user-1", CASE_ID);
       const again = await ClientQuestionsSvc.start(UK, "user-1", CASE_ID);
       expect(prompts).to.have.length(1);
       expect(again.total).to.equal(4);
       expect(again.current!.id).to.equal("place");
+    });
+
+    it("reconciles a saved non-location question against a later story correction, once and without a fictional chat turn", async () => {
+      caseRow.jurisdiction = "Incheon";
+      intake.generatedAt = "2026-12-01T10:00:00Z";
+      await ClientQuestionsSvc.start(KR, "user-1", CASE_ID);
+      intake.generatedAt = "2026-12-01T11:00:00Z";
+      (IntakeChatRepo as any).listByCase = async () => [
+        { id: "m1", role: "assistant", content: "Did a manager see you?" },
+        { id: "m2", role: "user", content: "I worked as a driver for ₩3 million per month." },
+      ];
+      let reviews = 0;
+      (chatWonder as any).callChatWonderRest = async () => {
+        reviews++;
+        return { response: JSON.stringify({ covered: [
+          { id: "terms", quote: "a driver for ₩3 million per month" },
+          { id: "witnesses", quote: "a manager" },
+        ] }) };
+      };
+      const state = await ClientQuestionsSvc.start(KR, "user-1", CASE_ID);
+      expect(state.history).to.deep.equal([]);
+      expect(state.answered).to.equal(1);
+      expect(state.correctedDetails?.terms).to.equal("a driver for ₩3 million per month");
+      expect(state.current?.id).to.equal("witnesses");
+      expect(await ClientQuestionsSvc.start(KR, "user-1", CASE_ID)).to.deep.equal(state);
+      expect(reviews).to.equal(1);
     });
 
     it("has nothing to ask when the story covered it all, without calling the AI", async () => {
@@ -527,25 +780,19 @@ describe("Client questions", () => {
     });
 
     it("drops a check's follow-up written in another language than the case's", () => {
-      const reply = '{"complete": false, "followUp": {"question": "你的工資是多少?", "why": "", "chips": []}}';
-      expect(parseAnswerCheck(reply, "en")).to.equal(null);
-      expect(parseAnswerCheck('{"complete": false, "followUp": {"question": "월급은 얼마였나요?", "why": "", "chips": ["월 200만 원"]}}', "ko")).to.deep.equal({
+      const reply = '{"answer":"supervisor","edits":[],"followUp":{"question":"你的工資是多少?","why":"","chips":[]}}';
+      expect(parseTurn(reply, "supervisor", "en", "")).to.equal(null);
+      expect(parseTurn('{"answer":"관리자","edits":[],"followUp":{"question":"월급은 얼마였나요?","why":"","chips":["월 200만 원"]}}', "관리자", "ko", "")?.followUp).to.deep.equal({
         question: "월급은 얼마였나요?",
         why: "",
         chips: ["월 200만 원"],
       });
     });
 
-    it("takes a follow-up from the check only when it says the answer is incomplete", () => {
-      expect(parseAnswerCheck('{"complete": true, "followUp": null}')).to.equal(null);
-      expect(parseAnswerCheck('{"complete": false, "followUp": {"question": "And your pay?", "why": "It sets what you are owed.", "chips": ["Under £20,000"]}}')).to.deep.equal({
-        question: "And your pay?",
-        why: "It sets what you are owed.",
-        chips: ["Under £20,000"],
-      });
-      expect(parseAnswerCheck('{"complete": false, "followUp": {"question": ""}}')).to.equal(null);
-      expect(parseAnswerCheck("no json")).to.equal(null);
-      expect(buildAnswerCheckPrompt({ detail: "terms", question: "What was your job, and pay?", answer: "Supervisor", tenantCode: "UK", language: "en" })).to.include("The client's answer: Supervisor");
+    it("requires the answer to come from the current message and rejects an invented party", () => {
+      expect(parseTurn('{"answer":"Leeds","edits":[]}', "I am Priya", "en", "The flat is in Leeds")).to.equal(null);
+      expect(parseTurn('{"answer":null,"reply":"Updated.","edits":[{"detail":"otherSide","value":"Sam","people":[{"name":"Sam","kind":"opponent"}]}]}', "I am Priya", "en", "Mr Whitfield")).to.equal(null);
+      expect(parseTurn("no json", "Supervisor", "en", "")).to.equal(null);
     });
   });
 
@@ -575,34 +822,45 @@ describe("Client questions", () => {
     });
 
     beforeEach(() => {
-      stash(ClientCaseSvc, ["load", "update"]);
+      stash(ClientCaseSvc, ["load", "prepareChanges"]);
+      stash(CaseAccess, ["assertCanEdit"]);
       stash(CaseQuestionsRepo, ["find", "saveIfUnchanged"]);
-      stash(IntakeChatRepo, ["createExchange", "hasPendingTurn"]);
+      stash(IntakeChatRepo, ["listByCase", "hasPendingTurn"]);
       stash(IntakeChatSvc, ["forgetSession"]);
       stash(ClientCaseRepo, ["clearReadiness"]);
-      stash(ClientIntakeSvc, ["scheduleAuto"]);
+      stash(ClientIntakeSvc, ["get", "scheduleAuto"]);
       stash(chatWonder, ["callChatWonderRest", "getChatWonderSessionId"]);
 
       stored = { caseId: CASE_ID, status: "OPEN", total: 3, plan: plan(), updatedAt: new Date(1) };
       caseUpdates = [];
       messages = [];
       checks = [];
-      checkReply = { complete: true, followUp: null };
+      checkReply = undefined;
       checkFails = false;
       pendingTurn = false;
       finished = { cleared: 0, scheduled: [] };
       saveConflict = false;
 
       (ClientCaseSvc as any).load = async () => ({ id: CASE_ID });
-      (ClientCaseSvc as any).update = async (_ws: ClientWorkspace, _u: string, _c: string, input: any, options: any) => void caseUpdates.push({ input, options });
+      (CaseAccess as any).assertCanEdit = async () => {};
+      (ClientCaseSvc as any).prepareChanges = async (_ws: ClientWorkspace, _c: string, input: any) => ({
+        ...(input.ukJurisdiction !== undefined && { ukJurisdiction: input.ukJurisdiction, outsideUk: !!input.outsideUk }),
+        ...(input.where !== undefined && { jurisdiction: input.where || null }),
+      });
+      (ClientIntakeSvc as any).get = async () => ({ people: [], formFields: {} });
+      (IntakeChatRepo as any).listByCase = async () => [
+        { role: "user", content: "I'm Priya. My landlord, Mr Whitfield, is keeping £1,120 of my £1,450 deposit after I moved out of 14 Alder Court in Leeds on 12 March 2026. He gave no invoices." },
+        ...messages,
+      ];
       (CaseQuestionsRepo as any).find = async () => (stored ? JSON.parse(JSON.stringify({ ...stored, updatedAt: stored.updatedAt.toISOString() }), (k, v) => (k === "updatedAt" ? new Date(v) : v)) : null);
-      (CaseQuestionsRepo as any).saveIfUnchanged = async (_id: string, seen: Date, data: any) => {
+      (CaseQuestionsRepo as any).saveIfUnchanged = async (_id: string, seen: Date, data: any, exchange: any) => {
         if (saveConflict || seen.getTime() !== stored.updatedAt.getTime()) return false;
         stored = { ...stored, ...data, updatedAt: new Date(stored.updatedAt.getTime() + 1) };
+        messages.push({ role: "assistant", content: exchange.asked }, { role: "user", content: exchange.said });
+        if (exchange.reply) messages.push({ role: "assistant", content: exchange.reply });
+        if (exchange.place) caseUpdates.push(JSON.parse(JSON.stringify(exchange.place)));
+        if (exchange.refresh) finished.cleared++;
         return true;
-      };
-      (IntakeChatRepo as any).createExchange = async (_caseId: string, _userId: string, asked: string, said: string) => {
-        messages.push({ role: "assistant", content: asked }, { role: "user", content: said });
       };
       (IntakeChatRepo as any).hasPendingTurn = async () => pendingTurn;
       (IntakeChatSvc as any).forgetSession = async () => {};
@@ -612,47 +870,193 @@ describe("Client questions", () => {
       (chatWonder as any).callChatWonderRest = async (prompt: string) => {
         checks.push(prompt);
         if (checkFails) throw new Error("Chat Wonder down");
-        return { response: JSON.stringify(checkReply) };
+        const words = /The client's answer: (.*)/.exec(prompt)?.[1];
+        return { response: JSON.stringify(checkReply ?? { answer: words, edits: [] }) };
       };
     });
 
     const answer = (questionId: string, text: string, via: "tap" | "typed" | "voice" = "tap", ws = UK) => ClientQuestionsSvc.answer(ws, "user-1", CASE_ID, { questionId, text, via });
 
+    it("records the town from a location reminder without asking for the same city again", async () => {
+      const text = "I already said it is in Alder, Leeds";
+      const state = await answer("place", text, "typed");
+      expect(state.current?.id).to.equal("terms");
+      expect(caseUpdates).to.deep.equal([{ jurisdiction: "Leeds", ukJurisdiction: "England and Wales", outsideUk: false }]);
+      expect(state.history[0]).to.include({ answer: text, value: "Leeds, England and Wales" });
+    });
+
+    it("does not ask for a witness immediately after accepting a correction naming that witness", async () => {
+      stored.plan.questions = stored.plan.questions.filter((q: PlannedQuestion) => q.detail !== "place");
+      const text = "I was a driver paid £15 an hour. One correction: my coworker Sam witnessed it.";
+      checkReply = {
+        answer: "I was a driver paid £15 an hour.",
+        edits: [{ detail: "witnesses", value: "Sam", people: [{ name: "Sam", kind: "witness" }], answersQuestion: true, evidence: "my coworker Sam witnessed it" }],
+        reply: "I've recorded Sam as your witness.",
+      };
+      const state = await answer("terms", text, "typed");
+      expect(state.correctedDetails?.witnesses).to.equal("Sam");
+      expect(state.current?.detail).not.to.equal("witnesses");
+      expect(state.history).to.have.length(1);
+      expect(await ClientQuestionsSvc.read(UK, CASE_ID)).to.deep.equal(state);
+    });
+
+    for (const via of ["typed", "voice"] as const) {
+      it(`keeps location open and acknowledges Priya's ${via} correction`, async () => {
+        const text = "you got one thing wrong. I am Priya. I am not the other side";
+        checkReply = { answer: null, edits: [{ detail: "otherSide", value: "Mr Whitfield", people: [{ name: "Priya", kind: "client" }, { name: "Mr Whitfield", kind: "opponent" }] }], reply: "You're the tenant. Mr Whitfield is the other side." };
+        const state = await answer("place", text, via);
+        expect(state.current?.id).to.equal("place");
+        expect(state.answered).to.equal(0);
+        expect(state.history.at(-1)).to.include({ answer: text, value: null, reply: "You're the tenant. Mr Whitfield is the other side." });
+        expect(caseUpdates).to.deep.equal([]);
+        expect(state.correctedDetails).to.deep.equal({ otherSide: "Mr Whitfield" });
+        expect(await ClientQuestionsSvc.read(UK, CASE_ID)).to.deep.equal(state);
+        expect(await answer("place", text, via)).to.deep.equal(state);
+        expect(messages).to.have.length(3);
+      });
+    }
+
+    it("accepts both a role correction and Leeds in one answer, advancing once", async () => {
+      const text = "I'm the tenant, and yes, the flat was in Leeds, England.";
+      checkReply = { answer: "Leeds, England", town: "Leeds", edits: [{ detail: "otherSide", value: "Mr Whitfield", people: [{ name: "Priya", kind: "client" }, { name: "Mr Whitfield", kind: "opponent" }] }], reply: "You're the tenant and the flat was in Leeds." };
+      const state = await answer("place", text, "typed");
+      expect(caseUpdates).to.deep.equal([{ ukJurisdiction: "England and Wales", outsideUk: false, jurisdiction: "Leeds" }]);
+      expect(state).to.include({ answered: 1 });
+      expect(state.current?.id).to.equal("terms");
+      expect(state.history[0]?.value).to.equal("Leeds, England and Wales");
+      expect(state.correctedDetails?.otherSide).to.equal("Mr Whitfield");
+    });
+
+    it("finishes the location when the client supplies the region for a known town", async () => {
+      stored.plan.knownTown = "Newport";
+      const state = await answer("place", "England and Wales");
+      expect(caseUpdates[0]).to.include({ jurisdiction: "Newport", ukJurisdiction: "England and Wales" });
+      expect(state.current?.id).to.equal("terms");
+      expect(state.history[0]?.value).to.equal("Newport, England and Wales");
+    });
+
+    it("saves a corrected town while asking for pay and asks only for its missing region", async () => {
+      stored.plan.questions = [stored.plan.questions[1]];
+      stored.total = 1;
+      const text = "My pay was £450 a week. I mixed up the addresses. The site was in Newport.";
+      checkReply = { answer: "£450 a week", town: "Newport", edits: [{ detail: "place", value: "Newport", answersQuestion: false }], reply: "I've recorded the site in Newport." };
+      const state = await answer("terms", text, "typed");
+      expect(state).to.include({ total: 2, answered: 1, status: "OPEN" });
+      expect(state.current?.question).to.include("Newport");
+      expect(caseUpdates[0]).to.include({ jurisdiction: "Newport", ukJurisdiction: null });
+      expect(await ClientQuestionsSvc.read(UK, CASE_ID)).to.deep.equal(state);
+      expect((await answer("place", "England and Wales")).status).to.equal("DONE");
+    });
+
+    it("confirms or rejects a proposed town without persisting the suggestion as an answer", async () => {
+      const propose = () => {
+        stored.plan.proposedTown = "Leeds";
+        Object.assign(stored.plan.questions[0], { question: "Did this happen in Leeds, England and Wales?", chips: ["Yes", "Somewhere else"] });
+      };
+      propose();
+      expect((await answer("place", "Somewhere else")).current?.chips).to.deep.equal(UK_PLACE_CHIPS);
+      expect(caseUpdates).to.deep.equal([]);
+      propose();
+      expect((await answer("place", "Yes")).current?.id).to.equal("terms");
+      expect(caseUpdates[0].jurisdiction).to.equal("Leeds");
+    });
+
+    it("updates only the disputed deduction in an outstanding question, keeping history intact", async () => {
+      stored.plan.questions[1].question = "Why was £1,120 withheld from the £1,450 deposit?";
+      checkReply = { answer: null, edits: [{ detail: "terms", answersQuestion: false, value: "£1,020 withheld from £1,450", replace: { before: "£1,120", after: "£1,020" } }], reply: "I've updated the amount withheld to £1,020." };
+      const state = await answer("place", "Actually he kept £1,020.", "typed");
+      expect(state.answered).to.equal(0);
+      expect(stored.plan.questions[1].question).to.equal("Why was £1,020 withheld from the £1,450 deposit?");
+      expect(messages[1].content).to.equal("Actually he kept £1,020.");
+    });
+
+    it("preserves an ambiguous correction on the town follow-up without filling the town", async () => {
+      await answer("place", "Scotland");
+      checkReply = { answer: null, edits: [], reply: "Which amount should I change, and what should it be?" };
+      const state = await answer("place.followUp", "You've got the amount wrong.", "typed");
+      expect(state.current?.id).to.equal("place.followUp");
+      expect(state.history.at(-1)?.value).to.equal(null);
+      expect(state.answered).to.equal(0);
+      expect(caseUpdates).to.have.length(1);
+    });
+
+    it("recovers a legacy false location and preserves its transcript and subsequent skip", async () => {
+      const wrong = "I am Priya. I am not the other side.";
+      Object.assign(stored.plan.questions[0], { status: "ANSWERED", answer: wrong });
+      stored.plan.questions[1].status = "SKIPPED";
+      const state = await ClientQuestionsSvc.read(UK, CASE_ID);
+      expect(state?.current?.id).to.equal("place");
+      expect(state).to.include({ answered: 0, skipped: 1 });
+      expect(state?.history[0]).to.include({ answer: wrong, value: null });
+      const fixed = await answer("place", "Outside the UK");
+      expect(fixed.current?.id).to.equal("witnesses");
+      expect(fixed.history.map((h) => h.answer)).to.deep.equal([wrong, null, "Outside the UK"]);
+    });
+
     it("puts a tapped UK place on the case, keeps both in the chat, and asks for the town without moving the bar", async () => {
       const state = await answer("place", "Scotland");
-      expect(caseUpdates).to.deep.equal([{ input: { ukJurisdiction: "Scotland" }, options: { refreshIntake: false } }]);
+      expect(caseUpdates).to.deep.equal([{ ukJurisdiction: "Scotland", outsideUk: false }]);
       expect(messages).to.deep.equal([
         { role: "assistant", content: "Which part of the UK did this happen in?" },
         { role: "user", content: "Scotland" },
       ]);
       expect(state.current).to.deep.include({ id: "place.followUp", detail: "place", question: "Which town or city?", followUp: true });
       expect(state).to.deep.include({ answered: 0, skipped: 0 });
-      expect(state.history).to.deep.equal([{ id: "place", question: "Which part of the UK did this happen in?", why: ukPlaceQuestion().why, answer: "Scotland", skipped: false }]);
+      expect(state.history[0]).to.deep.include({ id: "place", question: "Which part of the UK did this happen in?", why: ukPlaceQuestion().why, answer: "Scotland", value: "Scotland", skipped: false });
 
       const next = await answer("place.followUp", "Glasgow", "typed");
-      expect(caseUpdates[1].input).to.deep.equal({ where: "Glasgow" });
+      expect(caseUpdates[1]).to.deep.equal({ jurisdiction: "Glasgow" });
       expect(next.current).to.deep.include({ id: "terms", followUp: false });
       expect(next.answered).to.equal(1);
       expect(checks).to.deep.equal([]);
     });
 
-    it("reads a typed UK place as its region, and outside the UK asks no town", async () => {
-      await answer("place", "I was in Glasgow", "typed");
-      expect(caseUpdates[0].input).to.deep.equal({ ukJurisdiction: "Scotland" });
+    it("saves the town and its region together, and outside the UK asks no town", async () => {
+      expect((await answer("place", "I was in Glasgow", "typed")).current?.id).to.equal("terms");
+      expect(caseUpdates[0]).to.deep.equal({ jurisdiction: "Glasgow", ukJurisdiction: "Scotland", outsideUk: false });
 
       stored = { caseId: CASE_ID, status: "OPEN", total: 3, plan: plan(), updatedAt: new Date(1) };
       const state = await answer("place", "Outside the UK");
-      expect(caseUpdates[1].input).to.deep.equal({ ukJurisdiction: null, outsideUk: true });
+      expect(caseUpdates[1]).to.deep.equal({ ukJurisdiction: null, outsideUk: true, jurisdiction: null });
       expect(state.current!.id).to.equal("terms");
     });
 
-    it("puts a KR town straight on the case, with no check", async () => {
+    it("checks a dictated KR town and puts the accepted town on the case", async () => {
       stored.plan.questions = [{ id: "place", detail: "place", question: "어느 지역인가요?", why: "", chips: [], followUps: {}, status: "OPEN", answer: null }];
       stored.total = 1;
+      checkReply = { answer: "서울", town: "서울", edits: [] };
       const state = await answer("place", "서울", "voice", KR);
-      expect(caseUpdates[0].input).to.deep.equal({ where: "서울" });
-      expect(checks).to.deep.equal([]);
+      expect(caseUpdates[0]).to.deep.equal({ jurisdiction: "서울" });
+      expect(checks).to.have.length(1);
       expect(state.status).to.equal("DONE");
+    });
+
+    it("uses a complete Korean answer for two pending details without a redundant planned follow-up", async () => {
+      stored.plan.language = "ko";
+      stored.plan.questions = stored.plan.questions.slice(1);
+      const [terms, goal] = stored.plan.questions;
+      Object.assign(terms, { question: "월급은 얼마였나요?", followUps: { "*": { question: "금액은요?", why: "", chips: [] } } });
+      Object.assign(goal, { id: "goal", detail: "goal", question: "원하는 결과는 무엇인가요?" });
+      const text = "월급은 300만원이고 밀린 월급을 받고 싶어요.";
+      checkReply = { answer: "월급은 300만원", edits: [{ detail: "goal", value: "밀린 월급을 받고 싶어요", answersQuestion: true, evidence: "밀린 월급을 받고 싶어요" }], reply: "월급과 원하시는 결과를 기록했어요." };
+      const state = await answer("terms", text, "voice", KR);
+      expect(state).to.include({ status: "DONE", answered: 2 });
+      expect(state.history).to.have.length(1);
+      expect(checks[0]).to.include(goal.question);
+    });
+
+    it("rechecks an incomplete interpretation without asking the client to repeat a volunteered fact", async () => {
+      stored.plan.questions = stored.plan.questions.slice(1);
+      let attempts = 0;
+      (chatWonder as any).callChatWonderRest = async () => {
+        const edit = { detail: "witnesses", value: "Morgan", people: [{ name: "Morgan", kind: "witness" }],
+          ...(attempts++ > 0 && { answersQuestion: true, evidence: "Morgan saw the delivery" }) };
+        return { response: JSON.stringify({ answer: "£240", edits: [edit], reply: "I've added Morgan as a witness." }) };
+      };
+      const state = await answer("terms", "The goods cost £240. Morgan saw the delivery.", "typed");
+      expect(state).to.include({ status: "DONE", answered: 2 });
+      expect(state.history).to.have.length(1);
+      expect(attempts).to.equal(2);
     });
 
     it("follows a tapped chip's own follow-up without asking the AI", async () => {
@@ -664,14 +1068,14 @@ describe("Client questions", () => {
 
     it("asks the AI about a typed answer that isn't a chip, and follows up when it's incomplete", async () => {
       stored.plan.questions = stored.plan.questions.filter((q: any) => q.detail === "terms");
-      checkReply = { complete: false, followUp: { question: "And what was your pay?", why: "It sets what you're owed.", chips: ["Under £20,000"] } };
+      checkReply = { answer: "I was a supervisor", edits: [], followUp: { question: "And what was your pay?", why: "It sets what you're owed.", chips: ["Under £20,000"] } };
       const state = await answer("terms", "I was a supervisor", "typed");
       expect(checks).to.have.length(1);
       expect(checks[0]).to.include("The client's answer: I was a supervisor");
       expect(state.current).to.deep.include({ id: "terms.followUp", question: "And what was your pay?", followUp: true });
     });
 
-    it("moves on when the typed answer is complete, when it's a chip typed out, or when the check fails", async () => {
+    it("accepts a complete answer or a typed chip and preserves progress when interpretation fails", async () => {
       stored.plan.questions = stored.plan.questions.filter((q: any) => q.detail !== "place");
       let state = await answer("terms", "Supervisor on £24,000", "voice");
       expect(state.current!.id).to.equal("witnesses");
@@ -683,8 +1087,8 @@ describe("Client questions", () => {
       stored = { caseId: CASE_ID, status: "OPEN", total: 3, plan: plan(), updatedAt: new Date(1) };
       stored.plan.questions = stored.plan.questions.filter((q: any) => q.detail === "terms");
       checkFails = true;
-      state = await answer("terms", "Supervisor", "typed");
-      expect(state.status).to.equal("DONE");
+      expect(await errorOf(answer("terms", "Supervisor", "typed"))).to.deep.equal({ status: 503, code: "QUESTION_ANSWER_UNCLEAR" });
+      expect(stored.plan.questions[0].status).to.equal("OPEN");
     });
 
     it("skips a question for the lawyer to ask, in the client's own words", async () => {

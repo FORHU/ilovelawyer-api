@@ -47,4 +47,17 @@ describe("Case Brief DOCX table layout", () => {
     const [first, ...rest] = widths;
     for (const w of rest) expect(w).to.equal(first);
   });
+
+  it("table cells stay plain text next to run paragraphs and lists", async () => {
+    const brief = briefWithTable(["Statement", "Category", "Source"], [["a statement", "GROUNDED", "a-source.pdf"]]);
+    brief.sections[0]!.blocks.push(
+      { type: "paragraph", runs: [{ text: "lead ", bold: true }, { text: "rest" }] },
+      { type: "list", ordered: false, start: 1, items: [{ level: 0, ordered: false, runs: [{ text: "a bullet" }] }] },
+    );
+    const zip = await JSZip.loadAsync(await renderBriefToDocx(brief));
+    const xml = await zip.file("word/document.xml")!.async("string");
+    expect(xml).to.include("a statement");
+    expect(xml).to.match(/<w:b\/>[^]*?lead /);
+    expect(xml).to.match(/<w:numPr>[^]*?a bullet/);
+  });
 });

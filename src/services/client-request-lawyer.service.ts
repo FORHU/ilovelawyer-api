@@ -569,7 +569,11 @@ export default class ClientRequestLawyerSvc {
       ukJurisdiction: found.case.ukJurisdiction,
       town: found.case.jurisdiction,
       side: found.case.clientSide,
-      otherParties: found.case.parties.map((p) => ({ name: p.name, role: p.designation })),
+      otherParties: Array.from(new Map([
+        ...found.case.parties.filter((party) => !intake.people?.some((p) => p.name.toLowerCase() === party.name.toLowerCase() && p.kind === "client"))
+          .map((p) => ({ name: p.name, role: p.designation })),
+        ...(intake.formFields?.opponents ?? []).map(({ name, role }) => ({ name, role })),
+      ].map((p) => [p.name.toLowerCase(), p])).values()),
       clientNote: found.note,
     };
 

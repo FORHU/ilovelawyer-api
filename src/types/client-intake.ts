@@ -1,3 +1,5 @@
+import type { UkJurisdiction } from "./client-handoff";
+
 /** The client app's Intake tab (ClientIntakeSvc): GET /api/client/cases/:caseId/intake, also
  * returned by POST .../intake/refresh. Mirrored in swagger-client-app.ts and in
  * ilovelawyer-client's src/lib/types.ts — change all three together.
@@ -38,6 +40,7 @@ export interface IntakeEvent extends IntakeItem {
 
 export interface IntakePerson extends IntakeItem {
   name: string;
+  kind?: "client" | "opponent" | "witness" | "other" | "unknown";
   /** How they're involved (e.g. "the employer", "a witness"). */
   role: string;
 }
@@ -91,6 +94,9 @@ export interface IntakeCompleteness {
  * employment case's "employee and employer" / "job title and salary") rather than gated to one
  * case type. See deriveFormFields (client-intake-extract.ts). */
 export interface IntakeFormFields {
+  opponents?: IntakePerson[];
+  /** Missing on older extractions. Null when the story was checked and the town is unclear. */
+  incidentTown?: (IntakeItem & { ukJurisdiction?: UkJurisdiction | null; correctionMessageId?: string }) | null;
   parties: IntakePerson[];
   witnesses: IntakePerson[];
   /** The case's own area names (e.g. "Employment") — set at case creation, so this is empty only
@@ -106,6 +112,8 @@ export interface IntakeFormFields {
   roleAndTerms: IntakeItem[];
   /** The reason the OTHER side gave for the disputed action, as stated — never inferred. */
   reasonGiven: IntakeItem[];
+  /** Latest developments reported by the client. Older readings may omit this group. */
+  currentStatus?: IntakeItem[];
   /** Which of the groups above is still empty — the fill-progress list `ilovelawyer-client`'s
    * question loop reads to skip an already-answered question or show what's left. */
   missing: ("parties" | "witnesses" | "typeOfAction" | "venue" | "timeline" | "clientGoals" | "relationship" | "roleAndTerms" | "reasonGiven")[];

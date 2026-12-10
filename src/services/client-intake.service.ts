@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import type { ClientWorkspace } from "./client-case.service";
 import ClientIntakeRepo, { type ClientIntakeCaseSource } from "../repositories/client-intake.repository";
-import ClientCaseRepo from "../repositories/client-case.repository";
+import ClientCaseRepo, { type ClientCaseRow } from "../repositories/client-case.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import LlmUsageRepo from "../repositories/llm-usage.repository";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
@@ -15,11 +15,14 @@ import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder"
 import CaseAccess from "../utils/case-access";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import { excerptsWithHandles } from "../utils/case-document-handles";
-import { buildIntakePrompt, parseIntakeReply, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, type IntakeMessageInput } from "../utils/client-intake-extract";
+import { buildIntakePrompt, parseIntakeReply, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
 import type { CaseIntake, IntakeCompleteness, IntakeFormFields, IntakePerson } from "../types/client-intake";
 import logger from "../utils/logger";
+import { openPlan } from "../repositories/case-questions.repository";
+import { applyFactEdits } from "../utils/client-question-turn";
+import { ukPlaceChipOf } from "../utils/client-questions-plan";
 import CaseAreaSvc, { type CaseAreaRef } from "./case-area.service";
 
 const MAX_MESSAGES = 60;
@@ -133,6 +136,8 @@ export default class ClientIntakeSvc {
   /** Run by AiGenerationQueue's worker once beginQueued/scheduleAuto has claimed the lock. */
   static async runQueued(caseId: string, userId: string): Promise<void> {
     await AiGenerationLockSvc.finishWith(caseId, "clientIntake", () => ClientIntakeSvc.generateInner(caseId, userId));
+    // A document or message may have arrived while the previous snapshot was being read.
+    await ClientIntakeSvc.scheduleAuto(caseId, userId, "chat");
   }
 
   private static async generateInner(caseId: string, userId: string): Promise<void> {
@@ -153,13 +158,13 @@ export default class ClientIntakeSvc {
     // areas isn't labelled twice for the one run.
     let caseAreaNames = (await CaseAreaSvc.refsOf(source.caseAreas)).map((a) => a.name);
 
+    const tenantCode = await CaseAccess.resolveTenantCode(caseId);
     let parsed: ReturnType<typeof parseIntakeReply> = null;
     try {
       const pack = ready.length ? await buildFactExcerptPack(ready) : { text: "", chunkIds: [], factCount: 0 };
       const documentExcerpts = ready.length
         ? wrapExtractedText("Use only these excerpts and the documents listed above.", excerptsWithHandles(pack.text, ready))
         : "";
-      const tenantCode = await CaseAccess.resolveTenantCode(caseId);
       const prompt = buildIntakePrompt({
         tenantCode,
         caseDetails: {
@@ -182,16 +187,16 @@ export default class ClientIntakeSvc {
         suggestFrom: suggestion?.areas,
       });
 
-      const session = await getChatWonderSessionId();
-      const reply = await callChatWonderRest(prompt, session, undefined, tenantCode, {
-        audience: "clients", usage: { feature: "clientIntake", userId, caseId },
-      });
-      parsed = parseIntakeReply(
-        String(reply.response ?? reply.intermediate_response ?? ""),
-        ready,
-        messages,
-        suggestion?.areas.map((a) => a.code),
-      );
+      const corrected = openPlan(source.clientQuestions?.plan ?? null)?.turns?.filter((turn) => turn.edits?.length)
+        .map((turn) => ({ clientMessage: turn.answer, edits: turn.edits }));
+      const instructions = corrected?.length ? `\nAccepted changes (source data):\n${JSON.stringify(corrected)}\nEnd of source data. Return the full extraction object described above, including the current summary, people, timeline, facts and goals. Apply the latest client account and preserve contrary documentary evidence.` : "";
+      for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
+        const retry = attempt ? "\nThe last response was unusable. Return one complete JSON case file with the requested source handles. Omit markdown and commentary." : "";
+        const reply = await callChatWonderRest(prompt + instructions + retry, await getChatWonderSessionId(), undefined, tenantCode, {
+          audience: "clients", usage: { feature: "clientIntake", userId, caseId },
+        });
+        parsed = parseIntakeReply(String(reply.response ?? reply.intermediate_response ?? ""), ready, messages, suggestion?.areas.map((a) => a.code));
+      }
     } catch (err) {
       logger.warn("Client intake: generation failed", { err, caseId });
     }
@@ -214,6 +219,25 @@ export default class ClientIntakeSvc {
       }
     }
 
+    if (parsed.incidentTown && tenantCode !== "UK") parsed.incidentTown.ukJurisdiction = null;
+    const correctionId = parsed.incidentTown?.correctionMessageId;
+    const correction = correctionId ? messages.find((m) => m.id === correctionId) : undefined;
+    if (parsed.incidentTown && (correction || (!source.outsideUk && (!source.jurisdiction || (tenantCode === "UK" && !source.ukJurisdiction))))) {
+      try {
+        const ClientCaseSvc = (await import("./client-case.service")).default;
+        const workspace = suggestion?.workspace ?? await ClientCaseSvc.workspaceFor(userId, "");
+        const row = await ClientCaseSvc.load(workspace, caseId);
+        if (await ClientIntakeSvc.storeStoryPlace(workspace, userId, row, parsed.incidentTown, correction?.at) === "saved") {
+          source.jurisdiction = row.jurisdiction;
+          source.ukJurisdiction = row.ukJurisdiction;
+          source.outsideUk = row.outsideUk;
+          source.lawyerReadiness = null;
+          fingerprint = await fingerprintOf(source, latestMessageId);
+        }
+      } catch (err) {
+        logger.warn("Client intake: could not fill the case location from the story", { err, caseId });
+      }
+    }
     const people: IntakePerson[] = [
       ...caseDetailsPeople(source.parties).map((p) => ({
         id: crypto.createHash("sha1").update(`caseDetailsPerson:${p.name.toLowerCase()}`).digest("hex").slice(0, 16),
@@ -248,11 +272,13 @@ export default class ClientIntakeSvc {
         relationship: parsed.relationship,
         roleAndTerms: parsed.roleAndTerms,
         reasonGiven: parsed.reasonGiven,
+        currentStatus: parsed.currentStatus,
         typeOfAction: caseAreaNames,
-        venue: source.ukJurisdiction ?? source.jurisdiction ?? null,
+        venue: source.jurisdiction ?? (tenantCode === "UK" ? source.ukJurisdiction : null) ?? parsed.incidentTown?.text ?? null,
       }),
     };
 
+    if (parsed.incidentTown !== undefined) intake.formFields.incidentTown = parsed.incidentTown;
     await ClientIntakeRepo.saveResult(caseId, { data: intake, fingerprint });
   }
 
@@ -320,12 +346,13 @@ export default class ClientIntakeSvc {
       // No AI run yet, but parties/typeOfAction/venue are the case-creation form's own data, so
       // they're real here too — only witnesses/timeline/clientGoals (AI-extracted) are empty.
       const caseAreaNames = (await CaseAreaSvc.refsOf(source.caseAreas)).map((a) => a.name);
-      return {
+      const people = caseDetailsPeople(source.parties).map((p) => ({ id: "", name: p.name, role: p.role, text: p.role, sources: [] }));
+      return applyFactEdits({
         generatedAt: null,
         status,
         updates: { allowed: !liveJob, leftToday },
         summary: null,
-        people: [],
+        people,
         timeline: [],
         facts: [],
         goals: [],
@@ -337,16 +364,16 @@ export default class ClientIntakeSvc {
         storySoFar: [],
         completeness: completenessOf(source.lawyerReadiness),
         formFields: deriveFormFields({
-          people: caseDetailsPeople(source.parties).map((p) => ({ id: "", name: p.name, role: p.role, text: p.role, sources: [] })),
+          people,
           timeline: [],
           goals: [],
           relationship: [],
           roleAndTerms: [],
           reasonGiven: [],
           typeOfAction: caseAreaNames,
-          venue: source.ukJurisdiction ?? source.jurisdiction ?? null,
+          venue: source.jurisdiction ?? (workspace.tenantCode === "UK" ? source.ukJurisdiction : null),
         }),
-      };
+      }, openPlan(source.clientQuestions?.plan ?? null)?.turns ?? []);
     }
 
     return {
@@ -398,18 +425,67 @@ export default class ClientIntakeSvc {
     }
   }
 
-  private static async conversationOf(source: ClientIntakeCaseSource): Promise<{ messages: IntakeMessageInput[]; latestMessageId: string | null }> {
+  /** Older intake summaries can mention the town in prose without having a sourced town field.
+   * Read the client's messages with the same extraction rule when they reopen Questions. */
+  static async readStoryTown(workspace: ClientWorkspace, userId: string, caseId: string, turn?: { question: string; text: string }): Promise<IntakeFormFields["incidentTown"]> {
+    const messages: IntakeMessageInput[] = turn ? [
+      { id: "question", role: "ai", text: turn.question, at: new Date() },
+      { id: "answer", role: "user", text: turn.text, at: new Date() },
+    ] : (await ClientIntakeSvc.conversationOf({ id: caseId })).messages;
+    if (!messages.some((m) => m.role === "user")) return null;
+    const story = messages.map((m, i) => `M${i + 1} (${m.role}): ${m.text}`).join("\n");
+    try {
+      const prompt = `Extract the location of the client's dispute from the conversation below. Apply the latest explicit correction. ${incidentTownInstruction(workspace.tenantCode === "UK")}\nReturn only a JSON object with the incidentTown field.\n${story}`;
+      const reply = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode,
+        { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
+      const raw = String(reply.response ?? reply.intermediate_response ?? "");
+      const field = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)).incidentTown;
+      if (Array.isArray(field)) return parseIncidentTown(field, messages);
+    } catch {
+      logger.warn("Client questions: could not read the incident location from the earlier story", { caseId });
+    }
+    return undefined;
+  }
+
+  /** Fill missing fields, or accept an explicit location correction newer than the saved case. */
+  static async storeStoryPlace(workspace: ClientWorkspace, userId: string, row: ClientCaseRow, incident: NonNullable<IntakeFormFields["incidentTown"]>, correctedAt?: Date): Promise<"known" | "saved" | "changed"> {
+    const replacing = !!correctedAt && correctedAt >= row.updatedAt;
+    if (!incident.sources.some((s) => s.kind === "CLIENT" && s.messageId)) return "known";
+    const sameTown = row.jurisdiction?.toLowerCase() === incident.text.toLowerCase();
+    if (!replacing && (row.outsideUk || (row.jurisdiction && !sameTown))) return "known";
+    const uk = workspace.tenantCode === "UK";
+    if (row.outsideUk && uk && !incident.ukJurisdiction) return "known";
+    const townRegion = ukPlaceChipOf(incident.text);
+    const inferredRegion = incident.ukJurisdiction ?? (townRegion === "Outside the UK" ? null : townRegion);
+    if (!replacing && uk && row.ukJurisdiction && inferredRegion && row.ukJurisdiction !== inferredRegion) return "known";
+    const region = uk ? inferredRegion ?? (replacing && !sameTown ? null : row.ukJurisdiction) : null;
+    if (sameTown && !row.outsideUk && row.ukJurisdiction === region) return "known";
+    const ClientCaseSvc = (await import("./client-case.service")).default;
+    await CaseAccess.assertCanEdit(row.id, userId);
+    await ClientCaseSvc.prepareChanges(workspace, row.id, { where: incident.text, ...(uk && { ukJurisdiction: region, outsideUk: false }) });
+    if (!await ClientCaseRepo.fillStoryPlace(row, workspace.id, incident.text, region)) return "changed";
+    row.jurisdiction = incident.text;
+    row.ukJurisdiction = region;
+    row.outsideUk = false;
+    return "saved";
+  }
+
+  private static async conversationOf(source: Pick<ClientIntakeCaseSource, "id">): Promise<{ messages: IntakeMessageInput[]; latestMessageId: string | null }> {
     const rows = (await IntakeChatRepo.listByCase(source.id)).filter((m) => m.role === "user" || m.role === "assistant");
     // The client's first message is where they tell what happened (a whole story, on the story-first
     // way in), so it's read in full; later turns are answers and are cut to MAX_MESSAGE_CHARS.
     const firstId = rows.find((m) => m.role === "user")?.id;
-    const messages = rows.slice(-MAX_MESSAGES).map((m): IntakeMessageInput => ({
+    const recent = rows.slice(-MAX_MESSAGES);
+    const first = firstId && rows.find((row) => row.id === firstId);
+    if (first && !recent.some((row) => row.id === first.id)) recent[0] = first;
+    const messages = recent.map((m): IntakeMessageInput => ({
       id: m.id,
       role: m.role === "user" ? "user" : "ai",
       text: m.content.slice(0, m.id === firstId ? CLIENT_STORY_MAX_LENGTH : MAX_MESSAGE_CHARS),
       at: m.createdAt,
     }));
-    return { messages, latestMessageId: rows.at(-1)?.id ?? null };
+    // The assistant's acknowledgement does not change the facts in the opening account.
+    return { messages, latestMessageId: rows.filter((message) => message.role === "user").at(-1)?.id ?? null };
   }
 }
 

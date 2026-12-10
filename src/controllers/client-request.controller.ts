@@ -4,8 +4,9 @@ import prisma from "../lib/prisma";
 import { KR_SCOPED_CONSENT } from "../markets/kr/consultation";
 import { issueScope, renewalContext, renewScoped } from "../markets/kr/scoped-consent";
 import { renewalSchema, scopeSchema } from "../validation/client-request.validation";
-import { consultationPreview } from "../services/consultation-disclosure.service";
+import { consultationPreview, excludedDocuments } from "../services/consultation-disclosure.service";
 import ClientRequestSvc from "../services/client-request.service";
+import ClientRequestNotifySvc from "../services/client-request-notify.service";
 import QuotationPaymentSvc from "../services/quotation-payment.service";
 import EngagementMessageSvc from "../services/engagement-message.service";
 import EngagementEvidenceSvc, { type EvidenceActor } from "../services/engagement-evidence.service";
@@ -49,6 +50,10 @@ export default class ClientRequestCtrl {
     res.json(await consultationPreview(clientWorkspaceOf(req), req.params.caseId));
   }
 
+  static async excludedDocuments(req: Request, res: Response) {
+    res.json(await excludedDocuments(clientWorkspaceOf(req), req.params.caseId));
+  }
+
   static async scope(req:Request,res:Response) {
     res.json(await issueScope(clientWorkspaceOf(req),req.user.userId,req.params.caseId,validate(scopeSchema,req.body)));
   }
@@ -87,7 +92,8 @@ export default class ClientRequestCtrl {
     if (clientWorkspaceOf(req).tenantCode !== "KR") throw new HttpError("Unavailable", 404);
     if (["approvalConsent","expectedGenerationId","sharedDocumentIds","shareConversation","summaryVersion"].some(k=>k in (req.body ?? {}))) {
       const body = validate(renewalSchema,req.body,"CONSENT_REQUIRED");
-      await renewScoped(clientWorkspaceOf(req),req.user.userId,req.params.id,body);
+      const changed = await renewScoped(clientWorkspaceOf(req), req.user.userId, req.params.id, body);
+      if (changed) ClientRequestNotifySvc.approvalConsentUpdated(req.params.id, body.lawyerId);
       res.json(await ClientRequestSvc.get(req.user.userId,req.params.id));
       return;
     }
