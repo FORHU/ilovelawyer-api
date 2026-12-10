@@ -17,6 +17,7 @@ import {
   type ILevelsOptions,
   type INumberingOptions,
   type IBaseParagraphStyleOptions,
+  type IParagraphStyleOptions,
   type IStylesOptions,
   type ParagraphChild,
 } from "docx";
@@ -224,6 +225,25 @@ function headingStyles(options: RenderOptions): IStylesOptions["default"] {
   };
 }
 
+/** Table of contents entry size, the same as body text (Word's default 10 pt). */
+const TOC_ENTRY_SIZE = 20;
+
+/** The "toc 1"-"toc 3" styles the TOC field's entries are drawn in. Left undefined, each app uses
+ * its own: LibreOffice's set a larger East Asian size, so Hangul entries came out 12 pt next to
+ * 10 pt Latin entries and leaders. Defined here with one size for every script (w:sz covers Latin
+ * and East Asian text, w:szCs complex scripts), upright and regular, so an entry never takes on
+ * its heading's look. */
+function tocStyles(): IParagraphStyleOptions[] {
+  return [1, 2, 3].map((level) => ({
+    id: `TOC${level}`,
+    name: `toc ${level}`,
+    basedOn: "Normal",
+    next: "Normal",
+    run: { size: TOC_ENTRY_SIZE, sizeComplexScript: TOC_ENTRY_SIZE, bold: false, italics: false },
+    paragraph: { indent: { left: 220 * (level - 1) }, spacing: { after: 100 } },
+  }));
+}
+
 export async function renderBriefToDocx(doc: BriefDocument): Promise<Buffer> {
   const options: RenderOptions = { italics: !usesKoreanFont(doc) };
   const footerText = `${doc.cover.caseName} — ${formatDate(doc.cover.generatedAt)} — ${DISCLAIMER}`;
@@ -247,7 +267,7 @@ export async function renderBriefToDocx(doc: BriefDocument): Promise<Buffer> {
   }
 
   const wordDoc = new Document({
-    styles: { default: headingStyles(options) },
+    styles: { default: headingStyles(options), paragraphStyles: tocStyles() },
     // The table of contents is a field Word fills in; this makes Word offer to update fields on open.
     features: { updateFields: true },
     numbering: { config: numbering.config() },

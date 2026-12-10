@@ -91,4 +91,17 @@ describe("Case Brief DOCX italics and heading styles", () => {
       expect(settings).to.include("<w:updateFields/>");
     });
   }
+
+  it("TOC 1-3 entry styles set one size for every script, so Hangul entries match the rest", async () => {
+    const { styles } = await parts(brief("KR"));
+    for (let level = 1; level <= 3; level++) {
+      const toc = style(styles, `TOC${level}`);
+      expect(toc, `TOC${level}`).to.include(`<w:name w:val="toc ${level}"/>`);
+      expect(toc, `TOC${level}`).to.include('<w:sz w:val="20"/>');
+      expect(toc, `TOC${level}`).to.include('<w:szCs w:val="20"/>');
+      expect(toc, `TOC${level}`).to.not.match(ITALIC_ON);
+      expect(toc, `TOC${level}`).to.not.match(/<w:b\/>/);
+      expect(toc, `TOC${level}`).to.not.match(/w:basedOn w:val="Heading/);
+    }
+  });
 });
