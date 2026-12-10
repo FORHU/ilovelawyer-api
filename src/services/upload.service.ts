@@ -8,7 +8,9 @@ import {
   createMultipartUpload,
   getPresignedPartUrl,
   getPresignedUploadUrl,
+  listMultipartParts,
 } from "../utils/s3";
+import { getRequestContext } from "../lib/request-context";
 import {
   LAWYER_UPLOAD_MAX_EXPIRY_SECONDS,
   LAWYER_UPLOAD_MIN_RATE_BYTES_PER_SECOND,
@@ -33,6 +35,34 @@ export interface LawyerConfirmItem {
   folderId?: string | null;
   category?: string;
   documentType?: string;
+}
+
+/** One part of a multipart upload as the browser reports it. etag is missing, null or empty when
+ * the browser couldn't read the part's ETag response header (a bucket whose CORS rule doesn't
+ * expose ETag, issue #845); the API then reads every part from S3 instead. */
+export interface CompletedPartInput {
+  partNumber: number;
+  etag?: string | null;
+}
+
+/** What a lawyer or client sees when a multipart upload can't be completed. The upload is aborted,
+ * so "try again" means uploading the file again. */
+export const UPLOAD_NOT_FINISHED_MESSAGE = {
+  en: "Upload couldn't be finished. Please try again or contact support.",
+  ko: "업로드를 완료하지 못했습니다. 다시 시도하거나 고객센터에 문의해 주세요.",
+};
+
+function uploadNotFinished(): HttpError {
+  const message = getRequestContext()?.tenantCode() === "KR" ? UPLOAD_NOT_FINISHED_MESSAGE.ko : UPLOAD_NOT_FINISHED_MESSAGE.en;
+  return new HttpError(message, 409, "MULTIPART_INCOMPLETE");
+}
+
+/** The parts a multipart upload of `fileSize` bytes was signed for (see UploadSvc.sign): number
+ * and exact size of each. */
+export function expectedMultipartParts(fileSize: number): { partNumber: number; size: number }[] {
+  const partSize = multipartPartSize(fileSize);
+  const count = Math.max(1, Math.ceil(fileSize / partSize));
+  return Array.from({ length: count }, (_, i) => ({ partNumber: i + 1, size: i === count - 1 ? fileSize - partSize * (count - 1) : partSize }));
 }
 
 /** One presigned file: a single PUT URL, or for a file over MULTIPART_THRESHOLD_BYTES a multipart
@@ -135,16 +165,40 @@ export default class UploadSvc {
     return grant;
   }
 
-  /** Assembles a multipart upload's parts into the object, before confirm. S3 checks the upload
-   * id belongs to the key. */
-  static async completeMultipart(userId: string, key: string, uploadId: string, parts: { partNumber: number; etag: string }[]) {
-    await UploadSvc.openGrant(userId, key);
+  /** Assembles a multipart upload's parts into the object, before confirm. Only the caller's own
+   * open grant's key can be completed, and S3 checks the upload id belongs to the key. When every
+   * part came with its ETag those are sent as they are; when any part's ETag is missing (the
+   * browser couldn't read the header, issue #845) every part is taken from S3 ListParts instead.
+   * Any failure aborts the upload so its parts don't sit in the bucket, and the file has to be
+   * uploaded again. */
+  static async completeMultipart(userId: string, key: string, uploadId: string, parts: CompletedPartInput[]) {
+    const grant = await UploadSvc.openGrant(userId, key);
     try {
-      await completeMultipartUpload(key, uploadId, parts);
+      const complete = parts.every((p) => p.etag)
+        ? parts.map((p) => ({ partNumber: p.partNumber, etag: p.etag! }))
+        : await UploadSvc.partsFromS3(key, uploadId, grant.fileSize, parts);
+      await completeMultipartUpload(key, uploadId, complete);
     } catch (err) {
-      logger.warn("Multipart upload completion failed", { key, err });
-      throw new HttpError("The upload's parts couldn't be put together. Try uploading the file again.", 409, "MULTIPART_INCOMPLETE");
+      logger.warn("Multipart upload completion failed", { key, uploadId, err });
+      await abortMultipartUpload(key, uploadId).catch((abortErr) => logger.warn("Multipart abort failed", { key, err: abortErr }));
+      throw uploadNotFinished();
     }
+  }
+
+  /** Every part the grant's file was signed for, with the ETag S3 holds for it: only parts S3 lists
+   * for this upload are used, each must be there at its signed size, and the browser's part list
+   * must name no part the file doesn't have. Throws on any gap. */
+  private static async partsFromS3(key: string, uploadId: string, fileSize: number, sent: CompletedPartInput[]) {
+    const expected = expectedMultipartParts(fileSize);
+    const unknown = sent.filter((p) => p.partNumber > expected.length).map((p) => p.partNumber);
+    if (unknown.length) throw new Error(`Parts ${unknown.join(", ")} are not in a ${expected.length}-part upload`);
+    const inS3 = new Map((await listMultipartParts(key, uploadId)).map((p) => [p.partNumber, p]));
+    const missing = expected.filter((p) => !inS3.has(p.partNumber)).map((p) => p.partNumber);
+    if (missing.length) throw new Error(`S3 has no part ${missing.join(", ")} of ${expected.length}`);
+    const wrongSize = expected.filter((p) => { const size = inS3.get(p.partNumber)!.size; return size !== null && size !== p.size; });
+    if (wrongSize.length) throw new Error(`S3's parts ${wrongSize.map((p) => p.partNumber).join(", ")} are not their signed size`);
+    logger.info("Multipart upload completed from S3 ListParts (browser sent no ETag)", { key, parts: expected.length });
+    return expected.map((p) => ({ partNumber: p.partNumber, etag: inS3.get(p.partNumber)!.etag }));
   }
 
   /** The upload panel's Cancel: closes each file's grant now (not at expiry) and drops any

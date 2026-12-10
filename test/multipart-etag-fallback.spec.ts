@@ -1,0 +1,349 @@
+import { expect } from "chai";
+import { afterEach, beforeEach, describe, it } from "mocha";
+import { S3Client } from "@aws-sdk/client-s3";
+import prisma from "../src/lib/prisma";
+import * as s3 from "../src/utils/s3";
+import DocumentSvc from "../src/services/document.service";
+import UploadSvc, { UPLOAD_NOT_FINISHED_MESSAGE, expectedMultipartParts } from "../src/services/upload.service";
+import ClientCaseSvc from "../src/services/client-case.service";
+import ClientEvidenceDraftSvc from "../src/services/client-evidence-draft.service";
+import ClientUploadCtrl from "../src/controllers/client-upload.controller";
+import LawyerUploadCtrl from "../src/controllers/lawyer-upload.controller";
+import ClientCaseRepo from "../src/repositories/client-case.repository";
+import HttpError from "../src/utils/http-error";
+import { runWithRequestContext } from "../src/lib/request-context";
+import { lawyerCompleteMultipartSchema, lawyerPresignSchema } from "../src/validation/lawyer-upload.validation";
+import { MULTIPART_THRESHOLD_BYTES } from "../src/constants";
+
+// Issue #845: a browser that can't read a part's ETag header (bucket CORS without ExposeHeaders
+// ETag) sends the part without one, and the API completes the upload from S3 ListParts. S3 and
+// Postgres are stubbed throughout; the LocalStack run is multipart-etag-fallback-localstack.spec.ts.
+
+const MB = 1024 ** 2;
+const GB = 1024 ** 3;
+const scope = { organizationId: "org1", ownerId: null };
+
+const restores: (() => void)[] = [];
+function stub(target: any, key: string, value: unknown) {
+  const original = target[key];
+  restores.push(() => {
+    target[key] = original;
+  });
+  target[key] = value;
+}
+function restoreAll() {
+  while (restores.length) restores.pop()!();
+}
+
+async function errorOf(run: () => Promise<unknown>): Promise<HttpError> {
+  try {
+    await run();
+  } catch (error) {
+    return error as HttpError;
+  }
+  throw new Error("expected an error");
+}
+
+function inTenant<T>(tenantCode: string, fn: () => T): T {
+  return runWithRequestContext(
+    { requestId: "r1", ip: null, userAgent: null, userId: () => "u1", organizationId: () => "org1", tenantCode: () => tenantCode },
+    fn,
+  );
+}
+
+/** A 250 MB upload: three parts, 100 + 100 + 50 MB. */
+const FILE_SIZE = 250 * MB;
+const s3Parts = () => [
+  { partNumber: 1, etag: '"s3-1"', size: 100 * MB },
+  { partNumber: 2, etag: '"s3-2"', size: 100 * MB },
+  { partNumber: 3, etag: '"s3-3"', size: 50 * MB },
+];
+
+describe("complete-multipart validation (lawyer and client routes share it)", () => {
+  const body = (etag: unknown) => ({ key: "k", uploadId: "u", parts: [{ partNumber: 1, ...(etag === undefined ? {} : { etag }) }] });
+
+  it("accepts a part whose etag is missing, null or empty, as well as a real one", () => {
+    for (const etag of [undefined, null, "", '"abc"']) {
+      expect(lawyerCompleteMultipartSchema.validate(body(etag)).error, String(etag)).to.equal(undefined);
+    }
+  });
+
+  it("still requires a part number and refuses duplicates", () => {
+    expect(lawyerCompleteMultipartSchema.validate({ key: "k", uploadId: "u", parts: [{ etag: "x" }] }).error).not.to.equal(undefined);
+    expect(
+      lawyerCompleteMultipartSchema.validate({ key: "k", uploadId: "u", parts: [{ partNumber: 1 }, { partNumber: 1 }] }).error,
+    ).not.to.equal(undefined);
+  });
+});
+
+describe("UploadSvc.completeMultipart", () => {
+  let completed: { key: string; uploadId: string; parts: { partNumber: number; etag: string }[] }[];
+  let aborted: string[];
+  let listed: number;
+  let inS3: ReturnType<typeof s3Parts>;
+  let grantWhere: any;
+
+  beforeEach(() => {
+    completed = [];
+    aborted = [];
+    listed = 0;
+    inS3 = s3Parts();
+    grantWhere = undefined;
+    stub(prisma.documentUploadGrant, "findFirst", async (args: any) => {
+      grantWhere = args.where;
+      return args.where.userId === "u1" && args.where.key === "k1" ? { key: "k1", userId: "u1", fileSize: FILE_SIZE } : null;
+    });
+    stub(s3, "completeMultipartUpload", async (key: string, uploadId: string, parts: any[]) => {
+      completed.push({ key, uploadId, parts });
+    });
+    stub(s3, "abortMultipartUpload", async (_key: string, uploadId: string) => {
+      aborted.push(uploadId);
+    });
+    stub(s3, "listMultipartParts", async () => {
+      listed += 1;
+      return inS3;
+    });
+  });
+  afterEach(restoreAll);
+
+  it("sends the browser's ETags as they are when every part has one, without listing", async () => {
+    const parts = [{ partNumber: 1, etag: '"a"' }, { partNumber: 2, etag: '"b"' }, { partNumber: 3, etag: '"c"' }];
+    await UploadSvc.completeMultipart("u1", "k1", "up1", parts);
+    expect(listed).to.equal(0);
+    expect(completed).to.deep.equal([{ key: "k1", uploadId: "up1", parts }]);
+    expect(aborted).to.deep.equal([]);
+  });
+
+  for (const [label, etag] of [["missing", undefined], ["null", null], ["empty", ""]] as const) {
+    it(`completes from S3 ListParts when an etag is ${label}`, async () => {
+      const parts = [{ partNumber: 1, etag: '"a"' }, { partNumber: 2, etag }, { partNumber: 3, etag: '"c"' }];
+      await UploadSvc.completeMultipart("u1", "k1", "up1", parts as any);
+      expect(listed).to.equal(1);
+      // Only S3's ETags are used, every part, in order.
+      expect(completed[0].parts).to.deep.equal([
+        { partNumber: 1, etag: '"s3-1"' },
+        { partNumber: 2, etag: '"s3-2"' },
+        { partNumber: 3, etag: '"s3-3"' },
+      ]);
+      expect(aborted).to.deep.equal([]);
+    });
+  }
+
+  it("completes every signed part from S3 even when the browser sent no ETag at all", async () => {
+    await UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1 }, { partNumber: 2 }, { partNumber: 3 }]);
+    expect(completed[0].parts.map((p) => p.etag)).to.deep.equal(['"s3-1"', '"s3-2"', '"s3-3"']);
+  });
+
+  it("fails, aborts and never completes with a gap when S3 is missing a part", async () => {
+    inS3 = inS3.filter((p) => p.partNumber !== 2);
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1 }, { partNumber: 2 }, { partNumber: 3 }]));
+    expect(error.statusCode).to.equal(409);
+    expect(error.code).to.equal("MULTIPART_INCOMPLETE");
+    expect(error.message).to.equal(UPLOAD_NOT_FINISHED_MESSAGE.en);
+    expect(completed).to.deep.equal([]);
+    expect(aborted).to.deep.equal(["up1"]);
+  });
+
+  it("fails and aborts when a part in S3 isn't the size it was signed for", async () => {
+    inS3[2] = { ...inS3[2], size: 49 * MB };
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1 }, { partNumber: 2 }, { partNumber: 3 }]));
+    expect(error.code).to.equal("MULTIPART_INCOMPLETE");
+    expect(completed).to.deep.equal([]);
+    expect(aborted).to.deep.equal(["up1"]);
+  });
+
+  it("fails when the browser names a part the file doesn't have", async () => {
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1 }, { partNumber: 4 }]));
+    expect(error.code).to.equal("MULTIPART_INCOMPLETE");
+    expect(listed).to.equal(0);
+    expect(aborted).to.deep.equal(["up1"]);
+  });
+
+  it("fails and aborts when ListParts itself fails (e.g. an unknown upload id)", async () => {
+    stub(s3, "listMultipartParts", async () => {
+      throw Object.assign(new Error("NoSuchUpload"), { name: "NoSuchUpload" });
+    });
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "nope", [{ partNumber: 1, etag: null }]));
+    expect(error.code).to.equal("MULTIPART_INCOMPLETE");
+    expect(aborted).to.deep.equal(["nope"]);
+  });
+
+  it("aborts when S3 refuses the browser's own ETags too", async () => {
+    stub(s3, "completeMultipartUpload", async () => {
+      throw new Error("InvalidPart");
+    });
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1, etag: '"bad"' }]));
+    expect(error.message).to.equal(UPLOAD_NOT_FINISHED_MESSAGE.en);
+    expect(aborted).to.deep.equal(["up1"]);
+  });
+
+  it("still fails when the abort itself fails, with the same message", async () => {
+    inS3 = [];
+    stub(s3, "abortMultipartUpload", async () => {
+      throw new Error("network");
+    });
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1 }]));
+    expect(error.code).to.equal("MULTIPART_INCOMPLETE");
+  });
+
+  it("gives the message in Korean on the KR tenant", async () => {
+    inS3 = [];
+    const error = await errorOf(() => inTenant("KR", () => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1 }])));
+    expect(error.message).to.equal(UPLOAD_NOT_FINISHED_MESSAGE.ko);
+    const uk = await errorOf(() => inTenant("UK", () => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1 }])));
+    expect(uk.message).to.equal(UPLOAD_NOT_FINISHED_MESSAGE.en);
+  });
+
+  it("keeps the ownership check (#739): another user's key touches no S3 call", async () => {
+    const error = await errorOf(() => UploadSvc.completeMultipart("u2", "k1", "up1", [{ partNumber: 1 }]));
+    expect(error.statusCode).to.equal(404);
+    expect(grantWhere).to.include({ key: "k1", userId: "u2", evidenceDraftId: null, cancelledAt: null });
+    expect(listed).to.equal(0);
+    expect(completed).to.deep.equal([]);
+    expect(aborted).to.deep.equal([]);
+  });
+
+  it("is reached from both the lawyer and the client controllers with an etag-less part", async () => {
+    stub(ClientCaseRepo, "findById", async (caseId: string, orgId: string) => (caseId === "c1" && orgId === "org1" ? { id: "c1" } : null));
+    const res = { statusCode: 0, status(code: number) { this.statusCode = code; return this; }, send() { return this; }, json() { return this; } };
+    const body = { key: "k1", uploadId: "up1", parts: [{ partNumber: 1, etag: null }, { partNumber: 2, etag: "" }, { partNumber: 3 }] };
+    await LawyerUploadCtrl.completeMultipart({ body, user: { userId: "u1" } } as any, res as any);
+    await ClientUploadCtrl.completeMultipart(
+      { body, params: { caseId: "c1" }, user: { userId: "u1" }, workspace: { organizationId: "org1", role: "OWNER", tenantCode: "PH" } } as any,
+      res as any,
+    );
+    expect(completed).to.have.length(2);
+    expect(completed.every((c) => c.parts.map((p) => p.etag).join() === '"s3-1","s3-2","s3-3"')).to.equal(true);
+    expect(res.statusCode).to.equal(204);
+  });
+});
+
+describe("listMultipartParts pagination", () => {
+  afterEach(restoreAll);
+
+  it("follows NextPartNumberMarker across pages until IsTruncated is false", async () => {
+    const markers: (string | undefined)[] = [];
+    stub(S3Client.prototype, "send", async (command: any) => {
+      const marker = command.input.PartNumberMarker as string | undefined;
+      markers.push(marker);
+      const start = marker ? Number(marker) + 1 : 1;
+      const end = Math.min(start + 999, 2500);
+      const Parts = Array.from({ length: end - start + 1 }, (_, i) => ({ PartNumber: start + i, ETag: `"e${start + i}"`, Size: 5 * MB }));
+      return { Parts, IsTruncated: end < 2500, NextPartNumberMarker: String(end) };
+    });
+    const parts = await s3.listMultipartParts("k", "up");
+    expect(markers).to.deep.equal([undefined, "1000", "2000"]);
+    expect(parts).to.have.length(2500);
+    expect(parts[2499]).to.deep.equal({ partNumber: 2500, etag: '"e2500"', size: 5 * MB });
+  });
+
+  it("stops on a marker that doesn't advance instead of looping", async () => {
+    let calls = 0;
+    stub(S3Client.prototype, "send", async () => {
+      calls += 1;
+      return { Parts: [{ PartNumber: 1, ETag: '"e1"', Size: 1 }], IsTruncated: true, NextPartNumberMarker: "1" };
+    });
+    const parts = await s3.listMultipartParts("k", "up");
+    expect(calls).to.equal(2);
+    expect(parts.map((p) => p.partNumber)).to.deep.equal([1, 1]);
+  });
+});
+
+describe("multipart threshold boundaries", () => {
+  let started: number;
+  let partSizes: number[][];
+
+  beforeEach(() => {
+    started = 0;
+    partSizes = [];
+    stub(DocumentSvc, "assertCanUploadTo", async () => undefined);
+    stub(prisma.documentUploadGrant, "createMany", async () => ({ count: 1 }));
+    stub(s3, "getPresignedUploadUrl", async (key: string) => `single:${key}`);
+    stub(s3, "createMultipartUpload", async () => {
+      started += 1;
+      partSizes.push([]);
+      return `upload-${started}`;
+    });
+    stub(s3, "getPresignedPartUrl", async (_key: string, uploadId: string, part: number, size: number) => {
+      partSizes[Number(uploadId.split("-")[1]) - 1][part - 1] = size;
+      return `part-${part}`;
+    });
+  });
+  afterEach(restoreAll);
+
+  const presignOne = (fileSize: number) =>
+    UploadSvc.presign(scope, "u1", [{ filename: "a.mp4", contentType: "video/mp4", fileSize }], "c1").then((items) => items[0] as any);
+
+  it("the threshold is 100 MB", () => {
+    expect(MULTIPART_THRESHOLD_BYTES).to.equal(100 * MB);
+  });
+
+  it("just under 100 MB is one PUT", async () => {
+    expect(await presignOne(100 * MB - 1)).to.have.property("uploadUrl");
+    expect(started).to.equal(0);
+  });
+
+  it("exactly 100 MB is one PUT", async () => {
+    expect(await presignOne(100 * MB)).to.have.property("uploadUrl");
+    expect(started).to.equal(0);
+  });
+
+  it("just over 100 MB is multipart: a 100 MB part and a 1-byte part", async () => {
+    const item = await presignOne(100 * MB + 1);
+    expect(item.multipart.parts).to.have.length(2);
+    expect(partSizes[0]).to.deep.equal([100 * MB, 1]);
+    expect(expectedMultipartParts(100 * MB + 1).map((p) => p.size)).to.deep.equal(partSizes[0]);
+  });
+
+  it("about 1 GB is multipart in 11 parts, and the ListParts check expects those same sizes", async () => {
+    const item = await presignOne(GB);
+    expect(item.multipart.parts).to.have.length(11);
+    expect(partSizes[0].slice(0, 10).every((s) => s === 100 * MB)).to.equal(true);
+    expect(partSizes[0][10]).to.equal(GB - 1000 * MB);
+    expect(expectedMultipartParts(GB).map((p) => p.size)).to.deep.equal(partSizes[0]);
+  });
+
+  it("3.1 GB across 5 files in one request is accepted: no per-request size limit in the API", async () => {
+    const sizes = [GB, GB, 500 * MB, 400 * MB, Math.round(226.4 * MB)];
+    const total = sizes.reduce((a, b) => a + b, 0);
+    expect(total / GB).to.be.closeTo(3.1, 0.01);
+    const files = sizes.map((fileSize, i) => ({ filename: `f${i}.mp4`, contentType: "video/mp4", fileSize }));
+    expect(lawyerPresignSchema.validate({ caseId: "c1", files }).error).to.equal(undefined);
+    const items = await UploadSvc.presign(scope, "u1", files, "c1");
+    expect(items).to.have.length(5);
+    expect(items.every((i) => "multipart" in i)).to.equal(true);
+  });
+});
+
+describe("mobile presign routes stay a single PUT over the multipart threshold", () => {
+  let multipartStarted: number;
+
+  beforeEach(() => {
+    multipartStarted = 0;
+    stub(ClientCaseRepo, "findById", async (caseId: string) => ({ id: caseId }));
+    stub(DocumentSvc, "assertCanUploadTo", async () => undefined);
+    stub(prisma.documentUploadGrant, "create", async () => ({}));
+    stub(s3, "getPresignedUploadUrl", async (key: string, _type: string, size: number) => `https://s3.example/${key}?size=${size}`);
+    stub(s3, "createMultipartUpload", async () => {
+      multipartStarted += 1;
+      return "never";
+    });
+  });
+  afterEach(restoreAll);
+
+  const workspace = { id: "org1", role: "OWNER", tenantCode: "PH" } as any;
+  const big = { filename: "video.mp4", contentType: "video/mp4", fileSize: 500 * MB };
+
+  it("/client/cases/:id/documents/presign returns only { uploadUrl, key } for a 500 MB file", async () => {
+    const out = await ClientCaseSvc.presignDocument(workspace, "u1", "c1", big);
+    expect(Object.keys(out).sort()).to.deep.equal(["key", "uploadUrl"]);
+    expect(out.uploadUrl).to.contain(`size=${500 * MB}`);
+    expect(multipartStarted).to.equal(0);
+  });
+
+  it("the evidence-drafts presign returns { uploadUrl, key, id } for a 500 MB file", async () => {
+    const out = await ClientEvidenceDraftSvc.start(workspace, "u1", "c1", big, "FILE");
+    expect(Object.keys(out).sort()).to.deep.equal(["id", "key", "uploadUrl"]);
+    expect(multipartStarted).to.equal(0);
+  });
+});
