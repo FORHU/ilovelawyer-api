@@ -291,7 +291,7 @@ function inLanguage(prompt: QuestionPrompt, language: PlanLanguage, fallback: Qu
 /** What each detail means, for the AI writing its question. */
 const DETAIL_GUIDE: Record<QuestionDetail, string> = {
   place:
-    "where it happened: the town, city or local area of the incident. Check whether the client's account identifies the site of the dispute: if it does, drop this detail. A home address, travel destination or assistant suggestion alone does not locate the incident. The app words the question itself; offer city, province or district names. No follow-ups.",
+    "where it happened: the town, city or local area of the incident. Check whether the client's account identifies the site of the dispute: if it does, drop this detail. A home address, travel destination or assistant suggestion alone does not locate the incident. The app words the question itself; offer only city, province or district names within {country} — never a place in another country. No follow-ups.",
   otherSide: "who the problem is with: the person, business or organisation on the other side.",
   relationship: "how the client is connected to the other side, and since when (for example employed there since a date, renting from them since a date, a customer under a contract made on a date).",
   terms: "the client's role or position and the money or contract terms involved (job and pay; rent and how long the tenancy is; the price or contract value). Amount chips use {currency}.",
@@ -302,6 +302,42 @@ const DETAIL_GUIDE: Record<QuestionDetail, string> = {
 };
 
 const CURRENCY: Record<TenantCode, string> = { UK: "pounds (£)", KR: "won (₩)", PH: "pesos (₱)" };
+
+/** The country named in the place detail's `{country}` guide text, so the AI is told which
+ * country's places to offer rather than left to infer it. */
+const COUNTRY_NAME: Record<TenantCode, string> = { UK: "the UK", KR: "South Korea", PH: "the Philippines" };
+
+/** City, province and region names (English and, for KR, Hangul) a place chip is checked
+ * against for KR and PH: not exhaustive, but enough of each country's provinces and largest
+ * cities that a real local answer always matches a substring (so "Gangnam-gu, Seoul" and "수원시"
+ * both count). The UK's place question is the app's own (ukPlaceQuestion), never the AI's, so it
+ * never needs this list. Guards against the AI naming a city in another country outright — a
+ * weaker, looser signal than fitsLanguage, kept separate from it for that reason. */
+const COUNTRY_PLACE_NAMES: Record<Exclude<TenantCode, "UK">, readonly string[]> = {
+  KR: [
+    "seoul", "서울", "busan", "부산", "incheon", "인천", "daegu", "대구", "daejeon", "대전",
+    "gwangju", "광주", "ulsan", "울산", "sejong", "세종", "suwon", "수원", "seongnam", "성남",
+    "goyang", "고양", "yongin", "용인", "changwon", "창원", "cheongju", "청주", "jeonju", "전주",
+    "cheonan", "천안", "ansan", "안산", "anyang", "안양", "pohang", "포항", "jeju", "제주",
+    "gangnam", "강남", "gyeonggi", "경기", "gangwon", "강원", "chungcheong", "충청", "jeolla", "전라",
+    "gyeongsang", "경상", "korea", "한국",
+  ],
+  PH: [
+    "manila", "quezon", "cebu", "davao", "makati", "pasig", "taguig", "cavite", "laguna",
+    "bulacan", "pampanga", "iloilo", "bacolod", "zamboanga", "baguio", "mindanao", "luzon",
+    "visayas", "ncr", "philippines",
+  ],
+};
+
+/** Whether a place chip names somewhere in `tenantCode`'s own country. A UK chip is never asked
+ * of the AI, so it always passes; outside the UK, a chip matching none of
+ * COUNTRY_PLACE_NAMES[tenantCode] is treated as not belonging to that tenant and dropped by the
+ * caller, which falls back to the hardcoded, known-safe chips (townQuestion). */
+function chipInTenantCountry(chip: string, tenantCode: TenantCode): boolean {
+  if (tenantCode === "UK") return true;
+  const text = chip.toLowerCase();
+  return COUNTRY_PLACE_NAMES[tenantCode].some((name) => text.includes(name));
+}
 
 /** The conversation as the AI reads it, oldest first: the first client message (their story) in
  * full, later ones cut. */
@@ -326,8 +362,9 @@ export function buildQuestionsPrompt(input: {
   language: PlanLanguage;
 }): string {
   const currency = CURRENCY[input.tenantCode];
+  const country = COUNTRY_NAME[input.tenantCode];
   const language = LANGUAGE_NAME[input.language];
-  const list = input.details.map((d) => `- ${d}: ${DETAIL_GUIDE[d].replace("{currency}", currency)}`).join("\n");
+  const list = input.details.map((d) => `- ${d}: ${DETAIL_GUIDE[d].replace("{currency}", currency).replace("{country}", country)}`).join("\n");
   return `You are helping a client finish telling their legal problem, before a lawyer reads it. You are not giving legal advice and must not predict an outcome, name a law, or say what the client should do.
 
 Today's date is ${input.today}.
@@ -416,7 +453,7 @@ export function parseQuestionsReply(
     // Place has no app fallback here: outside the UK the service words it and fills its chips.
     const isPlace = detail === "place";
     const prompt = isPlace
-      ? { ...written, chips: written.chips.filter((chip) => fitsLanguage(chip, language, "chip")) }
+      ? { ...written, chips: written.chips.filter((chip) => fitsLanguage(chip, language, "chip") && chipInTenantCountry(chip, tenantCode)) }
       : inLanguage(written, language, defaultPrompt(detail, language, tenantCode))!;
     const replaced = prompt.question !== written.question;
     const chips = prompt.chips;
