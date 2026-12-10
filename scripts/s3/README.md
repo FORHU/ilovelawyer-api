@@ -20,6 +20,16 @@ an upload `PUT` therefore needs `ETag`. The script adds it to every rule.
 | `apply-bucket-cors.sh` | Read-only by default. It prints `get-bucket-cors`, the CORS it would write, and the `put-bucket-cors` command. It writes only with `--apply --confirm-bucket <bucket>`, then reads the CORS back. In the default mode (merge), every existing rule stays as it is and `ETag` is added to each rule's `ExposeHeaders`. `--origins a,b` writes one fresh rule instead. `--no-expose-etag` is for LocalStack only. Needs AWS CLI v2 and `jq`. |
 | `check-etag-exposed.sh <bucket-url> <origin>` | Read-only. It sends an `OPTIONS` preflight for a `PUT` and a `HEAD` with `Origin`, and prints `PASS` when S3 answers with `Access-Control-Expose-Headers: ETag` for that origin. |
 
+## IAM: the API role needs ListParts
+
+When a browser sends a part without an ETag, the API calls S3 `ListParts`, which needs the IAM
+action **`s3:ListMultipartUploadParts`** on `arn:aws:s3:::BUCKET/*`. `s3:PutObject` and
+`s3:GetObject` don't cover it. Aborting needs `s3:AbortMultipartUpload`. Without these the
+fallback gets AccessDenied, the upload fails with 409, and the API logs "S3 refused a multipart
+call". Check the role or key each stack uses: UK runs on its instance role, PH prod and dev on
+static keys (see the deploy workflows). Exposing ETag in the bucket CORS (below) avoids the
+ListParts call altogether.
+
 ## Per environment
 
 The bucket and region come from the deploy workflows. The origins are the app hosts in
@@ -110,9 +120,13 @@ scripts/s3/check-etag-exposed.sh http://localhost:4566/ilovelawyer-local http://
 | Case | Response | Upload id |
 | --- | --- | --- |
 | Completed | 204 | done |
-| Transient S3 error (5xx, SlowDown, throttling, timeout, network) | **503** `MULTIPART_RETRYABLE`, `Retry-After: 2` header (exposed by the API's CORS), `retryAfter` and `retryAfterSeconds` (seconds) in the body | **kept open**: retry the same complete, don't re-upload |
+| Transient S3 error (5xx, SlowDown, InternalError, throttling, timeout, network, or an error the API doesn't recognise) | **503** `MULTIPART_RETRYABLE`, `Retry-After: 2` header (exposed by the API's CORS), `retryAfter` and `retryAfterSeconds` (seconds) in the body | **kept open**: retry the same complete, don't re-upload |
 | Replay after an earlier complete succeeded but its response was lost (S3 says NoSuchUpload, the object is at the key at the grant's size) | 204 | done |
-| Definite failure (a part missing or the wrong size, a part S3 refuses, no such upload and no object) | **409** `MULTIPART_INCOMPLETE` | aborted: upload the file again |
+| S3 no longer has the upload and there is no object at the key | **409** `MULTIPART_INCOMPLETE` | already gone: upload the file again |
+| Definite failure (a part missing or the wrong size, an S3 4xx such as InvalidPart or AccessDenied) | **409** `MULTIPART_INCOMPLETE` | aborted: upload the file again |
+
+A second complete of the same upload, sent while the first is still running in the same API
+process, waits for the first and gets its answer.
 
 The message is "Upload couldn't be finished. Please try again or contact support." On KR it is
 "업로드를 완료하지 못했습니다. 다시 시도하거나 고객센터에 문의해 주세요." Only confirm creates the document: it

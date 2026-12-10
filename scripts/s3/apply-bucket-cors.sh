@@ -54,8 +54,8 @@ done
 [[ -n "$BUCKET" ]] || { echo "--bucket is required" >&2; exit 2; }
 command -v aws >/dev/null || { echo "The AWS CLI is required" >&2; exit 2; }
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
-if [[ "$STRIP" == 1 && -z "$ENDPOINT" ]]; then
-  echo "--no-expose-etag breaks large uploads' ETag reads; it is for LocalStack only (pass --endpoint-url)." >&2
+if [[ "$STRIP" == 1 ]] && ! [[ "$ENDPOINT" =~ ^https?://(localhost|127\.0\.0\.1|localstack|host\.docker\.internal)(:[0-9]+)?(/|$) ]]; then
+  echo "--no-expose-etag breaks large uploads' ETag reads; it is for LocalStack only (--endpoint-url http://localhost:4566)." >&2
   exit 2
 fi
 if [[ "$STRIP" == 1 && -n "$ORIGINS" ]]; then

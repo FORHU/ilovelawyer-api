@@ -22,12 +22,13 @@ echo "== OPTIONS preflight for an upload PUT from $ORIGIN"
 PREFLIGHT=$(curl -s -o /dev/null -D - -X OPTIONS "$PROBE" \
   -H "Origin: $ORIGIN" \
   -H "Access-Control-Request-Method: PUT" \
-  -H "Access-Control-Request-Headers: content-type" | tr -d '\r')
+  -H "Access-Control-Request-Headers: content-type" | tr -d '\r') || true
+[[ -n "$PREFLIGHT" ]] || { echo "FAIL: no answer from $PROBE (check the bucket URL)."; exit 1; }
 grep -i '^HTTP/\|^access-control-' <<<"$PREFLIGHT" || true
 
 echo
 echo "== HEAD with Origin (information only: it can match a different rule than PUT)"
-ACTUAL=$(curl -s -o /dev/null -D - -I "$PROBE" -H "Origin: $ORIGIN" | tr -d '\r')
+ACTUAL=$(curl -s -o /dev/null -D - -I "$PROBE" -H "Origin: $ORIGIN" | tr -d '\r') || true
 grep -i '^HTTP/\|^access-control-' <<<"$ACTUAL" || true
 
 echo

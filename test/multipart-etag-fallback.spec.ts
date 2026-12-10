@@ -175,18 +175,69 @@ describe("UploadSvc.completeMultipart", () => {
     expect(aborted).to.deep.equal(["up1"]);
   });
 
-  it("fails and aborts when ListParts itself fails (e.g. an unknown upload id)", async () => {
+  it("fails with a 409 when ListParts says the upload doesn't exist and there is no object, aborting nothing", async () => {
     stub(s3, "listMultipartParts", async () => {
       throw Object.assign(new Error("NoSuchUpload"), { name: "NoSuchUpload" });
     });
     const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "nope", noEtags()));
-    expect(error.code).to.equal("MULTIPART_INCOMPLETE");
-    expect(aborted).to.deep.equal(["nope"]);
+    expect([error.statusCode, error.code]).to.deep.equal([409, "MULTIPART_INCOMPLETE"]);
+    expect(aborted).to.deep.equal([]);
+  });
+
+  it("fails and aborts when S3 refuses ListParts (AccessDenied: the role lacks s3:ListMultipartUploadParts)", async () => {
+    stub(s3, "listMultipartParts", async () => {
+      throw Object.assign(new Error("Access Denied"), { name: "AccessDenied", $metadata: { httpStatusCode: 403 } });
+    });
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", noEtags()));
+    expect([error.statusCode, error.code]).to.deep.equal([409, "MULTIPART_INCOMPLETE"]);
+    expect(aborted).to.deep.equal(["up1"]);
+  });
+
+  it("an error it doesn't recognise is retryable and keeps the upload", async () => {
+    stub(s3, "completeMultipartUpload", async () => {
+      throw new TypeError("Cannot read properties of undefined");
+    });
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", noEtags()));
+    expect([error.statusCode, error.code]).to.deep.equal([503, "MULTIPART_RETRYABLE"]);
+    expect(aborted).to.deep.equal([]);
+  });
+
+  it("S3's 200-with-InternalError on complete is retryable", async () => {
+    stub(s3, "completeMultipartUpload", async () => {
+      throw Object.assign(new Error("We encountered an internal error."), { name: "InternalError", $metadata: { httpStatusCode: 200 } });
+    });
+    expect((await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", noEtags()))).statusCode).to.equal(503);
+    expect(aborted).to.deep.equal([]);
+  });
+
+  it("a second complete of the same upload while the first is running waits for it instead of racing", async () => {
+    let release!: () => void;
+    let calls = 0;
+    stub(s3, "completeMultipartUpload", async (key: string, uploadId: string, sent: any[]) => {
+      calls += 1;
+      await new Promise<void>((resolve) => (release = resolve));
+      completed.push({ key, uploadId, parts: sent });
+    });
+    const first = UploadSvc.completeMultipart("u1", "k1", "up1", noEtags());
+    await new Promise((r) => setImmediate(r));
+    const second = UploadSvc.completeMultipart("u1", "k1", "up1", noEtags());
+    await new Promise((r) => setImmediate(r));
+    release();
+    await Promise.all([first, second]);
+    expect(calls).to.equal(1);
+    expect(completed).to.have.length(1);
+    expect(aborted).to.deep.equal([]);
+    // Once settled, a later complete runs again (e.g. a replay).
+    stub(s3, "completeMultipartUpload", async () => {
+      throw Object.assign(new Error("NoSuchUpload"), { name: "NoSuchUpload", $metadata: { httpStatusCode: 404 } });
+    });
+    objectSize = FILE_SIZE;
+    await UploadSvc.completeMultipart("u1", "k1", "up1", noEtags());
   });
 
   it("aborts when S3 refuses the browser's own ETags too", async () => {
     stub(s3, "completeMultipartUpload", async () => {
-      throw new Error("InvalidPart");
+      throw Object.assign(new Error("One or more of the specified parts could not be found."), { name: "InvalidPart", $metadata: { httpStatusCode: 400 } });
     });
     const parts = [{ partNumber: 1, etag: '"a"' }, { partNumber: 2, etag: '"bad"' }, { partNumber: 3, etag: '"c"' }];
     const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", parts));
@@ -273,7 +324,7 @@ describe("UploadSvc.completeMultipart", () => {
     });
   }
 
-  it("a NoSuchUpload with no object, or one of another size, is still a definite 409 that aborts", async () => {
+  it("a NoSuchUpload with no object, or one of another size, is a definite 409 (nothing left to abort)", async () => {
     stub(s3, "completeMultipartUpload", async () => {
       throw noSuchUpload();
     });
@@ -281,7 +332,7 @@ describe("UploadSvc.completeMultipart", () => {
     expect((await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", parts))).statusCode).to.equal(409);
     objectSize = FILE_SIZE - 1;
     expect((await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up2", parts))).code).to.equal("MULTIPART_INCOMPLETE");
-    expect(aborted).to.deep.equal(["up1", "up2"]);
+    expect(aborted).to.deep.equal([]);
   });
 
   it("a NoSuchUpload whose object check hits a 503 stays retryable", async () => {
@@ -361,10 +412,19 @@ describe("isTransientS3Error", () => {
     expect(isTransientS3Error(s3Error("TimeoutError"))).to.equal(true);
   });
 
-  it("treats 4xx and plain errors as final", () => {
+  it("treats S3 4xx as final, including a skewed clock", () => {
     expect(isTransientS3Error(s3Error("InvalidPart", 400))).to.equal(false);
     expect(isTransientS3Error(s3Error("NoSuchUpload", 404))).to.equal(false);
-    expect(isTransientS3Error(new Error("boom"))).to.equal(false);
+    expect(isTransientS3Error(s3Error("AccessDenied", 403))).to.equal(false);
+    expect(isTransientS3Error(s3Error("RequestTimeTooSkewed", 403))).to.equal(false);
+  });
+
+  it("treats S3's named transient errors as transient whatever the status, and anything unrecognised too", () => {
+    expect(isTransientS3Error(s3Error("InternalError", 200))).to.equal(true);
+    expect(isTransientS3Error(s3Error("ServiceUnavailable", 400))).to.equal(true);
+    expect(isTransientS3Error(s3Error("TooManyRequests", 429))).to.equal(true);
+    expect(isTransientS3Error(Object.assign(new Error("x"), { code: "ECONNRESET" }))).to.equal(true);
+    expect(isTransientS3Error(new Error("boom"))).to.equal(true);
   });
 });
 
