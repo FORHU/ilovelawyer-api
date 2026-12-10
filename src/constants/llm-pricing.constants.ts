@@ -78,6 +78,15 @@ export function findPrice(model: string, prices: Record<string, ModelPrice> = LL
   return wildcard ? prices[wildcard] : undefined;
 }
 
+/** OpenAI bills Batch API calls at half the listed price. Graphify's backfill reports usage with via "batch". */
+export const BATCH_PRICE_FACTOR = 0.5;
+
+/** What a recorded call cost: the listed price, halved for a Batch API call (`via` "batch"). */
+export function billedCostUsd(model: string | null | undefined, tokens: TokenCounts, via?: string | null): number | null {
+  const cost = estimateCostUsd(model, tokens);
+  return cost != null && via === "batch" ? cost * BATCH_PRICE_FACTOR : cost;
+}
+
 /** USD for one call, or null when the model is unknown or has no known price. */
 export function estimateCostUsd(
   model: string | null | undefined,

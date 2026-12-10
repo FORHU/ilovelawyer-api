@@ -229,6 +229,15 @@ export default class DocumentRepo {
     });
   }
 
+  /** The active documents among `ids` on the case, with what a node of the client's document graph shows. */
+  static async findGraphNodes(ids: string[], caseId: string, scope: WorkspaceScope) {
+    if (!ids.length) return [];
+    return prisma.document.findMany({
+      where: { id: { in: ids }, caseId, status: "ACTIVE", ...inWorkspace(scope) },
+      select: { id: true, name: true, mimeType: true, pageCount: true, createdAt: true },
+    });
+  }
+
   /** One active document on the case, in the workspace, with what the client app shows of it and
    * the key its file link is made from. */
   static async findOneForCase(id: string, caseId: string, scope: WorkspaceScope) {
