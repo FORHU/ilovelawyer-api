@@ -185,7 +185,7 @@ export const feedbackClientRequestSchema = Joi.object({
 
 /** GET /client-requests/:id/messages and /client/lawyer-requests/:id/messages (#517): oldest first.
  * The client names the lawyer's thread with `claimId` (one per lawyer since phase 5b); left out, it's
- * the hired lawyer's. The lawyer has one thread per request, so they never send it. */
+ * the hired lawyer's. */
 export const listEngagementMessagesSchema = Joi.object({
   page: Joi.number().integer().min(1).default(1),
   limit: Joi.number().integer().min(1).max(200).default(100),
@@ -196,6 +196,8 @@ export const listEngagementMessagesSchema = Joi.object({
 export const engagementThreadSchema = Joi.object({
   claimId: Joi.string().uuid().optional(),
 });
+
+export const lawyerMatterBindingSchema = engagementThreadSchema.keys({ caseId: Joi.string().uuid() }).and("caseId", "claimId");
 
 /** POST .../messages (#517). The lawyer sends text; the client may also share a case document, once
  * that lawyer is hired. */

@@ -45,6 +45,7 @@ import { randomUUID } from "crypto";
 import { evidenceSyncStatus } from "../utils/evidence-sync-status";
 import { suggestNextEvidence } from "../utils/chatWonder";
 import { supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
+import { defaultCaseLanguage } from "../utils/case-analysis-language";
 
 type EngagedLawyer = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>;
 
@@ -360,6 +361,7 @@ export default class ClientCaseSvc {
     const caseAreas = await CaseAreaSvc.forCase(input.areas, [], workspace.tenantCode);
     const { credits } = (await ClientBillingSvc.pricing(userId)).case;
     const region = (workspace.tenantCode === "UK" ? regionOf(input) : undefined) ?? { ukJurisdiction: null, outsideUk: false };
+    const language = defaultCaseLanguage(workspace.tenantCode);
     const created = await CaseSvc.create(firmScope(workspace.id), userId, workspace.role, {
       caseName: input.title,
       caseAreas,
@@ -370,6 +372,7 @@ export default class ClientCaseSvc {
       clientSide: input.side ?? null,
       parties: (input.others ?? []).map((o) => ({ name: o.name, designation: o.role })),
       ...(input.notes ? { notes: input.notes } : {}),
+      ...(language ? { language } : {}),
       clientCredits: credits,
     });
     // No Consultation pre-created here anymore — the intake pipeline has no thread/session

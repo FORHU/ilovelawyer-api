@@ -18,9 +18,8 @@ export const NUMBER_MAX_DIGITS = 10;
  * . - ' ( ). Never digits. */
 export const WORDS_PATTERN = /^[\p{L}\p{M} .'’()-]+$/u;
 
-/** An MCLE compliance number, e.g. VII-0012345. */
-export const MCLE_NUMBER_PATTERN = /^[A-Za-z0-9-]+$/;
-/** An MCLE compliance period, e.g. VII. */
+/** An MCLE compliance period, e.g. VII. The number beside it is digits only, up to NUMBER_MAX_DIGITS. */
+export const MCLE_PERIOD_MAX_LENGTH = 5;
 export const ROMAN_NUMERAL_PATTERN = /^[IVXLCDMivxlcdm]+$/;
 
 export const UK_POSTCODE_PATTERN = /^[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}$/i;

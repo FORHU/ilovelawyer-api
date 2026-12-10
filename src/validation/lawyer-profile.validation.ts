@@ -7,7 +7,7 @@ import {
   KR_QUALIFICATION_ROUTES,
   type LawyerCountry,
 } from "../constants/lawyer-application.constants";
-import { DIGITS_PATTERN, MCLE_NUMBER_PATTERN, NUMBER_MAX_DIGITS, ROMAN_NUMERAL_PATTERN, WORDS_PATTERN } from "../constants/field-rules";
+import { DIGITS_PATTERN, MCLE_PERIOD_MAX_LENGTH, NUMBER_MAX_DIGITS, ROMAN_NUMERAL_PATTERN, WORDS_PATTERN } from "../constants/field-rules";
 
 export const LAWYER_BIO_MAX_LENGTH = 1500;
 /** A bar exam round or JRTI class number: well above any held so far, to catch typos. */
@@ -20,6 +20,8 @@ const KR_SPECIALTY_MAX_LENGTH = 40;
  * constants/field-rules.ts): digits for the numbers, letters for the IBP chapter. */
 const registrationText = (max: number, pattern: RegExp, name: string) => Joi.string().trim().max(max).pattern(pattern, name).allow("", null);
 const registrationNumber = (max = NUMBER_MAX_DIGITS) => registrationText(max, DIGITS_PATTERN, "digits");
+/** One message for a field that's too long or holds the wrong characters. */
+const saying = (schema: Joi.StringSchema, message: string) => schema.messages({ "string.max": message, "string.pattern.name": message });
 
 const ukRegistrationSchema = Joi.object({
   country: Joi.string().valid("UK").required(),
@@ -37,8 +39,11 @@ const phRegistrationSchema = Joi.object({
   rollNumber: registrationNumber(),
   ibpChapter: registrationText(80, WORDS_PATTERN, "letters"),
   ibpMembershipNumber: registrationNumber(20),
-  mcleNumber: registrationText(40, MCLE_NUMBER_PATTERN, "MCLE number"),
-  mclePeriod: registrationText(10, ROMAN_NUMERAL_PATTERN, "Roman numerals"),
+  mcleNumber: saying(registrationNumber(), `MCLE compliance number must be digits only, up to ${NUMBER_MAX_DIGITS}`),
+  mclePeriod: saying(
+    registrationText(MCLE_PERIOD_MAX_LENGTH, ROMAN_NUMERAL_PATTERN, "Roman numerals"),
+    `MCLE compliance period must be Roman numerals, up to ${MCLE_PERIOD_MAX_LENGTH}`,
+  ),
 });
 
 const krRegistrationSchema = Joi.object({

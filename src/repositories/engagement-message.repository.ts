@@ -1,5 +1,7 @@
 import type { EngagementMessageSide, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
+import CaseAccess from "../utils/case-access";
+import { scopeWhere, type Workspace } from "../utils/workspace";
 
 const WITH_PEOPLE = {
   author: { select: { id: true, name: true, username: true } },
@@ -40,6 +42,38 @@ export default class EngagementMessageRepo {
   /** The request, with the lawyer's latest claim on it (null when they never joined it). */
   static async findForLawyer(requestId: string, lawyerId: string) {
     return threadOf(requestId, { lawyerId }, { claimedAt: "desc" });
+  }
+
+  static async findForMatter(ws: Workspace, caseId: string) {
+    if (ws.guest) return null;
+    const matter = await prisma.case.findFirst({
+      where: { id: caseId, status: "ACTIVE", ...scopeWhere(ws), ...CaseAccess.visibleWhere(ws.userId) },
+      select: { copiedFromCaseId: true },
+    });
+    if (!matter?.copiedFromCaseId) return null;
+
+    // Test uniqueness before applying participant or request filters. Even a caller
+    // who supplies a claim ID cannot disambiguate a multiply-linked matter.
+    const links = await prisma.clientRequestClaim.findMany({
+      where: { lawyerCaseId: caseId }, take: 2,
+      select: {
+        ...CLAIM, lawyer: { select: { ...PERSON.select, role: true, tenant: { select: { code: true } } } },
+        organizationId: true,
+        request: { select: {
+          id: true, status: true, caseId: true, tenantId: true, disclosure: true,
+          client: { select: { ...PERSON.select, tenantId: true, tenant: { select: { code: true } } } },
+          case: { select: { userId: true, organization: { select: { tenantId: true } } } },
+        } },
+      },
+    });
+    if (links.length !== 1) return null;
+    const { request, ...claim } = links[0];
+    if (claim.lawyer.id !== ws.userId || claim.lawyer.role !== "LAWYER" || claim.organizationId !== ws.organizationId ||
+        claim.lawyer.tenant?.code !== ws.tenantCode || request.client.tenant?.code !== ws.tenantCode ||
+        (request.tenantId !== null && request.tenantId !== request.client.tenantId) ||
+        (request.case.organization && request.case.organization.tenantId !== request.client.tenantId) ||
+        request.case.userId !== request.client.id || request.caseId !== matter.copiedFromCaseId) return null;
+    return { id: request.id, status: request.status, caseId: request.caseId, client: request.client, claim, selective: !!request.disclosure };
   }
 
   /** The request, with the claim `claimId` on it, or the engaged lawyer's claim when it's left out

@@ -1081,6 +1081,12 @@ model Case {
   copiedFromCaseId      String?
   copiedFromOrgName     String?
   copiedAt              DateTime?
+  /// Set when a lawyer's case is built from a client's (CaseSeedSvc.seed, captureApprovedHandoff):
+  /// how many of the client's ACTIVE documents weren't shared into it because they couldn't be read
+  /// (ragStatus FAILED), had no stored object, failed to copy in S3, or were reported unreadable when
+  /// a selective request was sent (ilovelawyer-client#316). Approved transfers that fail later are
+  /// added when read (CaseSvc.getDetail). Null on every other case, and on ones built before it.
+  unsharedClientDocumentCount Int?
   /// Lifetime count of invited-lawyer-preview analysis runs against this case (invited-lawyer-preview
   /// plan, T3). Counted per Case rather than per CaseLawyerInvite, because createInvite mints a new
   /// invite row on every call — a per-invite cap costs nothing to bypass. Checked against a small
@@ -1351,6 +1357,7 @@ model LawyerPhRegistration {
   ibpChapter          String?
   // Lifetime membership number, or the annual dues receipt number.
   ibpMembershipNumber String?
+  // Digits only; shown as "<mclePeriod>-<mcleNumber>".
   mcleNumber          String?
   // The MCLE compliance period, as written on the certificate (e.g. "VII").
   mclePeriod          String?

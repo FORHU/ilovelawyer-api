@@ -1,5 +1,7 @@
 import { Document, Paragraph, TextRun, HeadingLevel, Packer, Footer, AlignmentType } from "docx";
 import PDFDocument from "pdfkit";
+import { listItemLabels, markdownToBlocks, type InlineRun } from "./markdown-blocks";
+import { toWinAnsi } from "./case-brief-pdf-renderer";
 
 // Renders chat-wonder's drafted legal text (affidavits, pleadings, contracts) as a plain document.
 // Deliberately separate from the case-brief renderers: those wrap a BriefDocument in a cover page
@@ -9,51 +11,48 @@ import PDFDocument from "pdfkit";
 const DISCLAIMER = "AI-assisted draft — counsel must review.";
 const PAGE_MARGIN = 72;
 
-interface Segment {
-  text: string;
-  bold: boolean;
-}
-
 type Block =
   | { type: "heading"; text: string }
   // `lines` keeps the drafter's own line breaks — signature, notary and caption blocks are
   // single-newline-separated lines that must not be merged into one paragraph.
-  | { type: "paragraph"; lines: Segment[][] };
+  | { type: "paragraph"; lines: InlineRun[][] };
 
-/** Splits `**bold**` spans out of a line. Unmatched markers are left as literal text. */
-function parseInline(line: string): Segment[] {
-  const segments: Segment[] = [];
-  const re = /\*\*(.+?)\*\*/g;
-  let last = 0;
-  for (let m = re.exec(line); m; m = re.exec(line)) {
-    if (m.index > last) segments.push({ text: line.slice(last, m.index), bold: false });
-    segments.push({ text: m[1], bold: true });
-    last = m.index + m[0].length;
-  }
-  if (last < line.length) segments.push({ text: line.slice(last), bold: false });
-  return segments.length ? segments : [{ text: "", bold: false }];
-}
-
-/** Removes the markdown the model wraps drafts in: a ```markdown fence around the whole document,
- * and `---` horizontal rules — neither belongs in a Word/PDF file. */
-function stripMarkdownNoise(content: string): string {
-  return content
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .filter((line) => !/^\s*```/.test(line) && !/^\s*([-*_])\1{2,}\s*$/.test(line))
-    .join("\n");
-}
-
-function toBlocks(content: string): Block[] {
-  return stripMarkdownNoise(content)
-    .split(/\n\s*\n/)
-    .map((chunk) => chunk.replace(/^\n+|\s+$/g, ""))
-    .filter((chunk) => chunk.trim())
-    .map((chunk): Block => {
-      const heading = /^#{1,6}\s+(.*)$/.exec(chunk);
-      if (heading && !chunk.includes("\n")) return { type: "heading", text: heading[1].replace(/\*\*/g, "").trim() };
-      return { type: "paragraph", lines: chunk.split("\n").map((l) => parseInline(l.replace(/^#{1,6}\s+/, ""))) };
+/** Splits runs at their "\n" line breaks into lines of runs. */
+function splitLines(runs: InlineRun[]): InlineRun[][] {
+  const lines: InlineRun[][] = [[]];
+  for (const run of runs) {
+    run.text.split("\n").forEach((text, i) => {
+      if (i > 0) lines.push([]);
+      if (text) lines[lines.length - 1]!.push({ ...run, text });
     });
+  }
+  return lines.map((line) => (line.length ? line : [{ text: "" }]));
+}
+
+/** A draft is printed as written, so lists and tables stay as lines of text — only the markdown
+ * markers go (shared parsing: markdown-blocks.ts). */
+function toBlocks(content: string): Block[] {
+  return markdownToBlocks(content, { keepIndent: true }).map((block): Block => {
+    switch (block.type) {
+      case "heading":
+        return { type: "heading", text: block.text };
+      case "paragraph":
+        return { type: "paragraph", lines: splitLines(block.runs) };
+      case "list": {
+        const labels = listItemLabels(block);
+        return {
+          type: "paragraph",
+          lines: block.items.flatMap((item, i) => {
+            const [first = [], ...rest] = splitLines(item.runs);
+            const marker = { text: `${"    ".repeat(item.level)}${labels[i] || "• "}` };
+            return [[marker, ...first], ...rest];
+          }),
+        };
+      }
+      case "table":
+        return { type: "paragraph", lines: [block.headers, ...block.rows].map((row) => [{ text: row.join(" | ") }]) };
+    }
+  });
 }
 
 export async function renderGeneratedDocx(content: string): Promise<Buffer> {
@@ -67,7 +66,9 @@ export async function renderGeneratedDocx(content: string): Promise<Buffer> {
       });
     }
     const runs = block.lines.flatMap((segments, i) =>
-      segments.map((s, j) => new TextRun({ text: s.text, bold: s.bold, break: i > 0 && j === 0 ? 1 : undefined })),
+      segments.map(
+        (s, j) => new TextRun({ text: s.text, bold: s.bold, italics: s.italic, break: i > 0 && j === 0 ? 1 : undefined }),
+      ),
     );
     return new Paragraph({ spacing: { after: 160 }, children: runs });
   });
@@ -94,8 +95,6 @@ export async function renderGeneratedDocx(content: string): Promise<Buffer> {
   return Packer.toBuffer(wordDoc);
 }
 
-// pdfkit's built-in fonts are WinAnsi only — the peso sign isn't in that set and renders as junk.
-const toWinAnsi = (text: string) => text.replace(/₱/g, "PHP ");
 
 export function renderGeneratedPdf(content: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -137,7 +136,7 @@ export function renderGeneratedPdf(content: string): Promise<Buffer> {
       for (const segments of block.lines) {
         segments.forEach((s, i) => {
           doc
-            .font(s.bold ? "Times-Bold" : "Times-Roman")
+            .font(s.bold ? (s.italic ? "Times-BoldItalic" : "Times-Bold") : s.italic ? "Times-Italic" : "Times-Roman")
             .fontSize(12)
             .text(toWinAnsi(s.text), { continued: i < segments.length - 1 });
         });

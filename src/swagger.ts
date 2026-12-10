@@ -2627,6 +2627,23 @@ const swaggerSpec: OAS3Definition = {
         responses: { 201: { description: "Created" } },
       },
     },
+    "/my-cases/{caseId}/client-conversation": {
+      get: {
+        tags: ["Legal Terminal"], summary: "Resolve the assigned lawyer's client thread in this workspace",
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: "caseId", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+        responses: {
+          200: { description: "The linked thread", content: { "application/json": { schema: {
+            type: "object", required: ["requestId", "claimId", "clientName", "closed", "ended"],
+            properties: {
+              requestId: { type: "string", format: "uuid" }, claimId: { type: "string", format: "uuid" },
+              clientName: { type: "string" }, closed: { type: "boolean" }, ended: { type: "boolean" },
+            },
+          } } } },
+          404: { description: "No unique accessible thread in this workspace" },
+        },
+      },
+    },
     "/my-cases/{caseId}/approved-handoff": {
       get: {
         tags: ["Legal Terminal"], summary: "Read the dated Korean client handoff in the lawyer's case", security: [{ bearerAuth: [] }],

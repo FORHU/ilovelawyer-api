@@ -265,6 +265,8 @@ router.get("/lawyers/:id", requireClientRequests, asyncHandler(ClientLawyerCtrl.
 // Asking for a lawyer on one of the client's cases (the UK client-to-lawyer hand-off).
 router.post("/cases/:caseId/consultation-consent-scope", requireClientRequests, asyncHandler(ClientRequestCtrl.scope));
 router.get("/cases/:caseId/consultation-preview", asyncHandler(ClientRequestCtrl.preview));
+// The files that won't (or may not) reach the lawyer, for every tenant's request form (ilovelawyer-client#316).
+router.get("/cases/:caseId/excluded-documents", asyncHandler(ClientRequestCtrl.excludedDocuments));
 router.get("/lawyer-requests/consent", asyncHandler(ClientRequestCtrl.consent));
 router.get("/lawyer-requests/eligibility", requireClientRequests, asyncHandler(ClientRequestCtrl.eligibility));
 // The named Korean request uses a catalogue-only brief. Other sites generate a brief with AI.

@@ -96,7 +96,7 @@ export default class EngagementStartSvc {
     const source = await tx.case.findUniqueOrThrow({where:{id:caseId}});
     const now = new Date();
     const owned = await tx.case.create({data:{caseName:"Consultation request",notes:[disclosure.summary, disclosure.clientNote ? `Personal note from the client\n${disclosure.clientNote}` : null].filter(Boolean).join("\n\n"),userId:lawyerId,organizationId,copiedFromCaseId:source.id,copiedAt:now,caseAreas:[]}});
-    await captureApprovedHandoff(tx,source,owned.id,now,disclosure.documentIds);
+    await captureApprovedHandoff(tx,source,owned.id,now,disclosure.documentIds,undefined,disclosure.unreadableDocumentIds);
     await tx.clientRequestClaim.update({where:{id:claimId},data:{lawyerCaseId:owned.id}});
     return owned.id;
   }

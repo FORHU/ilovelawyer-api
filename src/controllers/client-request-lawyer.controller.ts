@@ -3,7 +3,8 @@ import type { ObjectSchema } from "joi";
 import ClientRequestLawyerSvc, { type LawyerContext } from "../services/client-request-lawyer.service";
 import EngagementMessageSvc from "../services/engagement-message.service";
 import EngagementEvidenceSvc from "../services/engagement-evidence.service";
-import { engagementEvidencePageSchema } from "../validation/client-request.validation";
+import { engagementEvidencePageSchema, lawyerMatterBindingSchema } from "../validation/client-request.validation";
+import { workspaceOf } from "../utils/workspace";
 import HttpError from "../utils/http-error";
 import { getTenantContext } from "../utils/tenant-context";
 import { aiTopUpSchema, approveClientRequestSchema, closeClientRequestSchema, listEngagementMessagesSchema, postEngagementMessageSchema, legacyQuoteClientRequestSchema, listLawyerClientRequestsSchema, passClientRequestSchema, quoteClientRequestSchema, releaseClientRequestSchema } from "../validation/client-request.validation";
@@ -19,10 +20,22 @@ function lawyerOf(req: Request): LawyerContext {
   return { userId, organizationId, tenantCode };
 }
 
+function lawyerThread(req: Request) {
+  const { caseId, claimId } = validate(lawyerMatterBindingSchema, req.query);
+  return caseId
+    ? EngagementMessageSvc.forMatter(workspaceOf(req), caseId, { requestId: req.params.id, claimId })
+    : EngagementMessageSvc.forLawyer(lawyerOf(req).userId, req.params.id);
+}
+
 /** The lawyer app's client requests (/api/client-requests): the inbox, claim and pass (#511), and
  * the conflict check, release and quote (#512).
  * resolveOrganization has checked the lawyer belongs to the X-Organization-Id organization. */
 export default class ClientRequestLawyerCtrl {
+  static async clientConversation(req: Request, res: Response) {
+    res.set("Cache-Control", "private, no-store");
+    res.json(await EngagementMessageSvc.clientConversation(workspaceOf(req), req.params.caseId));
+  }
+
   static async list(req: Request, res: Response) {
     const query = validate(listLawyerClientRequestsSchema, req.query);
     res.status(200).json(await ClientRequestLawyerSvc.list(lawyerOf(req), query));
@@ -103,18 +116,18 @@ export default class ClientRequestLawyerCtrl {
    * the client's messages are unread. */
   static async messages(req: Request, res: Response) {
     const query = validate(listEngagementMessagesSchema, req.query);
-    const thread = await EngagementMessageSvc.forLawyer(lawyerOf(req).userId, req.params.id);
+    const thread = await lawyerThread(req);
     res.set("Cache-Control", "private, no-store").status(200).json(await EngagementMessageSvc.list(thread, "LAWYER", query, { ...lawyerOf(req), side: "LAWYER" }));
   }
 
   static async postMessage(req: Request, res: Response) {
     const body = validate(postEngagementMessageSchema, req.body ?? {});
-    const thread = await EngagementMessageSvc.forLawyer(lawyerOf(req).userId, req.params.id);
+    const thread = await lawyerThread(req);
     res.status(201).json(await EngagementMessageSvc.post(thread, "LAWYER", lawyerOf(req).userId, { body: body.body }));
   }
 
   static async readMessages(req: Request, res: Response) {
-    await EngagementMessageSvc.markRead(await EngagementMessageSvc.forLawyer(lawyerOf(req).userId, req.params.id), "LAWYER");
+    await EngagementMessageSvc.markRead(await lawyerThread(req), "LAWYER");
     res.status(204).end();
   }
 

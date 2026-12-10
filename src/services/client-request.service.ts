@@ -372,8 +372,7 @@ export default class ClientRequestSvc {
   static async approvalConsents(clientId: string, id: string, body: { lawyerId: string; version: string; purposes: string[] }) {
     if (!approvalPermissions.every(({purpose}) => body.purposes.includes(purpose))) throw new HttpError("승인 단계의 동의가 필요합니다.", 409, "CONSENT_REQUIRED");
     await ClientRequestRepo.recordApprovalConsents(clientId, id, body.lawyerId, approvalPermissions.map(({purpose}) => ({ purpose, version: body.version })));
-    const updated: ClientRequestUpdatedEvent = { requestId: id, status: "CLAIMED", updatedAt: new Date().toISOString() };
-    emitToUser(body.lawyerId, "client-request:updated", updated);
+    ClientRequestNotifySvc.approvalConsentUpdated(id, body.lawyerId);
     return ClientRequestSvc.view(clientId, id);
   }
 
