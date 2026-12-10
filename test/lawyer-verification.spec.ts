@@ -320,7 +320,7 @@ describe("LawyerVerificationSvc", () => {
       current!.ph = { ...NO_PH, rollNumber: "12345", ibpChapter: "Manila III" };
       const result = await LawyerVerificationSvc.verify("lawyer-1", { confirmedJurisdictions: ["Scotland"] }, "admin-1");
 
-      expect(result.profile.registration).to.deep.equal({ country: "PH", ...NO_PH, rollNumber: "12345", ibpChapter: "Manila III" });
+      expect(result.profile.registration).to.deep.equal({ country: "PH", ...NO_PH, rollNumber: "12345", ibpChapter: "Manila III", mcleComplianceNo: null });
       expect(writes[0].confirmed).to.equal(undefined);
       expect(audits[0].payload).to.deep.equal({ from: "PENDING", to: "VERIFIED" });
       expect(renderedTemplates[0].vars.nextStep).to.match(/Approved badge/);

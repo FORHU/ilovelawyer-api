@@ -354,8 +354,9 @@ export const clientHandoffSchemas: Schemas = {
       rollNumber: { type: "string", nullable: true, maxLength: 40, description: "Roll of Attorneys number" },
       ibpChapter: { type: "string", nullable: true, maxLength: 80 },
       ibpMembershipNumber: { type: "string", nullable: true, maxLength: 40 },
-      mcleNumber: { type: "string", nullable: true, maxLength: 40 },
-      mclePeriod: { type: "string", nullable: true, maxLength: 20, description: "As on the certificate, e.g. VII" },
+      mcleNumber: { type: "string", nullable: true, maxLength: 10, pattern: "^[0-9]+$", description: "Digits only, without the period, e.g. 0012345" },
+      mclePeriod: { type: "string", nullable: true, maxLength: 5, pattern: "^[IVXLCDMivxlcdm]+$", description: "As on the certificate, e.g. VII" },
+      mcleComplianceNo: { type: "string", nullable: true, readOnly: true, description: "Period and number joined with a dash, e.g. VII-0012345" },
     },
   },
   KrRegistration: {

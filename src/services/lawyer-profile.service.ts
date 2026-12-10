@@ -15,6 +15,7 @@ import logger from "../utils/logger";
 import { sendEmail } from "../utils/mailer";
 import { renderTemplate } from "../utils/template";
 import { FEE_CURRENCY_BY_COUNTRY, isLawyerCountry, type LawyerCountry } from "../constants/lawyer-application.constants";
+import { DIGITS_PATTERN } from "../constants/field-rules";
 
 /** The registration part of a save, tagged with the country it's for. */
 export type RegistrationPatch =
@@ -112,8 +113,16 @@ export function nextVerificationStatus(before: ProfileFields, after: ProfileFiel
   return before.verificationStatus;
 }
 
+/** The PH lawyer's "MCLE Compliance No.": the period, a dash and the number (VII-0012345). A number
+ * with no period, or one stored before the two were split, is shown as it is. */
+export function mcleComplianceNo(period: string | null, number: string | null): string | null {
+  if (!number) return null;
+  return period && DIGITS_PATTERN.test(number) ? `${period}-${number}` : number;
+}
+
 function registrationDto(p: ProfileFields) {
-  if (p.country === "PH") return { country: "PH" as const, ...p.ph };
+  // Added here, not on `p.ph`: the repository writes that object straight back to the database.
+  if (p.country === "PH") return { country: "PH" as const, ...p.ph, mcleComplianceNo: mcleComplianceNo(p.ph.mclePeriod, p.ph.mcleNumber) };
   if (p.country === "KR") return { country: "KR" as const, ...p.kr };
   return { country: "UK" as const, regulator: p.regulator, registrationNumber: p.registrationNumber, qualifiedJurisdictions: p.qualifiedJurisdictions };
 }

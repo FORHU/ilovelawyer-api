@@ -3,7 +3,7 @@
  * No live Postgres: the repository is monkeypatched, same idiom as test/client-case.spec.ts. */
 import { expect } from "chai";
 import { describe, it, beforeEach, afterEach } from "mocha";
-import LawyerProfileSvc, { missingFields, nextVerificationStatus } from "../src/services/lawyer-profile.service";
+import LawyerProfileSvc, { mcleComplianceNo, missingFields, nextVerificationStatus } from "../src/services/lawyer-profile.service";
 import LawyerProfileRepo from "../src/repositories/lawyer-profile.repository";
 import PracticeAreaRepo from "../src/repositories/practice-area.repository";
 import AuthRepo from "../src/repositories/auth.repository";
@@ -133,6 +133,14 @@ describe("Lawyer Application", () => {
       expect(nextVerificationStatus(before, { ...before, ph: { ...ph, mcleNumber: "VII-0001", ibpMembershipNumber: "L-1" } })).to.equal("VERIFIED");
     });
 
+    it("joins the MCLE period and number with a dash", () => {
+      expect(mcleComplianceNo("VII", "0012345")).to.equal("VII-0012345");
+      expect(mcleComplianceNo(null, "0012345")).to.equal("0012345");
+      expect(mcleComplianceNo("VII", null)).to.equal(null);
+      // Not migrated, or didn't fit: shown as stored, never prefixed twice.
+      expect(mcleComplianceNo("VII", "VII-0012345")).to.equal("VII-0012345");
+    });
+
     it("drops back to unsubmitted when a required field is cleared", () => {
       const verified = row({ ...complete, verificationStatus: "VERIFIED" });
       expect(nextVerificationStatus(verified, { ...verified, practiceAreas: [] })).to.equal("UNSUBMITTED");
@@ -225,7 +233,7 @@ describe("Lawyer Application", () => {
 
     it("gives a PH lawyer a PH application, in pesos", async () => {
       who = { role: "LAWYER", tenantCode: "PH" };
-      expect((await LawyerProfileSvc.get("u1")).registration).to.deep.equal({ country: "PH", ...noPh });
+      expect((await LawyerProfileSvc.get("u1")).registration).to.deep.equal({ country: "PH", ...noPh, mcleComplianceNo: null });
 
       const dto = await LawyerProfileSvc.update("u1", {
         registration: { country: "PH", rollNumber: "12345", ibpChapter: "Manila III" },
