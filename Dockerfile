@@ -24,6 +24,8 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/package.json ./package.json
+COPY certs/gsgccr3evtlsca2025.pem /app/certs/
+ENV NODE_EXTRA_CA_CERTS=/app/certs/gsgccr3evtlsca2025.pem
 
 EXPOSE 3001
 ENV PORT=3001
