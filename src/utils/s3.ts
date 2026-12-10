@@ -7,7 +7,7 @@ import { createWriteStream } from "fs";
 import { mkdtemp, rm, stat } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
-import { AWS_S3_BUCKET, AWS_S3_ENDPOINT, AWS_S3_REGION, CLOUDFRONT_URL, FILE_TOKEN_SECRET } from "../config";
+import { AWS_S3_BUCKET, AWS_S3_ENDPOINT, AWS_S3_REGION, CLOUDFRONT_URL, FILE_TOKEN_SECRET, MULTIPART_FAIL_COMPLETE_ONCE } from "../config";
 import { awsCredentials } from "../lib/aws-client-config";
 import { getRequestContext } from "../lib/request-context";
 import logger from "./logger";
@@ -252,7 +252,19 @@ export async function getPresignedPartUrl(key: string, uploadId: string, partNum
   return getSignedUrl(client, command, { expiresIn, signableHeaders: new Set(["content-length"]) });
 }
 
+/** Upload ids whose first complete already failed under MULTIPART_FAIL_COMPLETE_ONCE. */
+const injectedCompleteFailures = new Set<string>();
+if (MULTIPART_FAIL_COMPLETE_ONCE) logger.warn("MULTIPART_FAIL_COMPLETE_ONCE is on: each upload's first multipart complete fails with an injected SlowDown");
+
 export async function completeMultipartUpload(key: string, uploadId: string, parts: { partNumber: number; etag: string }[]): Promise<void> {
+  if (MULTIPART_FAIL_COMPLETE_ONCE && !injectedCompleteFailures.has(uploadId)) {
+    injectedCompleteFailures.add(uploadId);
+    throw Object.assign(new Error("Please reduce your request rate. (injected by MULTIPART_FAIL_COMPLETE_ONCE)"), {
+      name: "SlowDown",
+      $metadata: { httpStatusCode: 503 },
+      $retryable: { throttling: true },
+    });
+  }
   await client.send(new CompleteMultipartUploadCommand({
     Bucket: AWS_S3_BUCKET,
     Key: key,

@@ -14,6 +14,7 @@ import { isDev, CLIENT_URL } from "./config";
 import setup from "./setup";
 import swaggerSpec from "./swagger";
 import cors from "cors";
+import { apiCorsOptions } from "./lib/cors-options";
 import cookieParser from "cookie-parser";
 import { createServer } from "http";
 import { initSocket } from "./lib/socket";
@@ -23,12 +24,7 @@ const app = express();
 
 app.set("trust proxy", 1);
 
-app.use(
-  cors({
-    origin: CLIENT_URL,
-    credentials: true,
-  }),
-);
+app.use(cors(apiCorsOptions(CLIENT_URL)));
 
 // Stripe's events for every site's account (and lawyers' Connect accounts), delivered by forhu-payment
 // and signed with FORHU_PAYMENT_CALLBACK_SECRET over the exact bytes sent, so it takes the raw body and

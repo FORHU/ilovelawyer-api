@@ -4,7 +4,11 @@ import { S3Client } from "@aws-sdk/client-s3";
 import prisma from "../src/lib/prisma";
 import * as s3 from "../src/utils/s3";
 import DocumentSvc from "../src/services/document.service";
-import UploadSvc, { UPLOAD_NOT_FINISHED_MESSAGE, expectedMultipartParts, isTransientS3Error } from "../src/services/upload.service";
+import UploadSvc, { MULTIPART_RETRY_AFTER_SECONDS, UPLOAD_NOT_FINISHED_MESSAGE, expectedMultipartParts, isTransientS3Error } from "../src/services/upload.service";
+import errorHandler from "../src/middleware/error-handler.middleware";
+import FilesRepo from "../src/repositories/files.repository";
+import DocumentRepo from "../src/repositories/document.repository";
+import DocumentExtractionQueue from "../src/queues/document-extraction.queue";
 import ClientCaseSvc from "../src/services/client-case.service";
 import ClientEvidenceDraftSvc from "../src/services/client-evidence-draft.service";
 import ClientUploadCtrl from "../src/controllers/client-upload.controller";
@@ -83,8 +87,19 @@ describe("UploadSvc.completeMultipart", () => {
   let listed: number;
   let inS3: ReturnType<typeof s3Parts>;
   let grantWhere: any;
+  let grant: { key: string; userId: string; fileSize: number; partSize?: number | null };
+  let objectSize: number | null;
+  let headError: unknown;
 
   beforeEach(() => {
+    grant = { key: "k1", userId: "u1", fileSize: FILE_SIZE, partSize: 100 * MB };
+    objectSize = null;
+    headError = undefined;
+    stub(s3, "getObjectSize", async () => {
+      if (headError) throw headError;
+      if (objectSize === null) throw Object.assign(new Error("NotFound"), { name: "NotFound", $metadata: { httpStatusCode: 404 } });
+      return objectSize;
+    });
     completed = [];
     aborted = [];
     listed = 0;
@@ -92,7 +107,7 @@ describe("UploadSvc.completeMultipart", () => {
     grantWhere = undefined;
     stub(prisma.documentUploadGrant, "findFirst", async (args: any) => {
       grantWhere = args.where;
-      return args.where.userId === "u1" && args.where.key === "k1" ? { key: "k1", userId: "u1", fileSize: FILE_SIZE } : null;
+      return args.where.userId === grant.userId && args.where.key === grant.key ? grant : null;
     });
     stub(s3, "completeMultipartUpload", async (key: string, uploadId: string, parts: any[]) => {
       completed.push({ key, uploadId, parts });
@@ -186,18 +201,114 @@ describe("UploadSvc.completeMultipart", () => {
     expect(aborted).to.deep.equal(["up1"]);
   });
 
-  it("keeps the parts after a transient S3 error, so complete can be called again", async () => {
-    let calls = 0;
-    stub(s3, "completeMultipartUpload", async (key: string, uploadId: string, parts: any[]) => {
-      calls += 1;
-      if (calls === 1) throw Object.assign(new Error("SlowDown"), { name: "SlowDown", $metadata: { httpStatusCode: 503 } });
-      completed.push({ key, uploadId, parts });
+  const slowDown = () => Object.assign(new Error("Please reduce your request rate."), { name: "SlowDown", $metadata: { httpStatusCode: 503 } });
+  const noSuchUpload = () => Object.assign(new Error("The specified upload does not exist."), { name: "NoSuchUpload", $metadata: { httpStatusCode: 404 } });
+
+  for (const [label, parts] of [["with ETags", () => [{ partNumber: 1, etag: '"a"' }, { partNumber: 2, etag: '"b"' }, { partNumber: 3, etag: '"c"' }]], ["without ETags", noEtags]] as const) {
+    it(`a SlowDown (503) on complete ${label} is a 503 MULTIPART_RETRYABLE, aborts nothing, and the same upload id completes next time`, async () => {
+      let calls = 0;
+      stub(s3, "completeMultipartUpload", async (key: string, uploadId: string, sent: any[]) => {
+        calls += 1;
+        if (calls === 1) throw slowDown();
+        completed.push({ key, uploadId, parts: sent });
+      });
+      const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", parts()));
+      expect(error.statusCode).to.equal(503);
+      expect(error.code).to.equal("MULTIPART_RETRYABLE");
+      expect(error.message).to.equal(UPLOAD_NOT_FINISHED_MESSAGE.en);
+      expect(error.headers).to.deep.equal({ "Retry-After": String(MULTIPART_RETRY_AFTER_SECONDS) });
+      expect(error.details).to.deep.equal({ retryAfter: MULTIPART_RETRY_AFTER_SECONDS, retryAfterSeconds: MULTIPART_RETRY_AFTER_SECONDS });
+      expect(aborted).to.deep.equal([]);
+      await UploadSvc.completeMultipart("u1", "k1", "up1", parts());
+      expect(completed.map((c) => c.uploadId)).to.deep.equal(["up1"]);
+      expect(aborted).to.deep.equal([]);
     });
-    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", noEtags()));
-    expect(error.message).to.equal(UPLOAD_NOT_FINISHED_MESSAGE.en);
+  }
+
+  it("treats a network error or a 5xx from ListParts as retryable too", async () => {
+    stub(s3, "completeMultipartUpload", async () => {
+      throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    });
+    expect((await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", noEtags()))).code).to.equal("MULTIPART_RETRYABLE");
+    stub(s3, "listMultipartParts", async () => {
+      throw Object.assign(new Error("InternalError"), { name: "InternalError", $metadata: { httpStatusCode: 500 } });
+    });
+    expect((await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", noEtags()))).statusCode).to.equal(503);
     expect(aborted).to.deep.equal([]);
-    await UploadSvc.completeMultipart("u1", "k1", "up1", noEtags());
-    expect(completed).to.have.length(1);
+  });
+
+  it("gives the retryable 503 in Korean on the KR tenant", async () => {
+    stub(s3, "completeMultipartUpload", async () => {
+      throw slowDown();
+    });
+    const error = await errorOf(() => inTenant("KR", () => UploadSvc.completeMultipart("u1", "k1", "up1", noEtags())));
+    expect([error.statusCode, error.message]).to.deep.equal([503, UPLOAD_NOT_FINISHED_MESSAGE.ko]);
+  });
+
+  it("sends the 503 with a Retry-After header and the code in the body", () => {
+    const sent: any = { headers: {} };
+    const res: any = {
+      headersSent: false,
+      set(h: Record<string, string>) { Object.assign(sent.headers, h); return this; },
+      status(code: number) { sent.status = code; return this; },
+      json(body: unknown) { sent.body = body; return this; },
+    };
+    const err = new HttpError("x", 503, "MULTIPART_RETRYABLE", { retryAfter: 2, retryAfterSeconds: 2 });
+    err.headers = { "Retry-After": "2" };
+    errorHandler(err, { route: { path: "/multipart/complete" } } as any, res, () => undefined);
+    expect(sent).to.deep.equal({ headers: { "Retry-After": "2" }, status: 503, body: { message: "x", code: "MULTIPART_RETRYABLE", retryAfter: 2, retryAfterSeconds: 2 } });
+  });
+
+  for (const [label, parts] of [["with ETags", () => [{ partNumber: 1, etag: '"a"' }, { partNumber: 2, etag: '"b"' }, { partNumber: 3, etag: '"c"' }]], ["without ETags", noEtags]] as const) {
+    it(`a replay ${label} after S3 already completed the upload is a success (NoSuchUpload, object there at the grant's size)`, async () => {
+      stub(s3, "completeMultipartUpload", async () => {
+        throw noSuchUpload();
+      });
+      stub(s3, "listMultipartParts", async () => {
+        throw noSuchUpload();
+      });
+      objectSize = FILE_SIZE;
+      await UploadSvc.completeMultipart("u1", "k1", "up1", parts());
+      expect(aborted).to.deep.equal([]);
+    });
+  }
+
+  it("a NoSuchUpload with no object, or one of another size, is still a definite 409 that aborts", async () => {
+    stub(s3, "completeMultipartUpload", async () => {
+      throw noSuchUpload();
+    });
+    const parts = [{ partNumber: 1, etag: '"a"' }, { partNumber: 2, etag: '"b"' }, { partNumber: 3, etag: '"c"' }];
+    expect((await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", parts))).statusCode).to.equal(409);
+    objectSize = FILE_SIZE - 1;
+    expect((await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up2", parts))).code).to.equal("MULTIPART_INCOMPLETE");
+    expect(aborted).to.deep.equal(["up1", "up2"]);
+  });
+
+  it("a NoSuchUpload whose object check hits a 503 stays retryable", async () => {
+    stub(s3, "completeMultipartUpload", async () => {
+      throw noSuchUpload();
+    });
+    headError = slowDown();
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", [{ partNumber: 1, etag: '"a"' }, { partNumber: 2, etag: '"b"' }, { partNumber: 3, etag: '"c"' }]));
+    expect(error.statusCode).to.equal(503);
+    expect(aborted).to.deep.equal([]);
+  });
+
+  it("checks the parts against the part size stored on the grant, not today's constant", async () => {
+    grant.partSize = 50 * MB;
+    inS3 = [1, 2, 3, 4, 5].map((n) => ({ partNumber: n, etag: `"s${n}"`, size: 50 * MB }));
+    await UploadSvc.completeMultipart("u1", "k1", "up1", [1, 2, 3, 4, 5].map((partNumber) => ({ partNumber })));
+    expect(completed[0].parts).to.have.length(5);
+    grant.partSize = null; // a grant from before partSize was stored: today's 100 MB parts
+    expect(expectedMultipartParts(FILE_SIZE, null).map((p) => p.size)).to.deep.equal([100 * MB, 100 * MB, 50 * MB]);
+  });
+
+  it("a definite gap (part missing in S3) is a 409 that aborts, never a 503", async () => {
+    inS3 = inS3.slice(0, 2);
+    const error = await errorOf(() => UploadSvc.completeMultipart("u1", "k1", "up1", noEtags()));
+    expect([error.statusCode, error.code]).to.deep.equal([409, "MULTIPART_INCOMPLETE"]);
+    expect(aborted).to.deep.equal(["up1"]);
+    expect(completed).to.deep.equal([]);
   });
 
   it("still fails when the abort itself fails, with the same message", async () => {
@@ -289,14 +400,19 @@ describe("listMultipartParts pagination", () => {
 });
 
 describe("multipart threshold boundaries", () => {
+  let grantRows: any[] = [];
   let started: number;
   let partSizes: number[][];
 
   beforeEach(() => {
     started = 0;
     partSizes = [];
+    grantRows = [];
     stub(DocumentSvc, "assertCanUploadTo", async () => undefined);
-    stub(prisma.documentUploadGrant, "createMany", async () => ({ count: 1 }));
+    stub(prisma.documentUploadGrant, "createMany", async ({ data }: any) => {
+      grantRows.push(...data);
+      return { count: data.length };
+    });
     stub(s3, "getPresignedUploadUrl", async (key: string) => `single:${key}`);
     stub(s3, "createMultipartUpload", async () => {
       started += 1;
@@ -325,6 +441,13 @@ describe("multipart threshold boundaries", () => {
   it("exactly 100 MB is one PUT", async () => {
     expect(await presignOne(100 * MB)).to.have.property("uploadUrl");
     expect(started).to.equal(0);
+    expect(grantRows[0].partSize).to.equal(null);
+  });
+
+  it("stores the signed part size on a multipart grant", async () => {
+    const item = await presignOne(250 * MB);
+    expect(grantRows[0].partSize).to.equal(item.multipart.partSize);
+    expect(grantRows[0].partSize).to.equal(100 * MB);
   });
 
   it("just over 100 MB is multipart: a 100 MB part and a 1-byte part", async () => {
@@ -384,5 +507,94 @@ describe("mobile presign routes stay a single PUT over the multipart threshold",
     const out = await ClientEvidenceDraftSvc.start(workspace, "u1", "c1", big, "FILE");
     expect(Object.keys(out).sort()).to.deep.equal(["id", "key", "uploadUrl"]);
     expect(multipartStarted).to.equal(0);
+  });
+});
+
+describe("confirm is the only step that creates a document, once per grant", () => {
+  const grants = new Set<string>();
+  let documents: number;
+
+  beforeEach(() => {
+    grants.clear();
+    grants.add("documents/cases/c1/a.mp4");
+    documents = 0;
+    stub(DocumentSvc, "assertCanUploadTo", async () => undefined);
+    stub(s3, "getObjectHead", async () => Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]));
+    stub(prisma.documentUploadGrant, "count", async ({ where }: any) => (grants.has(where.key) ? 1 : 0));
+    const tx = {
+      documentUploadGrant: {
+        deleteMany: async ({ where }: any) => ({ count: grants.delete(where.key) ? 1 : 0 }),
+      },
+    };
+    stub(prisma, "$transaction", async (fn: (t: unknown) => unknown) => fn(tx));
+    stub(FilesRepo, "createFile", async (rows: unknown[]) => rows.map((_, i) => ({ id: `f${i}`, s3Key: "documents/cases/c1/a.mp4", filename: "a.mp4" })));
+    stub(DocumentRepo, "createManyAndReturn", async (rows: unknown[]) => {
+      documents += rows.length;
+      return rows.map((row: any, i) => ({ id: `d${i}`, ...row }));
+    });
+    stub(DocumentExtractionQueue, "enqueueMany", () => undefined);
+  });
+  afterEach(restoreAll);
+
+  it("a second confirm of the same key creates nothing", async () => {
+    const items = [{ key: "documents/cases/c1/a.mp4", name: "a.mp4", contentType: "video/mp4", fileSize: FILE_SIZE }];
+    await UploadSvc.confirm(scope, "u1", items, "c1");
+    const second = await errorOf(() => UploadSvc.confirm(scope, "u1", items, "c1"));
+    expect(second.statusCode).to.equal(400);
+    expect(documents).to.equal(1);
+  });
+
+  it("two confirms racing past the pre-check still create one document: the grant is consumed in the transaction", async () => {
+    stub(prisma.documentUploadGrant, "count", async () => 1);
+    const items = [{ key: "documents/cases/c1/a.mp4", name: "a.mp4", contentType: "video/mp4", fileSize: FILE_SIZE }];
+    const results = await Promise.allSettled([UploadSvc.confirm(scope, "u1", items, "c1"), UploadSvc.confirm(scope, "u1", items, "c1")]);
+    expect(results.map((r) => r.status).sort()).to.deep.equal(["fulfilled", "rejected"]);
+    expect(documents).to.equal(1);
+  });
+});
+
+describe("MULTIPART_FAIL_COMPLETE_ONCE can only be turned on locally", function () {
+  this.timeout(120_000);
+
+  it("is on only with the flag, outside production, and against a local S3 endpoint", () => {
+    // config.ts reads the environment once at load, so each case loads it in its own process.
+    const { spawnSync } = require("child_process");
+    const flag = (env: Record<string, string | undefined>) => {
+      const out = spawnSync(process.execPath, ["-r", "ts-node/register/transpile-only", "-e", "process.stdout.write(String(require('./src/config').MULTIPART_FAIL_COMPLETE_ONCE))"], {
+        env: { ...process.env, FILE_TOKEN_SECRET: "x", MULTIPART_FAIL_COMPLETE_ONCE: "1", NODE_ENV: "development", AWS_S3_ENDPOINT: "http://localhost:4566", ...env },
+        encoding: "utf8",
+      });
+      return out.stdout.trim().split(/\r?\n/).pop();
+    };
+    expect(flag({})).to.equal("true");
+    expect(flag({ MULTIPART_FAIL_COMPLETE_ONCE: undefined })).to.equal("false");
+    expect(flag({ NODE_ENV: "production" })).to.equal("false");
+    expect(flag({ AWS_S3_ENDPOINT: "" })).to.equal("false");
+    expect(flag({ AWS_S3_ENDPOINT: "https://s3.eu-west-2.amazonaws.com" })).to.equal("false");
+  });
+});
+
+describe("the API's CORS lets web apps read Retry-After on a retryable complete", () => {
+  it("exposes Retry-After to an allowed origin on the 503", async () => {
+    const express = require("express");
+    const cors = require("cors");
+    const request = require("supertest");
+    const { apiCorsOptions } = require("../src/lib/cors-options");
+    const app = express()
+      .use(cors(apiCorsOptions(["https://uk.ilovelawyer.com", "https://kr-client.ilovelawyer.com"])))
+      .post("/complete", (_req: unknown, _res: unknown, next: (e: unknown) => void) => {
+        const err = new HttpError(UPLOAD_NOT_FINISHED_MESSAGE.en, 503, "MULTIPART_RETRYABLE", { retryAfter: 2, retryAfterSeconds: 2 });
+        err.headers = { "Retry-After": "2" };
+        next(err);
+      })
+      .use(errorHandler);
+    for (const origin of ["https://uk.ilovelawyer.com", "https://kr-client.ilovelawyer.com"]) {
+      const res = await request(app).post("/complete").set("Origin", origin);
+      expect(res.status).to.equal(503);
+      expect(res.headers["retry-after"]).to.equal("2");
+      expect(res.headers["access-control-allow-origin"]).to.equal(origin);
+      expect(res.headers["access-control-expose-headers"]).to.match(/(^|,\s*)Retry-After(,|$)/);
+      expect(res.body).to.include({ code: "MULTIPART_RETRYABLE", retryAfter: 2, retryAfterSeconds: 2 });
+    }
   });
 });

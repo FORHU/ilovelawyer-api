@@ -102,3 +102,32 @@ scripts/s3/check-etag-exposed.sh http://localhost:4566/ilovelawyer-local http://
 docker exec -e S3_CORS_EXPOSE_ETAG=1 ilovelawyer-localstack sh /etc/localstack/init/ready.d/create-bucket.sh
 scripts/s3/check-etag-exposed.sh http://localhost:4566/ilovelawyer-local http://localhost:3000   # PASS
 ```
+
+## Completing an upload: 409, 503 and replays (ET06)
+
+`POST .../uploads/multipart/complete` answers one of four ways:
+
+| Case | Response | Upload id |
+| --- | --- | --- |
+| Completed | 204 | done |
+| Transient S3 error (5xx, SlowDown, throttling, timeout, network) | **503** `MULTIPART_RETRYABLE`, `Retry-After: 2` header (exposed by the API's CORS), `retryAfter` and `retryAfterSeconds` (seconds) in the body | **kept open**: retry the same complete, don't re-upload |
+| Replay after an earlier complete succeeded but its response was lost (S3 says NoSuchUpload, the object is at the key at the grant's size) | 204 | done |
+| Definite failure (a part missing or the wrong size, a part S3 refuses, no such upload and no object) | **409** `MULTIPART_INCOMPLETE` | aborted: upload the file again |
+
+The message is "Upload couldn't be finished. Please try again or contact support." On KR it is
+"업로드를 완료하지 못했습니다. 다시 시도하거나 고객센터에 문의해 주세요." Only confirm creates the document: it
+consumes the grant in its transaction, so a second confirm of the same key creates nothing.
+
+### Injecting one SlowDown locally
+
+`MULTIPART_FAIL_COMPLETE_ONCE=1` makes the **first** complete of **each** upload id fail with an
+injected S3 SlowDown (503). The second complete of that upload id goes through. It is off by
+default. It only works with `NODE_ENV` other than `production` and `AWS_S3_ENDPOINT` on this
+machine (LocalStack), so a deployed stack can't turn it on. Every deploy runs
+`NODE_ENV=production` against real S3. The API logs a warning at startup when the flag is on.
+
+```sh
+# .env: LocalStack S3 settings from .env.example, plus
+MULTIPART_FAIL_COMPLETE_ONCE=1
+npm run dev     # restart the API after changing .env
+```
