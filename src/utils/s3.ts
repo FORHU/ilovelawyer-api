@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand, GetObjectCommand, CopyObjectCommand, DeleteObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, CopyObjectCommand, DeleteObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand, ListPartsCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import jwt from "jsonwebtoken";
 import type { Readable } from "stream";
@@ -7,7 +7,7 @@ import { createWriteStream } from "fs";
 import { mkdtemp, rm, stat } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
-import { AWS_S3_BUCKET, AWS_S3_ENDPOINT, AWS_S3_REGION, CLOUDFRONT_URL, FILE_TOKEN_SECRET } from "../config";
+import { AWS_S3_BUCKET, AWS_S3_ENDPOINT, AWS_S3_REGION, CLOUDFRONT_URL, FILE_TOKEN_SECRET, MULTIPART_FAIL_COMPLETE_ONCE } from "../config";
 import { awsCredentials } from "../lib/aws-client-config";
 import { getRequestContext } from "../lib/request-context";
 import logger from "./logger";
@@ -252,13 +252,52 @@ export async function getPresignedPartUrl(key: string, uploadId: string, partNum
   return getSignedUrl(client, command, { expiresIn, signableHeaders: new Set(["content-length"]) });
 }
 
+/** Upload ids whose first complete already failed under MULTIPART_FAIL_COMPLETE_ONCE. */
+const injectedCompleteFailures = new Set<string>();
+if (MULTIPART_FAIL_COMPLETE_ONCE) logger.warn("MULTIPART_FAIL_COMPLETE_ONCE is on: each upload's first multipart complete fails with an injected SlowDown");
+
 export async function completeMultipartUpload(key: string, uploadId: string, parts: { partNumber: number; etag: string }[]): Promise<void> {
+  if (MULTIPART_FAIL_COMPLETE_ONCE && !injectedCompleteFailures.has(uploadId)) {
+    injectedCompleteFailures.add(uploadId);
+    throw Object.assign(new Error("Please reduce your request rate. (injected by MULTIPART_FAIL_COMPLETE_ONCE)"), {
+      name: "SlowDown",
+      $metadata: { httpStatusCode: 503 },
+      $retryable: { throttling: true },
+    });
+  }
   await client.send(new CompleteMultipartUploadCommand({
     Bucket: AWS_S3_BUCKET,
     Key: key,
     UploadId: uploadId,
     MultipartUpload: { Parts: [...parts].sort((a, b) => a.partNumber - b.partNumber).map((p) => ({ PartNumber: p.partNumber, ETag: p.etag })) },
   }));
+}
+
+/** One part S3 holds for an unfinished multipart upload. */
+export interface UploadedPart {
+  partNumber: number;
+  etag: string;
+  size: number | null;
+}
+
+/** Every part S3 holds for an unfinished multipart upload (S3 ListParts, all pages). The
+ * fallback for a browser that couldn't read a part's ETag response header: the bucket's CORS
+ * rule doesn't expose it (issue #845). */
+export async function listMultipartParts(key: string, uploadId: string): Promise<UploadedPart[]> {
+  const parts: UploadedPart[] = [];
+  let marker: string | undefined;
+  // S3 returns at most 1,000 parts a page and an upload has at most 10,000; the bound only stops a
+  // marker that never advances from looping forever.
+  for (let page = 0; page < 20; page++) {
+    const res = await client.send(new ListPartsCommand({ Bucket: AWS_S3_BUCKET, Key: key, UploadId: uploadId, PartNumberMarker: marker }));
+    for (const p of res.Parts ?? []) {
+      if (p.PartNumber && p.ETag) parts.push({ partNumber: p.PartNumber, etag: p.ETag, size: p.Size ?? null });
+    }
+    const next = res.NextPartNumberMarker;
+    if (!res.IsTruncated || !next || next === marker) return parts;
+    marker = next;
+  }
+  throw new Error("S3 ListParts did not finish paging");
 }
 
 /** Drops an unfinished multipart upload's parts. Best-effort: an upload already completed or

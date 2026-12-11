@@ -275,6 +275,9 @@ model DocumentUploadGrant {
   // Float (DOUBLE PRECISION), not Int: files can pass 2 GB, and a double holds whole byte counts
   // exactly up to 2^53 while staying a plain number in code and JSON (a BigInt would not).
   fileSize       Float
+  // A multipart upload's part size as signed at presign (issue #845), so completing it checks the
+  // parts it was given even if MULTIPART_PART_BYTES changes in between. Null for a single PUT.
+  partSize       Float?
   // The folder the file was presigned into (lawyer uploads only), re-checked on confirm.
   folderId       String?
   expiresAt      DateTime

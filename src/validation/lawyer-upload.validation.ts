@@ -50,12 +50,14 @@ export const lawyerConfirmSchema = Joi.object({
     .required(),
 });
 
-/** A multipart upload's parts, as S3 returned their ETags to the browser. */
+/** A multipart upload's parts, as S3 returned their ETags to the browser — used by both the lawyer
+ * and the client complete routes. A part's etag may be missing, null or empty when the browser
+ * couldn't read the ETag header (issue #845): the API then completes from S3 ListParts. */
 export const lawyerCompleteMultipartSchema = Joi.object({
   key: Joi.string().required(),
   uploadId: Joi.string().required(),
   parts: Joi.array()
-    .items(Joi.object({ partNumber: Joi.number().integer().min(1).max(10_000).required(), etag: Joi.string().required() }))
+    .items(Joi.object({ partNumber: Joi.number().integer().min(1).max(10_000).required(), etag: Joi.string().allow(null, "").optional() }))
     .min(1)
     .max(10_000)
     .unique("partNumber")

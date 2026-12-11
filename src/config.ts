@@ -228,6 +228,24 @@ export const AWS_SQS_ENDPOINT = process.env.AWS_SQS_ENDPOINT || undefined;
  * real AWS S3 unchanged. Local dev sets this to http://localhost:4566 (see .env.example) so
  * uploads/downloads never touch a real bucket. */
 export const AWS_S3_ENDPOINT = process.env.AWS_S3_ENDPOINT || undefined;
+/** Test hook for issue #845 (ET06): when "1", the first CompleteMultipartUpload of each upload id
+ * fails with an injected S3 SlowDown (503), so the transient path (503 MULTIPART_RETRYABLE, upload
+ * kept open, the app retrying complete) can be exercised. Off by default. It works only outside
+ * production AND with AWS_S3_ENDPOINT on this machine (LocalStack), so a deployed stack can never
+ * turn it on: every deploy runs NODE_ENV=production against real S3. */
+export const MULTIPART_FAIL_COMPLETE_ONCE = (() => {
+  if (process.env.MULTIPART_FAIL_COMPLETE_ONCE !== "1") return false;
+  let host = "";
+  try {
+    host = new URL(AWS_S3_ENDPOINT ?? "").hostname;
+  } catch {
+    // not a URL: not local
+  }
+  const on = process.env.NODE_ENV !== "production" && ["localhost", "127.0.0.1", "localstack", "host.docker.internal"].includes(host);
+  // eslint-disable-next-line no-console
+  if (!on) console.warn("MULTIPART_FAIL_COMPLETE_ONCE ignored: it needs NODE_ENV other than production and a local AWS_S3_ENDPOINT such as http://localhost:4566");
+  return on;
+})();
 // SQS queue URLs — one per background job type, provisioned externally (same convention as
 // AWS_S3_BUCKET above: this app never creates its own AWS infra, only references it).
 export const DOCUMENT_EXTRACTION_QUEUE_URL = process.env.DOCUMENT_EXTRACTION_QUEUE_URL as string;

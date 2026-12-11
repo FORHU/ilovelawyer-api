@@ -7,8 +7,11 @@ import {
   completeMultipartUpload,
   createMultipartUpload,
   getPresignedPartUrl,
+  getObjectSize,
   getPresignedUploadUrl,
+  listMultipartParts,
 } from "../utils/s3";
+import { getRequestContext } from "../lib/request-context";
 import {
   LAWYER_UPLOAD_MAX_EXPIRY_SECONDS,
   LAWYER_UPLOAD_MIN_RATE_BYTES_PER_SECOND,
@@ -33,6 +36,91 @@ export interface LawyerConfirmItem {
   folderId?: string | null;
   category?: string;
   documentType?: string;
+}
+
+/** One part of a multipart upload as the browser reports it. etag is missing, null or empty when
+ * the browser couldn't read the part's ETag response header (a bucket whose CORS rule doesn't
+ * expose ETag, issue #845); the API then reads every part from S3 instead. */
+export interface CompletedPartInput {
+  partNumber: number;
+  etag?: string | null;
+}
+
+/** What a lawyer or client sees when a multipart upload can't be completed: on a definite failure
+ * (409 MULTIPART_INCOMPLETE, the upload aborted, so "try again" means uploading the file again) and
+ * on a transient one (503 MULTIPART_RETRYABLE, the upload kept, so the app retries complete). */
+export const UPLOAD_NOT_FINISHED_MESSAGE = {
+  en: "Upload couldn't be finished. Please try again or contact support.",
+  ko: "업로드를 완료하지 못했습니다. 다시 시도하거나 고객센터에 문의해 주세요.",
+};
+
+function uploadNotFinished(): HttpError {
+  const message = getRequestContext()?.tenantCode() === "KR" ? UPLOAD_NOT_FINISHED_MESSAGE.ko : UPLOAD_NOT_FINISHED_MESSAGE.en;
+  return new HttpError(message, 409, "MULTIPART_INCOMPLETE");
+}
+
+/** Seconds a client should wait before calling complete again after a 503 MULTIPART_RETRYABLE. */
+export const MULTIPART_RETRY_AFTER_SECONDS = 2;
+
+/** A transient S3 failure: nothing was aborted, the grant and upload id stay open, and the same
+ * complete can be sent again after Retry-After. */
+function uploadRetryable(): HttpError {
+  const error = uploadNotFinished();
+  error.statusCode = 503;
+  error.code = "MULTIPART_RETRYABLE";
+  // Both names, in seconds: for an app that can't read the Retry-After header cross-origin.
+  error.details = { retryAfter: MULTIPART_RETRY_AFTER_SECONDS, retryAfterSeconds: MULTIPART_RETRY_AFTER_SECONDS };
+  error.headers = { "Retry-After": String(MULTIPART_RETRY_AFTER_SECONDS) };
+  return error;
+}
+
+/** The parts a multipart upload of `fileSize` bytes was signed for (see UploadSvc.sign): number
+ * and exact size of each. `partSize` is the size stored on the grant at presign; a grant from
+ * before it was stored has none, and gets the size the current constants give. */
+export function expectedMultipartParts(fileSize: number, storedPartSize?: number | null): { partNumber: number; size: number }[] {
+  const partSize = storedPartSize || multipartPartSize(fileSize);
+  const count = Math.max(1, Math.ceil(fileSize / partSize));
+  return Array.from({ length: count }, (_, i) => ({ partNumber: i + 1, size: i === count - 1 ? fileSize - partSize * (count - 1) : partSize }));
+}
+
+/** A multipart upload that can't be completed as it stands: retrying complete won't help. */
+class MultipartGap extends Error {}
+
+/** Whether a later attempt may succeed, so the upload must be kept: anything but a known definite
+ * failure. Definite: a MultipartGap, or an S3 4xx (InvalidPart, EntityTooSmall, NoSuchUpload,
+ * AccessDenied, ...). Transient: a 5xx or 429, S3's named transient errors whatever the status
+ * (CompleteMultipartUpload can answer 200 with an InternalError body), throttling, timeouts,
+ * network errors, and any error that isn't recognised: an unknown error never costs the user their
+ * parts, and an app that gives up cancels the upload, which aborts it. */
+export function isTransientS3Error(err: unknown): boolean {
+  if (err instanceof MultipartGap) return false;
+  const e = err as { $metadata?: { httpStatusCode?: number }; $retryable?: unknown; name?: string; code?: string } | null;
+  if (e?.$retryable) return true;
+  if (e?.name && /^(InternalError|ServiceUnavailable|SlowDown|RequestTimeout)$|throttl|timeout/i.test(e.name)) return true;
+  if (e?.code && /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|UND_ERR_)/.test(e.code)) return true;
+  const status = e?.$metadata?.httpStatusCode;
+  if (status !== undefined && status >= 400 && status < 500 && status !== 429) return false;
+  return true;
+}
+
+/** Completes running in this process, by key and upload id (see UploadSvc.completeMultipart). */
+const completesInFlight = new Map<string, Promise<void>>();
+
+/** HeadObject found nothing at the key. */
+function isNoSuchKey(err: unknown): boolean {
+  const e = err as { name?: string; $metadata?: { httpStatusCode?: number } } | null;
+  return e?.name === "NotFound" || e?.name === "NoSuchKey" || e?.$metadata?.httpStatusCode === 404;
+}
+
+function isAccessDenied(err: unknown): boolean {
+  const e = err as { name?: string; $metadata?: { httpStatusCode?: number } } | null;
+  return e?.name === "AccessDenied" || e?.$metadata?.httpStatusCode === 403;
+}
+
+/** S3 no longer knows this multipart upload: it was completed or aborted. */
+function isNoSuchUpload(err: unknown): boolean {
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } } | null;
+  return e?.name === "NoSuchUpload" || e?.Code === "NoSuchUpload" || e?.$metadata?.httpStatusCode === 404;
 }
 
 /** One presigned file: a single PUT URL, or for a file over MULTIPART_THRESHOLD_BYTES a multipart
@@ -112,6 +200,7 @@ export default class UploadSvc {
         filename: file.filename,
         contentType: file.contentType,
         fileSize: file.fileSize,
+        partSize: file.fileSize > MULTIPART_THRESHOLD_BYTES ? multipartPartSize(file.fileSize) : null,
         folderId: file.folderId ?? null,
         expiresAt,
       })),
@@ -135,16 +224,85 @@ export default class UploadSvc {
     return grant;
   }
 
-  /** Assembles a multipart upload's parts into the object, before confirm. S3 checks the upload
-   * id belongs to the key. */
-  static async completeMultipart(userId: string, key: string, uploadId: string, parts: { partNumber: number; etag: string }[]) {
-    await UploadSvc.openGrant(userId, key);
+  /** Assembles a multipart upload's parts into the object, before confirm. Only the caller's own
+   * open grant's key can be completed, and S3 checks the upload id belongs to the key. The part
+   * numbers sent must be exactly the parts the grant's file was signed for. When every part came
+   * with its ETag those are sent as they are; when any part's ETag is missing (the browser couldn't
+   * read the header, issue #845) every part is taken from S3 ListParts instead.
+   * - A transient S3 error (5xx, SlowDown, throttling, timeout, network) is a 503
+   *   MULTIPART_RETRYABLE with Retry-After. Nothing is aborted: the grant and the upload id stay
+   *   open, and the same complete can be sent again.
+   * - A replay after an earlier call really completed (its response was lost): S3 no longer knows
+   *   the upload id, but the object is at the key at the grant's size, so this is a success. Only
+   *   confirm creates the document, once per grant (it consumes the grant).
+   * - S3 no longer knows the upload and there is no object: 409 MULTIPART_INCOMPLETE (nothing left
+   *   to abort).
+   * - Any other definite failure (a missing or wrong-size part, a part S3 refuses: an S3 4xx) is a
+   *   409 MULTIPART_INCOMPLETE and aborts the upload, so its parts don't sit in the bucket, and the
+   *   file has to be uploaded again. An error that isn't recognised counts as transient. */
+  static async completeMultipart(userId: string, key: string, uploadId: string, parts: CompletedPartInput[]) {
+    const grant = await UploadSvc.openGrant(userId, key);
+    // A second complete of the same upload while the first is still running (an app retrying after
+    // its request timed out) waits for the first and gets its answer, rather than racing it: S3
+    // could tell it NoSuchUpload before the object exists. One API process per stack.
+    const inFlightKey = `${key}\n${uploadId}`;
+    const running = completesInFlight.get(inFlightKey);
+    if (running) return running;
+    const attempt = UploadSvc.completeOnce(grant, key, uploadId, parts).finally(() => completesInFlight.delete(inFlightKey));
+    completesInFlight.set(inFlightKey, attempt);
+    return attempt;
+  }
+
+  private static async completeOnce(grant: { fileSize: number; partSize: number | null }, key: string, uploadId: string, parts: CompletedPartInput[]) {
     try {
-      await completeMultipartUpload(key, uploadId, parts);
+      const expected = expectedMultipartParts(grant.fileSize, grant.partSize);
+      const sent = parts.map((p) => p.partNumber).sort((a, b) => a - b);
+      if (sent.length !== expected.length || sent.some((n, i) => n !== i + 1)) {
+        throw new MultipartGap(`Parts sent (${sent.join(", ")}) are not the ${expected.length} parts the file was signed for`);
+      }
+      const fromS3 = !parts.every((p) => p.etag);
+      const complete = fromS3
+        ? await UploadSvc.partsFromS3(key, uploadId, expected)
+        : parts.map((p) => ({ partNumber: p.partNumber, etag: p.etag! }));
+      await completeMultipartUpload(key, uploadId, complete);
+      if (fromS3) logger.info("Multipart upload completed from S3 ListParts (browser sent no ETag)", { key, parts: expected.length });
     } catch (err) {
-      logger.warn("Multipart upload completion failed", { key, err });
-      throw new HttpError("The upload's parts couldn't be put together. Try uploading the file again.", 409, "MULTIPART_INCOMPLETE");
+      if (isNoSuchUpload(err)) {
+        // The upload is gone: completed (a replay whose first response was lost) or aborted. There
+        // is nothing to abort either way.
+        let headErr: unknown;
+        try {
+          if ((await getObjectSize(key)) === grant.fileSize) {
+            logger.info("Multipart complete replayed after the upload was already completed", { key, uploadId });
+            return;
+          }
+        } catch (e) {
+          headErr = e;
+        }
+        const transient = headErr !== undefined && !isNoSuchKey(headErr) && isTransientS3Error(headErr);
+        logger.warn("Multipart upload completion failed: S3 no longer has the upload", { key, uploadId, transient, err, headErr });
+        throw transient ? uploadRetryable() : uploadNotFinished();
+      }
+      const transient = isTransientS3Error(err);
+      if (isAccessDenied(err)) {
+        logger.error("S3 refused a multipart call: the API's role needs s3:ListMultipartUploadParts and s3:AbortMultipartUpload on the bucket (scripts/s3/README.md)", { key, uploadId, err });
+      }
+      logger.warn("Multipart upload completion failed", { key, uploadId, transient, err });
+      if (transient) throw uploadRetryable();
+      await abortMultipartUpload(key, uploadId).catch((abortErr) => logger.warn("Multipart abort failed", { key, err: abortErr }));
+      throw uploadNotFinished();
     }
+  }
+
+  /** The ETag S3 holds for each expected part: only parts S3 lists for this upload are used, and
+   * each must be there at its signed size. Throws on any gap. */
+  private static async partsFromS3(key: string, uploadId: string, expected: { partNumber: number; size: number }[]) {
+    const inS3 = new Map((await listMultipartParts(key, uploadId)).map((p) => [p.partNumber, p]));
+    const missing = expected.filter((p) => !inS3.has(p.partNumber)).map((p) => p.partNumber);
+    if (missing.length) throw new MultipartGap(`S3 has no part ${missing.join(", ")} of ${expected.length}`);
+    const wrongSize = expected.filter((p) => { const size = inS3.get(p.partNumber)!.size; return size !== null && size !== p.size; });
+    if (wrongSize.length) throw new MultipartGap(`S3's parts ${wrongSize.map((p) => p.partNumber).join(", ")} are not their signed size`);
+    return expected.map((p) => ({ partNumber: p.partNumber, etag: inS3.get(p.partNumber)!.etag }));
   }
 
   /** The upload panel's Cancel: closes each file's grant now (not at expiry) and drops any
