@@ -21,6 +21,7 @@ import {
   LAWYER_INVITE_TRIAL_DAYS,
   type LawyerInviteViewStatus,
 } from "../constants/lawyer-invite.constants";
+import Joi from "joi";
 import type { LawyerCountry } from "../constants/lawyer-application.constants";
 
 /** The lawyer app's sign-up page reads this query parameter to prefill and lock the email. */
@@ -81,6 +82,14 @@ export function toAdminLawyerInvite(i: AdminLawyerInviteRow, now: Date = new Dat
   };
 }
 
+/** The same check the single invite's validation makes on its address. */
+const EMAIL = Joi.string().email().max(254).required();
+
+/** One address of a bulk invite: invited (with the invite, emailSent included), or why not. */
+export type BulkInviteResult =
+  | { email: string; status: "invited"; invite: ReturnType<typeof toAdminLawyerInvite> & { emailSent: boolean } }
+  | { email: string; status: "failed"; code: string; message: string };
+
 /**
  * A platform admin's invitation to a lawyer (docs/adr/0023). The admin vouches for them, so the
  * invite stands in for both reviews: the account is approved when its email is verified on the
@@ -119,6 +128,39 @@ export default class LawyerInviteSvc {
     });
     const emailSent = await LawyerInviteSvc.sendInvite(invite, token);
     return { ...toAdminLawyerInvite(invite, now), emailSent };
+  }
+
+  /** POST /api/admin/lawyer-invites/bulk: several addresses at once, on one site, with one trial
+   * length and note. Each is invited as `create` would (its own row, audit entry and email), one
+   * after another, and one refused address never stops the rest: the result says, per address in
+   * the order given (repeats dropped), whether it was invited or why not. */
+  static async createMany(
+    input: { emails: string[]; site: LawyerCountry; trialDays?: number; note?: string },
+    adminId: string,
+    now: Date = new Date(),
+  ): Promise<{ results: BulkInviteResult[]; invited: number; failed: number }> {
+    const emails = [...new Set(input.emails.map(normalizeEmail).filter(Boolean))];
+    const results: BulkInviteResult[] = [];
+    for (const email of emails) {
+      if (EMAIL.validate(email).error) {
+        results.push({ email, status: "failed", code: "INVALID_EMAIL", message: "This isn't a valid email address." });
+        continue;
+      }
+      try {
+        const invite = await LawyerInviteSvc.create({ email, site: input.site, trialDays: input.trialDays, note: input.note }, adminId, now);
+        results.push({ email, status: "invited", invite });
+      } catch (err) {
+        if (!(err instanceof HttpError)) logger.error("Bulk lawyer invite: one address failed", { err, site: input.site });
+        results.push({
+          email,
+          status: "failed",
+          code: err instanceof HttpError ? (err.code ?? "FAILED") : "FAILED",
+          message: err instanceof HttpError ? err.message : "This invitation couldn't be created. Try again.",
+        });
+      }
+    }
+    const invited = results.filter((r) => r.status === "invited").length;
+    return { results, invited, failed: results.length - invited };
   }
 
   /** GET /api/admin/lawyer-invites: one site's invites, newest first; every status unless one is given. */

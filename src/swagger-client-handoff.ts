@@ -20,7 +20,7 @@ import {
   UK_JURISDICTIONS,
 } from "./types/client-handoff";
 import { KR_LOCAL_BARS, KR_QUALIFICATION_ROUTES, LAWYER_COUNTRIES, LAWYER_REJECTION_REASONS } from "./constants/lawyer-application.constants";
-import { LAWYER_INVITE_MAX_TRIAL_DAYS, LAWYER_INVITE_VIEW_STATUSES } from "./constants/lawyer-invite.constants";
+import { LAWYER_INVITE_BULK_MAX, LAWYER_INVITE_MAX_TRIAL_DAYS, LAWYER_INVITE_VIEW_STATUSES } from "./constants/lawyer-invite.constants";
 
 /** A case's areas, by name (CaseArea). */
 const caseAreaNames = (description = "The case's areas by name, one or more"): Schema => ({ type: "array", items: { type: "string" }, description, example: ["Employment"] });
@@ -1753,6 +1753,51 @@ export const clientHandoffPaths: Paths = {
         },
       },
       responses: { 201: ok("Invited", ref("AdminLawyerInvite")), 400: err("Invalid body"), 403: err("Not an admin"), 409: err("EMAIL_HAS_ACCOUNT or EMAIL_HAS_FIRM_INVITE") },
+    }),
+  },
+  "/admin/lawyer-invites/bulk": {
+    post: op({
+      tag: ADMIN_TAG,
+      issue: LAWYER_INVITE_ISSUE,
+      built: true,
+      summary: "Invite several lawyers at once, with one trial length and note",
+      description: `Up to ${LAWYER_INVITE_BULK_MAX} addresses. Each is invited as POST /admin/lawyer-invites would (its own row, email and audit entry), one after another; repeats are dropped. A refused address doesn't stop the rest: the answer is 200 with a result per address, invited (with the invitation) or failed with its code (INVALID_EMAIL, EMAIL_HAS_ACCOUNT, EMAIL_HAS_FIRM_INVITE). Under /admin/tenants/{code}, site comes from the path.`,
+      body: {
+        type: "object",
+        required: ["emails"],
+        properties: {
+          emails: { type: "array", minItems: 1, maxItems: LAWYER_INVITE_BULK_MAX, items: { type: "string", maxLength: 254 } },
+          site: { ...enumOf(LAWYER_COUNTRIES), description: "Required outside the tenant namespace" },
+          trialDays: { type: "integer", minimum: 1, maximum: LAWYER_INVITE_MAX_TRIAL_DAYS, default: 30 },
+          note: { type: "string", maxLength: 1000, description: "For other admins only; the same on every invitation" },
+        },
+      },
+      responses: {
+        200: ok("A result per address", {
+          type: "object",
+          required: ["results", "invited", "failed"],
+          properties: {
+            results: {
+              type: "array",
+              items: {
+                type: "object",
+                required: ["email", "status"],
+                properties: {
+                  email: { type: "string" },
+                  status: { type: "string", enum: ["invited", "failed"] },
+                  invite: { ...ref("AdminLawyerInvite"), description: "When invited, with emailSent" },
+                  code: { type: "string", description: "When failed" },
+                  message: { type: "string", description: "When failed" },
+                },
+              },
+            },
+            invited: { type: "integer" },
+            failed: { type: "integer" },
+          },
+        }),
+        400: err("Invalid body, or more than the maximum addresses"),
+        403: err("Not an admin"),
+      },
     }),
   },
   "/admin/lawyer-invites/{id}/resend": {
