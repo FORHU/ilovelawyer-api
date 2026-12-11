@@ -81,12 +81,21 @@ describe("field rules", () => {
     });
 
     it("takes PH numbers of digits, a chapter of letters, an MCLE number and a Roman-numeral period", () => {
-      expect(ph({ rollNumber: "65432", ibpChapter: "Manila III", ibpMembershipNumber: "1234567", mcleNumber: "VII-0012345", mclePeriod: "VII" }).error).to.equal(undefined);
+      expect(ph({ rollNumber: "65432", ibpChapter: "Manila III", ibpMembershipNumber: "1234567", mcleNumber: "0012345", mclePeriod: "VII" }).error).to.equal(undefined);
       expect(ph({ rollNumber: "Roll 65432" }).error).to.not.equal(undefined);
       expect(ph({ ibpChapter: "Manila 3" }).error).to.not.equal(undefined);
       expect(ph({ ibpMembershipNumber: "OR-123" }).error).to.not.equal(undefined);
-      expect(ph({ mcleNumber: "VII/0012345" }).error).to.not.equal(undefined);
-      expect(ph({ mclePeriod: "2022" }).error).to.not.equal(undefined);
+    });
+
+    it("takes an MCLE number of up to 10 digits and a period of up to 5 Roman numerals", () => {
+      expect(ph({ mcleNumber: "1234567890", mclePeriod: "XVIII" }).error).to.equal(undefined);
+      expect(ph({ mcleNumber: "", mclePeriod: null }).error).to.equal(undefined);
+      for (const mcleNumber of ["12345678901", "VII-0012345", "VII/1", "12 34"]) {
+        expect(ph({ mcleNumber }).error?.message, mcleNumber).to.equal("MCLE compliance number must be digits only, up to 10");
+      }
+      for (const mclePeriod of ["XXXVII", "2022"]) {
+        expect(ph({ mclePeriod }).error?.message, mclePeriod).to.equal("MCLE compliance period must be Roman numerals, up to 5");
+      }
     });
 
     it("takes languages of letters", () => {

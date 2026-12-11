@@ -1357,6 +1357,7 @@ model LawyerPhRegistration {
   ibpChapter          String?
   // Lifetime membership number, or the annual dues receipt number.
   ibpMembershipNumber String?
+  // Digits only; shown as "<mclePeriod>-<mcleNumber>".
   mcleNumber          String?
   // The MCLE compliance period, as written on the certificate (e.g. "VII").
   mclePeriod          String?

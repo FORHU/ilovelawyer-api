@@ -4,7 +4,7 @@ import LawyerInviteSvc from "../services/lawyer-invite.service";
 import { getAdminTenant } from "../context/admin-tenant";
 import { isLawyerCountry, type LawyerCountry } from "../constants/lawyer-application.constants";
 import HttpError from "../utils/http-error";
-import { createLawyerInviteSchema, listLawyerInvitesSchema, resendLawyerInviteSchema } from "../validation/admin.validation";
+import { bulkLawyerInviteSchema, createLawyerInviteSchema, listLawyerInvitesSchema, resendLawyerInviteSchema } from "../validation/admin.validation";
 
 function validate<T>(schema: ObjectSchema<T>, input: unknown, options = {}): T {
   const { error, value } = schema.validate(input ?? {}, options);
@@ -39,6 +39,13 @@ export default class LawyerInviteCtrl {
     const value = validate(createLawyerInviteSchema, req.body);
     const invite = await LawyerInviteSvc.create({ ...value, site: siteOf(value.site) }, req.user.userId);
     res.status(201).json(invite);
+  }
+
+  /** POST /api/admin/lawyer-invites/bulk — body { emails, site?, trialDays?, note? }: 200 with a
+   * result per address, even when some (or all) of them were refused. */
+  static async createMany(req: Request, res: Response) {
+    const value = validate(bulkLawyerInviteSchema, req.body);
+    res.status(200).json(await LawyerInviteSvc.createMany({ ...value, site: siteOf(value.site) }, req.user.userId));
   }
 
   /** POST /api/admin/lawyer-invites/:id/resend — body { trialDays? }. */
