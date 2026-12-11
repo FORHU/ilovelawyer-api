@@ -6,7 +6,7 @@ import { type TenantCode } from "../types/tenant-code";
 import HttpError from "../utils/http-error";
 import { tierModelOptions } from "../constants/tier-model.constants";
 
-export const OPENAI_MODELS = ["gpt-5.6-luna", "gpt-6-luna", "gpt-5.6-terra", "gpt-6-astra"];
+export const OPENAI_MODELS = ["gpt-5.6-luna", "gpt-6-luna", "gpt-5.6-terra", "gpt-6-terra", "gpt-6-astra"];
 const MODELS = [...OPENAI_MODELS, ...DEEPSEEK_MODELS];
 const KEY = "ai.approvedModels";
 export type { Audience };
