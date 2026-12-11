@@ -26,6 +26,7 @@ import ChatRepo from "../repositories/chat.repository";
 import { ALLOWED_DOCUMENT_EXTENSIONS, DOCUMENT_CONFIRM_TX_TIMEOUT_MS } from "../constants";
 import { DocumentStatus } from "@prisma/client";
 import SecurityAuditSvc from "./security-audit.service";
+import GraphifyEventsSvc from "./graphify-events.service";
 import type { WorkspaceScope } from "../utils/workspace";
 
 export interface EvidenceDraftFields {
@@ -478,6 +479,8 @@ export default class DocumentSvc {
     // serving this document out of Redis for up to CACHE_TTL_S after it's archived.
     await DocumentChunkSvc.invalidateCacheForDocument(updated);
     await DocumentSvc.scheduleMindMapResync(updated, actorId);
+    // Takes it out of the client's document graph (client cases only, fire-and-forget).
+    GraphifyEventsSvc.documentArchived(id, updated.caseId);
     return mapDocumentToDto(updated);
   }
 
@@ -500,6 +503,8 @@ export default class DocumentSvc {
     // from while this document was excluded shouldn't linger past the moment it's restored.
     await DocumentChunkSvc.invalidateCacheForDocument(updated);
     await DocumentSvc.scheduleMindMapResync(updated, actorId);
+    // Puts an indexed document back in the client's document graph, linked again.
+    if (updated.ragStatus === "READY") GraphifyEventsSvc.documentReady(id, updated.caseId);
     return mapDocumentToDto(updated);
   }
 
@@ -600,6 +605,7 @@ export default class DocumentSvc {
     });
 
     if (doc.caseId) await CaseTimelineRepo.detachDocument(id);
+    GraphifyEventsSvc.documentDeleted(id, doc.caseId);
 
     // Only a READY document actually changes the case's READY corpus — deleting a
     // PENDING/FAILED one has nothing for the fingerprint check to see change.

@@ -10,6 +10,7 @@ import { closeOpenQuotations } from "../repositories/quotation.repository";
 import ClientRequestMatchingSvc from "./client-request-matching.service";
 import ClientRequestNotifySvc from "./client-request-notify.service";
 import HttpError from "../utils/http-error";
+import GraphifyEventsSvc from "./graphify-events.service";
 
 type Notify = Parameters<typeof ClientRequestNotifySvc.tellCaseDeleted>[0];
 const missing = () => new HttpError("Case not found", 404);
@@ -150,6 +151,8 @@ export default class ClientCaseDeletionSvc {
       await prisma.case.updateMany({ where: { id }, data: { clientPurgeStarted: false } });
       throw err;
     });
+    // erase() returns null both when it skipped the case and when there was no one to notify, so ask the database.
+    if (!(await prisma.case.findUnique({ where: { id }, select: { id: true } }))) GraphifyEventsSvc.casesDeleted([id]);
     if (notice) await ClientRequestNotifySvc.tellCaseDeleted(notice).catch(err => logger.error("Case deletion notification failed", { err, caseId: id }));
   }
 
