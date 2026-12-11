@@ -3,7 +3,7 @@ import { maxPlanTrialDays } from "../constants/plan-trial.constants";
 import { LAWYER_REJECTION_REASONS } from "../services/lawyer-verification.service";
 import { LAWYER_VERIFICATION_STATUSES, UK_JURISDICTIONS } from "../types/client-handoff";
 import { LAWYER_COUNTRIES } from "../constants/lawyer-application.constants";
-import { LAWYER_INVITE_MAX_TRIAL_DAYS, LAWYER_INVITE_TRIAL_DAYS, LAWYER_INVITE_VIEW_STATUSES } from "../constants/lawyer-invite.constants";
+import { LAWYER_INVITE_BULK_MAX, LAWYER_INVITE_MAX_TRIAL_DAYS, LAWYER_INVITE_TRIAL_DAYS, LAWYER_INVITE_VIEW_STATUSES } from "../constants/lawyer-invite.constants";
 import { TENANT_CODES } from "../types/tenant-code";
 import { PLAN_CURRENCY_CODES } from "../constants/payment-plan.constants";
 
@@ -63,6 +63,15 @@ const lawyerInviteTrialDays = Joi.number().strict().integer().min(1).max(LAWYER_
 
 export const createLawyerInviteSchema = Joi.object({
   email: Joi.string().trim().email().max(254).required(),
+  site: Joi.string().valid(...LAWYER_COUNTRIES).optional(),
+  trialDays: lawyerInviteTrialDays.default(LAWYER_INVITE_TRIAL_DAYS),
+  note: Joi.string().trim().max(1000).allow("").optional(),
+});
+
+// Several addresses at once: each is checked on its own (LawyerInviteSvc.createMany), so one bad
+// address is reported, not a reason to refuse the rest.
+export const bulkLawyerInviteSchema = Joi.object({
+  emails: Joi.array().items(Joi.string().trim().max(254)).min(1).max(LAWYER_INVITE_BULK_MAX).required(),
   site: Joi.string().valid(...LAWYER_COUNTRIES).optional(),
   trialDays: lawyerInviteTrialDays.default(LAWYER_INVITE_TRIAL_DAYS),
   note: Joi.string().trim().max(1000).allow("").optional(),

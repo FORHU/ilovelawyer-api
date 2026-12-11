@@ -20,3 +20,7 @@ export type LawyerInviteViewStatus = (typeof LAWYER_INVITE_VIEW_STATUSES)[number
 export function inviteTrialRunning(user: { lawyerInvite: unknown; planTrialEndsAt: Date | null }, now: Date = new Date()): boolean {
   return !!user.lawyerInvite && !!user.planTrialEndsAt && user.planTrialEndsAt > now;
 }
+
+/** The most addresses one bulk invite takes (POST /api/admin/lawyer-invites/bulk). Each is sent its
+ * own email, one after another, so a larger list is split across requests. */
+export const LAWYER_INVITE_BULK_MAX = 100;

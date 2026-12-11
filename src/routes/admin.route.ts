@@ -47,6 +47,7 @@ router.post("/lawyer-verifications/:userId/reject", asyncHandler(AdminCtrl.rejec
 // free trial of the admin's chosen length (LawyerInviteSvc, docs/adr/0023).
 router.get("/lawyer-invites", asyncHandler(LawyerInviteCtrl.list));
 router.post("/lawyer-invites", asyncHandler(LawyerInviteCtrl.create));
+router.post("/lawyer-invites/bulk", asyncHandler(LawyerInviteCtrl.createMany));
 router.post("/lawyer-invites/:id/resend", asyncHandler(LawyerInviteCtrl.resend));
 router.post("/lawyer-invites/:id/revoke", asyncHandler(LawyerInviteCtrl.revoke));
 
