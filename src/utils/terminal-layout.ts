@@ -1,7 +1,7 @@
 import {
   ARRANGEMENT_VALUES,
   ArrangementValue,
-  defaultPanelIdsForPreset,
+  DEFAULT_LAYOUT_POSITIONS,
   LAYOUT_VERSION,
   PANEL_CATALOG,
   PANEL_IDS,
@@ -144,29 +144,30 @@ export function isArrangementValue(value: unknown): value is ArrangementValue {
 }
 
 export function buildDefaultLayout(preset: PresetValue, sku = "SOLO"): WorkspaceLayout {
-  const visibleIds = defaultPanelIdsForPreset(preset).filter((id) => {
-    const entry = PANEL_CATALOG.find((p) => p.id === id);
-    if (!entry) return false;
-    if (entry.defaultHidden) return false;
-    return skuAllowsPanel(sku, entry.minSku);
+  const visibleIds = PANEL_CATALOG.filter((entry) => !entry.defaultHidden && skuAllowsPanel(sku, entry.minSku)).map((entry) => entry.id);
+  const columnCount = Math.max(1, ...visibleIds.map((id) => (DEFAULT_LAYOUT_POSITIONS[id]?.columnIndex ?? 0) + 1));
+
+  const panels: PanelLayout[] = PANEL_CATALOG.filter((entry) => skuAllowsPanel(sku, entry.minSku)).map((entry, index) => {
+    if (!visibleIds.includes(entry.id)) return { id: entry.id, visible: false, order: 100 + index, width: 0, height: 1 };
+    const pos = DEFAULT_LAYOUT_POSITIONS[entry.id];
+    return {
+      id: entry.id,
+      visible: true,
+      order: pos?.order ?? index,
+      width: 1 / columnCount,
+      height: pos?.height ?? 1,
+      columnIndex: pos?.columnIndex,
+    };
   });
 
-  const count = Math.max(visibleIds.length, 1);
-  const panels: PanelLayout[] = PANEL_CATALOG.filter((entry) => skuAllowsPanel(sku, entry.minSku)).map(
-    (entry, index) => {
-      const visibleIndex = visibleIds.indexOf(entry.id);
-      const visible = visibleIndex !== -1;
-      return {
-        id: entry.id,
-        visible,
-        order: visible ? visibleIndex : 100 + index,
-        width: visible ? 1 / count : 0,
-        height: 1,
-      };
-    },
-  );
-
-  return { preset, arrangement: "columns", panels, layoutVersion: LAYOUT_VERSION };
+  return {
+    preset,
+    arrangement: "columns",
+    panels,
+    layoutVersion: LAYOUT_VERSION,
+    columnCount,
+    columnWidths: Array.from({ length: columnCount }, () => 1 / columnCount),
+  };
 }
 
 export function normalizeLayout(input: unknown, sku = "SOLO"): WorkspaceLayout {

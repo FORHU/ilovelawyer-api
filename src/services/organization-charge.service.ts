@@ -20,7 +20,7 @@ import { CLIENT_HANDOFF_SOCKET_EVENTS, type ClientRequestUpdatedEvent, type Enga
 
 const NO_CARD = "There's no card on file. An owner or admin can add one in the organization's billing settings.";
 /** A solo lawyer pays with their own card (docs/adr/0022). */
-const NO_OWN_CARD = "There's no card on file. Add one in your profile's billing settings.";
+const NO_OWN_CARD = "There's no card on file. Add a card, then try again.";
 const UNREACHABLE = "We couldn't reach the payment provider. Try again in a moment.";
 
 export type ChargeOutcome = "SUCCEEDED" | "PENDING" | "FAILED";

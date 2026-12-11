@@ -22,6 +22,7 @@ import PlanGateSvc from "../src/services/plan-gate.service";
 import AccountLimitsSvc from "../src/services/account-limits.service";
 import * as mailer from "../src/utils/mailer";
 import { DAY_MS } from "../src/constants/plan-trial.constants";
+import { LAWYER_INVITE_BULK_MAX } from "../src/constants/lawyer-invite.constants";
 import type { LawyerCountry } from "../src/constants/lawyer-application.constants";
 
 const SITES: LawyerCountry[] = ["UK", "PH", "KR"];
@@ -166,6 +167,38 @@ describe("Admin lawyer invites", function () {
       const firm = await prisma.organization.create({ data: { name: `Firm ${tag}`, slug: `lawyer-invite-spec-${tag}`, createdById: adminId, tenantId: tenantIds.get("UK")! } });
       await prisma.organizationEmailInvite.create({ data: { organizationId: firm.id, email: firmInvited } });
       expect(await errorOf(invite(firmInvited))).to.deep.equal({ status: 409, code: "EMAIL_HAS_FIRM_INVITE" });
+    });
+
+    it("invites several addresses at once, and says per address what happened", async () => {
+      const first = address("bulk");
+      const second = address("bulk");
+      const taken = address("bulk-taken");
+      userIds.push((await prisma.user.create({ data: { email: taken, username: `lawyer-invite-spec-${tag}-bulk-taken`, role: "USER" } })).id);
+
+      const res = await request(app)
+        .post("/api/admin/tenants/PH/lawyer-invites/bulk")
+        .set(auth())
+        .send({ emails: [first, ` ${first.toUpperCase()} `, "not-an-email", taken, second], trialDays: 21, note: "Bar dinner" })
+        .expect(200);
+
+      expect(res.body).to.include({ invited: 2, failed: 2 });
+      expect(res.body.results.map((r: { email: string; status: string; code?: string }) => [r.email, r.status, r.code])).to.deep.equal([
+        [first, "invited", undefined],
+        ["not-an-email", "failed", "INVALID_EMAIL"],
+        [taken, "failed", "EMAIL_HAS_ACCOUNT"],
+        [second, "invited", undefined],
+      ]);
+      expect(res.body.results[0].invite).to.include({ email: first, site: "PH", trialDays: 21, note: "Bar dinner", emailSent: true });
+      expect(emails.filter((m) => m.subject === "You're invited to ilovelawyer").map((m) => m.to)).to.deep.equal([first, second]);
+      expect(audits.filter((a) => a.action === "admin.lawyer_invite.created")).to.have.length(2);
+
+      await request(app).post("/api/admin/tenants/PH/lawyer-invites/bulk").set(auth()).send({ emails: [] }).expect(400);
+      await request(app)
+        .post("/api/admin/tenants/PH/lawyer-invites/bulk")
+        .set(auth())
+        .send({ emails: Array.from({ length: LAWYER_INVITE_BULK_MAX + 1 }, (_, i) => `x${i}@example.com`) })
+        .expect(400);
+      await request(app).post("/api/admin/tenants/PH/lawyer-invites/bulk").set(auth()).send({ emails: [address()], site: "UK" }).expect(400);
     });
 
     it("lets only the newest invite to an address work", async () => {

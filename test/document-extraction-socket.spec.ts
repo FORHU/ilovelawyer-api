@@ -237,6 +237,65 @@ describe("DocumentExtractionSvc socket events", () => {
     expect(emitted.map((e) => e.event)).to.deep.equal(["document:started", "document:ready"]);
   });
 
+  it("runs vision alongside OCR for an image with some text, merging both into the indexed content", async () => {
+    doc = { ...baseDoc, name: "storefront.jpg", mimeType: "image/jpeg" };
+    pages = [{ pageNumber: 1, text: "ACME HARDWARE - OPEN" }]; // Textract read the sign, nothing else
+    let called = false;
+    (chatWonder as any).describeImage = async () => {
+      called = true;
+      return "A storefront with a cracked front window and debris on the sidewalk.";
+    };
+    const embedded: string[] = [];
+    (embedding as any).embedTexts = async (texts: string[]) => {
+      embedded.push(...texts);
+      return texts.map(() => [0.1, 0.2]);
+    };
+
+    await DocumentExtractionSvc.process("doc1");
+
+    expect(called).to.equal(true);
+    expect(statusWrites).to.include("READY");
+    expect(embedded.join(" ")).to.include("cracked front window");
+    expect(embedded.join(" ")).to.include("ACME HARDWARE - OPEN");
+  });
+
+  it("starts the vision call before the download/OCR step finishes, not after it", async () => {
+    doc = { ...baseDoc, name: "storefront.jpg", mimeType: "image/jpeg" };
+    pages = [{ pageNumber: 1, text: "ACME HARDWARE - OPEN" }];
+    const order: string[] = [];
+    (chatWonder as any).describeImage = async () => {
+      order.push("vision-started");
+      return "A storefront with a cracked front window.";
+    };
+    (textExtraction as any).extractPagesFromFile = async () => {
+      // If vision were still kicked off only after extraction, as before, this delay would
+      // guarantee "extract-finished" is recorded first. Run concurrently, "vision-started" wins.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      order.push("extract-finished");
+      return { pages, method: "text", ocrAttempted: false };
+    };
+
+    await DocumentExtractionSvc.process("doc1");
+
+    expect(order).to.deep.equal(["vision-started", "extract-finished"]);
+  });
+
+  it("keeps the OCR text alone when vision runs but returns nothing for an image that already has OCR text", async () => {
+    doc = { ...baseDoc, name: "storefront.jpg", mimeType: "image/jpeg" };
+    pages = [{ pageNumber: 1, text: "ACME HARDWARE - OPEN" }];
+    (chatWonder as any).describeImage = async () => null;
+    const embedded: string[] = [];
+    (embedding as any).embedTexts = async (texts: string[]) => {
+      embedded.push(...texts);
+      return texts.map(() => [0.1, 0.2]);
+    };
+
+    await DocumentExtractionSvc.process("doc1");
+
+    expect(statusWrites).to.include("READY");
+    expect(embedded.join(" ")).to.include("ACME HARDWARE - OPEN");
+  });
+
   it("falls back to the generic placeholder (and still resolves READY) when the vision fallback also returns nothing", async () => {
     doc = { ...baseDoc, name: "car_accident.jpg", mimeType: "image/jpeg" };
     pages = [{ pageNumber: 1, text: "" }];
@@ -278,7 +337,10 @@ describe("DocumentExtractionSvc socket events", () => {
 
   it("skips the vision fallback for an image over VISION_FALLBACK_MAX_BYTES without calling chat-wonder, falling back to the placeholder and resolving READY", async () => {
     const { VISION_FALLBACK_MAX_BYTES } = await import("../src/utils/ocr");
-    doc = { ...baseDoc, name: "huge.jpg", mimeType: "image/jpeg" };
+    // fileSize matches the mocked download's byte count, as it would for a real upload (both
+    // reflect the same object): vision is now gated on fileSize alone, decided before the
+    // download even starts, so it can run concurrently with it rather than after.
+    doc = { ...baseDoc, name: "huge.jpg", mimeType: "image/jpeg", fileSize: VISION_FALLBACK_MAX_BYTES + 1 };
     (s3 as any).downloadObjectToTempFile = async () => ({
       path: "/tmp/doc1",
       bytes: VISION_FALLBACK_MAX_BYTES + 1,

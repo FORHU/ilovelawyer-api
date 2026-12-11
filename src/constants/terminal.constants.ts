@@ -125,7 +125,7 @@ export const PANEL_CATALOG: PanelCatalogEntry[] = [
     id: "law",
     label: "Law & Precedent",
     phase: "P1",
-    defaultHidden: false,
+    defaultHidden: true,
     minSku: "SOLO",
     description: "Statutes, precedents, citations",
   },
@@ -141,7 +141,7 @@ export const PANEL_CATALOG: PanelCatalogEntry[] = [
     id: "chat",
     label: "Chat",
     phase: "P1",
-    defaultHidden: false,
+    defaultHidden: true,
     minSku: "SOLO",
     description: "Consultation chat, demoted from the home screen",
   },
@@ -149,7 +149,7 @@ export const PANEL_CATALOG: PanelCatalogEntry[] = [
     id: "mindMap",
     label: "Visual Strategy Map",
     phase: "P1",
-    defaultHidden: false,
+    defaultHidden: true,
     minSku: "SOLO",
     description: "Case strategy mind map generated from the consultation",
   },
@@ -165,7 +165,7 @@ export const PANEL_CATALOG: PanelCatalogEntry[] = [
     id: "procedure",
     label: "Procedure & Filing",
     phase: "P3",
-    defaultHidden: false,
+    defaultHidden: true,
     minSku: "SOLO",
     description: "Deadlines and filing checklist",
   },
@@ -173,7 +173,7 @@ export const PANEL_CATALOG: PanelCatalogEntry[] = [
     id: "legalIssues",
     label: "Legal Issues",
     phase: "P3",
-    defaultHidden: true,
+    defaultHidden: false,
     minSku: "SOLO",
     description: "The legal questions/causes of action raised by the case — manually entered or AI-generated from documents",
   },
@@ -213,7 +213,7 @@ export const PANEL_CATALOG: PanelCatalogEntry[] = [
     id: "witnesses",
     label: "Witnesses",
     phase: "P3",
-    defaultHidden: true,
+    defaultHidden: false,
     minSku: "SOLO",
     description: "Witness roster: name, role, contact, notes",
   },
@@ -229,7 +229,7 @@ export const PANEL_CATALOG: PanelCatalogEntry[] = [
     id: "caseReconstruction",
     label: "Case Reconstruction",
     phase: "P3",
-    defaultHidden: true,
+    defaultHidden: false,
     minSku: "SOLO",
     description: "AI-generated chronological narrative of the case, editable afterward",
   },
@@ -279,17 +279,14 @@ export function defaultPresetForSku(sku: string): PresetValue {
   return "PANE_2";
 }
 
-export function defaultPanelIdsForPreset(preset: PresetValue): PanelId[] {
-  switch (preset) {
-    case "PANE_1":
-      return ["command"];
-    case "PANE_2":
-      return ["command", "evidence"];
-    case "PANE_4":
-      return ["command", "evidence", "law", "chat"];
-    case "PANE_6":
-      return ["command", "evidence", "law", "mindMap", "procedure", "chat"];
-    default:
-      return ["command", "evidence"];
-  }
-}
+/** The 5 panes shown on a case's Terminal with no saved layout (#818), positioned as Case
+ * Summary/Witnesses/Evidence & Timeline on top and Legal Issues/Case Reconstruction below —
+ * independent of preset/sku, which only ever widened this set before. Which panes these are is
+ * PANEL_CATALOG's defaultHidden; this only says where each one sits. */
+export const DEFAULT_LAYOUT_POSITIONS: Partial<Record<PanelId, { columnIndex: number; order: number; height: number }>> = {
+  command: { columnIndex: 0, order: 0, height: 0.5 },
+  legalIssues: { columnIndex: 0, order: 1, height: 0.5 },
+  witnesses: { columnIndex: 1, order: 0, height: 0.5 },
+  caseReconstruction: { columnIndex: 1, order: 1, height: 0.5 },
+  evidence: { columnIndex: 2, order: 0, height: 1 },
+};
