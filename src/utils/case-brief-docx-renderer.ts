@@ -14,6 +14,9 @@ import {
   ExternalHyperlink,
   LevelFormat,
   AlignmentType,
+  TableLayoutType,
+  sectionMarginDefaults,
+  sectionPageSizeDefaults,
   type ILevelsOptions,
   type INumberingOptions,
   type IBaseParagraphStyleOptions,
@@ -29,24 +32,30 @@ function formatDate(date: Date | null): string {
   return date ? date.toISOString().slice(0, 10) : "—";
 }
 
+// This renderer doesn't set a custom page size/margin, so the document uses docx's own (A4,
+// 1" margins) — the usable width a table must fit inside without Word/docx-preview expanding it.
+const USABLE_WIDTH_TWIPS = sectionPageSizeDefaults.WIDTH - sectionMarginDefaults.LEFT - sectionMarginDefaults.RIGHT;
+
 /** Statement / Category / Source tables get a wider Statement column — equal thirds cramp the
  * long text column while leaving Category (a single word) mostly empty. Mirrors columnWidths()
  * in case-brief-pdf-renderer.ts, same policy for both output formats. Any other table keeps
- * equal widths. */
-function columnWidthPercentages(headers: string[]): number[] {
+ * equal widths. Widths are fixed twips (DXA) of the page's usable width, not percentages — Word
+ * and docx-preview can otherwise auto-expand a 100%-wide table past the page/panel, which is what
+ * cropped the Attribution table's right-hand columns (issue #842). */
+function columnWidthsTwips(headers: string[]): number[] {
   const isAttribution = headers.join("|") === "Statement|Category|Source";
   const weights = isAttribution ? [0.5, 0.15, 0.35] : headers.map(() => 1 / headers.length);
-  return weights.map((w) => w * 100);
+  return weights.map((w) => Math.round(w * USABLE_WIDTH_TWIPS));
 }
 
 function tableFromBlock(block: Extract<BriefBlock, { type: "table" }>): Table {
-  const widths = columnWidthPercentages(block.headers);
+  const widths = columnWidthsTwips(block.headers);
 
   const headerRow = new TableRow({
     children: block.headers.map(
       (h, i) =>
         new TableCell({
-          width: { size: widths[i]!, type: WidthType.PERCENTAGE },
+          width: { size: widths[i]!, type: WidthType.DXA },
           children: [new Paragraph({ children: [new TextRun({ text: h, bold: true })] })],
         }),
     ),
@@ -58,14 +67,22 @@ function tableFromBlock(block: Extract<BriefBlock, { type: "table" }>): Table {
         children: row.map(
           (cell, i) =>
             new TableCell({
-              width: { size: widths[i]!, type: WidthType.PERCENTAGE },
+              width: { size: widths[i]!, type: WidthType.DXA },
               children: [new Paragraph({ text: cell })],
             }),
         ),
       }),
   );
 
-  return new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: [headerRow, ...dataRows] });
+  // Fixed layout + DXA (twip) column widths, not a 100%-wide PERCENTAGE table: Word and
+  // docx-preview are both free to expand a percentage-based table past the page/panel to fit a
+  // long cell's content, which is what cropped the Attribution table's right-hand columns with no
+  // way to scroll to them (issue #842).
+  return new Table({
+    width: { size: USABLE_WIDTH_TWIPS, type: WidthType.DXA },
+    layout: TableLayoutType.FIXED,
+    rows: [headerRow, ...dataRows],
+  });
 }
 
 /** Whether italic text is set in italics. A Korean brief (the same rule that puts the PDF in

@@ -116,6 +116,14 @@ function formatDate(date: Date | null): string {
   return date ? date.toISOString().slice(0, 10) : "—";
 }
 
+/** Whether a new section needs its own fresh page, or can start on the current one. A list or
+ * table can paginate on its own while finishing the previous section, which can leave `doc.y`
+ * already back at the top margin of an already-fresh page — unconditionally adding another page
+ * there would leave that fresh one completely blank. */
+export function needsNewSectionPage(doc: PDFKit.PDFDocument): boolean {
+  return doc.y > doc.page.margins.top + 1;
+}
+
 const CELL_PADDING = 8;
 const ROW_GAP = 4;
 const MIN_ROW_HEIGHT = 14;
@@ -238,6 +246,12 @@ export function renderBriefToPdf(document: BriefDocument): Promise<Buffer> {
     }
 
     const footerText = `${document.cover.caseName} — ${formatDate(document.cover.generatedAt)} — ${DISCLAIMER}`;
+    // Drawn once per page, after all content, from drawFootersOnEveryPage() below — never from a
+    // `pageAdded` handler. A paragraph's `continued: true` run chain (drawRuns()) can itself cause
+    // pdfkit to paginate mid-chain; a `pageAdded` handler firing in the middle of that chain would
+    // change the active font/size/fill color to the footer's own and never restore them before
+    // pdfkit resumes drawing the rest of that same run — the next text lands in the wrong face at
+    // the wrong size, which is what read as "overlapping" lines at the top of the next page.
     const drawFooter = () => {
       // Reproduced locally as a RangeError: Maximum call stack size exceeded before this fix.
       // pdfkit's .text() always runs through LineWrapper, which decides whether to paginate by
@@ -249,26 +263,26 @@ export function renderBriefToPdf(document: BriefDocument): Promise<Buffer> {
       // single line's *width*, not this vertical fit check.)
       // Fix: zero out the bottom margin only for the duration of this draw, so pdfkit's own fit
       // check sees the full page height as available and never decides to paginate for a footer
-      // that's deliberately drawn past the normal content margin.
-      const { x: cursorX, y: cursorY } = doc;
-      const bottomMargin = doc.page.margins.bottom;
-      doc.page.margins.bottom = 0;
-      const bottom = doc.page.height - PAGE_MARGIN + 15;
+      // that's deliberately drawn past the normal content margin. Still needed now that this runs
+      // after content is finished: switchToPage() doesn't fire `pageAdded`, but .text() would still
+      // try to paginate on its own if this check were left out.
+      const { x: cursorX, y: cursorY, page } = doc;
+      const bottomMargin = page.margins.bottom;
+      page.margins.bottom = 0;
+      const bottom = page.height - PAGE_MARGIN + 15;
       doc
         .font(fonts.regular)
         .fontSize(8)
         .fillColor("#666666")
         .text(fonts.encode(footerText), PAGE_MARGIN, bottom, {
-          width: doc.page.width - PAGE_MARGIN * 2,
+          width: page.width - PAGE_MARGIN * 2,
           align: "center",
         });
       doc.fillColor("#000000");
-      doc.page.margins.bottom = bottomMargin;
+      page.margins.bottom = bottomMargin;
       doc.x = cursorX;
       doc.y = cursorY;
     };
-    doc.on("pageAdded", drawFooter);
-    drawFooter(); // pageAdded doesn't fire for the first page created by the constructor
 
     doc.font(fonts.bold).fontSize(22).text(fonts.encode(document.cover.caseName));
     doc
@@ -282,10 +296,18 @@ export function renderBriefToPdf(document: BriefDocument): Promise<Buffer> {
     doc.moveDown(1);
 
     for (const section of document.sections) {
-      doc.addPage();
+      if (needsNewSectionPage(doc)) doc.addPage();
       doc.font(fonts.bold).fontSize(18).text(fonts.encode(section.title));
       doc.moveDown(0.5);
       for (const block of section.blocks) drawBlock(doc, fonts, block);
+    }
+
+    // Drawn last, once per page, rather than from a `pageAdded` handler — see drawFooter's own
+    // comment above for why that handler corrupted text that straddled a page break.
+    const pageRange = doc.bufferedPageRange();
+    for (let i = pageRange.start; i < pageRange.start + pageRange.count; i++) {
+      doc.switchToPage(i);
+      drawFooter();
     }
 
     doc.end();
