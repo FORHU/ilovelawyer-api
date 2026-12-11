@@ -194,6 +194,15 @@ jobs:
           # because production and UK read this same environment and must not inherit dev's
           # rollout.
           OWN_STRIPE_ACCOUNT_SITES: ${{ vars.DEV_OWN_STRIPE_ACCOUNT_SITES }}
+          # graphify: the client document-graph service. Off unless GRAPHIFY_ENABLED is
+          # "true" - with it off this API publishes no graphify events and the client
+          # graph routes answer 404 GRAPHIFY_DISABLED, which is the safe default.
+          # The URL is a container name on the forhu-dev network, not a public hostname:
+          # graphify has no Caddy vhost on purpose.
+          GRAPHIFY_ENABLED: ${{ vars.DEV_GRAPHIFY_ENABLED }}
+          GRAPHIFY_API_URL: ${{ vars.DEV_GRAPHIFY_API_URL }}
+          GRAPHIFY_API_KEY: ${{ secrets.GRAPHIFY_API_KEY }}
+          GRAPHIFY_CALLBACK_SECRET: ${{ secrets.GRAPHIFY_CALLBACK_SECRET }}
         run: |
           set -euo pipefail
           umask 077
@@ -220,6 +229,7 @@ jobs:
           printf 'AI_GENERATION_QUEUE_URL=%s/dev-ai_generate\n'                        "$Q" >> env.tmp
           printf 'MESSAGE_PERSISTENCE_QUEUE_URL=%s/dev-message-queue\n'                "$Q" >> env.tmp
           printf 'CLIENT_CHAT_GENERATION_QUEUE_URL=%s/dev-client-chat-generation\n' "$Q" >> env.tmp
+          printf 'GRAPHIFY_EVENTS_QUEUE_URL=%s/dev-graphify-events\n' "$Q" >> env.tmp
 
           # CASE_GRAPH_PROMOTION_QUEUE_URL is deliberately absent: written empty
           # it reads as configured and the worker logs "refusing to start".
@@ -304,6 +314,19 @@ jobs:
           # Empty routes every site to the shared "uk" account. Widen one site at a time
           # ("kr", then "kr,ph"); an object already made stays on the account that issued it.
           add OWN_STRIPE_ACCOUNT_SITES      "${OWN_STRIPE_ACCOUNT_SITES:-}"
+
+          # All three or none. With GRAPHIFY_ENABLED=true but no URL or key, every
+          # client graph route 500s and every event published is one graphify cannot
+          # be asked about. Refuse to deploy instead.
+          if [ "${GRAPHIFY_ENABLED:-}" = "true" ] \
+             && { [ -z "${GRAPHIFY_API_URL:-}" ] || [ -z "${GRAPHIFY_API_KEY:-}" ] || [ -z "${GRAPHIFY_CALLBACK_SECRET:-}" ]; }; then
+            echo "::error::GRAPHIFY_ENABLED is true but GRAPHIFY_API_URL, GRAPHIFY_API_KEY or GRAPHIFY_CALLBACK_SECRET is unset."
+            exit 1
+          fi
+          add GRAPHIFY_ENABLED          "${GRAPHIFY_ENABLED:-}"
+          add GRAPHIFY_API_URL          "${GRAPHIFY_API_URL:-}"
+          add GRAPHIFY_API_KEY          "${GRAPHIFY_API_KEY:-}"
+          add GRAPHIFY_CALLBACK_SECRET  "${GRAPHIFY_CALLBACK_SECRET:-}"
 
           # No AWS_ACCESS_KEY / AWS_SECRET_ACCESS_KEY: the host's instance role
           # grants S3 and SQS. An empty pair here makes the SDK skip its
