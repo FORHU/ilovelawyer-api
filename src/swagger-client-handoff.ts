@@ -20,7 +20,7 @@ import {
   UK_JURISDICTIONS,
 } from "./types/client-handoff";
 import { KR_LOCAL_BARS, KR_QUALIFICATION_ROUTES, LAWYER_COUNTRIES, LAWYER_REJECTION_REASONS } from "./constants/lawyer-application.constants";
-import { LAWYER_INVITE_BULK_MAX, LAWYER_INVITE_MAX_TRIAL_DAYS, LAWYER_INVITE_VIEW_STATUSES } from "./constants/lawyer-invite.constants";
+import { LAWYER_INVITE_BULK_MAX, LAWYER_INVITE_REMINDER_HOURS, LAWYER_INVITE_MAX_TRIAL_DAYS, LAWYER_INVITE_VIEW_STATUSES } from "./constants/lawyer-invite.constants";
 
 /** A case's areas, by name (CaseArea). */
 const caseAreaNames = (description = "The case's areas by name, one or more"): Schema => ({ type: "array", items: { type: "string" }, description, example: ["Employment"] });
@@ -897,6 +897,8 @@ export const clientHandoffSchemas: Schemas = {
       lastSentAt: dateTime(),
       createdAt: dateTime(),
       revokedAt: dateTime(undefined, true),
+      reminderSentAt: dateTime("When the lawyer was emailed that the link expires soon (with a new link, same expiry); null until then and after a resend", true),
+      expiringSoon: { type: "boolean", description: `PENDING and within ${LAWYER_INVITE_REMINDER_HOURS} hours of expiresAt` },
       note: { type: "string", nullable: true, description: "For other admins only" },
       invitedBy: { type: "object", nullable: true, properties: { id: { type: "string" }, name: { type: "string" } } },
       lawyer: {

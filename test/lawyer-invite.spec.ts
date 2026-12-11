@@ -14,7 +14,8 @@ import AuthSvc from "../src/services/auth.service";
 import AuthRepo from "../src/repositories/auth.repository";
 import AuditSvc from "../src/services/audit.service";
 import SecurityAuditSvc from "../src/services/security-audit.service";
-import LawyerInviteSvc from "../src/services/lawyer-invite.service";
+import LawyerInviteSvc, { toAdminLawyerInvite } from "../src/services/lawyer-invite.service";
+import { formatDateTime } from "../src/services/plan-trial.service";
 import LawyerInviteRepo from "../src/repositories/lawyer-invite.repository";
 import LawyerProfileSvc, { type RegistrationPatch } from "../src/services/lawyer-profile.service";
 import LawyerVerificationSvc from "../src/services/lawyer-verification.service";
@@ -199,6 +200,22 @@ describe("Admin lawyer invites", function () {
         .send({ emails: Array.from({ length: LAWYER_INVITE_BULK_MAX + 1 }, (_, i) => `x${i}@example.com`) })
         .expect(400);
       await request(app).post("/api/admin/tenants/PH/lawyer-invites/bulk").set(auth()).send({ emails: [address()], site: "UK" }).expect(400);
+    });
+
+    it("takes at most 10 addresses at once, however the request is sent (#78)", async () => {
+      expect(LAWYER_INVITE_BULK_MAX).to.equal(10);
+      const eleven = Array.from({ length: 11 }, () => address("cap"));
+      const res = await request(app).post("/api/admin/tenants/UK/lawyer-invites/bulk").set(auth()).send({ emails: eleven }).expect(400);
+      expect(emails).to.deep.equal([]);
+      expect(await prisma.lawyerInvite.count({ where: { email: { in: eleven } } })).to.equal(0);
+      expect(JSON.stringify(res.body)).to.match(/10/);
+
+      // Repeats are dropped after the count: the list as sent is what's limited.
+      await request(app).post("/api/admin/tenants/UK/lawyer-invites/bulk").set(auth()).send({ emails: [...eleven.slice(0, 10), eleven[0]] }).expect(400);
+
+      const ten = await request(app).post("/api/admin/tenants/UK/lawyer-invites/bulk").set(auth()).send({ emails: eleven.slice(0, 10) }).expect(200);
+      expect(ten.body).to.include({ invited: 10, failed: 0 });
+      expect(emails.filter((m) => m.subject === "You're invited to ilovelawyer")).to.have.length(10);
     });
 
     it("lets only the newest invite to an address work", async () => {
@@ -444,6 +461,99 @@ describe("Admin lawyer invites", function () {
       const info = await AccountLimitsSvc.allowanceInfo(id);
       expect(info).to.include({ limited: true, locked: true, unlimitedUntil: null });
       expect(await errorOf(AccountLimitsSvc.assertAccountHasBudget(id))).to.deep.equal({ status: 403, code: "ACCOUNT_ALLOWANCE_REACHED" });
+    });
+  });
+
+  describe("the reminder before the link expires (#835)", () => {
+    const HOUR = 60 * 60 * 1000;
+    const REMINDER_SUBJECT = "Your ilovelawyer invitation expires soon";
+    let year = 0;
+    /** A moment no real invite in the dev DB is near, a different one per test, so a sweep only
+     * ever finds this test's invites. */
+    const fresh = () => new Date(Date.UTC(2031 + ++year, 0, 5, 9, 30));
+    const at = (t0: Date, ms: number) => new Date(t0.getTime() + ms);
+    const reminders = (to: string) => emails.filter((m) => m.to === to && m.subject === REMINDER_SUBJECT);
+    const tokenIn = (mail: { text?: string }) => mail.text!.match(/lawyerInvite=([A-Za-z0-9_-]+)/)![1];
+    const row = (id: string) => prisma.lawyerInvite.findUniqueOrThrow({ where: { id }, select: { expiresAt: true, reminderSentAt: true, lastSentAt: true } });
+
+    it("emails the lawyer once, a day before, with a new link that works until the same expiry", async () => {
+      const t0 = fresh();
+      const email = address("remind");
+      const invite = await LawyerInviteSvc.create({ email, site: "PH" }, adminId, t0);
+      const first = tokenSentTo(email);
+      const expiresAt = new Date(invite.expiresAt);
+      // The invite email gives the expiry to the minute, in the site's zone.
+      expect(emails.find((m) => m.to === email)!.text).to.include(`expires on ${formatDateTime(expiresAt, "PH")}.`);
+      expect(formatDateTime(expiresAt, "PH")).to.match(/ at \d{1,2}:\d{2} (am|pm) \(PHT\)$/);
+
+      const early = at(t0, 12 * DAY_MS);
+      expect(await LawyerInviteSvc.remindDue(early)).to.equal(0);
+      expect(toAdminLawyerInvite((await LawyerInviteRepo.findById(invite.id))!, early)).to.include({ expiringSoon: false, reminderSentAt: null });
+
+      const due = at(t0, 13 * DAY_MS + HOUR);
+      expect(await LawyerInviteSvc.remindDue(due)).to.equal(1);
+      const [mail] = reminders(email);
+      expect(mail.text).to.include(`your invitation expires on ${formatDateTime(expiresAt, "PH")}.`);
+      expect(mail.text).to.include("/signup?lawyerInvite=");
+      const second = tokenIn(mail);
+      expect(second).to.not.equal(first);
+      expect(await LawyerInviteSvc.lookup(second, due)).to.include({ status: "valid", email, site: "PH" });
+      expect(await errorOf(LawyerInviteSvc.lookup(first, due))).to.deep.equal({ status: 404, code: "INVITE_NOT_FOUND" });
+      expect(await row(invite.id)).to.deep.include({ expiresAt, reminderSentAt: due });
+      expect(audits.filter((a) => a.action === "system.lawyer_invite.reminded")).to.deep.equal([
+        { action: "system.lawyer_invite.reminded", actorId: null, targetType: "lawyer_invite", targetId: invite.id, payload: { email, site: "PH", expiresAt: expiresAt.toISOString() } },
+      ]);
+      expect(toAdminLawyerInvite((await LawyerInviteRepo.findById(invite.id))!, due)).to.deep.include({ expiringSoon: true, reminderSentAt: due });
+
+      // Never a second time for the same send, even from two overlapping runs.
+      const later = at(t0, 13 * DAY_MS + 2 * HOUR);
+      expect((await Promise.all([LawyerInviteSvc.remindDue(later), LawyerInviteSvc.remindDue(later)])).reduce((a, b) => a + b)).to.equal(0);
+      expect(reminders(email)).to.have.length(1);
+      // Past the expiry it's EXPIRED, and the list no longer calls it expiring soon.
+      expect(toAdminLawyerInvite((await LawyerInviteRepo.findById(invite.id))!, at(expiresAt, HOUR))).to.include({ status: "EXPIRED", expiringSoon: false });
+    });
+
+    it("sends one email when two runs overlap", async () => {
+      const t0 = fresh();
+      const email = address("remind-race");
+      await LawyerInviteSvc.create({ email, site: "KR" }, adminId, t0);
+      const due = at(t0, 13 * DAY_MS + HOUR);
+      const counts = await Promise.all([LawyerInviteSvc.remindDue(due), LawyerInviteSvc.remindDue(due), LawyerInviteSvc.remindDue(due)]);
+      expect(counts.reduce((a, b) => a + b)).to.equal(1);
+      expect(reminders(email)).to.have.length(1);
+      expect(reminders(email)[0].text).to.match(/오(전|후) \d{1,2}:\d{2} \(KST\)\./);
+    });
+
+    it("leaves accepted, revoked and expired invites alone, and addresses that now have an account", async () => {
+      const t0 = fresh();
+      const accepted = await LawyerInviteSvc.create({ email: address("remind-accepted"), site: "UK" }, adminId, t0);
+      await prisma.lawyerInvite.update({ where: { id: accepted.id }, data: { status: "ACCEPTED", acceptedAt: t0 } });
+      const revoked = await LawyerInviteSvc.create({ email: address("remind-revoked"), site: "UK" }, adminId, t0);
+      await LawyerInviteSvc.revoke(revoked.id, adminId, t0);
+      const expired = await LawyerInviteSvc.create({ email: address("remind-expired"), site: "UK" }, adminId, at(t0, -2 * DAY_MS));
+      const signedUp = await LawyerInviteSvc.create({ email: address("remind-account"), site: "UK" }, adminId, t0);
+      userIds.push((await prisma.user.create({ data: { email: signedUp.email, username: `lawyer-invite-spec-${tag}-remind-account`, role: "LAWYER" } })).id);
+
+      expect(await LawyerInviteSvc.remindDue(at(t0, 13 * DAY_MS + HOUR))).to.equal(0);
+      expect(emails.filter((m) => m.subject === REMINDER_SUBJECT)).to.deep.equal([]);
+      for (const invite of [accepted, revoked, expired, signedUp]) expect((await row(invite.id)).reminderSentAt).to.equal(null);
+    });
+
+    it("starts over after a resend: the new expiry gets its own reminder", async () => {
+      const t0 = fresh();
+      const email = address("remind-resend");
+      const invite = await LawyerInviteSvc.create({ email, site: "UK" }, adminId, t0);
+      expect(await LawyerInviteSvc.remindDue(at(t0, 13 * DAY_MS + HOUR))).to.equal(1);
+
+      const resentAt = at(t0, 13 * DAY_MS + 2 * HOUR);
+      await LawyerInviteSvc.resend(invite.id, {}, adminId, resentAt);
+      expect(await row(invite.id)).to.deep.include({ reminderSentAt: null, expiresAt: at(resentAt, 14 * DAY_MS) });
+      expect(await LawyerInviteSvc.remindDue(at(resentAt, HOUR))).to.equal(0);
+
+      expect(await LawyerInviteSvc.remindDue(at(resentAt, 13 * DAY_MS + HOUR))).to.equal(1);
+      expect(reminders(email)).to.have.length(2);
+      // The link in the second reminder is the one that works.
+      expect(await LawyerInviteSvc.lookup(tokenIn(reminders(email)[1]), at(resentAt, 13 * DAY_MS + HOUR))).to.include({ status: "valid" });
     });
   });
 });

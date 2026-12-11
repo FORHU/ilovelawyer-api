@@ -81,7 +81,41 @@ export default class LawyerInviteRepo {
   static async rotate(id: string, data: { tokenHash: string; expiresAt: Date; trialDays?: number }, now: Date) {
     const { count } = await prisma.lawyerInvite.updateMany({
       where: { id, status: "PENDING" },
-      data: { tokenHash: data.tokenHash, expiresAt: data.expiresAt, lastSentAt: now, ...(data.trialDays !== undefined ? { trialDays: data.trialDays } : {}) },
+      data: {
+        tokenHash: data.tokenHash,
+        expiresAt: data.expiresAt,
+        lastSentAt: now,
+        // The new expiry gets its own reminder.
+        reminderSentAt: null,
+        ...(data.trialDays !== undefined ? { trialDays: data.trialDays } : {}),
+      },
+    });
+    return count === 1 ? LawyerInviteRepo.findById(id) : null;
+  }
+
+  /** Pending invites whose link expires within `lead` ms of `now`, not yet reminded, and sent at
+   * least `lead` ago (a resend restarts the clock), soonest expiry first. */
+  static async findDueReminders(now: Date, lead: number, take: number) {
+    return prisma.lawyerInvite.findMany({
+      where: {
+        status: "PENDING",
+        reminderSentAt: null,
+        expiresAt: { gt: now, lte: new Date(now.getTime() + lead) },
+        lastSentAt: { lte: new Date(now.getTime() - lead) },
+      },
+      orderBy: { expiresAt: "asc" },
+      take,
+      include: ADMIN_ROW_INCLUDE,
+    });
+  }
+
+  /** Claims the invite's reminder and gives it a new token in one step, the expiry unchanged (only
+   * a hash is stored, so the reminder can't repeat the first link; that link stops working). Null
+   * when another run got there first, or it was accepted, revoked, resent or has expired since. */
+  static async claimReminder(id: string, tokenHash: string, now: Date) {
+    const { count } = await prisma.lawyerInvite.updateMany({
+      where: { id, status: "PENDING", reminderSentAt: null, expiresAt: { gt: now } },
+      data: { tokenHash, reminderSentAt: now },
     });
     return count === 1 ? LawyerInviteRepo.findById(id) : null;
   }
