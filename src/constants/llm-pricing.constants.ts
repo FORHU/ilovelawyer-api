@@ -27,6 +27,13 @@
  *    Audit" artifact agrees on gpt-4o's $2.50 / $10. These pages are not on the main pricing page
  *    (that lists only the newest models), so a future price change must be picked up from them.
  *
+ *  - gpt-6-luna ($0.10 in / $0.01 cached in / $0.50 out), gpt-6-astra ($10 in / $1 cached in / $50
+ *    out), gpt-6.1-terra ($1 in / $0.05 cached in / $5 out), gpt-5.6-sol ($5 in / $0.50 cached in /
+ *    $30 out), gpt-6-sol ($2 in / $0.20 cached in / $10 out), and gpt-6.1-sol ($2 in / $0.10 cached
+ *    in / $10 out): read from OpenAI's own model pages, developers.openai.com/docs/models/<model>,
+ *    on 2026-12-11. gpt-6-terra does not exist as a model id (confirmed 404 against both the docs
+ *    page and a live API call) -- gpt-6.1-terra is its only real "6-series" terra.
+ *
  * Any other model has no price, so its cost stays null until one is added.
  *
  * Reasoning tokens bill as output; Chat Wonder's reported completion_tokens is assumed to include
@@ -55,11 +62,18 @@ export const LLM_PRICES: Record<string, ModelPrice> = {
   "deepseek-chat": { input: 0.3, cachedInput: 0.006, output: 1.2 },
   "deepseek-reasoner": { input: 1.32, cachedInput: 0.044, output: 3.96 },
   "deepseek-pro": { input: 1.32, cachedInput: 0.044, output: 3.96 },
+  "gpt-6-luna": { input: 0.1, cachedInput: 0.01, output: 0.5 },
+  "gpt-6.1-terra": { input: 1, cachedInput: 0.05, output: 5 },
+  "gpt-6-astra": { input: 10, cachedInput: 1, output: 50 },
+  "gpt-5.6-sol": { input: 5, cachedInput: 0.5, output: 30 },
+  "gpt-6-sol": { input: 2, cachedInput: 0.2, output: 10 },
+  "gpt-6.1-sol": { input: 2, cachedInput: 0.1, output: 10 },
 };
 
 /** The rate an account's unpriced Chat Wonder rows are charged at against its free credit (LlmUsageSvc.chatWonderSpendUsd):
- * the chat model, the dearest in the table, so an unknown cost never undercounts the budget. */
-export const FREE_CREDIT_UNPRICED_MODEL = "gpt-5.6-terra";
+ * the chat model, the dearest in the table, so an unknown cost never undercounts the budget.
+ * gpt-6-astra's $50 output rate is now the dearest (gpt-5.6-terra's $12 no longer is). */
+export const FREE_CREDIT_UNPRICED_MODEL = "gpt-6-astra";
 
 export interface TokenCounts {
   inputTokens: number;
