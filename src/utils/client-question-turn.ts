@@ -254,9 +254,17 @@ export function parseTurn(raw: string, text: string, language: PlanLanguage, con
   }
 }
 
+function mentionsLiteral(text: string, literal: string): boolean {
+  const amounts = literal.match(MONEY_LITERAL);
+  if (amounts?.[0] === literal) return (text.match(MONEY_LITERAL) ?? []).some(value => moneyKey(value) === moneyKey(literal));
+  if (!literal) return false;
+  const escaped = literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "iu").test(text);
+}
+
 /** Current client-confirmed readings, with each correction linked to the actual client message.
  * Apply after extraction as well as on reads so a job started before the correction cannot undo it. */
-export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[]): CaseIntake {
+export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messageOrder?: Map<string, number>, caseTitle?: string): CaseIntake {
   const fields = intake.formFields ?? deriveFormFields({
     people: intake.people ?? [], goals: intake.goals ?? [], timeline: intake.timeline ?? [],
     typeOfAction: [], venue: null, relationship: [], roleAndTerms: [], reasonGiven: [],
@@ -265,9 +273,21 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[]): CaseI
     terms: "roleAndTerms", relationship: "relationship", goal: "clientGoals", reasonGiven: "reasonGiven", status: "currentStatus",
   };
   const statusIds = new Set(turns.filter((t) => t.messageId && t.edits?.some((e) => e.detail === "status")).map((t) => editId(t.messageId!, "status")));
+  const replacements = turns.flatMap(turn => (turn.edits ?? []).flatMap(edit => turn.messageId && edit.replace
+    ? [{ messageId: turn.messageId, ...edit.replace }] : []));
+  const describesCorrection = (text: string, sources: CaseIntake["facts"][number]["sources"]) => replacements.some(change =>
+    sources.some(s => s.messageId === change.messageId) && mentionsLiteral(text, change.before) && mentionsLiteral(text, change.after));
+  // Superseding one's own estimate resolves that discrepancy. Independent evidence can still disagree.
+  intake.conflicts = (intake.conflicts ?? []).filter(c => !c.sources.every(s => s.kind === "CLIENT") || !describesCorrection(c.description, c.sources));
+  if (caseTitle && replacements.some(change => mentionsLiteral(caseTitle, change.before))) {
+    intake.useCaseAreaForBriefTitle = true;
+  }
   for (const turn of turns) {
     if (!turn.messageId) continue;
     const source = { kind: "CLIENT" as const, messageId: turn.messageId, documentId: null, documentName: null, page: null };
+    const position = messageOrder?.get(turn.messageId);
+    const fromLaterMessage = (item: { sources: typeof intake.facts[number]["sources"] }) => position !== undefined &&
+      item.sources.some(s => s.kind === "CLIENT" && s.messageId && (messageOrder?.get(s.messageId) ?? -1) > position);
     for (const saved of turn.edits ?? []) {
       if (saved.detail === "status" && (isIntakeAside(saved.value) || (saved.evidence && isIntakeAside(saved.evidence)))) continue;
       const edit = resolveParticipantEdit(saved, intake.people);
@@ -282,14 +302,14 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[]): CaseI
         const nameEnd = /[가-힣]$/u.test(before) ? "(?=(?:이|가|은|는|을|를|과|와|의|에게|한테|으로|로|님)?(?:[^\\p{L}\\p{N}]|$))" : "(?![\\p{L}\\p{N}])";
         const namePattern = rename ? new RegExp("(?<![\\p{L}\\p{N}])" + expression + nameEnd, "giu") : null;
         const corrected = (text: string) => {
-          if (namePattern && text.includes(after)) return text;
+          if (namePattern ? text.includes(after) : mentionsLiteral(text, after)) return text;
           return text.replace(namePattern ?? literal, () => after);
         };
         // Only replace an earlier client account. A document keeps the wording it supplied.
         for (const list of [intake.facts, intake.timeline, fields.timeline, intake.storySoFar, intake.goals, fields.clientGoals, fields.roleAndTerms,
           fields.relationship, fields.reasonGiven, fields.currentStatus]) {
           for (const old of list ?? []) {
-            if (old.text !== corrected(old.text) && old.sources.length && old.sources.every((s) => s.kind === "CLIENT")) {
+            if (!fromLaterMessage(old) && !describesCorrection(old.text, old.sources) && old.text !== corrected(old.text) && old.sources.length && old.sources.every((s) => s.kind === "CLIENT")) {
               old.text = corrected(old.text);
               old.sources = [...old.sources.filter((s) => s.messageId !== source.messageId), source];
             }
@@ -305,9 +325,9 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[]): CaseI
         if (!existing.length) intake.people.push({ ...item, name: change.name, kind: change.kind, role: change.kind, text: change.kind, id: `${item.id}-${change.name}` });
         for (const person of existing) {
           const previousKind = participantKind(person);
-          if (previousKind !== change.kind && previousKind !== "unknown") {
+          if (previousKind !== change.kind) {
             const documents = person.sources.filter((s) => s.kind === "DOCUMENT");
-            if (documents.length) {
+            if (previousKind !== "unknown" && documents.length) {
               const id = `${item.id}-${person.id}`;
               if (!intake.conflicts.some((c) => c.id === id)) intake.conflicts.push({ id, description: `${person.name}: ${person.role} (document). ${change.kind} (client).`, sources: [...documents.map((s) => ({ ...s })), source] });
             }
@@ -321,7 +341,10 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[]): CaseI
       const key = fieldOf[edit.detail];
       if (key) {
         // A document can disagree with the client. Keep its independently sourced account.
-        fields[key] = [...(fields[key] ?? []).filter((i) => i.sources.some((s) => s.kind === "DOCUMENT")), ...(edit.value ? [item] : [])];
+        const prior = fields[key] ?? [];
+        const documents = prior.filter(i => i.sources.some(s => s.kind === "DOCUMENT"));
+        const newer = prior.filter(i => fromLaterMessage(i) && !documents.includes(i));
+        fields[key] = [...documents, ...(edit.value ? [item] : []), ...newer];
         if (key === "clientGoals") intake.goals = fields.clientGoals;
       }
       if (edit.detail === "place") fields.venue = edit.value || null;

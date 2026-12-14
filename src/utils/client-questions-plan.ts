@@ -111,6 +111,8 @@ export function plannedFollowUp(question: PlannedQuestion, answer: string, tenan
 export interface QuestionPlan {
   version: 1 | 2;
   turns?: QuestionTurn[];
+  /** Last saved Story or Interview message checked against earlier accepted edits. */
+  reviewedMessageId?: string;
   proposedTown?: string;
   /** A town from the story whose UK region still needs an answer. */
   knownTown?: string;

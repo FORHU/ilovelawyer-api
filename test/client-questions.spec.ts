@@ -17,6 +17,10 @@ import ClientCaseRepo from "../src/repositories/client-case.repository";
 import IntakeChatSvc from "../src/services/intake-chat.service";
 import ConsentRepo from "../src/repositories/consent.repository";
 import * as chatWonder from "../src/utils/chatWonder";
+import GraphifyClient from "../src/lib/graphify-client";
+import * as graphify from "../src/lib/graphify-client";
+import * as excerpts from "../src/utils/case-document-excerpts";
+import { intakeDocumentContext } from "../src/services/intake-document-context";
 import { decryptIntakeField, encryptIntakeField } from "../src/utils/intake-field-crypto";
 import {
   MAX_QUESTIONS,
@@ -86,6 +90,51 @@ describe("Client questions", () => {
   });
 
   describe("conversation", () => {
+    for (const replyStatus of [null, "DONE"]) {
+      it(`applies a later ${replyStatus ? "Interview" : "Story"} correction once without inserting a conversation reply`, async () => {
+        const old = "£360 withheld", text = "I checked the statement. It was £385, not £360.";
+        const rows = [{ id: "old", role: "user", content: old }, { id: "reply", role: "assistant", content: "Understood.", parentMessageId: "old" },
+          { id: "latest", role: "user", content: text, replyStatus }, ...(replyStatus ? [{ id: "assistant", role: "assistant", content: "I understand.", parentMessageId: "latest" }] : [])];
+        let plan: QuestionPlan = { version: 2, questions: [], dropped: [], turns: [{ id: "conversation", messageId: "old", question: "", why: "", answer: old, skipped: false, edits: [{ detail: "terms", value: old }] }] };
+        const parsed = parseIntakeReply(JSON.stringify({ summary: old }), [], [])!;
+        const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: "York" }) };
+        stash(IntakeChatRepo, ["listByCase"]); stash(CaseQuestionsRepo, ["find", "saveReviewed"]); stash(ClientCaseSvc, ["workspaceFor", "load"]);
+        stash(ClientIntakeSvc, ["get"]); stash(chatWonder, ["callChatWonderRest", "getChatWonderSessionId"]);
+        (IntakeChatRepo as any).listByCase = async () => rows;
+        (ClientCaseSvc as any).workspaceFor = async () => UK;
+        (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, documents: [] });
+        (ClientIntakeSvc as any).get = async () => applyFactEdits(structuredClone(intake) as any, plan.turns!);
+        (CaseQuestionsRepo as any).find = async () => ({ plan: structuredClone(plan), updatedAt: new Date(1) });
+        (CaseQuestionsRepo as any).saveReviewed = async (_id: string, _org: string, _seen: Date, updated: QuestionPlan) => { plan = updated; return true; };
+        const replies = [JSON.stringify({ reply: "Updated to £385.", edits: [{ detail: "terms", value: "£385 withheld", evidence: "It was £385, not £360.", replace: { before: "£360", after: "£385" } }] }), JSON.stringify({ accepted: true })];
+        (chatWonder as any).getChatWonderSessionId = async () => "session";
+        (chatWonder as any).callChatWonderRest = async () => ({ response: replies.shift() });
+        expect(await ClientQuestionsSvc.reviewSavedMessages(CASE_ID, "user", "latest", plan)).to.equal(true);
+        expect(await ClientQuestionsSvc.reviewSavedMessages(CASE_ID, "user", "latest", plan)).to.equal(false);
+        expect(plan.turns?.map(t => t.messageId)).to.deep.equal(["old", "latest"]);
+        const file = await ClientIntakeSvc.get(UK, CASE_ID);
+        expect(file.formFields.roleAndTerms.map(t => t.text)).to.deep.equal(["£385 withheld"]);
+      });
+    }
+
+    it("keeps document evidence when the graph is disabled, down or belongs to another case", async () => {
+      stash(GraphifyClient, ["caseGraph"]); stash(graphify, ["graphifyEnabled"]); stash(excerpts, ["buildFactExcerptPack"]);
+      const ready = [{ id: "doc", name: "계약서.txt" }];
+      let enabled = false, calls = 0;
+      (graphify as any).graphifyEnabled = () => enabled;
+      (excerpts as any).buildFactExcerptPack = async () => ({ text: "[doc p.2] Signed in Busan." });
+      (GraphifyClient as any).caseGraph = async () => {
+        if (++calls === 1) throw Error("index offline");
+        return { attributes: { caseId: "different" }, edges: [], nodes: [{ key: "doc", attributes: { entities: [{ type: "PERSON", name: "Unrelated person" }] } }] };
+      };
+      for (const mode of ["chat", "extraction", "chat"] as const) {
+        const context = await intakeDocumentContext(CASE_ID, ready, mode);
+        expect(context).to.include("[D1 p.2] Signed in Busan.").and.not.include("Unrelated person");
+        enabled = true;
+      }
+      expect(calls).to.equal(2);
+    });
+
     it("distinguishes a name replacement from adding an opponent or assigning an existing person another role", () => {
       const participants = ["North Ltd", "East Ltd"].map(name => ({ name, role: "employer", kind: "opponent" as const }));
       const addition: FactEdit = { detail: "otherSide", value: "West Ltd", evidence: "West Ltd was also involved.", people: [{ name: "West Ltd", kind: "opponent" }] };
@@ -202,7 +251,18 @@ describe("Client questions", () => {
       stash(ClientCaseSvc, ["load"]); stash(ClientIntakeSvc, ["get", "scheduleAuto"]);
       stash(IntakeChatRepo, ["listByCase", "hasPendingTurn"]); stash(CaseQuestionsRepo, ["find", "saveConversation"]);
       stash(chatWonder, ["callChatWonderRest", "getChatWonderSessionId"]); stash(IntakeChatSvc, ["forgetSession"]); stash(LlmUsageRepo, ["sumCostUsd"]);
-      (ClientCaseSvc as any).load = async () => ({ jurisdiction: "York", ukJurisdiction: "England and Wales", documents: [] });
+      const documents = [{ id: "doc-a", name: "letter.txt", ragStatus: "READY" }, { id: "doc-b", name: "copy.txt", ragStatus: "READY" }];
+      stash(GraphifyClient, ["caseGraph"]); stash(graphify, ["graphifyEnabled"]); stash(excerpts, ["buildFactExcerptPack"]);
+      (graphify as any).graphifyEnabled = () => true;
+      (GraphifyClient as any).caseGraph = async (caseId: string) => {
+        expect(caseId).to.equal(CASE_ID);
+        return { attributes: { caseId }, nodes: documents.map(d => ({ key: d.id, attributes: {} })), edges: [
+          { source: "doc-a", target: "doc-b", attributes: { kind: "VERSION_OF" } },
+          { source: "doc-a", target: "archived", attributes: { kind: "SHARES_ENTITY" } },
+        ] };
+      };
+      (excerpts as any).buildFactExcerptPack = async () => ({ text: "[doc-a p.1] Wage statement reference W21." });
+      (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, jurisdiction: "York", ukJurisdiction: "England and Wales", documents });
       (ClientIntakeSvc as any).get = async () => applyFactEdits(structuredClone(intake) as any, plan?.turns ?? []);
       (ClientIntakeSvc as any).scheduleAuto = (IntakeChatSvc as any).forgetSession = async () => {};
       (IntakeChatRepo as any).listByCase = async () => structuredClone(rows);
@@ -226,6 +286,7 @@ describe("Client questions", () => {
       const first = await open();
       expect(first.messages?.map((m) => m.text)).to.deep.equal([story, "I’ve noted the wages Vale Ltd held back in York."]);
       expect(prompts[0]).to.include(story).and.include('"opponents":["Vale Ltd"]').and.include("Recover unpaid wages");
+      expect(prompts[0]).to.include("Wage statement reference W21").and.include("VERSION_OF").and.not.include("SHARES_ENTITY");
       const cursor = first.messages!.at(-1)!.id;
       const mixed = await send(cursor, text);
       expect(mixed.correctedDetails).to.deep.equal({ status: "Vale Ltd offered £200." });

@@ -37,6 +37,8 @@ function isConversationSentence(text: string): boolean {
   const question = /^(?:can|could|may|should|how (?:can|do)|where (?:can|do)) (?:i|we)\b|^(?:puwede|pwede|maaari|paano)\b/iu.test(clause)
     || /(?:될까요|할까요|있나요|되나요|어떻게\s*(?:해요|하나요))[?？]?$/u.test(clause);
   if (question && /(?:\bupload|\battach|\badd\b|\bsave\b|\bresume\b|\bi-upload|\bi-attach|\bmag-upload|올려|올리|첨부|업로드|저장)/iu.test(clause)) return true;
+  // A standalone announcement that the speaker is correcting their account carries no case event.
+  if (/^(?:(?:after (?:checking|reviewing) (?:my |the )?[\p{L} -]+,? )?I(?: am|'m|’m) correcting (?:my (?:earlier |previous )?(?:statement|answer)|what I said)|(?:[가-힣 ]{1,40}(?:을|를)\s*(?:다시\s*)?(?:보고|확인하고|확인한 뒤)\s*)?(?:앞서\s*말한\s*내용을\s*)?정정(?:합니다|할게요)|(?:matapos (?:tingnan|basahin) ang [\p{L} -]+,? )?itatama ko ang (?:nauna kong )?(?:sinabi|sagot)(?: ko)?)[.!。]?$/iu.test(clause)) return true;
   return /^(?:(?:I (?:re)?checked|I (?:re)?read|I looked (?:again )?at) (?:the |my |our )?(?:lease|contract|text|message|document)s?(?: again)?|(?:제가\s*)?(?:계약서|문자|서류)(?:를|을)?\s*(?:다시\s*)?(?:확인했(?:어요|습니다)|봤어요)|(?:Tiningnan|Binasa) ko (?:ulit )?ang (?:kontrata|mensahe|dokumento))[.!。]?$/iu.test(clause);
 }
 
@@ -278,7 +280,7 @@ export function buildIntakePrompt(input: {
   const suggest = input.suggestFrom?.length ? input.suggestFrom : null;
   const suggestInstructions = suggest
     ? `
-- suggestedTitle: a short, neutral title for this case in the client's own language, at most ${SUGGESTED_TITLE_MAX} characters, saying what the problem is (e.g. "Dismissed without notice and owed wages"). No names of people, no legal conclusions.
+- suggestedTitle: a short, neutral title for this case in the client's own language, at most ${SUGGESTED_TITLE_MAX} characters, saying what the problem is (e.g. "Dismissed without notice and owed wages"). Omit names, specific amounts, dates and legal conclusions.
 - suggestedAreas: the code(s) from this list that best fit the problem, at most ${SUGGESTED_AREAS_MAX}, or [] if the conversation doesn't make it clear. Use only these codes:
 ${suggest.map((a) => `  ${a.code}: ${a.name}`).join("\n")}
 suggestedTitle and suggestedAreas need no sources.`
@@ -305,7 +307,7 @@ ${chatLines || "(no conversation yet)"}
 From the conversation and the documents only — never invent or infer anything not stated — extract:
 - For every person add "kind": "client", "opponent", "witness", "other" or "unknown". "client" means the person whose job, property, money, injury or dispute is at issue. When a speaker helps someone else, mark the helper "other" and the affected person "client" if the source identifies them. Merely introducing oneself does not establish who owns the claim. Keep all names for redaction even when their role is unknown.
 - ${incidentTownInstruction((input.tenantCode ?? "UK") === "UK", true)}
-- Apply the client's latest explicit correction to their own account across all fields, including the summary and storySoFar. An assistant question repeating an earlier amount, name or assumption is not evidence. Keep genuinely conflicting documentary accounts attributed to their sources. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
+- Apply the client's latest explicit correction to their own account across all fields, including the summary and storySoFar. A chat correction replaces the earlier detail. Describe the underlying event once with the corrected facts. Editing the case file is not an event in the dispute or an unresolved conflict. Preserve disagreements with independent sources. An assistant question repeating an earlier assumption is not evidence. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
 - people: include every named person, company or organisation from the conversation and documents, even when their role is unclear. All names are needed for redaction. Give each their name as written without an attached grammatical particle, their role in the client's language, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
 - timeline: dated events, each with a date (YYYY-MM-DD if a full date is given, or null if not), datePrecision ("DAY"/"MONTH"/"YEAR"/"UNKNOWN"), and its source handle(s). Never work out a date yourself — only use one that is actually stated or computable from a stated relative date ("last Tuesday") against today's date.
 - facts: other important factual statements, each with its source handle(s).
@@ -317,10 +319,10 @@ From the conversation and the documents only — never invent or infer anything 
 - accountDetails: take each distinct statement about the original arrangement, money or subsequent events in the dispute. Exclude requests about using the app, pausing or adding files, and prefaces about checking a source before correcting a fact. In a mixed message, extract the actual case development on its own. Classify money by what happened to it. Use "originalTerms" for the agreement, "actualPayment" for money actually paid or received (including a later partial refund), "amountInDispute" for what was withheld, charged or remains owed, and "offer" for money proposed. Use "laterDevelopment" for other developments, including a statement that a payment has not arrived. Record each stated amount with its meaning, even when several appear in one sentence. The other side's reasons belong in reasonGiven and the client's desired outcome belongs in goals. For each client-sourced item copy their original clause exactly, including any qualification of the offer or its outcome. Do not infer amounts by subtraction. Document-only developments belong in the attributed facts and timeline.
 - reasonGiven: the reason the OTHER side gave for the action being disputed (why they say they dismissed, evicted, refused, terminated, etc.) — the reason as stated, never a reason you infer must be true.
 - missing: open questions a solicitor would need answered that nothing above covers yet (no sources needed). When the client was asked something and said they don't know or aren't sure, never guess the answer: list it here as a question for the lawyer to ask them.
-- conflicts: places where two or more sources disagree on a fact, date, or detail — each needs at least two source handles, one from each side of the disagreement.
+- conflicts: unresolved disagreements about the case, with one source handle from each side. Omit superseded estimates when the client has already clarified which figure is correct.
 - storySoFar: up to ${STORY_SO_FAR_MAX} short lines that tell the client back the most important things they told us, so they can check we understood. Write each line to the client ("You…", "Your manager…"), in the same language the client wrote in, in plain everyday words with no legal terms. Put the one key detail of each line — a date, an amount, or the key fact — between ** and ** (e.g. "Your manager let you go on **3 March 2026**, effective immediately."), and use no other formatting. Each line has a kind: "DEADLINE" for a date by which something must be done that the client or a document actually stated, "FACT" for anything else. Never add advice, a legal view, or anything the client didn't say.${suggestInstructions}
 
-Every item except "missing" must cite at least one real handle (Mn for the conversation, Dn p.N for a document, with the page if you can tell which page). Never cite a handle that doesn't exist. Do not repeat the known case details above as if you'd found them in the conversation.
+Put citations in the structured sources arrays. Write the summary in plain text, without Markdown or internal source handles. Every sourced item must cite a real handle (Mn for the conversation, Dn p.N for a document, with the page if known). Do not repeat the known case details above as if you'd found them in the conversation.
 
 ${input.documentExcerpts}
 
@@ -476,6 +478,14 @@ function suggestedTitleText(raw: unknown): string | null {
   return text ? cutAtWord(text, SUGGESTED_TITLE_MAX) : null;
 }
 
+/** Plain-text summaries may come from older readers that printed their internal citation lists. */
+export function plainIntakeSummary(raw: unknown): string | null {
+  return str(raw)
+    .replace(/\*\*([^*]+?)\*\*/gu, "$1")
+    .replace(/[ \t]*\((?:[MD]\d+(?:\s+p\.\s*\d+)?(?:\s*[,;]\s*[MD]\d+(?:\s+p\.\s*\d+)?)+|D\d+\s+p\.\s*\d+)\)/gu, "")
+    .trim() || null;
+}
+
 /** Parses the AI's JSON reply. Returns null when there's nothing usable at all (no summary and no
  * extracted lists) — the caller then keeps whatever was there before. Every source is resolved
  * against the real documents/messages this run was built from; a handle that matches none is
@@ -494,7 +504,7 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
     return null;
   }
 
-  const summary = str(parsed.summary) || null;
+  const summary = plainIntakeSummary(parsed.summary);
 
   const peopleAll = arr(parsed.people)
     .map((raw): CaseIntake["people"][number] | null => {

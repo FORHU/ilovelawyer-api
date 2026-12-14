@@ -83,13 +83,24 @@ export default class CaseQuestionsRepo {
     });
   }
 
-  static async revise(caseId: string, seen: Date, data: { status: CaseQuestionsStatus; total: number; plan: QuestionPlan }): Promise<boolean> {
-    const updated = await prisma.caseQuestions.updateMany({
+  static async revise(caseId: string, seen: Date, data: { status: CaseQuestionsStatus; total: number; plan: QuestionPlan }, db: Prisma.TransactionClient = prisma): Promise<boolean> {
+    const updated = await db.caseQuestions.updateMany({
       where: { caseId, updatedAt: seen },
       data: { ...data, plan: sealIntakeField(JSON.stringify(data.plan), CASE_QUESTIONS_PLAN, true),
         updatedAt: new Date(Math.max(Date.now(), seen.getTime() + 1)) },
     });
     return updated.count === 1;
+  }
+
+  /** This message is already in the transcript. Only commit the reviewed file change. */
+  static async saveReviewed(caseId: string, organizationId: string, seen: Date, plan: QuestionPlan,
+    place?: { jurisdiction?: string | null; ukJurisdiction?: string | null; outsideUk?: boolean }) {
+    return prisma.$transaction(async tx => {
+      const status = plan.questions.some(q => q.status === "OPEN") ? "OPEN" : "DONE";
+      if (!await CaseQuestionsRepo.revise(caseId, seen, { plan, status, total: plan.questions.length }, tx)) return false;
+      if (place) await tx.case.update({ where: { id: caseId, organizationId }, data: { ...place, lawyerReadiness: Prisma.DbNull } });
+      return true;
+    });
   }
 
   /** Saves an answer's change to the list only if nothing else saved one since `seen` (when it was

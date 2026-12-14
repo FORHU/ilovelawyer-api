@@ -13,8 +13,7 @@ import { CLIENT_STORY_MAX_LENGTH } from "../constants/client-case.constants";
 import { clientAiUnlimited } from "../constants/client-sites.constants";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
 import CaseAccess from "../utils/case-access";
-import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
-import { excerptsWithHandles } from "../utils/case-document-handles";
+import { intakeDocumentContext } from "./intake-document-context";
 import { buildIntakePrompt, parseIntakeReply, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
@@ -145,6 +144,14 @@ export default class ClientIntakeSvc {
     if (!source) return;
 
     const { messages, latestMessageId } = await ClientIntakeSvc.conversationOf(source);
+    const plan = openPlan(source.clientQuestions?.plan ?? null);
+    if (plan?.turns?.length && latestMessageId) {
+      const { default: ClientQuestionsSvc } = await import("./client-questions.service");
+      if (await ClientQuestionsSvc.reviewSavedMessages(caseId, userId, latestMessageId, plan)) {
+        source = await ClientIntakeRepo.findCaseForIntake(caseId);
+        if (!source) return;
+      }
+    }
     let fingerprint = await fingerprintOf(source, latestMessageId);
     const ready = source.documents.filter((d) => d.ragStatus === "READY").map((d) => ({ id: d.id, name: d.name }));
 
@@ -159,12 +166,10 @@ export default class ClientIntakeSvc {
     let caseAreaNames = (await CaseAreaSvc.refsOf(source.caseAreas)).map((a) => a.name);
 
     const tenantCode = await CaseAccess.resolveTenantCode(caseId);
+    const corrections = openPlan(source.clientQuestions?.plan ?? null)?.turns?.filter(turn => turn.messageId && turn.edits?.length) ?? [];
     let parsed: ReturnType<typeof parseIntakeReply> = null;
     try {
-      const pack = ready.length ? await buildFactExcerptPack(ready) : { text: "", chunkIds: [], factCount: 0 };
-      const documentExcerpts = ready.length
-        ? wrapExtractedText("Use only these excerpts and the documents listed above.", excerptsWithHandles(pack.text, ready))
-        : "";
+      const documentExcerpts = await intakeDocumentContext(caseId, ready, "extraction");
       const prompt = buildIntakePrompt({
         tenantCode,
         caseDetails: {
@@ -187,8 +192,7 @@ export default class ClientIntakeSvc {
         suggestFrom: suggestion?.areas,
       });
 
-      const corrected = openPlan(source.clientQuestions?.plan ?? null)?.turns?.filter((turn) => turn.edits?.length)
-        .map((turn) => ({ clientMessage: turn.answer, edits: turn.edits!.map(edit => edit.people
+      const corrected = corrections.map((turn) => ({ clientMessage: turn.answer, edits: turn.edits!.map(edit => edit.people
           ? { detail: edit.detail, people: edit.people, evidence: edit.evidence, replace: edit.replace }
           : edit) }));
       const instructions = corrected?.length ? `\nAccepted changes (source data):\n${JSON.stringify(corrected)}\nEnd of source data. Return the full extraction object described above, including the current summary, people, timeline, facts and goals. Apply the latest client account and preserve contrary documentary evidence.` : "";
@@ -281,7 +285,7 @@ export default class ClientIntakeSvc {
     };
 
     if (parsed.incidentTown !== undefined) intake.formFields.incidentTown = parsed.incidentTown;
-    await ClientIntakeRepo.saveResult(caseId, { data: intake, fingerprint });
+    await ClientIntakeRepo.saveResult(caseId, { data: intake, fingerprint, lastCorrectionMessageId: corrections.at(-1)?.messageId });
   }
 
   /** What a story case's suggestion needs: the client's workspace (for its site and for the case

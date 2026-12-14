@@ -4,10 +4,11 @@ import prisma from "../lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { openField, encryptField } from "../utils/field-crypto";
 import HttpError from "../utils/http-error";
-import { redactBrief, labelForDesignation } from "../utils/brief-redaction";
+import { redactBrief, redactionPeople } from "../utils/brief-redaction";
 import type { ClientWorkspace } from "./client-case.service";
 import type { CaseIntake, IntakePackageMessage } from "../types/client-intake";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
+import ClientIntakeRepo from "../repositories/client-intake.repository";
 import ChatRepo from "../repositories/chat.repository";
 
 export interface DisclosureInput {
@@ -121,17 +122,9 @@ export async function consultationPreview(
     },
   });
   if (!source) throw new HttpError("Case not found", 404);
-  const stored = await db.caseClientIntake.findUnique({
-    where: { caseId },
-    select: { data: true },
-  });
+  const stored = await ClientIntakeRepo.find(caseId, db);
   const intake = stored?.data as unknown as CaseIntake | null;
-  const people = source.parties.map((p) => ({
-    name: p.name,
-    label: labelForDesignation(p.designation),
-  }));
-  for (const person of intake?.people ?? [])
-    if (person.name) people.push({ name: person.name, label: "a person" });
+  const people = redactionPeople(source.parties, intake?.people ?? [], "a person");
   for (const member of await db.organizationMember.findMany({
     where: { organizationId: workspace.id },
     select: { user: { select: { name: true, username: true } } },

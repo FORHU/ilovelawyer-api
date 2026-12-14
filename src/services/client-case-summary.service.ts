@@ -61,7 +61,7 @@ export default class ClientCaseSummarySvc {
       payload: { format: "pdf", lang, intakeStatus: intake.status, bytes: buffer.length },
     });
 
-    return { buffer, filename: caseSummaryFilename(found.title, new Date(), workspace.tenantCode) };
+    return { buffer, filename: caseSummaryFilename(summary.title, new Date(), workspace.tenantCode) };
   }
 
   /** The same case summary PDF plus every file the client uploaded to the case, as a streamed ZIP
@@ -89,9 +89,6 @@ export default class ClientCaseSummarySvc {
       throw new HttpError("There's nothing to put in a case summary yet. Tell us about your case in the chat first.", 409, "INTAKE_EMPTY");
     }
 
-    const filename = caseBundleFilename(found.title, new Date(), workspace.tenantCode);
-    onFilename?.(filename);
-
     const summary = buildCaseSummaryDocument({
       title: found.title,
       areas: found.areas.map((a) => a.name),
@@ -104,6 +101,8 @@ export default class ClientCaseSummarySvc {
       tenantCode: workspace.tenantCode,
       lang,
     });
+    const filename = caseBundleFilename(summary.title, new Date(), workspace.tenantCode);
+    onFilename?.(filename);
     const pdfBuffer = await renderCaseSummaryToPdf(summary);
 
     const zip = new ZipWriter(sink);

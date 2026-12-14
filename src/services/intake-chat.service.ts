@@ -8,8 +8,7 @@ import CaseAreaSvc from "./case-area.service";
 import ClientIntakeSvc from "./client-intake.service";
 import IntakeChatGenerationQueue, { IntakeChatGenerationJob } from "../queues/intake-chat-generation.queue";
 import { streamIntakeChatWonderMessage, getChatWonderSessionIdForIntake, IntakeGenerationCancelledError } from "../utils/intakeChatWonder";
-import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
-import { excerptsWithHandles } from "../utils/case-document-handles";
+import { chatDocumentContext } from "./intake-document-context";
 import { caseDetailsBlock, intakeFacts, readinessBlock } from "../utils/client-intake-extract";
 import { redis } from "../lib/redis";
 import { emitToUser } from "../lib/socket";
@@ -35,7 +34,6 @@ interface IntakeGenerationControl {
 
 const CANCEL_POLL_INTERVAL_MS = 1_000;
 const CHAT_WONDER_SESSION_TTL_S = 60 * 60 * 24; // 1 day, same as the lawyer/client pipeline's session TTL
-const MAX_DOCUMENT_EXCERPT_CHARS = 12_000;
 
 /** How much of the earlier chat is handed to a new Chat Wonder session (see earlierConversationBlock). */
 const EARLIER_CONVERSATION_MAX_MESSAGES = 30;
@@ -385,19 +383,10 @@ export default class IntakeChatSvc {
     // instead of leaking an internal uuid into the client's chat.
     let scopeDocs: { id: string; name: string }[] = [];
     try {
-      const docs = await DocumentRepo.listAllByCase(caseId);
+      const docs = (await DocumentRepo.listAllByCase(caseId)).filter(d => d.status === "ACTIVE");
       scopeDocs = docs.map((d) => ({ id: d.id, name: d.name }));
       const ready = docs.filter((d) => d.ragStatus === "READY").map((d) => ({ id: d.id, name: d.name }));
-      if (ready.length) {
-        const pack = await buildFactExcerptPack(ready);
-        if (pack.text) {
-          const excerpts = excerptsWithHandles(pack.text.slice(0, MAX_DOCUMENT_EXCERPT_CHARS), ready);
-          documentExcerptContext = wrapExtractedText(
-            "Facts already given in the client's uploaded documents — check here before asking something a document already answers.",
-            excerpts,
-          );
-        }
-      }
+      documentExcerptContext = await chatDocumentContext(caseId, ready);
     } catch (err) {
       logger.warn("Intake chat generation: document excerpt grounding unavailable, continuing without it", { err, caseId });
     }

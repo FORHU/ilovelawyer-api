@@ -125,6 +125,8 @@ export interface CaseIntake {
   updates: { allowed: boolean; leftToday: number };
   /** AI-written, neutral. Always shown labelled as an AI summary, never as established fact. */
   summary: string | null;
+  /** The saved case name cites a superseded fact. Use a neutral heading for the brief. */
+  useCaseAreaForBriefTitle?: boolean;
   people: IntakePerson[];
   timeline: IntakeEvent[];
   facts: IntakeItem[];

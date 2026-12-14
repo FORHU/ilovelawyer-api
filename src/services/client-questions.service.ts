@@ -6,7 +6,8 @@ import CaseQuestionsRepo, { type CaseQuestionsRow } from "../repositories/case-q
 import type { ClientCaseRow } from "../repositories/client-case.repository";
 import type { CaseIntake } from "../types/client-intake";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
-import { assertClientAiOpen } from "../constants/client-sites.constants";
+import { assertClientAiOpen, clientAiUnlimited } from "../constants/client-sites.constants";
+import { chatDocumentContext } from "./intake-document-context";
 import { caseDetailsBlock, intakeFacts, introducesSelf, isIntakeAside, parseIncidentTown } from "../utils/client-intake-extract";
 import LlmUsageRepo from "../repositories/llm-usage.repository";
 import { CLIENT_INTAKE_AI_BUDGET_USD } from "../config";
@@ -275,23 +276,47 @@ export default class ClientQuestionsSvc {
     }
     if (row && !row.plan) throw planningChanged();
     if (await IntakeChatRepo.hasPendingTurn(caseId)) throw new HttpError("A reply is being written.", 409, "TURN_IN_PROGRESS");
-    if (await LlmUsageRepo.sumCostUsd(caseId) >= CLIENT_INTAKE_AI_BUDGET_USD) {
+    if (!clientAiUnlimited(workspace.tenantCode) && await LlmUsageRepo.sumCostUsd(caseId) >= CLIENT_INTAKE_AI_BUDGET_USD) {
       if (!input) return state;
       throw new HttpError("This case has reached its intake AI usage limit.", 402, "INTAKE_BUDGET_REACHED");
     }
-    const intake = await ClientIntakeSvc.get(workspace, caseId);
-    const account = conversationLines(input ? thread : thread.filter((m) => m.id !== after));
+    const previous = input ? thread : thread.filter(m => m.id !== after);
+    const turn = await ClientQuestionsSvc.interpret(workspace, userId, c, previous, text, !input);
+    const messageId = input ? randomUUID() : last!.id;
+    const { edits, reply } = turn;
+    const place = await ClientQuestionsSvc.applyTurn(workspace, userId, c, plan, text, messageId, turn);
+    const saved = await CaseQuestionsRepo.saveConversation(caseId, workspace.id, userId, { after, messageId, text: input ? text : undefined,
+      reply, previous: row, plan: edits.length ? plan : undefined, place });
+    if (saved) {
+      await IntakeChatSvc.forgetSession(caseId).catch(() => logger.warn("Client intake: could not clear interview context", { caseId }));
+      await ClientIntakeSvc.scheduleAuto(caseId, userId, "questions");
+    }
+    const latest = await readConversation(caseId);
+    if (!saved && input && !alreadySaved(latest.messages, input.after, text)) throw new HttpError("Your conversation has changed. Please try again.", 409, "QUESTION_NOT_CURRENT");
+    return currentFactRows(workspace, caseId, latest.state, latest.plan);
+  }
+
+  /** Interpret an incoming source message against the same evidence and corrected file on every intake surface. */
+  private static async interpret(workspace: ClientWorkspace, userId: string, c: ClientCaseRow, earlier: Awaited<ReturnType<typeof IntakeChatRepo.listByCase>>, text: string, opening: boolean, savedDetails?: Map<QuestionDetail, string>) {
+    const caseId = c.id;
+    const [intake, evidence] = await Promise.all([
+      ClientIntakeSvc.get(workspace, caseId),
+      chatDocumentContext(caseId, c.documents.filter(doc => doc.ragStatus === "READY")),
+    ]);
+    const account = conversationLines(earlier);
+    const messages = earlier.map(m => ({ role: m.role, text: m.content }));
     const draft = JSON.stringify({ caseFile: intakeFacts(intake), location: c.jurisdiction, region: c.ukJurisdiction,
       documents: c.documents.map((doc) => ({ name: doc.name, status: doc.ragStatus })) });
-    const openingRead = !input && !!intake.generatedAt;
-    const prompt = conversationPrompt(account, draft, text, workspace.tenantCode, openingRead);
+    const openingRead = opening && !!intake.generatedAt;
+    const prompt = conversationPrompt(account, draft, text, workspace.tenantCode, openingRead) + (savedDetails
+      ? `\nThis message is already saved. The following are the prior accepted field values: ${JSON.stringify(Object.fromEntries(savedDetails))}. Record any explicit revision to those values even if the background draft already quotes the new message. Other facts are read separately. The reply is internal and will not be sent.` : "");
     const ownWords = messages.filter((m) => m.role === "user").map((m) => m.text);
     const knownPeople = [...intake.people.map((p) => p.name), ...ownWords].join("\n");
     const language = languageOf(`${messages.find((m) => m.role === "user")?.text ?? ""}\n${text}`);
     // The speaker's own introduction rules out their existing opposing role even if
     // the model's narrative review fails. It alone cannot distinguish a client from a
     // helper. Accept a more specific role only from a sourced proposed classification.
-    const speaker = input && intake.formFields.opponents?.find(p => introducesSelf(text, p.name));
+    const speaker = opening ? undefined : intake.formFields.opponents?.find(p => introducesSelf(text, p.name));
     const selfEdit: FactEdit | undefined = speaker ? { detail: "otherSide", value: "", evidence: text,
       people: [{ name: speaker.name, kind: "unknown" }] } : undefined;
     function includeSpeaker(edits: FactEdit[]) {
@@ -304,13 +329,14 @@ export default class ClientQuestionsSvc {
       return edits;
     }
     const generate = async (instruction: string) => {
-      const raw = await callChatWonderRest(instruction, await getChatWonderSessionId(), undefined, workspace.tenantCode,
+      const raw = await callChatWonderRest([instruction, evidence].filter(Boolean).join("\n\n"), await getChatWonderSessionId(), undefined, workspace.tenantCode,
         { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
       return String(raw.response ?? raw.intermediate_response ?? "");
     };
     const readProposal = (raw: string) => {
       const proposal = parseTurn(raw, text, language, `${ownWords.join("\n")}\n${draft}`, knownPeople, true, openingRead);
       if (!proposal?.reply) return null;
+      if (savedDetails) proposal.edits = proposal.edits.filter(edit => savedDetails.has(edit.detail));
       const placeEdit = proposal.edits.find((edit) => edit.detail === "place");
       if (placeEdit) {
         if (!proposal.town && !(workspace.tenantCode === "UK" && ukPlaceChipOf(placeEdit.evidence ?? text))) return null;
@@ -330,7 +356,10 @@ export default class ClientQuestionsSvc {
       amended = undefined;
       if (!result?.reply) continue;
       const preview = applyFactEdits(structuredClone(intake), [{ id: "conversation", messageId: "new", question: "", why: "", answer: text, skipped: false, edits: result.edits }]);
-      const verdict = parseConversationReview(await generate(reviewConversationPrompt(account, draft, text, result, intakeFacts(preview))));
+      const review = savedDetails
+        ? `[intake file] Verify these proposed changes to previously accepted case fields against the client's latest words. Check role, amount, field, attribution and literal evidence. A proposal may omit unrelated fields. Return {"accepted":true} if the edits preserve what is still true and apply each explicit change to the prior accepted values. Otherwise return {"accepted":false,"reason":"all errors","corrected":{"reply":"Reviewed","edits":[...]}} with every supported correction. This is an internal check of the edits only.\n${JSON.stringify({ prior: Object.fromEntries(savedDetails), account, draft, text, edits: result.edits })}`
+        : reviewConversationPrompt(account, draft, text, result, intakeFacts(preview));
+      const verdict = parseConversationReview(await generate(review));
       if (verdict !== true) {
         feedback = verdict.feedback;
         amended = verdict.corrected && readProposal(verdict.corrected) ? verdict.corrected : undefined;
@@ -370,7 +399,12 @@ export default class ClientQuestionsSvc {
       else acknowledgment = language === "ko" ? `${confirmed}님을 상대방 명단에서 뺐어요.` : filipino ? `Inalis ko si ${confirmed} sa listahan ng kabilang panig.` : `I've removed ${confirmed} from the other side.`;
       reply = result?.reply ? `${reply} ${acknowledgment}` : acknowledgment;
     }
-    const messageId = input ? randomUUID() : last!.id;
+    return { edits, result, reply };
+  }
+
+  private static async applyTurn(workspace: ClientWorkspace, userId: string, c: ClientCaseRow, plan: QuestionPlan, text: string, messageId: string,
+    { edits, result }: { edits: FactEdit[]; result: InterpretedAnswer | null }) {
+    const caseId = c.id;
     let place;
     for (const edit of edits) {
       if (edit.detail === "place") {
@@ -390,15 +424,55 @@ export default class ClientQuestionsSvc {
       revisePending(plan, edits, workspace);
       plan.turns.push({ id: "conversation", question: "", why: "", answer: text, skipped: false, messageId, edits });
     }
-    const saved = await CaseQuestionsRepo.saveConversation(caseId, workspace.id, userId, { after, messageId, text: input ? text : undefined,
-      reply, previous: row, plan: edits.length ? plan : undefined, place });
-    if (saved) {
-      await IntakeChatSvc.forgetSession(caseId).catch(() => logger.warn("Client intake: could not clear interview context", { caseId }));
-      await ClientIntakeSvc.scheduleAuto(caseId, userId, "questions");
+    return place;
+  }
+
+  /** A Story edit or a completed Interview turn already has its own transcript entry.
+   * If the file has accepted edits, interpret the later message before reapplying them.
+   * Use the same review as Questions without appending another reply or charging chat credits. */
+  static async reviewSavedMessages(caseId: string, userId: string, through: string, savedPlan: QuestionPlan): Promise<boolean> {
+    const firstEdit = savedPlan.turns?.find(turn => turn.messageId && turn.edits?.length)?.messageId;
+    if (!firstEdit || firstEdit === through || savedPlan.reviewedMessageId === through) return false;
+    const thread = await IntakeChatRepo.listByCase(caseId);
+    const positions = new Map(thread.map((message, index) => [message.id, index]));
+    const last = positions.get(through) ?? -1;
+    const first = Math.max(positions.get(firstEdit) ?? -1, positions.get(savedPlan.reviewedMessageId ?? "") ?? -1);
+    if (first < 0 || last <= first) return false;
+    const paired = new Set(thread.filter(m => m.role === "assistant").map(m => m.parentMessageId));
+    const pending = thread.slice(first + 1, last + 1).filter(m => m.role === "user" &&
+      (m.replyStatus === "DONE" || (m.replyStatus == null && !paired.has(m.id))));
+    if (!pending.length) return false;
+    const workspace = await ClientCaseSvc.workspaceFor(userId, "");
+    let changed = false;
+    for (const message of pending) {
+      const row = await CaseQuestionsRepo.find(caseId);
+      if (!row?.plan || row.plan.reviewedMessageId === message.id || row.plan.turns?.some(t => t.messageId === message.id)) continue;
+      const c = await ClientCaseSvc.load(workspace, caseId);
+      const position = positions.get(message.id)!;
+      const earlier = thread.slice(0, position);
+      const savedDetails = new Map<QuestionDetail, string>();
+      for (const t of row.plan.turns ?? []) {
+        if ((positions.get(t.messageId ?? "") ?? -1) < position) {
+          for (const edit of t.edits ?? []) savedDetails.set(edit.detail, edit.value);
+        }
+      }
+      const turn = await ClientQuestionsSvc.interpret(workspace, userId, c, earlier, message.content, false, savedDetails);
+      if (!turn.result && !turn.edits.length) break;
+      // A newer accepted edit on the same subject wins even if its background job
+      // runs first. Unrelated edits from this message still belong in the file.
+      const later = row.plan.turns?.findIndex(t => t.messageId && (positions.get(t.messageId) ?? Infinity) > position) ?? -1;
+      if (later >= 0) {
+        const newer = row.plan.turns!.slice(later).flatMap(t => t.edits ?? []);
+        turn.edits = turn.edits.filter(edit => !newer.some(next => next.detail === edit.detail ||
+          next.people?.some(p => edit.people?.some(q => q.name.toLowerCase() === p.name.toLowerCase()))));
+      }
+      const place = await ClientQuestionsSvc.applyTurn(workspace, userId, c, row.plan, message.content, message.id, turn);
+      if (later >= 0 && turn.edits.length) row.plan.turns!.splice(later, 0, row.plan.turns!.pop()!);
+      row.plan.reviewedMessageId = message.id;
+      if (!await CaseQuestionsRepo.saveReviewed(caseId, workspace.id, row.updatedAt, row.plan, place)) break;
+      changed = true;
     }
-    const latest = await readConversation(caseId);
-    if (!saved && input && !alreadySaved(latest.messages, input.after, text)) throw new HttpError("Your conversation has changed. Please try again.", 409, "QUESTION_NOT_CURRENT");
-    return currentFactRows(workspace, caseId, latest.state, latest.plan);
+    return changed;
   }
 
   /** Starts the questions, or picks them up where the client left off. */

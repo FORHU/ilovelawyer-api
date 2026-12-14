@@ -1,5 +1,7 @@
 import type { GraphifyConnections, GraphifyGraph } from "../lib/graphify-client";
 
+export const GRAPH_LINK_KINDS = ["DUPLICATE", "VERSION_OF", "SIMILAR_CONTENT", "SHARES_ENTITY", "REFERENCES", "SAME_THREAD", "SAME_EVENT"];
+
 export interface GraphNodeDocument {
   id: string;
   name: string;

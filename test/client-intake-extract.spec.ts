@@ -26,8 +26,15 @@ function reply(obj: unknown): string {
 
 describe("Client intake extraction", () => {
   describe("parseIntakeReply", () => {
+    it("renders the summary as plain prose and preserves a road name or document reference that is a case fact", () => {
+      const raw = "The road (M1) was closed (M1, M3). 접수 번호는 **KR8421**입니다(D1 p.1, D2 p.1).";
+      expect(parseIntakeReply(reply({ summary: raw }), docs, messages)?.summary).to.equal("The road (M1) was closed. 접수 번호는 KR8421입니다.");
+    });
     it("separates conversation about adding a document from a real case development in the same message", () => {
       for (const [preface, question, development] of [
+        ["은행 내역을 보고 정정합니다.", "파일을 첨부해도 될까요?", "오늘 집주인이 보증금을 돌려줬어요."],
+        ["After reviewing the statement, I'm correcting what I said.", "Can I attach the statement?", "The landlord returned the deposit."],
+        ["Itatama ko ang nauna kong sinabi.", "Puwede ko bang i-upload ang kontrata bukas?", "Ibinalik ang deposito."],
         ["I checked the lease.", "Can I add the lease tomorrow?", "The landlord returned my deposit today."],
         ["계약서를 다시 확인했어요.", "문자 파일은 내일 올려도 될까요?", "오늘 집주인이 보증금을 돌려줬어요."],
         ["Tiningnan ko ang kontrata.", "Puwede ko bang i-upload ang kontrata bukas?", "Ibinalik na ng may-ari ang deposito."],
