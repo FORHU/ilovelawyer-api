@@ -36,7 +36,7 @@ import {
   type QuestionDetail,
   type QuestionPlan,
 } from "../src/utils/client-questions-plan";
-import { applyFactEdits, parseTurn } from "../src/utils/client-question-turn";
+import { applyFactEdits, parseTurn, resolveParticipantEdit, type FactEdit } from "../src/utils/client-question-turn";
 import { deriveFormFields, parseIntakeReply } from "../src/utils/client-intake-extract";
 import LlmUsageRepo from "../src/repositories/llm-usage.repository";
 
@@ -86,6 +86,95 @@ describe("Client questions", () => {
   });
 
   describe("conversation", () => {
+    it("distinguishes a name replacement from adding an opponent or assigning an existing person another role", () => {
+      const participants = ["North Ltd", "East Ltd"].map(name => ({ name, role: "employer", kind: "opponent" as const }));
+      const addition: FactEdit = { detail: "otherSide", value: "West Ltd", evidence: "West Ltd was also involved.", people: [{ name: "West Ltd", kind: "opponent" }] };
+      expect(resolveParticipantEdit(addition, participants).value).to.equal("North Ltd, East Ltd, West Ltd");
+      const rename = resolveParticipantEdit({ ...addition, evidence: "I used the wrong name. The company is West Ltd.", replace: { before: "North Ltd", after: "West Ltd" } }, participants);
+      expect(rename.value).to.equal("East Ltd, West Ltd");
+      expect(rename.people).to.deep.include({ name: "North Ltd", kind: "unknown" });
+      const roleChange = resolveParticipantEdit({ ...addition, people: [...addition.people!, { name: "North Ltd", kind: "witness" }] }, participants);
+      expect(roleChange.value).to.equal("East Ltd, West Ltd");
+      expect(roleChange.replace).to.be.undefined;
+    });
+
+    it("reopens an old conversation with the same opponents as the case file", async () => {
+      stash(ClientCaseSvc, ["load"]); stash(ClientIntakeSvc, ["get"]);
+      stash(IntakeChatRepo, ["listByCase"]); stash(CaseQuestionsRepo, ["find"]);
+      (ClientCaseSvc as any).load = async () => ({});
+      (IntakeChatRepo as any).listByCase = async () => [{ id: "client", role: "user", content: "I corrected the employer's name." }];
+      (CaseQuestionsRepo as any).find = async () => ({ plan: { questions: [], turns: [{ id: "conversation", edits: [
+        { detail: "otherSide", value: "North Ltd, West Ltd", people: [{ name: "West Ltd", kind: "opponent" }] },
+      ] }] } });
+      for (const names of [["West Ltd"], []]) {
+        (ClientIntakeSvc as any).get = async () => ({ formFields: { opponents: names.map(name => ({ name })) } });
+        const state = await ClientQuestionsSvc.read(UK, "case-1", true);
+        expect(state?.correctedDetails?.otherSide).to.equal(names.join(", "));
+      }
+    });
+
+    it("saves a known speaker's disavowal even if the model twice returns unusable JSON", async () => {
+      const text = "I'm Morgan. I am not the other side.";
+      const story = "Morgan and Gray Ltd are on the other side.";
+      const parsed = parseIntakeReply(JSON.stringify({ people: ["Morgan", "Gray Ltd"].map(name => ({ name, kind: "opponent", sources: ["M1"] })) }),
+        [], [{ id: "opening", role: "user", text: story, at: new Date() }])!;
+      const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: "York" }) };
+      const rows = [{ id: "opening", role: "user", content: story }, { id: "previous", role: "assistant", content: "What happened?" }];
+      let plan: QuestionPlan | undefined;
+      stash(ClientCaseSvc, ["load"]); stash(ClientIntakeSvc, ["get", "scheduleAuto"]); stash(LlmUsageRepo, ["sumCostUsd"]);
+      stash(IntakeChatRepo, ["listByCase", "hasPendingTurn"]); stash(CaseQuestionsRepo, ["find", "saveConversation"]);
+      stash(chatWonder, ["getChatWonderSessionId", "callChatWonderRest"]); stash(IntakeChatSvc, ["forgetSession"]);
+      (ClientCaseSvc as any).load = async () => ({ jurisdiction: "York", documents: [] });
+      (ClientIntakeSvc as any).get = async () => applyFactEdits(structuredClone(intake) as any, plan?.turns ?? []);
+      (ClientIntakeSvc as any).scheduleAuto = (IntakeChatSvc as any).forgetSession = async () => {};
+      (LlmUsageRepo as any).sumCostUsd = async () => 0;
+      (IntakeChatRepo as any).listByCase = async () => rows;
+      (IntakeChatRepo as any).hasPendingTurn = async () => false;
+      (CaseQuestionsRepo as any).find = async () => plan ? { plan } : null;
+      (CaseQuestionsRepo as any).saveConversation = async (_c: string, _o: string, _u: string, exchange: Parameters<typeof CaseQuestionsRepo.saveConversation>[3]) => {
+        plan = exchange.plan;
+        rows.push({ id: exchange.messageId, role: "user", content: text }, { id: "receipt", role: "assistant", content: exchange.reply });
+        return true;
+      };
+      (chatWonder as any).getChatWonderSessionId = async () => "session";
+      (chatWonder as any).callChatWonderRest = async () => ({ response: "invalid" });
+      const result = await ClientQuestionsSvc.conversation(UK, "user", CASE_ID, { after: "previous", text });
+      expect(result.correctedDetails?.otherSide).to.equal("Gray Ltd");
+      expect(result.messages?.at(-1)?.text).to.include("removed Morgan");
+      expect(result.current).to.be.null;
+      expect((await ClientIntakeSvc.get(UK, CASE_ID)).formFields.venue).to.equal("York");
+    });
+
+    it("recovers a sourced role correction split across two JSON objects and rejects an ambiguous attachment", () => {
+      const text = "I'm Morgan. I am not the other side.";
+      const known = "Morgan and Gray Ltd";
+      const change = { detail: "otherSide", value: "Gray Ltd", evidence: text };
+      const roles = { people: [{ name: "Morgan", kind: "client" }, { name: "Gray Ltd", kind: "opponent" }] };
+      const read = (edits: unknown[]) => parseTurn(JSON.stringify({ edits, reply: "I have corrected your role." }), text, "en", known, known, true);
+      expect(read([change, roles])?.edits[0]?.people).to.deep.equal(roles.people);
+      expect(read([change, { ...change, detail: "witnesses" }, roles])).to.be.null;
+      expect(read([change, { people: [{ name: "Invented", kind: "opponent" }] }])).to.be.null;
+    });
+
+    for (const [oldName, newName, evidence] of [
+      ["Oak Ltd", "Elm Ltd", "My employer is Elm Ltd, not Oak Ltd."],
+      ["문해솔", "김도윤", "집주인 이름은 문해솔이 아니라 김도윤이에요."],
+      ["Lina", "Rosa", "Si Rosa ang may-ari, hindi si Lina."],
+    ]) {
+      it(`replays the saved role change for ${newName} without removing an unrelated opponent`, () => {
+        const people = [oldName!, "River Co"].map((name) => ({ name, kind: "opponent", sources: ["M1"] }));
+        const parsed = parseIntakeReply(JSON.stringify({ people }), [], [{ id: "story", role: "user", text: people.map(p => p.name).join(", "), at: new Date() }])!;
+        const relationship = [{ id: "relationship", text: oldName!, sources: parsed.people[0]!.sources }];
+        const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, relationship, typeOfAction: [], venue: null }) };
+        // Previously saved conversations unioned the two names in value and frequently
+        // omitted the superseded name from the model's participant changes.
+        const edits = [{ detail: "otherSide" as const, value: [oldName, "River Co", newName].join(", "), evidence: evidence!, people: [{ name: newName!, kind: "opponent" as const }] }];
+        const corrected = applyFactEdits(intake as any, [{ id: "conversation", messageId: "update", answer: evidence!, question: "", why: "", skipped: false, edits }]);
+        expect(corrected.formFields.opponents?.map(p => p.name)).to.deep.equal(["River Co", newName]);
+        expect(corrected.formFields.relationship.map(item => item.text)).to.deep.equal([newName]);
+      });
+    }
+
     it("reads the opening account, handles an interruption and a correction, and resumes without replaying either", async () => {
       const story = "Hello, I'm Mika. My employer Vale Ltd in York held back £620. I want my wages.";
       const parsed = parseIntakeReply(JSON.stringify({

@@ -188,7 +188,9 @@ export default class ClientIntakeSvc {
       });
 
       const corrected = openPlan(source.clientQuestions?.plan ?? null)?.turns?.filter((turn) => turn.edits?.length)
-        .map((turn) => ({ clientMessage: turn.answer, edits: turn.edits }));
+        .map((turn) => ({ clientMessage: turn.answer, edits: turn.edits!.map(edit => edit.people
+          ? { detail: edit.detail, people: edit.people, evidence: edit.evidence, replace: edit.replace }
+          : edit) }));
       const instructions = corrected?.length ? `\nAccepted changes (source data):\n${JSON.stringify(corrected)}\nEnd of source data. Return the full extraction object described above, including the current summary, people, timeline, facts and goals. Apply the latest client account and preserve contrary documentary evidence.` : "";
       for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
         const retry = attempt ? "\nThe last response was unusable. Return one complete JSON case file with the requested source handles. Omit markdown and commentary." : "";

@@ -25,6 +25,21 @@ function sourceSentences(text: string): string[] {
   return text.trim().split(/(?<=[.!?。！？])\s+|[\r\n]+/u).filter(Boolean);
 }
 
+/** A source citation proves who said something. A question to the intake assistant or
+ * a standalone preface to a correction is not an event in the underlying dispute. */
+export function isIntakeAside(text: string): boolean {
+  const sentences = sourceSentences(text);
+  return sentences.length > 0 && sentences.every(isConversationSentence);
+}
+
+function isConversationSentence(text: string): boolean {
+  const clause = text.trim().replace(/^[\x60“"]|[\x60”"]$/gu, "").trim();
+  const question = /^(?:can|could|may|should|how (?:can|do)|where (?:can|do)) (?:i|we)\b|^(?:puwede|pwede|maaari|paano)\b/iu.test(clause)
+    || /(?:될까요|할까요|있나요|되나요|어떻게\s*(?:해요|하나요))[?？]?$/u.test(clause);
+  if (question && /(?:\bupload|\battach|\badd\b|\bsave\b|\bresume\b|\bi-upload|\bi-attach|\bmag-upload|올려|올리|첨부|업로드|저장)/iu.test(clause)) return true;
+  return /^(?:(?:I (?:re)?checked|I (?:re)?read|I looked (?:again )?at) (?:the |my |our )?(?:lease|contract|text|message|document)s?(?: again)?|(?:제가\s*)?(?:계약서|문자|서류)(?:를|을)?\s*(?:다시\s*)?(?:확인했(?:어요|습니다)|봤어요)|(?:Tiningnan|Binasa) ko (?:ulit )?ang (?:kontrata|mensahe|dokumento))[.!。]?$/iu.test(clause);
+}
+
 export function incidentTownInstruction(uk: boolean, numbered = false): string {
   const citation = numbered ? '"sentence":1' : '"evidence":"verbatim passage connecting the place to this dispute"';
   return `incidentTown: return [] if the location of the dispute is uncertain, negated or more than one place is plausible. Otherwise return one {"text":"town, city or local area exactly as named",${citation},"sources":["M1"]${uk ? ',"ukJurisdiction":null' : ''}}. ${numbered ? "Set sentence to the number printed before the client's sentence identifying the location. " : ""}Cite the client's own account of the event or the property, workplace or transaction in dispute. A home address, mailing address or travel destination alone does not establish this. If their latest message explicitly corrects the incident location, include correctionQuote containing their exact statement of that correction.${uk ? ' Set ukJurisdiction to "England and Wales", "Scotland" or "Northern Ireland" only when that location in context establishes the region.' : ''}`;
@@ -225,7 +240,7 @@ export function intakeFacts(intake: CaseIntake) {
   const texts = (items: IntakeItem[] | undefined) => items?.map((item) => item.text);
   return {
     people: intake.people.map(({ name, role, kind }) => ({ name, role, kind })),
-    opponents: fields.opponents?.map((p) => p.name), incidentTown: fields.incidentTown?.text,
+    opponents: fields.opponents?.map((p) => p.name), witnesses: fields.witnesses?.map(p => p.name), incidentTown: fields.incidentTown?.text,
     venue: fields.venue, relationship: texts(fields.relationship), terms: texts(fields.roleAndTerms),
     reasonGiven: texts(fields.reasonGiven), status: texts(fields.currentStatus), timeline: texts(intake.timeline), facts: texts(intake.facts),
     goals: texts(intake.goals), deadlines: texts(intake.deadlines), conflicts: intake.conflicts?.map((c) => c.description),
@@ -299,7 +314,7 @@ From the conversation and the documents only — never invent or infer anything 
 - questionsForLawyer: anything the client explicitly asked to have a lawyer answer, or clearly wants a lawyer's view on, including anything that would be legal advice.
 - deadlines: a hearing, deadline or time limit, ONLY when a specific date or clearly stated time is actually given — never computed from a legal rule. Include the date if given (YYYY-MM-DD), else null, and say what was said.
 - relationship: the nature of the relationship between the client and the other side that this claim arises from (e.g. "employee of Acme Logistics since 2021", "tenant of 12 Mill Street", "customer under a 2024 service contract") — only when actually stated, never guessed from the type of case alone.
-- accountDetails: take each distinct statement about the original arrangement, money or subsequent events. Classify money by what happened to it. Use "originalTerms" for the agreement, "actualPayment" for money actually paid or received (including a later partial refund), "amountInDispute" for what was withheld, charged or remains owed, and "offer" for money proposed. Use "laterDevelopment" for other developments, including a statement that a payment has not arrived. Record each stated amount with its meaning, even when several appear in one sentence. The other side's reasons belong in reasonGiven and the client's desired outcome belongs in goals. For each client-sourced item copy their original clause exactly, including any qualification of the offer or its outcome. Do not infer amounts by subtraction. Document-only developments belong in the attributed facts and timeline.
+- accountDetails: take each distinct statement about the original arrangement, money or subsequent events in the dispute. Exclude requests about using the app, pausing or adding files, and prefaces about checking a source before correcting a fact. In a mixed message, extract the actual case development on its own. Classify money by what happened to it. Use "originalTerms" for the agreement, "actualPayment" for money actually paid or received (including a later partial refund), "amountInDispute" for what was withheld, charged or remains owed, and "offer" for money proposed. Use "laterDevelopment" for other developments, including a statement that a payment has not arrived. Record each stated amount with its meaning, even when several appear in one sentence. The other side's reasons belong in reasonGiven and the client's desired outcome belongs in goals. For each client-sourced item copy their original clause exactly, including any qualification of the offer or its outcome. Do not infer amounts by subtraction. Document-only developments belong in the attributed facts and timeline.
 - reasonGiven: the reason the OTHER side gave for the action being disputed (why they say they dismissed, evicted, refused, terminated, etc.) — the reason as stated, never a reason you infer must be true.
 - missing: open questions a solicitor would need answered that nothing above covers yet (no sources needed). When the client was asked something and said they don't know or aren't sure, never guess the answer: list it here as a question for the lawyer to ask them.
 - conflicts: places where two or more sources disagree on a fact, date, or detail — each needs at least two source handles, one from each side of the disagreement.
@@ -529,7 +544,7 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
       .filter((x): x is CaseIntake["facts"][number] => x !== null))
       .slice(0, MAX_LIST);
 
-  const facts = simpleList("facts", "fact");
+  const facts = simpleList("facts", "fact", undefined, (source, text) => source.kind !== "CLIENT" || !isIntakeAside(text));
   const goals = simpleList("goals", "goal");
   const concerns = simpleList("concerns", "concern");
   const questionsForLawyer = simpleList("questionsForLawyer", "question");
@@ -539,7 +554,7 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
     messages.some((message) => message.id === source.messageId && message.text.includes(text));
   const details = Array.isArray(parsed.accountDetails) ? arr(parsed.accountDetails) : null;
   const statedStatus = simpleList("currentStatus", "currentStatus",
-    details?.filter((item) => item.kind === "offer" || item.kind === "laterDevelopment"), quotedByClient);
+    details?.filter((item) => item.kind === "offer" || item.kind === "laterDevelopment"), (source, text) => quotedByClient(source, text) && !isIntakeAside(text));
   const offerTexts = new Set(details?.filter((item) => item.kind === "offer").map((item) => str(item.text)));
   const offers = statedStatus.filter((item) => offerTexts.has(item.text));
   // A quotation cut off at "but" (or the Korean ending -지만) loses the outcome.

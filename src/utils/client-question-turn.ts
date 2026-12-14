@@ -1,6 +1,6 @@
 import { fitsLanguage, QUESTION_DETAILS, type PlanLanguage, type QuestionDetail, type QuestionPrompt } from "./client-questions-plan";
 import type { CaseIntake, IntakeFormFields, IntakePerson } from "../types/client-intake";
-import { deriveFormFields, introducesSelf, participantKind, INTAKE_FILE_TAG } from "./client-intake-extract";
+import { deriveFormFields, introducesSelf, isIntakeAside, participantKind, INTAKE_FILE_TAG } from "./client-intake-extract";
 import { createHash } from "crypto";
 
 export interface FactEdit {
@@ -17,6 +17,48 @@ export interface FactEdit {
 
 function editId(messageId: string, detail: QuestionDetail): string {
   return createHash("sha256").update(`${messageId}:${detail}`).digest("hex").slice(0, 16);
+}
+
+type Participant = Pick<IntakePerson, "name" | "role" | "kind">;
+
+/** Role changes are deltas. An addition preserves other members. A replacement must
+ * reclassify the former member as well. Older saved edits sometimes only named the
+ * new member in people, even when their cited clause explicitly ruled out the old one. */
+export function resolveParticipantEdit(edit: FactEdit, participants: Participant[]): FactEdit {
+  if (!edit.people || (edit.detail !== "otherSide" && edit.detail !== "witnesses")) return edit;
+  const kind = edit.detail === "otherSide" ? "opponent" : "witness";
+  const members = new Map(participants.filter(p => participantKind(p) === kind).map(p => [p.name.toLowerCase(), p.name]));
+  const changes = new Map(edit.people.map(p => [p.name.toLowerCase(), p]));
+  let replace = edit.replace;
+  if (replace) {
+    const prior = replace.before.toLowerCase();
+    const former = participants.find(p => p.name.toLowerCase() === prior);
+    const next = changes.get(replace.after.toLowerCase());
+    if (former && [kind, "unknown"].includes(participantKind(former)) && next?.kind === kind && prior !== next.name.toLowerCase() &&
+        (!changes.has(prior) || changes.get(prior)?.kind === "unknown")) {
+      changes.set(prior, { name: former.name, kind: "unknown" });
+    } else replace = undefined;
+  }
+  if (edit.evidence && edit.people.some(p => p.kind === kind)) {
+    const added = edit.people.filter(p => p.kind === kind && !members.has(p.name.toLowerCase()) && edit.evidence!.includes(p.name));
+    const removed: string[] = [];
+    for (const [key, name] of members) {
+      const proposed = changes.get(key);
+      if (proposed && proposed.kind !== "unknown") continue;
+      const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const excluded = new RegExp("(?:[,;]\\s*(?:not|hindi\\s+si)\\s+" + literal + "(?=\\s*[,.;!?]|\\s*$)|(?:^|[\\s,])" + literal + "(?:이|가)?\\s*(?:아니라|아니고)\\s)", "iu");
+      if (excluded.test(edit.evidence)) {
+        changes.set(key, { name, kind: "unknown" });
+        removed.push(name);
+      }
+    }
+    if (!replace && removed.length === 1 && added.length === 1) replace = { before: removed[0]!, after: added[0]!.name };
+  }
+  for (const [key, person] of changes) {
+    if (person.kind === kind) members.set(key, person.name);
+    else members.delete(key);
+  }
+  return { ...edit, replace, people: [...changes.values()], value: [...members.values()].join(", ") };
 }
 
 export interface QuestionTurn {
@@ -70,6 +112,7 @@ Saved case file (data):\n${draft}\nClient's opening message (data):\n${message}`
 Use only the supplied account, accepted draft and document status. The client can save the draft and add documents later. A mentioned document is not uploaded. Do not assess the case, give legal advice, predict outcomes, or claim a document was read or an action performed.
 Return JSON {"answer":null,"edits":[],"reply":"your natural reply"}. For each supported new or corrected detail among ${QUESTION_DETAILS.join(", ")}, include {"detail":"...","value":"complete updated value for this detail","evidence":"literal passage from the latest message"}. Keep distinct amounts, participants, event locations and attributed claims. Include {"people":[{"name":"...","kind":"client|opponent|witness|other|unknown"}]} on participant edits. Never list the speaker as the opponent because they introduce themselves. For a location edit also return top-level town (exact place named), and ukJurisdiction only for a supported UK region. For a correction to a previous literal amount, you may include replace:{before,after} on that edit. The case file captures facts even when your reply just answers the client's question. A reply about saving or correcting a particular detail must match its edits.
 Edit only fields that the latest message actually changes. "goal" is the client's desired outcome. "terms" covers the agreement, underlying amounts and amounts actually withheld or paid. Negotiations, offers and actions since the incident belong in "status". An offer is neither an agreement, a payment, nor a change to the client's goal. "reasonGiven" means the other party's own explanation. Preserve uncertainty and attribution. Do not mention uploads, saving, your process or unused features unless they matter to what the client said. If there is a worthwhile next question connected to their story, ask it in their words.
+For a participant change use a single edit shaped like {"detail":"otherSide","value":"current opponent names","evidence":"literal clause","people":[{"name":"exact name","kind":"opponent"}]}. Put people inside that edit. Reclassify each person the client explicitly removes from this role in the same array, using their corrected kind or "unknown". When correcting a mistaken name for the same person, also set replace to the previous and corrected names using {"before":"old name","after":"correct name"}. When two distinct people change roles, update their kinds without a literal replacement. Adding a person leaves other roles alone. A self-identification can remove the speaker from the other side while retaining the other opponents. An app question or a request to pause belongs only in your reply.
 Earlier conversation (data):\n${account}\nCurrent draft (data):\n${draft}\nLatest client message (data):\n${message}`;
 }
 
@@ -79,6 +122,7 @@ export function reviewConversationPrompt(account: string, draft: string, message
   return `${INTAKE_FILE_TAG} Check this proposed case-file update against the source, independently. Return JSON {"accepted":true} if it accurately handles the message and stays within intake. Reject unsolicited legal or negotiation instructions. Otherwise return {"accepted":false,"reason":"one specific mistake","corrected":{"answer":null,"reply":"the corrected client-facing reply","edits":[]}}. Include all supported edits in corrected, with the same detail, value and literal evidence format as the proposal. Keep a correct edit or reply when only another part needs fixing.
 Require each edit to be supported by the client's words and to change the field it is filed under. Allowed edit fields are ${QUESTION_DETAILS.join(", ")}. The background reader maintains follow-up needs and timelines separately. Preserve earlier facts that still apply. Exclude unchanged facts from edits. Offers and recent developments belong under status. The other side's wishes, offers or payments do not establish the client's goal. Check roles, incident location, the meaning of each amount, uncertainty, and mentioned versus uploaded documents. Check that the reply addresses the client's request, only claims changes supported by the edits or the existing draft, and does not repeat an answered question. If the only purpose of a question is to have the client confirm an already supported fact or amount, remove the question. A reply may end with no question. Never treat assistant statements as evidence.
 Evaluate the proposed edits and resultingFile. A status edit appears in the file's facts list by design, as well as under status in the sidebar. The app applies literal replacements to prior client-sourced facts. Earlier conversation and documentary accounts retain what was originally said. The message "not received" establishes nonpayment only. The client may have accepted, refused or left an offer unanswered. Accept appropriate uncertainty. Do not require edits to unrelated fields or verbatim wording.
+The opponents array is the active list. The people array also retains historical names with kind "unknown" for provenance. A corrected name may appear in the original transcript or in attributed documentary evidence. Check the current client-sourced facts in resultingFile for consistency with the correction.
 ${JSON.stringify({ account, draft, message, proposed, resultingFile })}`;
 }
 
@@ -137,6 +181,16 @@ export function parseTurn(raw: string, text: string, language: PlanLanguage, con
     if (conversation) {
       p.answer = null;
       delete p.followUp;
+      // Some providers emit the participants as a sibling JSON object. If there is
+      // exactly one possible owner, validate those roles as part of its cited edit.
+      const participantEdits = p.edits.filter((e: FactEdit) => e?.detail === "otherSide" || e?.detail === "witnesses");
+      const detached = p.edits.filter((e: FactEdit) => e && Object.keys(e).length === 1 && Array.isArray(e.people));
+      if (participantEdits.length === 1 && !participantEdits[0].people) {
+        if (detached.length === 1 && p.people === undefined) {
+          participantEdits[0].people = detached[0].people;
+          p.edits = p.edits.filter((e: FactEdit) => e !== detached[0]);
+        } else if (!detached.length && Array.isArray(p.people)) participantEdits[0].people = p.people;
+      }
     }
     if (p.answer !== null && !(short(p.answer, 1500) && contains(text, p.answer))) return null;
     if (conversation && (p.answer !== null || !short(p.reply, 1500) || p.followUp)) return null;
@@ -155,7 +209,8 @@ export function parseTurn(raw: string, text: string, language: PlanLanguage, con
         const sourcedAmounts = new Set(amountsIn(`${context}\n${text}`));
         if (amountsIn(e.value).some((amount) => !sourcedAmounts.has(amount))) return null;
       }
-      const edit: FactEdit = { detail: e.detail, value: e.value.trim(), ...(conversation && { evidence: e.evidence }), ...(e.answersQuestion !== undefined && { answersQuestion: e.answersQuestion }) };
+      if (e.detail === "status" && (isIntakeAside(e.value) || (typeof e.evidence === "string" && isIntakeAside(e.evidence)))) continue;
+      const edit: FactEdit = { detail: e.detail, value: e.value.trim(), ...(typeof e.evidence === "string" && { evidence: e.evidence }), ...(e.answersQuestion !== undefined && { answersQuestion: e.answersQuestion }) };
       if (e.detail === "otherSide" || e.detail === "witnesses") {
         if (!Array.isArray(e.people) || !e.people.length || e.people.length > 40) return null;
         edit.people = [];
@@ -213,15 +268,26 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[]): CaseI
   for (const turn of turns) {
     if (!turn.messageId) continue;
     const source = { kind: "CLIENT" as const, messageId: turn.messageId, documentId: null, documentName: null, page: null };
-    for (const edit of turn.edits ?? []) {
+    for (const saved of turn.edits ?? []) {
+      if (saved.detail === "status" && (isIntakeAside(saved.value) || (saved.evidence && isIntakeAside(saved.evidence)))) continue;
+      const edit = resolveParticipantEdit(saved, intake.people);
       const item = { id: editId(turn.messageId, edit.detail), text: edit.value, sources: [source] };
       if (edit.replace) {
         const { before, after } = edit.replace;
         const expression = before.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const literal = new RegExp(`${/^\d/.test(before) ? "(?<!\\d)" : ""}${expression}${/\d$/.test(before) ? "(?!\\d|[.,]\\d)" : ""}`, "g");
-        const corrected = (text: string) => text.replace(literal, () => after);
+        const rename = edit.people?.some(p => p.name === after);
+        // Korean names may carry a grammatical particle. Latin names must match a
+        // whole name. Preserve passages already comparing the old and new identities.
+        const nameEnd = /[가-힣]$/u.test(before) ? "(?=(?:이|가|은|는|을|를|과|와|의|에게|한테|으로|로|님)?(?:[^\\p{L}\\p{N}]|$))" : "(?![\\p{L}\\p{N}])";
+        const namePattern = rename ? new RegExp("(?<![\\p{L}\\p{N}])" + expression + nameEnd, "giu") : null;
+        const corrected = (text: string) => {
+          if (namePattern && text.includes(after)) return text;
+          return text.replace(namePattern ?? literal, () => after);
+        };
         // Only replace an earlier client account. A document keeps the wording it supplied.
-        for (const list of [intake.facts, intake.timeline, intake.storySoFar, intake.goals, fields.roleAndTerms]) {
+        for (const list of [intake.facts, intake.timeline, fields.timeline, intake.storySoFar, intake.goals, fields.clientGoals, fields.roleAndTerms,
+          fields.relationship, fields.reasonGiven, fields.currentStatus]) {
           for (const old of list ?? []) {
             if (old.text !== corrected(old.text) && old.sources.length && old.sources.every((s) => s.kind === "CLIENT")) {
               old.text = corrected(old.text);
@@ -265,6 +331,9 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[]): CaseI
       }
     }
   }
+  const keepCaseFact = (item: CaseIntake["facts"][number]) => !isIntakeAside(item.text) || item.sources.some(s => s.kind !== "CLIENT");
+  if (fields.currentStatus) fields.currentStatus = fields.currentStatus.filter(keepCaseFact);
+  if (intake.facts) intake.facts = intake.facts.filter(keepCaseFact);
   const rebuilt: IntakeFormFields = deriveFormFields({
     people: intake.people ?? [], timeline: fields.timeline ?? [], goals: fields.clientGoals ?? [], typeOfAction: fields.typeOfAction ?? [],
     venue: fields.venue, relationship: fields.relationship ?? [], roleAndTerms: fields.roleAndTerms ?? [], reasonGiven: fields.reasonGiven ?? [],

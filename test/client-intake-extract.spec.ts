@@ -26,6 +26,19 @@ function reply(obj: unknown): string {
 
 describe("Client intake extraction", () => {
   describe("parseIntakeReply", () => {
+    it("separates conversation about adding a document from a real case development in the same message", () => {
+      for (const [preface, question, development] of [
+        ["I checked the lease.", "Can I add the lease tomorrow?", "The landlord returned my deposit today."],
+        ["계약서를 다시 확인했어요.", "문자 파일은 내일 올려도 될까요?", "오늘 집주인이 보증금을 돌려줬어요."],
+        ["Tiningnan ko ang kontrata.", "Puwede ko bang i-upload ang kontrata bukas?", "Ibinalik na ng may-ari ang deposito."],
+      ]) {
+        const texts = [preface!, question!, development!];
+        const account = [{ ...messages[0]!, text: texts.join(" ") }];
+        const parsed = parseIntakeReply(reply({ accountDetails: texts.map(text => ({ kind: "laterDevelopment", text, sources: ["M1"] })) }), [], account)!;
+        expect(parsed.currentStatus.map(item => item.text)).to.deep.equal([development]);
+      }
+    });
+
     it("carries an offer from the opening into the file, using only the client's cited words", () => {
       const offer = "They offered £200. I have received nothing.";
       const wages = "They withheld £520 in wages.";
