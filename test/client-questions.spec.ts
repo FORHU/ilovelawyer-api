@@ -283,19 +283,19 @@ describe("Client questions", () => {
     }
 
     it("reads the opening account, handles an interruption and a correction, and resumes without replaying either", async () => {
-      const story = "Hello, I'm Mika. My employer Vale Ltd in York held back £620. I want my wages.";
+      const story = "Hello, I'm Mika. My employer Vale Ltd in Bristol held back £620. I want my wages.";
       const parsed = parseIntakeReply(JSON.stringify({
         people: [{ name: "Mika", role: "employee", kind: "client", sources: ["M1"] }, { name: "Vale Ltd", role: "employer", kind: "opponent", sources: ["M1"] }],
-        goals: [{ text: "Recover unpaid wages", sources: ["M1"] }], roleAndTerms: [{ text: "My employer Vale Ltd in York held back £620.", sources: ["M1"] }],
+        goals: [{ text: "Recover unpaid wages", sources: ["M1"] }], roleAndTerms: [{ text: "My employer Vale Ltd in Bristol held back £620.", sources: ["M1"] }],
       }), [], [{ id: "opening", role: "user", text: story, at: new Date() }])!;
-      const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: "York" }) };
-      const rows = [{ id: "opening", role: "user", content: story }];
+      const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: "Bristol" }) };
+      const rows: { id: string; role: string; content: string; suggestions?: string[] }[] = [{ id: "opening", role: "user", content: story }];
       let plan: QuestionPlan | undefined;
       const response = (reply: string, edits: unknown[] = []) => JSON.stringify({ answer: null, reply, edits });
       const text = "They offered £200. Can I add the payslip tomorrow?";
       const correction = "Correction: £520 was withheld. Please pause here.";
       const outputs = [
-        response("I’ve noted the wages Vale Ltd held back in York. When was the pay due?"),
+        JSON.stringify({ reply: "I’ve noted the wages Vale Ltd held back in Bristol. When was the pay due?", suggestions: ["Could my wage statement show the pay date?", "Last Tuesday", "Could my wage statement show the pay date?"] }),
         JSON.stringify({ accepted: true }),
         response("Yes, you can add it later.", [{ detail: "goal", value: "Recover unpaid wages and accept £200.", evidence: "They offered £200." }]),
         JSON.stringify({ accepted: false, reason: "The offer is a status update. The client never said they accepted it or changed their goal." }),
@@ -320,7 +320,7 @@ describe("Client questions", () => {
         ] };
       };
       (excerpts as any).buildFactExcerptPack = async () => ({ text: "[doc-a p.1] Wage statement reference W21." });
-      (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, jurisdiction: "York", ukJurisdiction: "England and Wales", documents });
+      (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, jurisdiction: null, ukJurisdiction: null, documents });
       (ClientIntakeSvc as any).get = async () => applyFactEdits(structuredClone(intake) as any, plan?.turns ?? []);
       (ClientIntakeSvc as any).scheduleAuto = (IntakeChatSvc as any).forgetSession = async () => {};
       (IntakeChatRepo as any).listByCase = async () => structuredClone(rows);
@@ -330,7 +330,7 @@ describe("Client questions", () => {
       (CaseQuestionsRepo as any).saveConversation = async (_id: string, _org: string, _user: string, exchange: Parameters<typeof CaseQuestionsRepo.saveConversation>[3]) => {
         expect(exchange.after).to.equal(rows.at(-1)?.id);
         if (exchange.text) rows.push({ id: exchange.messageId, role: "user", content: exchange.text });
-        rows.push({ id: `reply-${rows.length}`, role: "assistant", content: exchange.reply });
+        rows.push({ id: `reply-${rows.length}`, role: "assistant", content: exchange.reply, suggestions: exchange.suggestions });
         if (exchange.plan) plan = structuredClone(exchange.plan);
         return true;
       };
@@ -342,9 +342,11 @@ describe("Client questions", () => {
       const open = () => ClientQuestionsSvc.conversation(UK, "user", CASE_ID);
       const send = (after: string, text: string) => ClientQuestionsSvc.conversation(UK, "user", CASE_ID, { after, text });
       const first = await open();
-      expect(first.messages?.map((m) => m.text)).to.deep.equal([story, "I’ve noted the wages Vale Ltd held back in York. When was the pay due?"]);
+      expect(first.messages?.map((m) => m.text)).to.deep.equal([story, "I’ve noted the wages Vale Ltd held back in Bristol. When was the pay due?"]);
       expect(prompts[0]).to.include("opening message").and.include(story).and.include('"opponents":["Vale Ltd"]').and.include("Recover unpaid wages");
+      expect(prompts[0]).to.include('"townNamedInStory":"Bristol"').and.not.include('"outstandingBasics"');
       expect(prompts[0]).to.include("Wage statement reference W21").and.include("VERSION_OF").and.not.include("SHARES_ENTITY");
+      expect(first.messages?.at(-1)?.suggestions).to.deep.equal(["Could my wage statement show the pay date?"]);
       const cursor = first.messages!.at(-1)!.id;
       const mixed = await send(cursor, text);
       expect(mixed.correctedDetails).to.deep.equal({ status: "Vale Ltd offered £200." });
@@ -353,11 +355,19 @@ describe("Client questions", () => {
       const paused = await send(mixed.messages!.at(-1)!.id, correction);
       expect(outputs).to.be.empty;
       expect(paused.messages?.at(-1)?.text).to.equal("I've updated the withheld amount to £520. We can pause here.");
+      expect(paused.messages?.at(-1)?.suggestions).to.deep.equal([]);
       expect(paused.current).to.be.null;
       expect(paused.correctedDetails).to.deep.equal({ status: "Vale Ltd offered £200.", terms: "£520 withheld" });
       expect(prompts.at(-1)).to.include("Vale Ltd offered £200.").and.include(text);
       expect(await open()).to.deep.equal(paused);
       expect(rows).to.have.length(6);
+    });
+
+    it("offers verbatim choices and drops unoffered answers and guessed amounts", () => {
+      const read = (options: string[]) => parseTurn(JSON.stringify({ reply: "Did they contact you by email or by phone?", options,
+        suggestions: ["Was the deduction £399?", "Where could I check the date?"] }), "My landlord contacted me.", "en", "", "", true, true)?.suggestions;
+      expect(read(["email", "by phone"])).to.deep.equal(["email", "by phone"]);
+      expect(read(["post", "by phone"])).to.deep.equal(["Where could I check the date?"]);
     });
 
     it("rejects an invented amount even when the model supplies a quote from the message", () => {

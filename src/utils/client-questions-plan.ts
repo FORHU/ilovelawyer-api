@@ -79,6 +79,12 @@ export function singleUkTown(answer: string): string | undefined {
   return matches.length === 1 ? matches[0]!.town : undefined;
 }
 
+/** Reference geography only. Whether this is the place in dispute depends on the client’s account. */
+export function ukTownGeography(text: string) {
+  const town = singleUkTown(text);
+  return town ? { townNamedInStory: town, regionOfTown: ukPlaceChipOf(town) } : undefined;
+}
+
 /** The UK place chip a typed or spoken answer names, or null when it names none, or more than one
  * ("moved from Glasgow to London"): only a strong signal counts, as the client app's own
  * regionFromDescription. */

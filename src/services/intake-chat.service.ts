@@ -9,6 +9,7 @@ import ClientIntakeSvc from "./client-intake.service";
 import IntakeChatGenerationQueue, { IntakeChatGenerationJob } from "../queues/intake-chat-generation.queue";
 import { streamIntakeChatWonderMessage, getChatWonderSessionIdForIntake, IntakeGenerationCancelledError } from "../utils/intakeChatWonder";
 import { chatDocumentContext } from "./intake-document-context";
+import { ukTownGeography } from "../utils/client-questions-plan";
 import { assessedBasics, caseBasics } from "../utils/client-intake-basics";
 import { caseDetailsBlock, intakeFacts, readinessBlock } from "../utils/client-intake-extract";
 import { redis } from "../lib/redis";
@@ -395,7 +396,9 @@ export default class IntakeChatSvc {
 
     // One combined block, under chat-wonder's single "[CASE CONTEXT]" label (intake_prompt.txt /
     // the_server.py's _document_context_injection) — case-form facts first, then document excerpts.
-    const documentContext = [caseContext, readinessContext, documentExcerptContext].filter(Boolean).join("\n\n");
+    const geography = job.tenantCode === "UK" ? ukTownGeography(userInput) : undefined;
+    const placeHint = geography && `The latest message names ${geography.townNamedInStory}, in ${geography.regionOfTown}. When the client connects it to the disputed property, workplace or event, the location is answered even if the file is still being read. A home or mailing address alone is insufficient.`;
+    const documentContext = [caseContext, readinessContext, placeHint, documentExcerptContext].filter(Boolean).join("\n\n");
 
     let fullResponse: string;
     let lawyerMatches: unknown[] = [];

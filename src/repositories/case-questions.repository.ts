@@ -61,11 +61,11 @@ export default class CaseQuestionsRepo {
   }
 
   static async saveConversation(caseId: string, organizationId: string, userId: string, input: {
-    after: string | null; messageId: string; text?: string; reply: string; previous: CaseQuestionsRow | null; plan?: QuestionPlan;
+    after: string | null; messageId: string; text?: string; reply: string; suggestions?: string[]; previous: CaseQuestionsRow | null; plan?: QuestionPlan;
     place?: { jurisdiction?: string | null; ukJurisdiction?: string | null; outsideUk?: boolean };
   }): Promise<boolean> {
     return prisma.$transaction(async (tx) => {
-      if (!await IntakeChatRepo.appendConversation(tx, caseId, userId, input.after, input.messageId, input.text, input.reply)) return false;
+      if (!await IntakeChatRepo.appendConversation(tx, caseId, userId, input.after, input.messageId, input.text, input.reply, input.suggestions)) return false;
       if (input.plan) {
         const plan = sealIntakeField(JSON.stringify(input.plan), CASE_QUESTIONS_PLAN, true);
         const total = input.plan.questions.length;
