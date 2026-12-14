@@ -3,7 +3,7 @@
 // Wonder call (ClientStorySvc.facts), apart from the full reading, so the chips show while the
 // reading is still going. Shown only, never stored: the reading is what the case keeps.
 
-import { fitsLanguage, type PlanLanguage } from "./client-questions-plan";
+import { LANGUAGE_NAME, fitsLanguage, type PlanLanguage } from "./client-questions-plan";
 
 export const STORY_FACTS_MAX = 6;
 export const FACT_LABEL_MAX_CHARS = 16;
@@ -17,9 +17,8 @@ export interface StoryFact {
   value: string;
 }
 
-const LANGUAGE_NAME: Record<PlanLanguage, string> = { en: "English", ko: "Korean" };
-
 const EXAMPLES: Record<PlanLanguage, string> = {
+  tl: '{"facts":[{"label":"Lugar","value":"Cebu City"},{"label":"Layunin","value":"Maghanda ng sagot"}]}',
   en: `{"facts": [{"label": "Date", "value": "Mar 3, 2026"}, {"label": "Issue", "value": "Dismissal"}, {"label": "Owed", "value": "2 months' pay"}, {"label": "Employer", "value": "Acme Logistics"}]}`,
   ko: `{"facts": [{"label": "날짜", "value": "2026년 3월 3일"}, {"label": "문제", "value": "해고"}, {"label": "못 받은 돈", "value": "2개월 치 임금"}, {"label": "회사", "value": "에이스 물류"}]}`,
 };
@@ -46,7 +45,7 @@ function str(v: unknown): string {
 /** A value may keep a name in another script (a Korean story's "Acme Logistics"), never Chinese or
  * Japanese, and an English story's values are in English. */
 function valueFits(value: string, language: PlanLanguage): boolean {
-  return language === "en" ? fitsLanguage(value, "en", "chip") : fitsLanguage(value, "en", "chip") || fitsLanguage(value, "ko");
+  return language !== "ko" ? fitsLanguage(value, "en", "chip") : fitsLanguage(value, "en", "chip") || fitsLanguage(value, "ko");
 }
 
 /** The facts in the AI's order, each short, in the story's language, no label twice: none at all

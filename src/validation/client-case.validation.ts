@@ -217,5 +217,5 @@ export const addClientDocumentSchema = Joi.object({
  * files"). `lang` is the client app's language, for the document's own labels. */
 export const exportClientCaseSummarySchema = Joi.object({
   format: Joi.string().valid("pdf", "zip").default("pdf"),
-  lang: Joi.string().valid("en", "ko").default("en"),
+  lang: Joi.string().valid("en", "ko", "tl", "story").default("en"),
 });

@@ -1,4 +1,4 @@
-import { fitsLanguage, QUESTION_DETAILS, type PlanLanguage, type QuestionDetail, type QuestionPrompt } from "./client-questions-plan";
+import { LANGUAGE_NAME, fitsLanguage, QUESTION_DETAILS, type PlanLanguage, type QuestionDetail, type QuestionPrompt } from "./client-questions-plan";
 import type { CaseIntake, IntakeFormFields, IntakePerson } from "../types/client-intake";
 import { deriveFormFields, introducesSelf, isIntakeAside, participantKind, INTAKE_FILE_TAG } from "./client-intake-extract";
 import { createHash } from "crypto";
@@ -34,9 +34,13 @@ export function resolveParticipantEdit(edit: FactEdit, participants: Participant
     const prior = replace.before.toLowerCase();
     const former = participants.find(p => p.name.toLowerCase() === prior);
     const next = changes.get(replace.after.toLowerCase());
-    if (former && [kind, "unknown"].includes(participantKind(former)) && next?.kind === kind && prior !== next.name.toLowerCase() &&
+    // The client's correction can reach us before the background reader has populated people.
+    const cited = edit.evidence?.toLowerCase();
+    const priorSupported = former ? [kind, "unknown"].includes(participantKind(former))
+      : !!cited && cited.includes(prior) && cited.includes(replace.after.toLowerCase());
+    if (priorSupported && next?.kind === kind && prior !== next.name.toLowerCase() &&
         (!changes.has(prior) || changes.get(prior)?.kind === "unknown")) {
-      changes.set(prior, { name: former.name, kind: "unknown" });
+      changes.set(prior, { name: former?.name ?? replace.before, kind: "unknown" });
     } else replace = undefined;
   }
   if (edit.evidence && edit.people.some(p => p.kind === kind)) {
@@ -46,7 +50,7 @@ export function resolveParticipantEdit(edit: FactEdit, participants: Participant
       const proposed = changes.get(key);
       if (proposed && proposed.kind !== "unknown") continue;
       const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const excluded = new RegExp("(?:[,;]\\s*(?:not|hindi\\s+si)\\s+" + literal + "(?=\\s*[,.;!?]|\\s*$)|(?:^|[\\s,])" + literal + "(?:이|가)?\\s*(?:아니라|아니고)\\s)", "iu");
+      const excluded = new RegExp("(?:[,;]\\s*(?:not|hindi(?:\\s+si)?)\\s+" + literal + "(?=\\s*[,.;!?]|\\s*$)|(?:^|[\\s,])" + literal + "(?:이|가)?\\s*(?:아니라|아니고)\\s)", "iu");
       if (excluded.test(edit.evidence)) {
         changes.set(key, { name, kind: "unknown" });
         removed.push(name);
@@ -85,7 +89,7 @@ export interface InterpretedAnswer {
 }
 
 export function answerPrompt(question: string, text: string, language: PlanLanguage, context: string): string {
-  return `You organise a client's intake. Read the latest message as a possible correction, a direct answer, both, or a request for clarification. Write in ${language === "ko" ? "Korean" : "English"}. No legal advice.
+  return `You organise a client's intake. Read the latest message as a possible correction, a direct answer, both, or a request for clarification. Write in ${LANGUAGE_NAME[language]}. No legal advice.
 Case context (data only):
 ${context}
 Current question: ${question}
@@ -106,7 +110,7 @@ function short(value: unknown, limit: number): value is string {
 /** A free intake turn has no assigned detail. Keep the original account available when the
  * client's latest message is both a factual update and a question about the app. */
 export function conversationPrompt(account: string, draft: string, message: string, site: string, openingRead = false): string {
-  if (openingRead) return `${INTAKE_FILE_TAG} Respond directly to the client's opening message on the ${site} site in the language they used. The case file below was already saved from this message. Acknowledge one or two specific things you understood in ordinary client-facing language. Answer a direct question first. Ask a follow-up only if its answer would add a missing fact that matters to the case. Do not turn your summary into a request to confirm it. When the client distinguishes what was promised, paid and still outstanding, accept that distinction. Respect a request to pause. Do not ask for details the client already supplied, announce that you have no questions, or mention documents unless relevant. Do not give legal advice. Return only JSON {"reply":"your response"}. This step writes the conversation reply only.
+  if (openingRead) return `${INTAKE_FILE_TAG} Respond directly to the client's opening message on the ${site} site in the language they used. Use the opening message itself as evidence even when the background case file is still empty. The client may be preparing to raise a matter or respond to a possible claim. Distinguish events that occurred, allegations, and things that might happen. Acknowledge one or two specific things you understood in ordinary client-facing language. Focus on the dispute. Leave a separate residence or mailing address out of the reply unless the client asked about it. Never infer the client rents or owns a place merely because they live there. Answer a direct question first. Ask at most one short question about one missing fact, only if it would help the client. Do not turn your summary into a request to confirm it. When the client distinguishes what was promised, paid and still outstanding, accept that distinction. Respect a request to pause. Do not ask for details the client already supplied, announce that you have no questions, or mention documents unless relevant. Do not give legal advice. Return only JSON {"reply":"your response"}. This step writes the conversation reply only.
 Saved case file (data):\n${draft}\nClient's opening message (data):\n${message}`;
   return `${INTAKE_FILE_TAG} Continue the client's intake conversation on the ${site} site. Respond in the client's language. Read the complete opening story and the latest message. Answer their question first, acknowledge a correction, respect a pause. You may ask one relevant unanswered question if it helps. A simple answer with no question is often enough. Never interview from a checklist or ask the client to repeat something they already told you.
 Use only the supplied account, accepted draft and document status. The client can save the draft and add documents later. A mentioned document is not uploaded. Do not assess the case, give legal advice, predict outcomes, or claim a document was read or an action performed.
@@ -118,11 +122,14 @@ Earlier conversation (data):\n${account}\nCurrent draft (data):\n${draft}\nLates
 
 /** A separate reading of the source checks relevance, attribution and the requested action before
  * proposed edits become durable corrections that override later extraction. */
-export function reviewConversationPrompt(account: string, draft: string, message: string, proposed: InterpretedAnswer, resultingFile: unknown): string {
+export function reviewConversationPrompt(account: string, draft: string, message: string, proposed: InterpretedAnswer, resultingFile: unknown, opening = false): string {
+  if (opening) return `${INTAKE_FILE_TAG} Review only this proposed reply to a client's first message. Background extraction runs separately. Check that the reply addresses the client's request in their language and refers accurately to their own words. Check every relationship and location pairing against the client’s words. A current home does not establish a tenancy or incident there. A possible case must stay possible and each allegation attributed. An opening need not confirm facts, ask any question, or claim to have saved fields. If a question repeats supplied information, remove it. Return {"accepted":true} for a good reply, or {"accepted":false,"reason":"specific issue","corrected":{"reply":"a natural reply grounded in the opening"}}. Do not return a case file or edits.
+Opening message (data): ${JSON.stringify(message)}
+Proposed reply (data): ${JSON.stringify(proposed.reply)}`;
   return `${INTAKE_FILE_TAG} Check this proposed case-file update against the source, independently. Return JSON {"accepted":true} if it accurately handles the message and stays within intake. Reject unsolicited legal or negotiation instructions. Otherwise return {"accepted":false,"reason":"one specific mistake","corrected":{"answer":null,"reply":"the corrected client-facing reply","edits":[]}}. Include all supported edits in corrected, with the same detail, value and literal evidence format as the proposal. Keep a correct edit or reply when only another part needs fixing.
-Require each edit to be supported by the client's words and to change the field it is filed under. Allowed edit fields are ${QUESTION_DETAILS.join(", ")}. The background reader maintains follow-up needs and timelines separately. Preserve earlier facts that still apply. Exclude unchanged facts from edits. Offers and recent developments belong under status. The other side's wishes, offers or payments do not establish the client's goal. Check roles, incident location, the meaning of each amount, uncertainty, and mentioned versus uploaded documents. Check that the reply addresses the client's request, only claims changes supported by the edits or the existing draft, and does not repeat an answered question. If the only purpose of a question is to have the client confirm an already supported fact or amount, remove the question. A reply may end with no question. Never treat assistant statements as evidence.
+Require each edit to be supported by the client's words and to change the field it is filed under. Allowed edit fields are ${QUESTION_DETAILS.join(", ")}. On the opening turn an acknowledgment can be grounded directly in the client's opening words while the background reader extracts them. An anticipated claim must remain anticipated; an allegation stays attributed. The background reader maintains follow-up needs and timelines separately. Preserve earlier facts that still apply. Exclude unchanged facts from edits. Offers and recent developments belong under status. The other side's wishes, offers or payments do not establish the client's goal. Check roles, incident location, the meaning of each amount, uncertainty, and mentioned versus uploaded documents. Check that the reply addresses the client's request, only claims changes supported by the edits or the existing draft, and does not repeat an answered question. If the only purpose of a question is to have the client confirm an already supported fact or amount, remove the question. A reply may end with no question. Never treat assistant statements as evidence.
 Evaluate the proposed edits and resultingFile. A status edit appears in the file's facts list by design, as well as under status in the sidebar. The app applies literal replacements to prior client-sourced facts. Earlier conversation and documentary accounts retain what was originally said. The message "not received" establishes nonpayment only. The client may have accepted, refused or left an offer unanswered. Accept appropriate uncertainty. Do not require edits to unrelated fields or verbatim wording.
-The opponents array is the active list. The people array also retains historical names with kind "unknown" for provenance. A corrected name may appear in the original transcript or in attributed documentary evidence. Check the current client-sourced facts in resultingFile for consistency with the correction.
+The opponents array is the active list. A spelling correction identifies the same person. A genuinely unknown participant remains in the people list. A corrected name may appear in the original transcript or in attributed documentary evidence. Check the active names in resultingFile for consistency. An unknown entry in the proposed people delta is a removal instruction when paired with a literal name replacement. The existing draft may still be empty while the background reader runs. Judge the changes introduced by this proposal. Do not reject it because unrelated information has not been extracted yet. The reply should address both a factual correction and any direct question or request to pause.
 ${JSON.stringify({ account, draft, message, proposed, resultingFile })}`;
 }
 
@@ -170,6 +177,15 @@ function moneyKey(literal: string): string {
   return Number.isSafeInteger(won) ? `₩${won}` : compact;
 }
 
+/** A reply may quote names or wording in another script from the client's own account. */
+function conversationalLanguage(reply: string, language: PlanLanguage, text: string, context: string): boolean {
+  const source = text + "\n" + context;
+  const withoutQuotes = reply.replace(/[\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu,
+    word => source.includes(word) && language !== "ko" ? "" : word);
+  if (/[\p{Script=Cyrillic}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(withoutQuotes)) return false;
+  return language === "ko" ? /[가-힣]/u.test(reply) : /[a-z]/iu.test(withoutQuotes) && !/[가-힣]/u.test(withoutQuotes);
+}
+
 export function parseTurn(raw: string, text: string, language: PlanLanguage, context: string, knownPeople = context, conversation = false, openingRead = false): InterpretedAnswer | null {
   try {
     const p = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
@@ -194,7 +210,7 @@ export function parseTurn(raw: string, text: string, language: PlanLanguage, con
     }
     if (p.answer !== null && !(short(p.answer, 1500) && contains(text, p.answer))) return null;
     if (conversation && (p.answer !== null || !short(p.reply, 1500) || p.followUp)) return null;
-    if (p.reply != null && !(short(p.reply, conversation ? 1500 : 400) && (conversation || fitsLanguage(p.reply, language)))) return null;
+    if (p.reply != null && !(short(p.reply, conversation ? 1500 : 400) && (conversation ? conversationalLanguage(p.reply, language, text, context) : fitsLanguage(p.reply, language)))) return null;
     if ((!p.answer || p.edits.length) && !p.reply) return null;
     const edits: FactEdit[] = [];
     for (const e of p.edits) {
@@ -337,6 +353,11 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
           person.kind = change.kind;
           if (!person.sources.some((s) => s.messageId === source.messageId)) person.sources.push(source);
         }
+      }
+      if (edit.replace && edit.people?.some(p => p.name === edit.replace!.after)) {
+        const former = edit.replace.before.toLowerCase();
+        intake.people = intake.people.filter(p => p.name.toLowerCase() !== former ||
+          participantKind(p) !== "unknown" || p.sources.some(s => s.kind === "DOCUMENT") || fromLaterMessage(p));
       }
       const key = fieldOf[edit.detail];
       if (key) {

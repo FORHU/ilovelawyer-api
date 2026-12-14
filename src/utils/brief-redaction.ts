@@ -20,6 +20,7 @@ export function redactionPeople(
   parties: { name: string; designation: string }[],
   people: { name: string; kind?: string }[],
   generic: string,
+  aliases: string[] = [],
 ): RedactionContext["people"] {
   const roles: Record<string, string> = { client: "the client", opponent: "the other side", witness: "a witness" };
   const labels = new Map(parties.map(p => [p.name.trim().toLowerCase(), { name: p.name, label: labelForDesignation(p.designation) }]));
@@ -30,6 +31,7 @@ export function redactionPeople(
     const label = person.kind ? roles[person.kind] ?? generic : labels.get(key)?.label ?? generic;
     labels.set(key, { name, label });
   }
+  for (const name of aliases) if (!labels.has(name.toLowerCase())) labels.set(name.toLowerCase(), { name, label: generic });
   return [...labels.values()];
 }
 

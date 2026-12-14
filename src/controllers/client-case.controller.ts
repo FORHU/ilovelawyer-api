@@ -333,7 +333,7 @@ export default class ClientCaseCtrl {
 
   /** The client's Case summary PDF, sent as the download itself (ClientCaseSummarySvc). */
   static async exportSummary(req: Request, res: Response) {
-    const { format, lang } = validate<{ format: "pdf" | "zip"; lang: "en" | "ko" }>(exportClientCaseSummarySchema, req.query);
+    const { format, lang } = validate<{ format: "pdf" | "zip"; lang: "en" | "ko" | "tl" | "story" }>(exportClientCaseSummarySchema, req.query);
 
     if (format === "zip") {
       let started = false;

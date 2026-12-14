@@ -125,8 +125,8 @@ export function briefFingerprint(source: BriefSource, latestMessageId: string | 
  * thread, a company contact, a claims handler. Without this, a name that only ever appears inside
  * a document has nothing in `people` to match it: redactBrief only strips names it's told about,
  * never free text it hasn't seen before, so an unregistered name would reach the brief untouched. */
-function redactionContext(source: BriefSource, extraPeople: { name: string; kind?: string }[] = []): RedactionContext {
-  const people = redactionPeople(source.case.parties, extraPeople, "someone named in the case");
+function redactionContext(source: BriefSource, extraPeople: { name: string; kind?: string }[] = [], aliases: string[] = []): RedactionContext {
+  const people = redactionPeople(source.case.parties, extraPeople, "someone named in the case", aliases);
   for (const name of [source.client.name, source.client.username]) {
     if (name?.trim()) people.push({ name: name.trim(), label: "the client" });
   }
@@ -253,7 +253,7 @@ export default class ClientRequestBriefSvc {
       const parsed = parseBriefReply(String(reply.response ?? reply.intermediate_response ?? ""), now);
       if (!parsed) throw new Error("The AI's reply had no usable summary");
 
-      const ctx = redactionContext(source, intakeData?.people);
+      const ctx = redactionContext(source, intakeData?.people, storedIntake?.redactionAliases);
       const brief: CaseBrief = {
         summary: redactBrief(parsed.summary, ctx),
         caseAreas,
@@ -308,8 +308,9 @@ export default class ClientRequestBriefSvc {
     if (source.disclosure) return source.brief as unknown as CaseBrief;
     const site = siteOfBrief(source);
     const caseAreas = (await CaseAreaSvc.refsOf(CaseAreaSvc.clientPicks(source.case), site)).map((a) => a.name);
-    const intakeData = ((await ClientIntakeRepo.find(source.caseId))?.data as unknown as CaseIntake | null) ?? null;
-    const ctx = redactionContext(source, intakeData?.people);
+    const storedIntake = await ClientIntakeRepo.find(source.caseId);
+    const intakeData = (storedIntake?.data as unknown as CaseIntake | null) ?? null;
+    const ctx = redactionContext(source, intakeData?.people, storedIntake?.redactionAliases);
     const brief: CaseBrief = {
       summary: FALLBACK_BRIEF_SUMMARY,
       caseAreas,

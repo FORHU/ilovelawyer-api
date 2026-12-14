@@ -103,6 +103,15 @@ describe("Client intake extraction", () => {
       expect(parsed.reasonGiven).to.deep.equal([]);
     });
 
+    it("validates a single sourced place even when the reader unwraps its array", () => {
+      const text = "Nakatira ako ngayon sa Pasig. Sa Barangay 123 ang inuupahan kong unit.";
+      const account = [{ ...messages[0]!, text }];
+      const place = (town: string) => parseIntakeReply(reply({ summary: "Isang unit", incidentTown: { text: town, sources: ["M1"] } }), [], account)!.incidentTown?.text;
+      expect(place("Barangay 123")).to.equal("Barangay 123");
+      expect(place("Pasig")).to.be.undefined;
+      expect(place("Cebu City")).to.be.undefined;
+    });
+
     it("recognises Korean introductions with a role, while keeping a separately named landlord", () => {
       for (const introduction of ["저는 세입자 한서윤입니다.", "저는 한서윤이라고 합니다.", "한서윤이라고 해요."]) {
         const account = [{ ...messages[0]!, text: `${introduction} 집주인 문해솔은 “저는 문해솔입니다”라고 답했어요.` }];

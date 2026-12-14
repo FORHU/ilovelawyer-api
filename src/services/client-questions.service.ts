@@ -1,3 +1,4 @@
+import { siteDay } from "../utils/client-site-day";
 import ClientCaseSvc, { type ClientCaseChanges, type ClientWorkspace } from "./client-case.service";
 import CaseAccess from "../utils/case-access";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
@@ -6,7 +7,7 @@ import CaseQuestionsRepo, { type CaseQuestionsRow } from "../repositories/case-q
 import type { ClientCaseRow } from "../repositories/client-case.repository";
 import type { CaseIntake } from "../types/client-intake";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
-import { assertClientAiOpen, clientAiUnlimited } from "../constants/client-sites.constants";
+import { assertClientIntakeOpen, clientAiUnlimited } from "../constants/client-sites.constants";
 import { chatDocumentContext } from "./intake-document-context";
 import { caseDetailsBlock, intakeFacts, introducesSelf, isIntakeAside, parseIncidentTown } from "../utils/client-intake-extract";
 import LlmUsageRepo from "../repositories/llm-usage.repository";
@@ -22,6 +23,7 @@ import {
   openDetails,
   parseQuestionsReply,
   languageOf,
+  LANGUAGE_NAME,
   plannedFollowUp,
   townQuestion,
   ukPlaceQuestion,
@@ -175,11 +177,6 @@ export type AnswerVia = "tap" | "typed" | "voice";
  * own language. */
 export const DEFAULT_SKIP_TEXT = "I'm not sure.";
 
-/** A day as the client sees it, UK time (as client-intake.service.ts's ukDay). */
-function ukDay(at: Date): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
-}
-
 function planningChanged(): HttpError {
   return new HttpError("The case changed while its questions were being prepared. Try again.", 409, "QUESTIONS_PREPARING");
 }
@@ -257,7 +254,7 @@ export default class ClientQuestionsSvc {
   /** Free story intake and the Interview share the case transcript. Only clients using the
    * legacy question UI attach their message to a planned question. */
   static async conversation(workspace: ClientWorkspace, userId: string, caseId: string, input?: ConversationInput): Promise<QuestionsState> {
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     const c = await ClientCaseSvc.load(workspace, caseId);
     const { thread, row, messages, plan, state } = await readConversation(caseId);
     const last = messages.at(-1);
@@ -307,12 +304,11 @@ export default class ClientQuestionsSvc {
     const messages = earlier.map(m => ({ role: m.role, text: m.content }));
     const draft = JSON.stringify({ caseFile: intakeFacts(intake), location: c.jurisdiction, region: c.ukJurisdiction,
       documents: c.documents.map((doc) => ({ name: doc.name, status: doc.ragStatus })) });
-    const openingRead = opening && !!intake.generatedAt;
-    const prompt = conversationPrompt(account, draft, text, workspace.tenantCode, openingRead) + (savedDetails
+    const language = languageOf(`${messages.find((m) => m.role === "user")?.text ?? ""}\n${text}`, workspace.tenantCode);
+    const prompt = conversationPrompt(account, draft, text, workspace.tenantCode, opening) + `\nWrite the client-facing reply in ${LANGUAGE_NAME[language]}.` + (savedDetails
       ? `\nThis message is already saved. The following are the prior accepted field values: ${JSON.stringify(Object.fromEntries(savedDetails))}. Record any explicit revision to those values even if the background draft already quotes the new message. Other facts are read separately. The reply is internal and will not be sent.` : "");
     const ownWords = messages.filter((m) => m.role === "user").map((m) => m.text);
     const knownPeople = [...intake.people.map((p) => p.name), ...ownWords].join("\n");
-    const language = languageOf(`${messages.find((m) => m.role === "user")?.text ?? ""}\n${text}`);
     // The speaker's own introduction rules out their existing opposing role even if
     // the model's narrative review fails. It alone cannot distinguish a client from a
     // helper. Accept a more specific role only from a sourced proposed classification.
@@ -334,7 +330,7 @@ export default class ClientQuestionsSvc {
       return String(raw.response ?? raw.intermediate_response ?? "");
     };
     const readProposal = (raw: string) => {
-      const proposal = parseTurn(raw, text, language, `${ownWords.join("\n")}\n${draft}`, knownPeople, true, openingRead);
+      const proposal = parseTurn(raw, text, language, `${ownWords.join("\n")}\n${draft}`, knownPeople, true, opening);
       if (!proposal?.reply) return null;
       if (savedDetails) proposal.edits = proposal.edits.filter(edit => savedDetails.has(edit.detail));
       const placeEdit = proposal.edits.find((edit) => edit.detail === "place");
@@ -357,12 +353,16 @@ export default class ClientQuestionsSvc {
       if (!result?.reply) continue;
       const preview = applyFactEdits(structuredClone(intake), [{ id: "conversation", messageId: "new", question: "", why: "", answer: text, skipped: false, edits: result.edits }]);
       const review = savedDetails
-        ? `[intake file] Verify these proposed changes to previously accepted case fields against the client's latest words. Check role, amount, field, attribution and literal evidence. A proposal may omit unrelated fields. Return {"accepted":true} if the edits preserve what is still true and apply each explicit change to the prior accepted values. Otherwise return {"accepted":false,"reason":"all errors","corrected":{"reply":"Reviewed","edits":[...]}} with every supported correction. This is an internal check of the edits only.\n${JSON.stringify({ prior: Object.fromEntries(savedDetails), account, draft, text, edits: result.edits })}`
-        : reviewConversationPrompt(account, draft, text, result, intakeFacts(preview));
+        ? `[intake file] Verify these proposed changes to previously accepted case fields against the client's latest words. Check role, amount, field, attribution and literal evidence. A proposal may omit unrelated fields. Return {"accepted":true} if the edits preserve what is still true and apply each explicit change to the prior accepted values. Otherwise return {"accepted":false,"reason":"all errors","corrected":{"reply":${JSON.stringify(language === "ko" ? "확인했습니다." : language === "tl" ? "Nasuri na." : "Reviewed")},"edits":[...]}} with every supported correction. This is an internal check of the edits only.\n${JSON.stringify({ prior: Object.fromEntries(savedDetails), account, draft, text, edits: result.edits })}`
+        : reviewConversationPrompt(account, draft, text, result, intakeFacts(preview), opening);
       const verdict = parseConversationReview(await generate(review));
       if (verdict !== true) {
         feedback = verdict.feedback;
-        amended = verdict.corrected && readProposal(verdict.corrected) ? verdict.corrected : undefined;
+        const corrected = verdict.corrected ? readProposal(verdict.corrected) : null;
+        // The opening is prose only. A revised reply from the independent reader has
+        // already been reviewed and cannot change the file.
+        if (opening && corrected) { result = corrected; break; }
+        amended = corrected ? verdict.corrected : undefined;
         result = null;
         continue;
       }
@@ -371,11 +371,13 @@ export default class ClientQuestionsSvc {
     // The original message is evidence in its own right. Preserve it for the background reader
     // even if neither reading produced a reliable immediate edit.
     const heldReply = language === "ko" ? "말씀하신 내용은 저장했어요. 사건 요약에 어떻게 반영할지 다시 확인할게요."
-      : workspace.tenantCode === "PH" && /\b(?:ako|ang|mga|ko|po)\b/iu.test(text) ? "Naitala ko ang sinabi mo. Susuriin ko ito bago baguhin ang buod ng kaso."
+      : language === "tl" ? "Naitala ko ang sinabi mo. Susuriin ko ito bago baguhin ang buod ng kaso."
       : "I’ve saved your message. I’ll need to check it before changing the case summary.";
-    const openingDetails = [intake.formFields.opponents?.map((p) => p.name).join(", "), intake.formFields.incidentTown?.text].filter(Boolean).join(" · ");
-    const openingReply = language === "ko" ? `말씀해 주신 내용을 사건 파일에 정리했어요.${openingDetails ? ` ${openingDetails}.` : ""} 더 알려 주시거나 잘못된 부분을 바로잡으셔도 돼요.`
-      : `I’ve saved the details from your story${openingDetails ? ` (${openingDetails})` : ""}. You can add to them or tell me if I’ve misunderstood.`;
+    const openingExcerpt = text.split(/(?<=[.!?。！？])\s+/u).find(line => line.length > 20 && line.length <= 280 && !/[?？]$/u.test(line));
+    const openingReply = !openingExcerpt ? heldReply
+      : language === "ko" ? `“${openingExcerpt}”라고 말씀해 주셨어요. 이 내용을 바탕으로 사건을 정리할게요.`
+      : language === "tl" ? `Ito ang bahagi ng salaysay mo na pagbabatayan natin: “${openingExcerpt}”`
+      : `We can start your case file with what you told me: “${openingExcerpt}”`;
     if (!result && speaker && selfEdit) {
       // A rejected conversational reply cannot establish the speaker's positive role.
       // Read just that question from client-authored evidence, retaining "unknown" if
@@ -391,9 +393,9 @@ export default class ClientQuestionsSvc {
     const edits = result?.edits ?? (selfEdit ? [resolveParticipantEdit(selfEdit, intake.people)] : []);
     const rename = edits.find(edit => edit.people && edit.replace)?.replace;
     const confirmed = rename?.after ?? speaker?.name;
-    let reply = result?.reply ?? (openingRead ? openingReply : heldReply);
+    let reply = result?.reply ?? (opening ? openingReply : heldReply);
     if (confirmed && (!result?.reply || !reply.toLowerCase().includes(confirmed.toLowerCase()))) {
-      const filipino = workspace.tenantCode === "PH" && /\b(?:ako|ang|mga|ko|po)\b/iu.test(text);
+      const filipino = language === "tl";
       let acknowledgment: string;
       if (rename) acknowledgment = language === "ko" ? `정정한 이름은 ${confirmed}입니다.` : filipino ? `Naitama ko na ang pangalan sa ${confirmed}.` : `I've corrected the name to ${confirmed}.`;
       else acknowledgment = language === "ko" ? `${confirmed}님을 상대방 명단에서 뺐어요.` : filipino ? `Inalis ko si ${confirmed} sa listahan ng kabilang panig.` : `I've removed ${confirmed} from the other side.`;
@@ -477,7 +479,7 @@ export default class ClientQuestionsSvc {
 
   /** Starts the questions, or picks them up where the client left off. */
   static async start(workspace: ClientWorkspace, userId: string, caseId: string): Promise<QuestionsState> {
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     const caseRow = await ClientCaseSvc.load(workspace, caseId);
 
     const existing = await CaseQuestionsRepo.find(caseId);
@@ -739,7 +741,7 @@ export default class ClientQuestionsSvc {
 
   /** The case's list and the question the client is on, checked against the one they answered. */
   private static async onQuestion(workspace: ClientWorkspace, caseId: string, questionId: string) {
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     const c = await ClientCaseSvc.load(workspace, caseId);
     const row = await CaseQuestionsRepo.find(caseId);
     if (!row || row.status === "PLANNING" || !row.plan) {
@@ -850,7 +852,7 @@ export default class ClientQuestionsSvc {
     let language: PlanLanguage = "en";
     if (forAi.length) {
       const messages = await IntakeChatRepo.listByCase(caseRow.id);
-      language = languageOf(messages.find((m) => m.role === "user")?.content ?? "");
+      language = languageOf(messages.find((m) => m.role === "user")?.content ?? "", workspace.tenantCode);
       const prompt = buildQuestionsPrompt({
         tenantCode: workspace.tenantCode,
         details: forAi,
@@ -876,7 +878,7 @@ export default class ClientQuestionsSvc {
           status: intake.formFields.currentStatus?.map((i) => i.text),
           goals: intake.formFields.clientGoals?.map((i) => i.text),
         })}`].join("\n"),
-        today: ukDay(new Date()),
+        today: siteDay(new Date(), workspace.tenantCode),
         language,
       });
       let parsed: Omit<QuestionPlan, "version"> | null = null;
@@ -894,7 +896,7 @@ export default class ClientQuestionsSvc {
 
     // Outside the UK the AI decides whether the town still needs asking and suggests the places to
     // tap, but the question itself is the app's: always the same plain words, in the story's language.
-    const aiQuestions = written.questions.map((q) => (q.detail === "place" ? { ...q, ...townQuestion(language, q.chips), followUps: {} } : q));
+    const aiQuestions = written.questions.map((q) => (q.detail === "place" ? { ...q, ...townQuestion(language, q.chips, workspace.tenantCode), followUps: {} } : q));
     const questions = capQuestions([...(ukPlace ? [ukPlaceQuestion()] : []), ...aiQuestions]);
     return { version: QUESTION_PLAN_VERSION, questions, dropped: written.dropped, language };
   }

@@ -1,3 +1,4 @@
+import { siteDay } from "../utils/client-site-day";
 import crypto from "crypto";
 import type { ClientWorkspace } from "./client-case.service";
 import ClientIntakeRepo, { type ClientIntakeCaseSource } from "../repositories/client-intake.repository";
@@ -21,7 +22,7 @@ import type { CaseIntake, IntakeCompleteness, IntakeFormFields, IntakePerson } f
 import logger from "../utils/logger";
 import { openPlan } from "../repositories/case-questions.repository";
 import { applyFactEdits } from "../utils/client-question-turn";
-import { ukPlaceChipOf } from "../utils/client-questions-plan";
+import { languageOf, ukPlaceChipOf } from "../utils/client-questions-plan";
 import CaseAreaSvc, { type CaseAreaRef } from "./case-area.service";
 
 const MAX_MESSAGES = 60;
@@ -188,14 +189,14 @@ export default class ClientIntakeSvc {
           return { ...d, note: tenantCode === "KR" ? confirmedDocumentNote(row)?.note ?? null : openDocumentNote(row?.clientNote) };
         }),
         documentExcerpts,
-        today: ukDay(new Date()),
+        today: siteDay(new Date(), tenantCode),
         suggestFrom: suggestion?.areas,
       });
 
       const corrected = corrections.map((turn) => ({ clientMessage: turn.answer, edits: turn.edits!.map(edit => edit.people
           ? { detail: edit.detail, people: edit.people, evidence: edit.evidence, replace: edit.replace }
           : edit) }));
-      const instructions = corrected?.length ? `\nAccepted changes (source data):\n${JSON.stringify(corrected)}\nEnd of source data. Return the full extraction object described above, including the current summary, people, timeline, facts and goals. Apply the latest client account and preserve contrary documentary evidence.` : "";
+      const instructions = corrected?.length ? `\nAccepted changes (source data):\n${JSON.stringify(corrected)}\nEnd of source data. Return the full extraction object described above, including the current summary, people, timeline, facts and goals. Use the corrected name in the current summary and facts. The transcript preserves earlier spellings; only mention one in the brief when independent evidence actually disagrees. Apply the latest client account and preserve contrary documentary evidence.` : "";
       for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
         const retry = attempt ? "\nThe last response was unusable. Return one complete JSON case file with the requested source handles. Omit markdown and commentary." : "";
         const reply = await callChatWonderRest(prompt + instructions + retry, await getChatWonderSessionId(), undefined, tenantCode, {
@@ -225,6 +226,11 @@ export default class ClientIntakeSvc {
       }
     }
 
+    // Rebuild this sourced field even when a later extraction omits it. A saved town
+    // can come from the manual form, so only client-authored messages can supply its citation.
+    if ((placeholder || source.jurisdiction) && !parsed.incidentTown && !source.outsideUk) {
+      parsed.incidentTown = await ClientIntakeSvc.extractTown(tenantCode, userId, caseId, messages);
+    }
     if (parsed.incidentTown && tenantCode !== "UK") parsed.incidentTown.ukJurisdiction = null;
     const correctionId = parsed.incidentTown?.correctionMessageId;
     const correction = correctionId ? messages.find((m) => m.id === correctionId) : undefined;
@@ -257,6 +263,7 @@ export default class ClientIntakeSvc {
 
     const intake: CaseIntake = {
       generatedAt: new Date().toISOString(),
+      storyLanguage: languageOf(firstMessage ?? source.notes ?? "", tenantCode),
       status: "READY",
       updates: { allowed: true, leftToday: CLIENT_INTAKE_DAILY_CAP },
       summary: parsed.summary,
@@ -438,15 +445,19 @@ export default class ClientIntakeSvc {
       { id: "question", role: "ai", text: turn.question, at: new Date() },
       { id: "answer", role: "user", text: turn.text, at: new Date() },
     ] : (await ClientIntakeSvc.conversationOf({ id: caseId })).messages;
+    return ClientIntakeSvc.extractTown(workspace.tenantCode, userId, caseId, messages);
+  }
+
+  private static async extractTown(tenantCode: ClientWorkspace["tenantCode"], userId: string, caseId: string, messages: IntakeMessageInput[]) {
     if (!messages.some((m) => m.role === "user")) return null;
     const story = messages.map((m, i) => `M${i + 1} (${m.role}): ${m.text}`).join("\n");
     try {
-      const prompt = `Extract the location of the client's dispute from the conversation below. Apply the latest explicit correction. ${incidentTownInstruction(workspace.tenantCode === "UK")}\nReturn only a JSON object with the incidentTown field.\n${story}`;
-      const reply = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode,
+      const prompt = `[intake file] Extract the location of the client's dispute from the conversation below. Apply the latest explicit correction. ${incidentTownInstruction(tenantCode === "UK")}\nReturn only a JSON object with the incidentTown field.\n${story}`;
+      const reply = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, tenantCode,
         { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
       const raw = String(reply.response ?? reply.intermediate_response ?? "");
       const field = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)).incidentTown;
-      if (Array.isArray(field)) return parseIncidentTown(field, messages);
+      if (field !== undefined) return parseIncidentTown(field, messages);
     } catch {
       logger.warn("Client questions: could not read the incident location from the earlier story", { caseId });
     }

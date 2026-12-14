@@ -120,6 +120,8 @@ export interface IntakeFormFields {
 }
 
 export interface CaseIntake {
+  /** Original account language for exports, absent on older case files. */
+  storyLanguage?: "en" | "ko" | "tl";
   generatedAt: string | null;
   status: IntakeStatus;
   updates: { allowed: boolean; leftToday: number };

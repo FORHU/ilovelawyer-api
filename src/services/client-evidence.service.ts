@@ -1,9 +1,10 @@
+import { siteDay } from "../utils/client-site-day";
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
 import { clientFolderCase, lockClientFolderCase, topLevelFolderFor } from "./client-document-folder.service";
 import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import CaseAreaSvc from "./case-area.service";
-import { assertClientAiOpen } from "../constants/client-sites.constants";
+import { assertClientIntakeOpen } from "../constants/client-sites.constants";
 import { caseDetailsBlock } from "../utils/client-intake-extract";
 import { conversationLines, languageOf } from "../utils/client-questions-plan";
 import { buildEvidencePrompt, buildNotePrompt, evidenceStateOf as stateOf, parseEvidenceReply, readNoteReply, type EvidenceState } from "../utils/client-evidence-plan";
@@ -24,11 +25,6 @@ import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 
 export { evidenceStateOf as stateOf, type EvidenceState, type EvidenceSuggestionView } from "../utils/client-evidence-plan";
-
-/** A day as the client sees it, UK time (as client-intake.service.ts's ukDay). */
-function ukDay(at: Date): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
-}
 
 /**
  * The evidence step after the questions (the new-client flow, step 4): the proof a case would
@@ -73,13 +69,13 @@ export default class ClientEvidenceSvc {
    * fails saves nothing, so the next start tries again; a reply with too few usable suggestions gets
    * the app's general ones. */
   static async start(workspace: ClientWorkspace, userId: string, caseId: string): Promise<EvidenceState> {
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     const caseRow = await ClientCaseSvc.load(workspace, caseId);
     const existing = await MissingEvidenceRepo.listClientIntake(caseId);
     if (existing.length) return stateOf(existing);
 
     const messages = await IntakeChatRepo.listByCase(caseId);
-    const language = languageOf(messages.find((m) => m.role === "user")?.content ?? "");
+    const language = languageOf(messages.find((m) => m.role === "user")?.content ?? "", workspace.tenantCode);
     const prompt = buildEvidencePrompt({
       tenantCode: workspace.tenantCode,
       caseDetails: caseDetailsBlock(
@@ -97,7 +93,7 @@ export default class ClientEvidenceSvc {
       ),
       conversation: conversationLines(messages),
       documents: caseRow.documents.map((d) => d.name),
-      today: ukDay(new Date()),
+      today: siteDay(new Date(), workspace.tenantCode),
       language,
     });
 
@@ -137,7 +133,7 @@ export default class ClientEvidenceSvc {
       if (!docs.length) return 0;
       const tenantCode = await CaseAccess.resolveTenantCode(caseId);
       const story = (await IntakeChatRepo.listByCase(caseId)).find((m) => m.role === "user")?.content ?? "";
-      const language = languageOf(story);
+      const language = languageOf(story, tenantCode);
 
       let drafted = 0;
       for (const doc of docs) {

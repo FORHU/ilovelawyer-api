@@ -9,12 +9,17 @@ import { FEE_CURRENCY_BY_COUNTRY } from "./lawyer-application.constants";
  * are the guard behind it.
  */
 
-/** Sites where a client's AI runs: the intake chat and what's built on it (overview, intake
- * summary, lawyer readiness, email suggestions). The intake persona is UK-specific, and it must
- * never answer a client of another country, so a site opens once it has its own persona in
- * Chat Wonder. KR has one (intake_kr, reached by the jurisdiction intakeChatWonder.ts sends), so
- * the Chat Wonder it talks to must have it deployed. */
+/** Case intake has a jurisdiction-specific persona on each of these sites. */
+export const CLIENT_INTAKE_OPEN_TENANTS: ReadonlySet<TenantCode> = new Set(["UK", "KR", "PH"]);
+
+/** Additional AI services such as readiness, overview generation and email suggestions. */
 export const CLIENT_AI_OPEN_TENANTS: ReadonlySet<TenantCode> = new Set(["UK", "KR"]);
+
+export function assertClientIntakeOpen(tenantCode: TenantCode): void {
+  if (!CLIENT_INTAKE_OPEN_TENANTS.has(tenantCode)) {
+    throw new HttpError("Intake isn't available on this site yet.", 403, "CLIENT_AI_NOT_OPEN");
+  }
+}
 
 /** Sites where a client can find, ask for and hire a lawyer. A request stays on its client's site:
  * only that site's verified lawyers see it (ClientRequestMatchingSvc.matches), and they quote and are

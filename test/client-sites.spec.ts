@@ -12,7 +12,7 @@ import type { Request } from "express";
 import AuthSvc from "../src/services/auth.service";
 import AuthRepo from "../src/repositories/auth.repository";
 import ClientCaseSvc from "../src/services/client-case.service";
-import { requireClientAi, requireClientRequests } from "../src/middleware/require-client-site-feature.middleware";
+import { requireClientIntake, requireClientAi, requireClientRequests } from "../src/middleware/require-client-site-feature.middleware";
 import { CLIENT_CURRENCIES } from "../src/constants/client-pricing.constants";
 import { runWithRequestContext } from "../src/lib/request-context";
 import type { ClientApp } from "../src/utils/client-app";
@@ -133,7 +133,7 @@ describe("Client app sites", () => {
       }
     };
 
-    it("runs the AI only on sites with their own intake persona (UK, KR)", () => {
+    it("keeps additional AI features limited to UK and KR", () => {
       expect(run(requireClientAi, "UK")).to.equal("open");
       expect(run(requireClientAi, "KR")).to.equal("open");
       expect(run(requireClientAi, "PH")).to.equal("403 CLIENT_AI_NOT_OPEN");
@@ -145,10 +145,8 @@ describe("Client app sites", () => {
       expect(run(requireClientRequests, "PH")).to.equal("403 CLIENT_REQUESTS_NOT_OPEN");
     });
 
-    it("never lets the UK intake persona answer a PH client, even past the route", async () => {
-      const ws = { id: "org-ph", role: "OWNER" as const, tenantCode: "PH" as const };
-      expect(await errorOf(ClientCaseSvc.sendMessage(ws, "u1", "case-1", "hello"))).to.deep.include({ status: 403, code: "CLIENT_AI_NOT_OPEN" });
-      expect(await errorOf(ClientCaseSvc.sendVoiceMessage(ws, "u1", "case-1", "voice/key"))).to.deep.include({ status: 403, code: "CLIENT_AI_NOT_OPEN" });
+    it("opens the three site-specific intake personas", () => {
+      for (const site of ["UK", "KR", "PH"]) expect(run(requireClientIntake, site)).to.equal("open");
     });
 
     it("lets an admin price a KR site in whole won", () => {

@@ -59,9 +59,14 @@ export default class ClientIntakeRepo {
     } } } });
     if (!row) return null;
     const { case: source, ...stored } = row;
+    const redactionAliases = new Set<string>();
     if (stored.data) {
       const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string };
       const turns = openPlan(source?.clientQuestions?.plan ?? null)?.turns ?? [];
+      // A spelling that left the active people list can still occur in old messages or a document.
+      for (const turn of turns) for (const edit of turn.edits ?? []) {
+        if (edit.replace && edit.people?.some(p => p.name === edit.replace!.after)) redactionAliases.add(edit.replace.before);
+      }
       const latestCorrection = turns.filter(t => t.messageId && t.edits?.length).at(-1);
       // A free-text paragraph has no per-claim source. Only show it if the reader
       // had the latest accepted corrections when it wrote that paragraph.
@@ -81,7 +86,7 @@ export default class ClientIntakeRepo {
         ? await db.intakeMessage.findMany({ where: { caseId, role: "user" }, select: { id: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }) : [];
       applyFactEdits(data, turns, new Map(messages.map((message, index) => [message.id, index])), source?.caseName);
     }
-    return stored;
+    return { ...stored, redactionAliases: [...redactionAliases] };
   }
 
   /** Written once a run produces usable content, or is given up on with `data: null` after a

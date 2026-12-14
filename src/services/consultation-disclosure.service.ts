@@ -124,7 +124,7 @@ export async function consultationPreview(
   if (!source) throw new HttpError("Case not found", 404);
   const stored = await ClientIntakeRepo.find(caseId, db);
   const intake = stored?.data as unknown as CaseIntake | null;
-  const people = redactionPeople(source.parties, intake?.people ?? [], "a person");
+  const people = redactionPeople(source.parties, intake?.people ?? [], "a person", stored?.redactionAliases);
   for (const member of await db.organizationMember.findMany({
     where: { organizationId: workspace.id },
     select: { user: { select: { name: true, username: true } } },

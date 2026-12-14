@@ -1,10 +1,11 @@
+import { siteDay } from "../utils/client-site-day";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import ClientCaseSvc, { type ClientCaseDto, type ClientWorkspace } from "./client-case.service";
 import ClientIntakeSvc from "./client-intake.service";
 import IntakeChatSvc from "./intake-chat.service";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
-import { assertClientAiOpen } from "../constants/client-sites.constants";
+import { assertClientIntakeOpen } from "../constants/client-sites.constants";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { isJobStale } from "../utils/ai-generation-lock.utils";
 import HttpError from "../utils/http-error";
@@ -41,7 +42,7 @@ export default class ClientStorySvc {
   static async start(workspace: ClientWorkspace, userId: string, text: string): Promise<StoryStarted> {
     text = maskResidentNumbers(text, workspace.tenantCode);
     // The intake persona and extraction are per site: never read a story on a site without them.
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     // Placeholder details, as the chat's first message makes (the client app's describeCasePayload):
     // the area isn't known yet and nobody has said where the case is.
     const created = await ClientCaseSvc.create(workspace, userId, {
@@ -69,7 +70,7 @@ export default class ClientStorySvc {
   /** "Something's not right": adds the client's fix after the story and reads the case again. */
   static async correct(workspace: ClientWorkspace, userId: string, caseId: string, text: string): Promise<{ messageId: string; intake: CaseIntake }> {
     text = maskResidentNumbers(text, workspace.tenantCode);
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     await ClientCaseSvc.load(workspace, caseId);
 
     // A run already reading the case wouldn't see the fix, and its result would show as stale with
@@ -96,14 +97,14 @@ export default class ClientStorySvc {
    * stored. Never fails: a call that doesn't work gives no facts, and the screen shows no chips.
    */
   static async facts(workspace: ClientWorkspace, userId: string, caseId: string): Promise<{ facts: StoryFact[] }> {
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     await ClientCaseSvc.load(workspace, caseId);
     const accounts = (await IntakeChatRepo.listByCase(caseId)).filter((m) => m.role === "user" && m.content.trim());
     // These temporary chips describe a first reading. A later account already has the full intake review.
     const story = accounts.length === 1 ? accounts[0]!.content : "";
     if (!story.trim()) return { facts: [] };
-    const language = languageOf(story);
-    const prompt = buildStoryFactsPrompt({ story, language, today: new Date().toISOString().slice(0, 10) });
+    const language = languageOf(story, workspace.tenantCode);
+    const prompt = buildStoryFactsPrompt({ story, language, today: siteDay(new Date(), workspace.tenantCode) });
     try {
       const answer = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, workspace.tenantCode, {
         audience: "clients", usage: { feature: "clientStoryFacts", userId, caseId },

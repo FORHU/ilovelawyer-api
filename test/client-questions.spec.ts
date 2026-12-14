@@ -142,6 +142,11 @@ describe("Client questions", () => {
       const rename = resolveParticipantEdit({ ...addition, evidence: "I used the wrong name. The company is West Ltd.", replace: { before: "North Ltd", after: "West Ltd" } }, participants);
       expect(rename.value).to.equal("East Ltd, West Ltd");
       expect(rename.people).to.deep.include({ name: "North Ltd", kind: "unknown" });
+      const early = resolveParticipantEdit({ ...addition, evidence: "It is West Ltd, not North Ltd.",
+        replace: { before: "North Ltd", after: "West Ltd" } }, []);
+      expect(early.replace).to.deep.equal({ before: "North Ltd", after: "West Ltd" });
+      expect(early.people).to.deep.include({ name: "North Ltd", kind: "unknown" });
+      expect(parseTurn(JSON.stringify({ reply: "Мы исправили название.", edits: [] }), "Please correct it.", "en", "", "", true)).to.equal(null);
       const roleChange = resolveParticipantEdit({ ...addition, people: [...addition.people!, { name: "North Ltd", kind: "witness" }] }, participants);
       expect(roleChange.value).to.equal("East Ltd, West Ltd");
       expect(roleChange.replace).to.be.undefined;
@@ -285,7 +290,7 @@ describe("Client questions", () => {
       const send = (after: string, text: string) => ClientQuestionsSvc.conversation(UK, "user", CASE_ID, { after, text });
       const first = await open();
       expect(first.messages?.map((m) => m.text)).to.deep.equal([story, "I’ve noted the wages Vale Ltd held back in York."]);
-      expect(prompts[0]).to.include(story).and.include('"opponents":["Vale Ltd"]').and.include("Recover unpaid wages");
+      expect(prompts[0]).to.include("opening message").and.include(story).and.include('"opponents":["Vale Ltd"]').and.include("Recover unpaid wages");
       expect(prompts[0]).to.include("Wage statement reference W21").and.include("VERSION_OF").and.not.include("SHARES_ENTITY");
       const cursor = first.messages!.at(-1)!.id;
       const mixed = await send(cursor, text);
@@ -681,7 +686,7 @@ describe("Client questions", () => {
       expect(repaired).to.deep.include({ total: 3, answered: 0, history: [] });
       expect(repaired.current?.id).to.equal("terms");
       expect(await ClientQuestionsSvc.start(UK, "user-1", CASE_ID)).to.deep.equal(repaired);
-      expect(prompts.filter((p) => p.startsWith("Extract the location"))).to.have.length(1);
+      expect(prompts.filter((p) => p.startsWith("[intake file] Extract the location"))).to.have.length(1);
       expect(refreshes).to.deep.equal(["case-details"]);
     });
 
@@ -822,8 +827,8 @@ describe("Client questions", () => {
       expect(stored).to.equal(null);
     });
 
-    it("is refused on a site whose AI isn't open, and 404s for another client's case", async () => {
-      expect(await errorOf(ClientQuestionsSvc.start({ ...UK, tenantCode: "PH" }, "user-1", CASE_ID))).to.deep.equal({ status: 403, code: "CLIENT_AI_NOT_OPEN" });
+    it("opens PH questions and 404s for another client's case", async () => {
+      expect((await ClientQuestionsSvc.start({ ...UK, tenantCode: "PH" }, "user-1", CASE_ID)).status).to.equal("OPEN");
       expect((await errorOf(ClientQuestionsSvc.start({ ...UK, id: "org-2" }, "user-1", CASE_ID)))?.status).to.equal(404);
     });
   });
@@ -1317,8 +1322,8 @@ describe("Client questions", () => {
       expect(res.body.code).to.equal("CONSENT_REQUIRED");
     });
 
-    it("is refused on a site whose AI isn't open, and to a lawyer", async () => {
-      expect((await post("ph-client")).body.code).to.equal("CLIENT_AI_NOT_OPEN");
+    it("accepts a Philippine client and refuses a lawyer", async () => {
+      expect((await post("ph-client")).status).to.equal(200);
       role = "LAWYER";
       expect((await post("q-lawyer")).body.code).to.equal("CLIENT_ACCOUNT_ONLY");
     });

@@ -8,7 +8,7 @@ import validSession from "../middleware/valid-session.middleware";
 import quotationsRemoved from "../middleware/quotations-removed.middleware";
 import requireClientAccount from "../middleware/require-client-account.middleware";
 import requireConsent from "../middleware/require-consent.middleware";
-import { requireClientAi, requireClientRequests } from "../middleware/require-client-site-feature.middleware";
+import { requireClientIntake, requireClientAi, requireClientRequests } from "../middleware/require-client-site-feature.middleware";
 import { clientAiUnlimited } from "../constants/client-sites.constants";
 import clientTimeline from "./client-timeline.route";
 import ClientCaseCtrl from "../controllers/client-case.controller";
@@ -134,7 +134,7 @@ router.get("/payments/:paymentId", asyncHandler(ClientCaseCtrl.paymentStatus));
 
 // Speaking instead of typing in a composer (AWS Transcribe): the clip is sent for transcribing, so
 // it needs AI-processing consent like the chat does. Nothing is kept once the text is returned.
-router.post("/dictations", requireClientAi, requireConsent("AI_PROCESSING"), dictationLimiter, dictationUpload.single("audio"), asyncHandler(ClientDictationCtrl.start));
+router.post("/dictations", requireClientIntake, requireConsent("AI_PROCESSING"), dictationLimiter, dictationUpload.single("audio"), asyncHandler(ClientDictationCtrl.start));
 router.get("/dictations/:id", asyncHandler(ClientDictationCtrl.result));
 
 router.get("/limits", asyncHandler(ClientCaseCtrl.limits));
@@ -147,10 +147,10 @@ router.post("/cases/:caseId/restore-deletion", asyncHandler(ClientCaseCtrl.resto
 router.post("/cases", asyncHandler(ClientCaseCtrl.create));
 // The story-first way in (the new-client flow): a case made from the client's story, which the AI
 // reads straight away, and their fix to it. Both start AI work, so both need AI-processing consent.
-router.post("/cases/story", requireClientAi, requireConsent("AI_PROCESSING"), storyLimiter, asyncHandler(ClientCaseCtrl.startStory));
-router.post("/cases/:caseId/story", requireClientAi, requireConsent("AI_PROCESSING"), storyLimiter, asyncHandler(ClientCaseCtrl.correctStory));
+router.post("/cases/story", requireClientIntake, requireConsent("AI_PROCESSING"), storyLimiter, asyncHandler(ClientCaseCtrl.startStory));
+router.post("/cases/:caseId/story", requireClientIntake, requireConsent("AI_PROCESSING"), storyLimiter, asyncHandler(ClientCaseCtrl.correctStory));
 // The story's key facts as chips, shown while it's read: one small AI call, nothing stored.
-router.post("/cases/:caseId/story/facts", requireClientAi, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.storyFacts));
+router.post("/cases/:caseId/story/facts", requireClientIntake, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.storyFacts));
 // The Questions step after the story: the details the case still needs, one at a time. Starting
 // writes the list with the AI, so it needs AI-processing consent.
 // The evidence step after the questions: proof suggested from the story and answers. Starting asks
@@ -168,10 +168,10 @@ router.patch("/cases/:caseId/evidence/drafts/:draftId/note", asyncHandler(Client
 router.post("/cases/:caseId/evidence/drafts/:draftId/confirm", asyncHandler(ClientCaseCtrl.confirmEvidenceDraft));
 router.delete("/cases/:caseId/evidence/drafts/:draftId", asyncHandler(ClientCaseCtrl.removeEvidenceDraft));
 router.get("/cases/:caseId/evidence-suggestions", asyncHandler(ClientCaseCtrl.evidence));
-router.post("/cases/:caseId/evidence-suggestions", requireClientAi, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.startEvidence));
+router.post("/cases/:caseId/evidence-suggestions", requireClientIntake, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.startEvidence));
 router.patch("/cases/:caseId/evidence-suggestions/:suggestionId", asyncHandler(ClientCaseCtrl.dismissEvidence));
 // Done reads the case again (the intake reading), so it needs AI-processing consent.
-router.post("/cases/:caseId/evidence/done", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.evidenceDone));
+router.post("/cases/:caseId/evidence/done", requireClientIntake, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.evidenceDone));
 // The client's own note on a document: no AI involved.
 // The document graph (ilovelawyer-graphify): which of the case's documents are linked, and why. Ahead of the
 // /documents/:documentId routes so "graph" is never read as a document id. 404 GRAPHIFY_DISABLED while it's off.
@@ -186,25 +186,25 @@ router.post("/cases/:caseId/documents/:documentId/note-review", asyncHandler(Cli
 router.patch("/cases/:caseId/documents/:documentId/note", asyncHandler(ClientCaseCtrl.setDocumentNote));
 // A plain read, for the case page's "questions left" banner: never writes a list or asks the AI.
 router.get("/cases/:caseId/questions", asyncHandler(ClientCaseCtrl.questions));
-router.post("/cases/:caseId/questions", requireClientAi, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.startQuestions));
+router.post("/cases/:caseId/questions", requireClientIntake, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.startQuestions));
 // An answer may ask the AI whether it's complete, so it needs the same consent; a skip asks nothing,
 // but the questions are an AI step all the same.
-router.post("/cases/:caseId/questions/answer", requireClientAi, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.answerQuestion));
-router.post("/cases/:caseId/questions/conversation", requireClientAi, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.converse));
-router.post("/cases/:caseId/questions/skip", requireClientAi, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.skipQuestion));
+router.post("/cases/:caseId/questions/answer", requireClientIntake, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.answerQuestion));
+router.post("/cases/:caseId/questions/conversation", requireClientIntake, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.converse));
+router.post("/cases/:caseId/questions/skip", requireClientIntake, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.skipQuestion));
 router.get("/cases/:caseId", asyncHandler(ClientCaseCtrl.get));
 router.patch("/cases/:caseId", asyncHandler(ClientCaseCtrl.update));
 router.delete("/cases/:caseId", asyncHandler(ClientCaseCtrl.remove));
 router.post("/cases/:caseId/archive", asyncHandler(ClientCaseCtrl.archive));
 router.post("/cases/:caseId/unarchive", asyncHandler(ClientCaseCtrl.unarchive));
 router.get("/cases/:caseId/messages", asyncHandler(ClientCaseCtrl.listMessages));
-router.post("/cases/:caseId/messages", requireClientAi, krChatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendMessage));
+router.post("/cases/:caseId/messages", requireClientIntake, krChatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendMessage));
 // Stop an answer (its credit comes back) and delete a message (#568). Neither asks the AI anything,
 // so neither needs AI-processing consent.
 router.post("/cases/:caseId/messages/:messageId/cancel", asyncHandler(ClientCaseCtrl.cancelMessage));
 router.delete("/cases/:caseId/messages/:messageId", asyncHandler(ClientCaseCtrl.deleteMessage));
-router.post("/cases/:caseId/voice-messages/presign", requireClientAi, asyncHandler(ClientCaseCtrl.presignVoiceMessage));
-router.post("/cases/:caseId/voice-messages", requireClientAi, krChatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendVoiceMessage));
+router.post("/cases/:caseId/voice-messages/presign", requireClientIntake, asyncHandler(ClientCaseCtrl.presignVoiceMessage));
+router.post("/cases/:caseId/voice-messages", requireClientIntake, krChatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendVoiceMessage));
 router.post("/cases/:caseId/documents/presign", asyncHandler(ClientCaseCtrl.presignDocument));
 router.post("/cases/:caseId/documents", asyncHandler(ClientCaseCtrl.addDocument));
 // The Documents tab's row actions (#574). Retry reads the file again like an upload does, so like
@@ -237,7 +237,7 @@ router.post("/cases/:caseId/overview/generate", requireClientAi, requireConsent(
 // The Intake tab (docs/plans/client-side-compressed-meteor.md): the Overview's traceable,
 // secretary-shaped replacement. Both tabs run side by side until the client app has moved over.
 router.get("/cases/:caseId/intake", asyncHandler(ClientCaseCtrl.intake));
-router.post("/cases/:caseId/intake/refresh", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.refreshIntake));
+router.post("/cases/:caseId/intake/refresh", requireClientIntake, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.refreshIntake));
 // "Download case summary" (ilovelawyer-client#137): the stored intake as a PDF. A plain read — no AI,
 // no credits, so no AI consent — but each one renders a PDF, so a client gets a bounded number.
 router.get("/cases/:caseId/export", caseSummaryLimiter, asyncHandler(ClientCaseCtrl.exportSummary));

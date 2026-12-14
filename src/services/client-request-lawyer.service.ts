@@ -564,6 +564,7 @@ export default class ClientRequestLawyerSvc {
       }
     }
     const caseAreas = (await CaseAreaSvc.refsOf(found.case.caseAreas)).map((a) => a.name);
+    const supersededNames = new Set((stored?.redactionAliases ?? []).map(name => name.toLowerCase()));
     const caseDetails: IntakePackageCaseDetails = {
       title: intake.useCaseAreaForBriefTitle ? caseAreas.join(", ") || (lawyer.tenantCode === "KR" ? "사건 요약" : "Case summary") : found.case.caseName,
       caseAreas,
@@ -571,7 +572,7 @@ export default class ClientRequestLawyerSvc {
       town: found.case.jurisdiction,
       side: found.case.clientSide,
       otherParties: Array.from(new Map([
-        ...found.case.parties.filter((party) => !intake.people?.some((p) => p.name.toLowerCase() === party.name.toLowerCase() &&
+        ...found.case.parties.filter((party) => !supersededNames.has(party.name.toLowerCase()) && !intake.people?.some((p) => p.name.toLowerCase() === party.name.toLowerCase() &&
           (p.kind === "client" || (party.designation === "Opposing party" && p.kind && p.kind !== "opponent"))))
           .map((p) => ({ name: p.name, role: p.designation })),
         ...(intake.formFields?.opponents ?? []).map(({ name, role }) => ({ name, role })),

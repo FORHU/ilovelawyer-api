@@ -1,3 +1,5 @@
+import { siteDay, timeZoneOf } from "./client-site-day";
+export { timeZoneOf } from "./client-site-day";
 import type { CaseIntake, IntakeSource } from "../types/client-intake";
 import type { TenantCode } from "../types/tenant-code";
 
@@ -10,7 +12,7 @@ import type { TenantCode } from "../types/tenant-code";
  * Overview labels it. Pure, so it can be tested without a PDF.
  */
 
-export type SummaryLang = "en" | "ko";
+export type SummaryLang = "en" | "ko" | "tl";
 
 export interface SummaryItem {
   text: string;
@@ -100,6 +102,21 @@ const LABELS = {
     fromDocument: (name: string, page: number | null) => (page ? `${name}, page ${page}` : name),
     aDocument: "a document",
   },
+  tl: {
+    kicker: "Buod ng kaso", typeOfIssue: "Uri ng usapin", partOfUk: "Bahagi ng UK",
+    outsideUk: "Labas ng UK", notKnown: "Hindi pa alam", where: "Lugar", summary: "Buod",
+    aiWritten: "Isinulat ng AI · ihambing sa iyong salaysay", description: "Sa iyong mga salita",
+    people: "Mga tao at organisasyong sangkot", timeline: "Pagkakasunod-sunod ng mga pangyayari",
+    facts: "Mga detalye", relationship: "Ugnayan", terms: "Tungkulin at napagkasunduan",
+    reason: "Dahilan ng kabilang panig", status: "Kasalukuyang kalagayan", goals: "Ang nais mong mangyari",
+    concerns: "Mga alalahanin mo", questions: "Mga tanong para sa abogado", deadlines: "Mga takdang petsang sinabi mo",
+    missing: "Impormasyong kulang pa", conflicts: "Magkasalungat na salaysay", documents: "Mga in-upload mong dokumento",
+    asOf: (date: string) => `Hanggang ${date}`, disclaimer: "Batay sa impormasyong ibinigay mo. Hindi ito payong legal.",
+    dateNotGiven: "Walang ibinigay na petsa", pageLabel: "Pahina {n} ng {total}",
+    source: (where: string) => `Pinagmulan: ${where}`, fromCaseDetails: "mga detalye ng kaso mo",
+    fromChat: "ang sinabi mo sa chat", fromDocument: (name: string, page: number | null) => page ? `${name}, pahina ${page}` : name,
+    aDocument: "isang dokumento",
+  },
   ko: {
     kicker: "사건 요약",
     typeOfIssue: "문제 유형",
@@ -138,14 +155,7 @@ const LABELS = {
 
 type Labels = (typeof LABELS)[SummaryLang];
 
-/** Each site's own day: the summary's dates read as the client's calendar shows them. */
-const TIME_ZONES: Record<TenantCode, string> = { UK: "Europe/London", PH: "Asia/Manila", KR: "Asia/Seoul" };
-
-const LOCALES: Record<SummaryLang, string> = { en: "en-GB", ko: "ko-KR" };
-
-export function timeZoneOf(tenantCode: TenantCode): string {
-  return TIME_ZONES[tenantCode] ?? "Europe/London";
-}
+const LOCALES: Record<SummaryLang, string> = { en: "en-GB", ko: "ko-KR", tl: "fil-PH" };
 
 /** A calendar date the intake holds (YYYY-MM-DD; a bare YYYY-MM or YYYY is accepted too), at the
  * precision it was given. Read in UTC so the day never shifts. Anything unreadable prints as given. */
@@ -247,6 +257,6 @@ export function caseSummaryFilename(title: string, now: Date, tenantCode: Tenant
       .replace(/^-+|-+$/g, "")
       .slice(0, 60)
       .replace(/-+$/, "") || "case";
-  const day = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: timeZoneOf(tenantCode) }).format(now);
+  const day = siteDay(now, tenantCode);
   return `case-summary-${slug}-${day}.pdf`;
 }

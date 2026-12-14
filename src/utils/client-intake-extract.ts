@@ -1,3 +1,4 @@
+import { siteDay } from "./client-site-day";
 /**
  * ClientIntakeSvc's pure half: the prompt the AI sees, and parsing its reply into a CaseIntake
  * with every source resolved to a real message or document — anything that doesn't resolve is
@@ -44,7 +45,7 @@ function isConversationSentence(text: string): boolean {
 
 export function incidentTownInstruction(uk: boolean, numbered = false): string {
   const citation = numbered ? '"sentence":1' : '"evidence":"verbatim passage connecting the place to this dispute"';
-  return `incidentTown: return [] if the location of the dispute is uncertain, negated or more than one place is plausible. Otherwise return one {"text":"town, city or local area exactly as named",${citation},"sources":["M1"]${uk ? ',"ukJurisdiction":null' : ''}}. ${numbered ? "Set sentence to the number printed before the client's sentence identifying the location. " : ""}Cite the client's own account of the event or the property, workplace or transaction in dispute. A home address, mailing address or travel destination alone does not establish this. If their latest message explicitly corrects the incident location, include correctionQuote containing their exact statement of that correction.${uk ? ' Set ukJurisdiction to "England and Wales", "Scotland" or "Northern Ireland" only when that location in context establishes the region.' : ''}`;
+  return `incidentTown: return [] if the location of the dispute is uncertain, negated or more than one place is plausible. Otherwise return a single-element array containing {"text":"town, city or local area exactly as named",${citation},"sources":["M1"]${uk ? ',"ukJurisdiction":null' : ''}}. ${numbered ? "Set sentence to the number printed before the client's sentence identifying the location. " : ""}Cite the client's own account of the event or the property, workplace or transaction in dispute. A home address, mailing address or travel destination alone does not establish this. If their latest message explicitly corrects the incident location, include correctionQuote containing their exact statement of that correction.${uk ? ' Set ukJurisdiction to "England and Wales", "Scotland" or "Northern Ireland" only when that location in context establishes the region.' : ''}`;
 }
 
 export interface IntakeDocumentInput {
@@ -135,7 +136,7 @@ export function introducesSelf(text: string, name: string): boolean {
   const firstPerson = "(?:저는|나는|제가|제 이름은|내 이름은)";
   const role = "(?:(?:세입자|임차인|집주인|임대인|직원|근로자|신청인|의뢰인|보호자)\\s+)?";
   const called = "(?:이?라고\\s*(?:합니다|해요))";
-  return new RegExp(`(?:^|[.!?,;，。！？\\n])\\s*(?:(?:I['’]m|I am|my name is|ako si)\\s+${literal}|${firstPerson}\\s*${role}${literal}(?:입니다|이에요|예요|${called})|${literal}${called})(?=$|[\\s.,!?。！？])`, "iu").test(ownWords);
+  return new RegExp(`(?:^|[.!?,;，。！？\\n])\\s*(?:(?:I['’]m|I am|my name is|ako(?: po)? si|ang pangalan ko ay)\\s+${literal}|${firstPerson}\\s*${role}${literal}(?:입니다|이에요|예요|${called})|${literal}${called})(?=$|[\\s.,!?。！？])`, "iu").test(ownWords);
 }
 
 /** #157: the ticket's named field groups, derived from data ClientIntakeSvc already has — not a
@@ -274,7 +275,7 @@ export function buildIntakePrompt(input: {
     .map(([handle, m]) => {
       const text = m.text.slice(0, m.id === firstId ? CLIENT_STORY_MAX_LENGTH : MAX_MESSAGE_CHARS);
       const index = m.role === "user" ? sourceSentences(text).map((s, i) => `[${i + 1}] ${s.slice(0, 24)}`).join(" | ") : "";
-      return `${handle} (${ukDay(m.at)}, ${m.role === "user" ? "client" : "AI"}): ${text}${index ? `\nSentence starts in ${handle}: ${index}` : ""}`;
+      return `${handle} (${siteDay(m.at, input.tenantCode)}, ${m.role === "user" ? "client" : "AI"}): ${text}${index ? `\nSentence starts in ${handle}: ${index}` : ""}`;
     })
     .join("\n\n");
   const suggest = input.suggestFrom?.length ? input.suggestFrom : null;
@@ -306,6 +307,8 @@ ${chatLines || "(no conversation yet)"}
 
 From the conversation and the documents only — never invent or infer anything not stated — extract:
 - For every person add "kind": "client", "opponent", "witness", "other" or "unknown". "client" means the person whose job, property, money, injury or dispute is at issue. When a speaker helps someone else, mark the helper "other" and the affected person "client" if the source identifies them. Merely introducing oneself does not establish who owns the claim. Keep all names for redaction even when their role is unknown.
+- A building or street named only as an address is a location, not a participant.
+- Distinguish what has happened from what the client anticipates, who made each allegation, and what they want to prepare for. A threatened claim, hearing or complaint is not filed or scheduled unless the source says so.
 - ${incidentTownInstruction((input.tenantCode ?? "UK") === "UK", true)}
 - Apply the client's latest explicit correction to their own account across all fields, including the summary and storySoFar. A chat correction replaces the earlier detail. Describe the underlying event once with the corrected facts. Editing the case file is not an event in the dispute or an unresolved conflict. Preserve disagreements with independent sources. An assistant question repeating an earlier assumption is not evidence. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
 - people: include every named person, company or organisation from the conversation and documents, even when their role is unclear. All names are needed for redaction. Give each their name as written without an attached grammatical particle, their role in the client's language, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
@@ -330,11 +333,6 @@ The "summary" must be consistent with every other field you produce here, not wr
 
 Reply with only this JSON and nothing else, omitting a list entirely (as []) when there's nothing to put in it:
 {"summary": "short, neutral, third person, in the client's language, no legal conclusions", "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sentence": 1, "sources": ["M1"]${(input.tenantCode ?? "UK") === "UK" ? ', "ukJurisdiction": null' : ""}}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "sources": ["M1"]}], "accountDetails": [{"kind":"originalTerms|actualPayment|amountInDispute|offer|laterDevelopment","text":"exact source clause","sources":["M1"]}], "reasonGiven": [{"text": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", "D1 p.2"]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
-}
-
-/** A day as the client sees it, UK time (same rule as client-request-brief.service.ts's ukDay). */
-function ukDay(at: Date): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 }
 
 interface RawSourced {
@@ -380,10 +378,12 @@ function stableId(kind: string, text: string): string {
 const MAX_LIST = 40;
 
 export function parseIncidentTown(value: unknown, messages: IntakeMessageInput[]): NonNullable<IntakeFormFields["incidentTown"]> | null {
-  if (!Array.isArray(value) || value.length !== 1) return null;
-  const [raw] = arr(value);
+  // Some readers unwrap a single sourced location. Both shapes must pass the same checks.
+  const entries = Array.isArray(value) ? value : [value];
+  if (entries.length !== 1) return null;
+  const [raw] = arr(entries);
   const town = str(raw?.text);
-  if (!raw || !town || town.length > 100 || !/^[\p{L}\p{M}][\p{L}\p{M} .’'-]*$/u.test(town)) return null;
+  if (!raw || !town || town.length > 100 || !/^[\p{L}\p{M}][\p{L}\p{M}\p{N} .’'-]*$/u.test(town)) return null;
   const literal = town.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Korean place names in ordinary sentences take attached case particles.
   const korean = /[가-힣]$/u.test(town);
@@ -399,9 +399,9 @@ export function parseIncidentTown(value: unknown, messages: IntakeMessageInput[]
       if (typeof raw.sentence !== "number" || !Number.isInteger(raw.sentence)) return false;
       source = sourceSentences(source)[raw.sentence - 1] ?? "";
     } else if (evidence && (!source.includes(evidence) || !named.test(evidence))) return false;
-    const clauses = source.split(/[.!?。！？;\n]|\bbut\b/iu);
+    const clauses = source.split(/[.!?。！？;\n]|\b(?:but|pero|ngunit)\b/iu);
     return clauses.some((clause) => named.test(homeMention ? clause.replace(homeMention, " ") : clause) &&
-      !new RegExp(`^\\s*(?:I live in|my home (?:is|address is) in|nakatira ako sa)\\s+${literal}\\s*$`, "iu").test(clause));
+      !new RegExp(`^\\s*(?:I live in|my home (?:is|address is) in|nakatira (?:ako (?:ngayon )?|na ako )sa)\\s+${literal}\\s*$`, "iu").test(clause));
   }));
   if (!sources.length) return null;
   const last = messages.filter((m) => m.role === "user").at(-1);
@@ -643,7 +643,7 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
 
   return {
     summary,
-    ...(Array.isArray(parsed.incidentTown) && { incidentTown }),
+    ...((incidentTown || Array.isArray(parsed.incidentTown)) && { incidentTown }),
     people,
     timeline,
     facts,
@@ -677,7 +677,7 @@ function plausibleIsoDate(value: unknown, now: Date = new Date()): string | null
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
   const at = new Date(`${value}T00:00:00Z`);
   if (Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== value) return null;
-  const days = Math.round((at.getTime() - Date.parse(`${ukDay(now)}T00:00:00Z`)) / DAY_MS);
+  const days = Math.round((at.getTime() - Date.parse(`${siteDay(now)}T00:00:00Z`)) / DAY_MS);
   return days < -MAX_PAST_DAYS || days > MAX_AHEAD_DAYS ? null : value;
 }
 

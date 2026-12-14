@@ -34,7 +34,7 @@ import CaseQuestionsRepo from "../repositories/case-questions.repository";
 import { caseProgress } from "../utils/client-case-progress";
 import ClientIntakeSvc from "./client-intake.service";
 import { DEFAULT_CLIENT_TENANT_CODE } from "../constants/auth.constants";
-import { assertClientAiOpen } from "../constants/client-sites.constants";
+import { assertClientIntakeOpen } from "../constants/client-sites.constants";
 import AuthRepo from "../repositories/auth.repository";
 import { CLIENT_DOCUMENT_LINK_SECONDS } from "../constants/client-case.constants";
 import CaseAreaSvc, { type CaseAreaRef } from "./case-area.service";
@@ -546,7 +546,7 @@ export default class ClientCaseSvc {
    * READY (checked before the credit is spent, so a refused send costs nothing). */
   static async sendMessage(workspace: ClientWorkspace, userId: string, caseId: string, text: string, documentIds: string[] = []) {
     // The intake persona is the UK's: never let it answer a client of a site that has none yet.
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     // Same ownership check consultationOf used to do as a side effect — explicit now that nothing
     // resolves a consultation here anymore.
     await ClientCaseSvc.load(workspace, caseId);
@@ -672,7 +672,7 @@ export default class ClientCaseSvc {
    * as sendMessage, except the intake worker transcribes this turn before generating a reply (see
    * IntakeChatSvc.enqueueIntakeGeneration's audioKey param). */
   static async sendVoiceMessage(workspace: ClientWorkspace, userId: string, caseId: string, audioKey: string) {
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     await ClientCaseSvc.load(workspace, caseId);
     const charged = ClientBillingSvc.chargesChatCredits(workspace.tenantCode);
     if (charged) await ClientBillingSvc.spendCredit(caseId);

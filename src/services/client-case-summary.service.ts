@@ -5,6 +5,7 @@ import DocumentRepo from "../repositories/document.repository";
 import type { ExportFileSource } from "./data-export.service";
 import { getObjectStream } from "../utils/s3";
 import { firmScope } from "../utils/workspace";
+import { languageOf } from "../utils/client-questions-plan";
 import HttpError from "../utils/http-error";
 import { buildCaseSummaryDocument, caseSummaryFilename, type SummaryLang } from "../utils/client-case-summary-document";
 import { renderCaseSummaryToPdf } from "../utils/client-case-summary-pdf-renderer";
@@ -25,7 +26,7 @@ const s3FileSource: ExportFileSource = { open: getObjectStream };
  * account never gets this far (requireClientAccount).
  */
 export default class ClientCaseSummarySvc {
-  static async exportPdf(workspace: ClientWorkspace, userId: string, caseId: string, lang: SummaryLang): Promise<{ buffer: Buffer; filename: string }> {
+  static async exportPdf(workspace: ClientWorkspace, userId: string, caseId: string, lang: SummaryLang | "story"): Promise<{ buffer: Buffer; filename: string }> {
     const found = await ClientCaseSvc.get(workspace, caseId);
     const intake = await ClientIntakeSvc.get(workspace, caseId);
 
@@ -48,7 +49,7 @@ export default class ClientCaseSummarySvc {
       documentNames: found.documents.map((d) => d.name),
       intake,
       tenantCode: workspace.tenantCode,
-      lang,
+      lang: lang === "story" ? intake.storyLanguage ?? languageOf(intake.summary ?? found.notes, workspace.tenantCode) : lang,
     });
     const buffer = await renderCaseSummaryToPdf(summary);
 
@@ -58,7 +59,7 @@ export default class ClientCaseSummarySvc {
       targetType: "case",
       targetId: caseId,
       caseId,
-      payload: { format: "pdf", lang, intakeStatus: intake.status, bytes: buffer.length },
+      payload: { format: "pdf", lang: summary.lang, intakeStatus: intake.status, bytes: buffer.length },
     });
 
     return { buffer, filename: caseSummaryFilename(summary.title, new Date(), workspace.tenantCode) };
@@ -74,7 +75,7 @@ export default class ClientCaseSummarySvc {
     workspace: ClientWorkspace,
     userId: string,
     caseId: string,
-    lang: SummaryLang,
+    lang: SummaryLang | "story",
     sink: ZipSink,
     files: ExportFileSource = s3FileSource,
     onFilename?: (filename: string) => void,
@@ -99,7 +100,7 @@ export default class ClientCaseSummarySvc {
       documentNames: found.documents.map((d) => d.name),
       intake,
       tenantCode: workspace.tenantCode,
-      lang,
+      lang: lang === "story" ? intake.storyLanguage ?? languageOf(intake.summary ?? found.notes, workspace.tenantCode) : lang,
     });
     const filename = caseBundleFilename(summary.title, new Date(), workspace.tenantCode);
     onFilename?.(filename);
@@ -138,7 +139,7 @@ export default class ClientCaseSummarySvc {
       targetType: "case",
       targetId: caseId,
       caseId,
-      payload: { format: "zip", lang, intakeStatus: intake.status, filesIncluded, filesSkipped },
+      payload: { format: "zip", lang: summary.lang, intakeStatus: intake.status, filesIncluded, filesSkipped },
     });
 
     return { filename, filesIncluded, filesSkipped };
