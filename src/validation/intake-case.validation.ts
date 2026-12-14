@@ -9,8 +9,10 @@ import { UK_JURISDICTIONS } from "./case.validation";
  * mean a 200 that changed nothing), and at least one real case-detail field is required alongside
  * userId (otherwise `.min(1)` is satisfied by userId alone and the update runs with nothing in it).
  *
- * A null ukJurisdiction is dropped, not saved: from the AI it means "I don't know yet", and saving it
- * would read as "outside the UK" (#973). The AI says outside the UK with `outsideUk: true` instead. */
+ * A null ukJurisdiction is dropped, not saved: from the AI it means "I don't know yet", and it
+ * mustn't clear a part of the UK the client already gave. `outsideUk: true` (the AI's "outside the
+ * UK") is taken here but dropped by IntakeCaseCtrl: "outside the UK" is no longer offered, and
+ * refusing the whole call would lose the other details the AI drafted with it. */
 export const updateIntakeCaseSchema = updateClientCaseSchema
   .keys({
     userId: Joi.string().required(),
@@ -18,5 +20,6 @@ export const updateIntakeCaseSchema = updateClientCaseSchema
     ukJurisdiction: Joi.string()
       .valid(...UK_JURISDICTIONS)
       .empty(null),
+    outsideUk: Joi.boolean(),
   })
   .or("title", "areas", "ukJurisdiction", "outsideUk", "where", "side", "others", "notes");

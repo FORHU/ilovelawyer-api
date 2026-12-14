@@ -65,10 +65,9 @@ export interface NewClientCase {
   title: string;
   /** CaseArea codes, one or more. */
   areas: string[];
-  /** Null when it's outside the UK or not known yet; outsideUk tells which. */
+  /** One of the UK's three jurisdictions, or null when it isn't known yet. */
   ukJurisdiction: string | null;
-  /** With ukJurisdiction null: true is outside the UK, false not known yet. Left out, null means
-   * outside the UK (apps from before #973). */
+  /** Only ever false: "outside the UK" is no longer offered, and true is refused (OUTSIDE_UK_NOT_OFFERED). */
   outsideUk?: boolean;
   where?: string;
   side?: ClientSide | null;
@@ -83,7 +82,7 @@ export interface ClientCaseChanges {
   /** Replaces the case's areas. */
   areas?: string[];
   ukJurisdiction?: string | null;
-  /** As on NewClientCase. Sent alone, false only clears "outside the UK". */
+  /** As on NewClientCase. Sent alone, false only clears "outside the UK" from an older case. */
   outsideUk?: boolean;
   where?: string;
   side?: ClientSide | null;
@@ -91,8 +90,8 @@ export interface ClientCaseChanges {
   notes?: string;
 }
 
-/** Where a case is: one of the UK's three jurisdictions, outside the UK (the client said so), or not
- * known yet (ukJurisdiction null, outsideUk false). */
+/** Where a case is: one of the UK's three jurisdictions, or not known yet (ukJurisdiction null,
+ * outsideUk false). outsideUk true is only on cases from when "outside the UK" could be picked. */
 interface Region {
   ukJurisdiction: string | null;
   outsideUk: boolean;
@@ -100,13 +99,15 @@ interface Region {
 
 /**
  * The region a create or an edit asks for, or undefined when it leaves the region alone. A UK
- * jurisdiction always clears outsideUk. A null ukJurisdiction with no outsideUk means outside the UK,
- * since that's what it meant to apps from before outsideUk existed (#973).
+ * jurisdiction always clears outsideUk, and a null one means not known yet. "Outside the UK" is no
+ * longer offered, as there are no lawyers outside the UK to take the case: outsideUk true is refused.
  */
 function regionOf(input: { ukJurisdiction?: string | null; outsideUk?: boolean }): Region | undefined {
+  if (input.outsideUk === true) {
+    throw new HttpError("Pick England and Wales, Scotland or Northern Ireland.", 400, "OUTSIDE_UK_NOT_OFFERED");
+  }
   if (input.ukJurisdiction) return { ukJurisdiction: input.ukJurisdiction, outsideUk: false };
-  if (input.ukJurisdiction === null) return { ukJurisdiction: null, outsideUk: input.outsideUk ?? true };
-  if (input.outsideUk === true) return { ukJurisdiction: null, outsideUk: true };
+  if (input.ukJurisdiction === null) return { ukJurisdiction: null, outsideUk: false };
   return undefined;
 }
 
@@ -181,9 +182,9 @@ function toDto(row: ClientCaseRow, label: (codes: string[]) => CaseAreaRef[], te
     areas: label(CaseAreaSvc.clientPicks(row)),
     /** The first area's code, for an app that predates several per case. */
     area: CaseAreaSvc.clientPicks(row)[0] ?? OTHER_CASE_AREA,
-    /** Null when outside the UK or not known yet; outsideUk tells which. */
+    /** Null when not known yet, or on an older case marked outside the UK (outsideUk). */
     ukJurisdiction: row.ukJurisdiction,
-    /** True: the client said it's outside the UK. False with no ukJurisdiction: not known yet. */
+    /** True only on a case from when "outside the UK" could be picked. */
     outsideUk: row.outsideUk,
     where: row.jurisdiction ?? "",
     notes: row.notes ?? "",
@@ -385,8 +386,8 @@ export default class ClientCaseSvc {
    * Changes a case's details. The lawyer-request brief rewrites itself when it next reads the case
    * (its fingerprint covers these fields), but the stored readiness check is keyed by the last AI
    * answer, so it's cleared here to be asked again. While a lawyer holds the request the problem,
-   * the place and the people are fixed (409 CASE_LOCKED_BY_REQUEST), and a case can't move outside
-   * the UK while any request is open, since a lawyer can't be asked for one.
+   * the place and the people are fixed (409 CASE_LOCKED_BY_REQUEST), and a case's part of the UK
+   * can't be cleared while any request is open, since a lawyer can't be asked for one without it.
    */
   static async update(
     workspace: ClientWorkspace,
@@ -425,9 +426,7 @@ export default class ClientCaseSvc {
       if ((held && changesFixed) || leavesUk) {
         throw new HttpError(
           leavesUk && !held
-            ? region!.outsideUk
-              ? "Withdraw your lawyer request before moving this case outside the UK."
-              : "Withdraw your lawyer request before clearing which part of the UK this case is in."
+            ? "Withdraw your lawyer request before clearing which part of the UK this case is in."
             : "A lawyer is working on your request, so the type of issue, the part of the UK and the people involved can't change now.",
           409,
           "CASE_LOCKED_BY_REQUEST",

@@ -272,7 +272,7 @@ describe("AuthSvc Google sign-in", () => {
       expect(deletedPending).to.be.empty;
     });
 
-    describe("18+ confirmation (KR clients only)", () => {
+    describe("18+ confirmation (required of new KR clients, recorded for any client)", () => {
       const asClient = <T>(fn: () => Promise<T>) =>
         runWithRequestContext(
           { requestId: "req-1", ip: null, userAgent: null, userId: () => null, organizationId: () => null, tenantCode: () => null, clientApp: "user" },
@@ -314,11 +314,12 @@ describe("AuthSvc Google sign-in", () => {
         }
       });
 
-      it("asks no UK or PH client and no KR lawyer, and records nothing", async () => {
+      it("asks no UK or PH client and no KR lawyer, and records it only for a client who sent it", async () => {
         await asClient(() => AuthSvc.loginWithGoogle("token", true, "UK", true, undefined, false));
         await asClient(() => AuthSvc.loginWithGoogle("token", true, "PH", true, undefined, true));
         await AuthSvc.loginWithGoogle("token", true, "KR", true, undefined, false);
-        expect(createdGoogleUsers.map((d) => d.ageConfirmationVersion)).to.deep.equal([null, null, null]);
+        await AuthSvc.loginWithGoogle("token", true, "KR", true, undefined, true);
+        expect(createdGoogleUsers.map((d) => d.ageConfirmationVersion)).to.deep.equal([null, AGE_CONFIRMATION_VERSION, null, null]);
       });
     });
 

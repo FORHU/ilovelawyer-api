@@ -2,8 +2,10 @@ import { SendMailOptions, createTransport, getTestMessageUrl } from "nodemailer"
 import { LOGO_CID, LOGO_PATH } from "./template";
 import { MAILER_FROM, MAILER_TRANSPORT_HOST, MAILER_TRANSPORT_PORT, MAILER_TRANSPORT_SECURE, MAILER_EMAIL, MAILER_PASSWORD, isDev } from "../config";
 
-export async function sendEmail({ to, subject, text, html, messageId, timeoutMs }: {
+export async function sendEmail({ to, subject, text, html, messageId, timeoutMs, replyTo }: {
   to: string; subject: string; text?: string; html?: string; messageId?: string; timeoutMs?: number;
+  /** Where a reply goes instead of the platform's address: the visitor who wrote a contact form. */
+  replyTo?: string;
 }): Promise<string> {
   const transporter = createTransport({
     host: MAILER_TRANSPORT_HOST,
@@ -21,6 +23,7 @@ export async function sendEmail({ to, subject, text, html, messageId, timeoutMs 
     from: isDev ? `[TEST] ilovelawyer <${from}>` : `ilovelawyer <${from}>`,
     to,
     ...(messageId && { messageId }),
+    ...(replyTo && { replyTo }),
     subject: isDev ? `[TEST] ${subject}` : subject,
   };
 

@@ -303,14 +303,15 @@ describe("Client app cases", () => {
         expect(data.parties).to.deep.equal([{ name: "Delta", designation: "Opposing party" }]);
       });
     }
-    it("stores no UK jurisdiction for a case outside the UK", async () => {
-      await ClientCaseSvc.create(workspace, "u1", { title: "Holiday refund", areas: ["CONSUMER"], ukJurisdiction: null, outsideUk: true });
-      expect((calls.caseCreate as any[])[3]).to.include({ ukJurisdiction: undefined, outsideUk: true, jurisdiction: undefined, clientSide: null });
+    it("refuses a case outside the UK with 400 OUTSIDE_UK_NOT_OFFERED, and creates nothing", async () => {
+      const err = await errorOf(ClientCaseSvc.create(workspace, "u1", { title: "Holiday refund", areas: ["CONSUMER"], ukJurisdiction: null, outsideUk: true }));
+      expect(err).to.deep.equal({ status: 400, code: "OUTSIDE_UK_NOT_OFFERED" });
+      expect(calls.caseCreate).to.equal(undefined);
     });
 
-    it("reads a bare null as outside the UK, as apps from before outsideUk meant it (#973)", async () => {
+    it("reads a bare null as not known yet, not outside the UK", async () => {
       await ClientCaseSvc.create(workspace, "u1", { title: "Holiday refund", areas: ["CONSUMER"], ukJurisdiction: null });
-      expect((calls.caseCreate as any[])[3]).to.include({ ukJurisdiction: undefined, outsideUk: true });
+      expect((calls.caseCreate as any[])[3]).to.include({ ukJurisdiction: undefined, outsideUk: false, jurisdiction: undefined, clientSide: null });
     });
 
     it("keeps a case started from the first message as not known yet, not outside the UK (#973)", async () => {
@@ -480,10 +481,10 @@ describe("Client app cases", () => {
 
       it("maps the people and the side onto the Case", async () => {
         await ClientCaseSvc.update(workspace, "u1", "case-1", { side: "RESPONDENT", others: [{ name: "Bea Ltd", role: "Witness" }], ukJurisdiction: null });
-        expect((calls.caseUpdate as any[])[3]).to.deep.equal({ clientSide: "RESPONDENT", parties: [{ name: "Bea Ltd", designation: "Witness" }], ukJurisdiction: null, outsideUk: true });
+        expect((calls.caseUpdate as any[])[3]).to.deep.equal({ clientSide: "RESPONDENT", parties: [{ name: "Bea Ltd", designation: "Witness" }], ukJurisdiction: null, outsideUk: false });
       });
 
-      it("sets the part of the UK, outside the UK, or not known yet, keeping the two fields in step (#973)", async () => {
+      it("sets the part of the UK or not known yet, keeping the two fields in step, and moves an older outside-the-UK case into the UK", async () => {
         const regionAfter = async (change: Record<string, unknown>) => {
           delete calls.caseUpdate;
           await ClientCaseSvc.update(workspace, "u1", "case-1", change);
@@ -491,12 +492,19 @@ describe("Client app cases", () => {
         };
         row = caseRow({ ukJurisdiction: null, outsideUk: true });
         expect(await regionAfter({ ukJurisdiction: "Scotland" })).to.deep.equal({ ukJurisdiction: "Scotland", outsideUk: false });
-        expect(await regionAfter({ outsideUk: true })).to.deep.equal({ ukJurisdiction: null, outsideUk: true });
+        expect(await regionAfter({ ukJurisdiction: null })).to.deep.equal({ ukJurisdiction: null, outsideUk: false });
         expect(await regionAfter({ ukJurisdiction: null, outsideUk: false })).to.deep.equal({ ukJurisdiction: null, outsideUk: false });
         // On its own, false only takes back "outside the UK"; on a UK case it changes nothing.
         expect(await regionAfter({ outsideUk: false })).to.deep.equal({ ukJurisdiction: null, outsideUk: false });
         row = caseRow();
         expect(await regionAfter({ outsideUk: false })).to.deep.equal({});
+      });
+
+      it("refuses to move a case outside the UK with 400 OUTSIDE_UK_NOT_OFFERED, and changes nothing", async () => {
+        for (const change of [{ outsideUk: true }, { ukJurisdiction: null, outsideUk: true }]) {
+          expect(await errorOf(ClientCaseSvc.update(workspace, "u1", "case-1", change))).to.deep.equal({ status: 400, code: "OUTSIDE_UK_NOT_OFFERED" });
+        }
+        expect(calls.caseUpdate).to.equal(undefined);
       });
 
       it("answers 404 for a case that is not the client's", async () => {
@@ -758,13 +766,16 @@ describe("Client app cases", () => {
       expect(createClientCaseSchema.validate({ ...valid, ukJurisdiction: "Wales" }).error).to.not.equal(undefined);
     });
 
-    it("takes outsideUk with a null part of the UK, but never alongside one (#973)", () => {
+    it("takes outsideUk only as false: outside the UK is no longer offered", () => {
       expect(createClientCaseSchema.validate({ ...valid, ukJurisdiction: null, outsideUk: false }).error).to.equal(undefined);
-      expect(createClientCaseSchema.validate({ ...valid, ukJurisdiction: null, outsideUk: true }).error).to.equal(undefined);
       expect(createClientCaseSchema.validate({ ...valid, outsideUk: false }).error).to.equal(undefined);
-      expect(createClientCaseSchema.validate({ ...valid, outsideUk: true }).error).to.not.equal(undefined);
-      expect(updateClientCaseSchema.validate({ outsideUk: true }).error).to.equal(undefined);
-      expect(updateClientCaseSchema.validate({ ukJurisdiction: "Scotland", outsideUk: true }).error).to.not.equal(undefined);
+      expect(updateClientCaseSchema.validate({ outsideUk: false }).error).to.equal(undefined);
+      for (const body of [{ ...valid, ukJurisdiction: null, outsideUk: true }, { ...valid, outsideUk: true }]) {
+        expect(createClientCaseSchema.validate(body).error?.message).to.equal("Pick England and Wales, Scotland or Northern Ireland.");
+      }
+      for (const body of [{ outsideUk: true }, { ukJurisdiction: "Scotland", outsideUk: true }]) {
+        expect(updateClientCaseSchema.validate(body).error?.message).to.equal("Pick England and Wales, Scotland or Northern Ireland.");
+      }
     });
 
     it("takes the notes from the wizard, with a length cap", () => {

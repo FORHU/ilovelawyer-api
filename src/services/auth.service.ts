@@ -125,13 +125,15 @@ export default class AuthSvc {
     return role === "USER" ? (requestTenantCode ?? DEFAULT_CLIENT_TENANT_CODE) : requestTenantCode;
   }
 
-  /** The 18+ wording version to store on a new account (with ageConfirmedAt), null when this
-   * account isn't asked, or undefined when it must confirm and didn't: the caller refuses then.
-   * Only a KR client is asked (requiresAgeConfirmation); a confirmation sent from anywhere else
-   * is ignored, so UK/PH and lawyer rows stay null. */
+  /** The 18+ wording version to store on a new account (with ageConfirmedAt), null when there's
+   * nothing to record, or undefined when it must confirm and didn't: the caller refuses then.
+   * A client's confirmation is recorded on every site (the web client asks it on UK, PH and KR);
+   * only a KR client must send it (requiresAgeConfirmation), so a UK/PH sign-up without it (the
+   * mobile app, a Google sign-up from Sign In) still goes through. A lawyer's is ignored. */
   private static ageConfirmationVersionFor(role: Role, tenantCode: TenantCode | null, confirmedAdult: boolean): string | null | undefined {
-    if (!requiresAgeConfirmation(role, tenantCode)) return null;
-    return confirmedAdult ? AGE_CONFIRMATION_VERSION : undefined;
+    if (role !== "USER") return null;
+    if (confirmedAdult) return AGE_CONFIRMATION_VERSION;
+    return requiresAgeConfirmation(role, tenantCode) ? undefined : null;
   }
 
   /** Verify before plan (PlanGateSvc) holds new lawyers on the UK and KR sites: there the Lawyer

@@ -742,7 +742,9 @@ describe("Client questions", () => {
       expect(ukPlaceChipOf("I live in Glasgow")).to.equal("Scotland");
       expect(ukPlaceChipOf("It was in London")).to.equal("England and Wales");
       expect(ukPlaceChipOf("Belfast")).to.equal("Northern Ireland");
-      expect(ukPlaceChipOf("I was working abroad")).to.equal("Outside the UK");
+      // "Outside the UK" is no longer a choice: abroad names no part of the UK.
+      expect(ukPlaceChipOf("I was working abroad")).to.equal(null);
+      expect(ukPlaceChipOf("Outside the UK")).to.equal(null);
       expect(ukPlaceChipOf("New South Wales")).to.equal(null);
       expect(ukPlaceChipOf("I moved from Glasgow to London")).to.equal(null);
       expect(ukPlaceChipOf("Not sure")).to.equal(null);
@@ -988,9 +990,9 @@ describe("Client questions", () => {
       expect(state?.current?.id).to.equal("place");
       expect(state).to.include({ answered: 0, skipped: 1 });
       expect(state?.history[0]).to.include({ answer: wrong, value: null });
-      const fixed = await answer("place", "Outside the UK");
-      expect(fixed.current?.id).to.equal("witnesses");
-      expect(fixed.history.map((h) => h.answer)).to.deep.equal([wrong, null, "Outside the UK"]);
+      const fixed = await answer("place", "Scotland");
+      expect(fixed.current?.id).to.equal("place.followUp");
+      expect(fixed.history.map((h) => h.answer)).to.deep.equal([wrong, null, "Scotland"]);
     });
 
     it("puts a tapped UK place on the case, keeps both in the chat, and asks for the town without moving the bar", async () => {
@@ -1011,14 +1013,10 @@ describe("Client questions", () => {
       expect(checks).to.deep.equal([]);
     });
 
-    it("saves the town and its region together, and outside the UK asks no town", async () => {
+    it("saves the town and its region together, and offers only the UK's three parts", async () => {
       expect((await answer("place", "I was in Glasgow", "typed")).current?.id).to.equal("terms");
       expect(caseUpdates[0]).to.deep.equal({ jurisdiction: "Glasgow", ukJurisdiction: "Scotland", outsideUk: false });
-
-      stored = { caseId: CASE_ID, status: "OPEN", total: 3, plan: plan(), updatedAt: new Date(1) };
-      const state = await answer("place", "Outside the UK");
-      expect(caseUpdates[1]).to.deep.equal({ ukJurisdiction: null, outsideUk: true, jurisdiction: null });
-      expect(state.current!.id).to.equal("terms");
+      expect(ukPlaceQuestion().chips).to.deep.equal(["England and Wales", "Scotland", "Northern Ireland"]);
     });
 
     it("checks a dictated KR town and puts the accepted town on the case", async () => {

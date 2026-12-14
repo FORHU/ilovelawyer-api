@@ -30,6 +30,16 @@ export default class IntakeCaseCtrl {
       delete rest.ukJurisdiction;
       delete rest.outsideUk;
     }
+    // "Outside the UK" is no longer offered (ClientCaseSvc refuses it), so the AI's is dropped and the
+    // place stays not known yet; the rest of what it drafted is still saved.
+    if (rest.outsideUk === true) {
+      delete rest.outsideUk;
+      logger.info("Intake case: dropped outsideUk from chat-wonder", { caseId: req.params.caseId, userId });
+    }
+    if (!Object.keys(rest).length) {
+      res.status(200).json(await ClientCaseSvc.get(workspace, req.params.caseId));
+      return;
+    }
     const result = await ClientCaseSvc.update(workspace, userId, req.params.caseId, rest);
     logger.info("Intake case: chat-wonder update applied", { caseId: req.params.caseId, userId, fields: Object.keys(rest) });
     res.status(200).json(result);
