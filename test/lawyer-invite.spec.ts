@@ -23,6 +23,7 @@ import AccountLimitsSvc from "../src/services/account-limits.service";
 import * as mailer from "../src/utils/mailer";
 import { DAY_MS } from "../src/constants/plan-trial.constants";
 import { LAWYER_INVITE_BULK_MAX } from "../src/constants/lawyer-invite.constants";
+import { LAWYER_INVITE_SUBJECTS, lawyerInviteEmailCopy } from "../src/constants/lawyer-invite-email.constants";
 import type { LawyerCountry } from "../src/constants/lawyer-application.constants";
 
 const SITES: LawyerCountry[] = ["UK", "PH", "KR"];
@@ -54,7 +55,7 @@ describe("Admin lawyer invites", function () {
   const hash = (token: string) => crypto.createHash("sha256").update(token).digest("hex");
   /** The token in the last invite email sent to `to`. */
   const tokenSentTo = (to: string) => {
-    const mail = [...emails].reverse().find((m) => m.to === to && m.subject === "You're invited to ilovelawyer");
+    const mail = [...emails].reverse().find((m) => m.to === to && LAWYER_INVITE_SUBJECTS.includes(m.subject));
     const match = mail?.text?.match(/lawyerInvite=([A-Za-z0-9_-]+)/);
     if (!match) throw new Error(`No invite email to ${to}`);
     return match[1];
@@ -150,6 +151,17 @@ describe("Admin lawyer invites", function () {
       expect(audits.map((a) => a.action)).to.deep.equal(["admin.lawyer_invite.created"]);
     });
 
+    it("writes the invitation in each site's own words, with the link and expiry", async () => {
+      for (const site of ["UK", "PH", "KR"] as const) {
+        const email = address(`words-${site.toLowerCase()}`);
+        await invite(email, site);
+        const mail = emails.find((m) => m.to === email);
+        expect(mail?.subject).to.equal(lawyerInviteEmailCopy(site).subject);
+        expect(mail?.text).to.include(`lawyerInvite=${tokenSentTo(email)}`);
+      }
+      expect(new Set(LAWYER_INVITE_SUBJECTS).size).to.equal(3);
+    });
+
     it("takes the admin's trial length, from 1 to 365 days", async () => {
       const res = await request(app).post("/api/admin/lawyer-invites").set(auth()).send({ email: address(), site: "PH", trialDays: 45 }).expect(201);
       expect(res.body.trialDays).to.equal(45);
@@ -189,7 +201,7 @@ describe("Admin lawyer invites", function () {
         [second, "invited", undefined],
       ]);
       expect(res.body.results[0].invite).to.include({ email: first, site: "PH", trialDays: 21, note: "Bar dinner", emailSent: true });
-      expect(emails.filter((m) => m.subject === "You're invited to ilovelawyer").map((m) => m.to)).to.deep.equal([first, second]);
+      expect(emails.filter((m) => LAWYER_INVITE_SUBJECTS.includes(m.subject)).map((m) => m.to)).to.deep.equal([first, second]);
       expect(audits.filter((a) => a.action === "admin.lawyer_invite.created")).to.have.length(2);
 
       await request(app).post("/api/admin/tenants/PH/lawyer-invites/bulk").set(auth()).send({ emails: [] }).expect(400);
