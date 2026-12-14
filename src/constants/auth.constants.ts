@@ -57,7 +57,8 @@ export function termsVersionFor(role: string, site?: TenantCode | null): string 
  * ilovelawyer-client: bump it whenever that sentence materially changes. */
 export const AGE_CONFIRMATION_VERSION = "kr-t12-draft";
 
-/** Sites whose new client (USER) accounts must confirm they are 18 or older at sign-up. */
+/** Sites whose new client (USER) accounts must confirm they are 18 or older at sign-up. A client
+ * that confirms on another site has it recorded all the same (AuthSvc.ageConfirmationVersionFor). */
 const AGE_CONFIRMATION_SITES: ReadonlySet<TenantCode> = new Set(["KR"]);
 
 /** Whether a new account of `role` opened on `site` must send the 18+ confirmation. */

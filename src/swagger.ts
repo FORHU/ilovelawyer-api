@@ -489,7 +489,7 @@ const swaggerSpec: OAS3Definition = {
                   confirmedAdult: {
                     type: "boolean",
                     enum: [true],
-                    description: "\"I am 18 or older\" ticked. Required for a KR client sign-up; recorded as ageConfirmedAt/ageConfirmationVersion. Ignored everywhere else",
+                    description: "\"I am 18 or older\" ticked. Required for a KR client sign-up; recorded as ageConfirmedAt/ageConfirmationVersion for a client on any site. Ignored for a lawyer",
                   },
                 },
               },
@@ -616,7 +616,7 @@ const swaggerSpec: OAS3Definition = {
                   },
                   confirmedAdult: {
                     type: "boolean",
-                    description: "\"I am 18 or older\" ticked. Required only when this call would create a KR client account; ignored otherwise",
+                    description: "\"I am 18 or older\" ticked. Required only when this call would create a KR client account; recorded for a new client account on any site; ignored otherwise",
                   },
                 },
               },
