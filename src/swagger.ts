@@ -2545,6 +2545,42 @@ const swaggerSpec: OAS3Definition = {
       },
     },
 
+    // ── Contact form ──────────────────────────────────────────────────────
+    "/contact": {
+      post: {
+        tags: ["Email"],
+        summary: "Send the lawyer site's contact form to the ilovelawyer inbox",
+        description:
+          "Public: no account needed. Limited to 5 messages an hour per address (429). Emailed as plain text to the ilovelawyer inbox (CONTACT_INBOX overrides it), with Reply-To set to the visitor. `website` is a honeypot: when filled in, nothing is sent but the answer is the same 202.",
+        security: [],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["name", "email", "subject", "message"],
+                properties: {
+                  name: { type: "string", maxLength: 120 },
+                  email: { type: "string", format: "email" },
+                  firm: { type: "string", maxLength: 160, description: "Optional" },
+                  subject: { type: "string", maxLength: 160 },
+                  message: { type: "string", maxLength: 5000 },
+                  website: { type: "string", description: "Honeypot: leave empty" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          202: { description: "Sent", content: { "application/json": { schema: { type: "object", properties: { message: { type: "string" } } } } } },
+          400: { description: "Validation error", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          429: { description: "Too many messages from this address" },
+          502: { description: "code CONTACT_SEND_FAILED: the mail server didn't take it", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+
     // ── RSVP ──────────────────────────────────────────────────────────────
     "/rsvp/{eventId}": {
       post: {

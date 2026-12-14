@@ -51,6 +51,7 @@ import practiceAreaRoute from "./practice-area.route";
 import lawyerMatchingRoute from "./lawyer-matching.route";
 import intakeCaseRoute from "./intake-case.route";
 import supportRoute from "./support.route";
+import contactRoute from "./contact.route";
 
 const router = express.Router();
 router.get("/legal-notices/kr/lawyer-addendum", (_req, res) => res.json(LawyerAddendumSvc.document()));
@@ -85,6 +86,8 @@ router.use("/case-document", caseDocumentRoute);
 router.use("/generated-document", generatedDocumentRoute);
 router.use("/auth", authRoute);
 router.use("/trial", trialRoute);
+// Public: the lawyer site's contact form.
+router.use("/contact", contactRoute);
 router.use("/chat", chatRoute);
 router.use("/legal-rag", legalRagRoute);
 router.use("/files", filesRoute);
