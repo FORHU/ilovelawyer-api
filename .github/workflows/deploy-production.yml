@@ -43,10 +43,11 @@ name: Deploy Production
 # BEFORE THE FIRST RUN
 #   1. Repository variable AWS_DEV_DEPLOY_ROLE_ARN =
 #        arn:aws:iam::617163942417:role/forhu-deploy
-#   2. DATABASE_URL must point at the host's Postgres:
-#        postgresql://ilovelawyer_prod:<password>@10.50.1.250:5432/ilovelawyer_prod
-#      Change that secret only AT CUTOVER. Changing it earlier points the live
-#      box at a copy, and writes land somewhere nobody is reading.
+#   2. DATABASE_URL must point at the production RDS instance:
+#        postgresql://ilovelawyer_prod:<password>@forhu-prod-ilovelawyer-postgres.cd6imo04om4m.ap-southeast-1.rds.amazonaws.com:5432/ilovelawyer_prod?sslmode=require
+#      It pointed at the shared dev Postgres container (10.50.1.250) until the
+#      cutover on 2026-12-14 09:02Z. sslmode=require is not optional: the instance
+#      has rds.force_ssl on and refuses unencrypted connections.
 #   3. A Caddy vhost must exist for the production hostnames before DNS moves.
 #
 # Dispatch only, on purpose. The old workflow still deploys on push to main, and
@@ -338,9 +339,21 @@ jobs:
           # Refuse to deploy pointing at the old database. DATABASE_URL is the one
           # value that decides which instance takes production writes, and getting
           # it wrong is silent — the app starts and serves from the wrong copy.
-          if ! grep -q '^DATABASE_URL=.*10\.50\.1\.250' env.tmp; then
-            echo "::error::DATABASE_URL does not point at the host Postgres (10.50.1.250)."
-            echo "::error::Set it at cutover, not before. Refusing to deploy."
+          #
+          # Production was cut over from the shared dev Postgres container
+          # (10.50.1.250) to its own RDS instance on 2026-12-14 at 09:02Z. The old
+          # database still exists and still answers, so pointing back at it does
+          # not fail loudly — it serves and writes a copy that diverged at cutover.
+          if ! grep -q '^DATABASE_URL=.*forhu-prod-ilovelawyer-postgres\..*\.rds\.amazonaws\.com' env.tmp; then
+            echo "::error::DATABASE_URL does not point at the production RDS instance."
+            echo "::error::Production left 10.50.1.250 on 2026-12-14. Refusing to deploy."
+            exit 1
+          fi
+
+          # rds.force_ssl is on. Without sslmode=require every connection is refused
+          # with "no pg_hba.conf entry ... no encryption" — at runtime, not here.
+          if ! grep -q '^DATABASE_URL=.*sslmode=require' env.tmp; then
+            echo "::error::DATABASE_URL is missing sslmode=require; the RDS refuses unencrypted connections."
             exit 1
           fi
 
