@@ -1,8 +1,10 @@
 import type { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { caseFiles, unreferencedFile } from "./case-file-cleanup";
+import GraphifyEventsSvc from "../services/graphify-events.service";
 
-async function purgePersonalWorkspace(tx: Prisma.TransactionClient, userId: string) {
+/** Returns the ids of the cases it deleted. */
+async function purgePersonalWorkspace(tx: Prisma.TransactionClient, userId: string): Promise<string[]> {
   const organizations = await tx.organization.findMany({
     where: { createdById: userId, isPersonal: true }, select: { id: true },
   });
@@ -35,10 +37,12 @@ async function purgePersonalWorkspace(tx: Prisma.TransactionClient, userId: stri
     where: { id: { in: fileIds }, ...unreferencedFile },
     data: { fileStatus: "FOR_DELETION", deletedAt: new Date() },
   });
+  return cases.map(row => row.id);
 }
 
-export function purgeAccount(userId: string, cutoff?: Date) {
-  return prisma.$transaction(async tx => {
+export async function purgeAccount(userId: string, cutoff?: Date) {
+  let deletedCases: string[] = [];
+  const purged = await prisma.$transaction(async tx => {
     // The account lock serializes grace-period restoration and foreign-key inserts against the purge.
     await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
     const user = await tx.user.findUnique({ where: { id: userId }, select: { deletionRequestedAt: true, tenant: { select: { code: true } } } });
@@ -48,8 +52,11 @@ export function purgeAccount(userId: string, cutoff?: Date) {
     await tx.clientPayment.updateMany({ where: { userId }, data: { ...archive, caseId: null, promoCode: null } });
     await tx.accountAiTopUp.updateMany({ where: { userId }, data: archive });
     await tx.paymentPlanSubscription.updateMany({ where: { userId }, data: archive });
-    await purgePersonalWorkspace(tx, userId);
+    deletedCases = await purgePersonalWorkspace(tx, userId);
     await tx.user.delete({ where: { id: userId } });
     return true;
   }, { timeout: 60_000 });
+  // After the commit: the client document graph (ilovelawyer-graphify) drops these cases too.
+  if (purged) GraphifyEventsSvc.casesDeleted(deletedCases);
+  return purged;
 }

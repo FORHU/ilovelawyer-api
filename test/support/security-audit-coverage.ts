@@ -323,6 +323,8 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "DELETE /client/cases/:caseId/folders/:folderId": ["document.deleted"],
   "DELETE /client/cases/:caseId/documents/:documentId": ["document.deleted"],
   "POST /client/cases/:caseId/documents/:documentId/retry": { exempt: "Reads a document that failed again; no data is added, opened or removed" },
+  // forhu-graphify document links: the client marking two of their own documents unrelated.
+  "PATCH /client/cases/:caseId/document-links/:linkId": { exempt: "Hides a link between two of the client's own documents in the case document graph - editing a view of their own case content, not access to or removal of data" },
   "POST /client/cases/:caseId/overview/generate": AI_RUN,
   "POST /client/cases/:caseId/intake/refresh": AI_RUN,
   // The client's Case summary PDF (ilovelawyer-client#137), sent as the response itself.

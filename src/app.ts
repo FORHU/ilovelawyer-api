@@ -7,6 +7,7 @@ import router from "./routes";
 import CaseLawyerInviteCtrl from "./controllers/case-lawyer-invite.controller";
 import LawyerInviteCtrl from "./controllers/lawyer-invite.controller";
 import ForhuPaymentWebhookCtrl from "./controllers/forhu-payment-webhook.controller";
+import graphifyInternalRouter from "./routes/graphify-internal.route";
 import asyncHandler from "./utils/async-handler";
 import KrAiTransferNoticeSvc from "./services/kr-ai-transfer-notice.service";
 import errorHandler from "./middleware/error-handler.middleware";
@@ -36,6 +37,11 @@ app.use(
 // with a frontend (uk-dev, uk.ilovelawyer.com) only route /api/* to this server; matched here first,
 // it never reaches the /api router.
 app.post("/api/webhooks/forhu-payment", express.raw({ type: "application/json", limit: "1mb" }), asyncHandler(ForhuPaymentWebhookCtrl.handle));
+
+// ilovelawyer-graphify (the client document graph) reads documents and posts a signed callback here. Its callback
+// is verified against the raw bytes, so it is mounted ahead of express.json() like the webhook above; every route
+// needs the graphify service key (see routes/graphify-internal.route.ts).
+app.use("/api/internal/graphify", graphifyInternalRouter);
 
 app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());

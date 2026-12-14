@@ -267,6 +267,20 @@ export const INTAKE_CHAT_GENERATION_QUEUE_URL = process.env.INTAKE_CHAT_GENERATI
  * two independent consumers polling the same queue will randomly steal each other's messages,
  * since SQS has no concept of message "type" routing between consumers. */
 export const CASE_GRAPH_PROMOTION_QUEUE_URL = process.env.CASE_GRAPH_PROMOTION_QUEUE_URL as string;
+/** ilovelawyer-graphify, the client document-graph service (a separate repo). Off unless set to "true":
+ * with it off the API publishes no graphify events and the client graph routes answer 404 GRAPHIFY_DISABLED. */
+export const GRAPHIFY_ENABLED = process.env.GRAPHIFY_ENABLED === "true";
+/** The queue graphify's worker reads: document.ready / archived / deleted and case.deleted, client cases only.
+ * Its own physical queue, with graphify-events-dlq as the dead-letter queue (5 receives). */
+export const GRAPHIFY_EVENTS_QUEUE_URL = process.env.GRAPHIFY_EVENTS_QUEUE_URL as string;
+/** Base URL of graphify's HTTP API (e.g. http://localhost:3005), which the client graph routes proxy to. */
+export const GRAPHIFY_API_URL = process.env.GRAPHIFY_API_URL as string;
+/** One shared key, both directions: sent as `Authorization: Bearer` to graphify's /v1 routes, and
+ * required from graphify on /api/internal/graphify. Must equal GRAPHIFY_API_KEY in graphify's .env. */
+export const GRAPHIFY_API_KEY = process.env.GRAPHIFY_API_KEY as string;
+/** Verifies graphify's signed "graph updated" callback (X-Graphify-Signature, HMAC-SHA256 over the raw body).
+ * Must equal GRAPHIFY_CALLBACK_SECRET in graphify's .env. */
+export const GRAPHIFY_CALLBACK_SECRET = process.env.GRAPHIFY_CALLBACK_SECRET as string;
 export const CLOUDFRONT_URL = process.env.CLOUDFRONT_URL as string;
 /** Signs/verifies the `/files/<jwt>` proxy links minted by getProxyFileUrl (src/utils/s3.ts) —
  * a missing secret would otherwise sign tokens with the literal string "undefined". */

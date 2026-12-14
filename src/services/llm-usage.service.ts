@@ -3,7 +3,7 @@ import LlmUsageRepo, { LlmUsageDayRow, LlmUsageFilter, LlmUsageGroup } from "../
 import EngagementAiBudgetSvc from "./engagement-ai-budget.service";
 import { getRequestContext } from "../lib/request-context";
 import { getLlmUsageScope, LlmUsageScope, runInLlmUsageScope } from "../lib/llm-usage-scope";
-import { estimateCostUsd, FREE_CREDIT_UNPRICED_MODEL } from "../constants/llm-pricing.constants";
+import { billedCostUsd, estimateCostUsd, FREE_CREDIT_UNPRICED_MODEL } from "../constants/llm-pricing.constants";
 import { LLM_USAGE_TOP_N } from "../constants/llm-usage.constants";
 import logger from "../utils/logger";
 import { JevUsageEntry, setJevUsageRecorder } from "../utils/typesafeClient";
@@ -132,6 +132,8 @@ export default class LlmUsageSvc {
     const inputTokens = Math.max(0, Math.round(entry.inputTokens));
     const outputTokens = Math.max(0, Math.round(entry.outputTokens));
     const cachedInputTokens = entry.cachedInputTokens == null ? null : Math.max(0, Math.round(entry.cachedInputTokens));
+    // An OpenAI Batch API call (graphify's backfill, via "batch") costs half the listed price.
+    const estimatedCostUsd = billedCostUsd(entry.model, { inputTokens, outputTokens, cachedInputTokens }, entry.via);
     return {
       provider: entry.provider,
       via: entry.via ?? null,
@@ -146,7 +148,7 @@ export default class LlmUsageSvc {
       passCount: entry.passCount ?? null,
       routingMode: entry.routingMode ?? null,
       decisionSource: entry.decisionSource ?? null,
-      estimatedCostUsd: estimateCostUsd(entry.model, { inputTokens, outputTokens, cachedInputTokens }),
+      estimatedCostUsd,
       // An id the call names wins, then the scope an entry point set (queue, cron, pane run), then
       // the HTTP request's own user and organization.
       userId: entry.userId !== undefined ? entry.userId : (scope?.userId ?? context?.userId() ?? null),

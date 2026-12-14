@@ -367,6 +367,40 @@ export default class DocumentChunkRepo {
     return out;
   }
 
+  /** The mean of a document's chunk embeddings (pgvector's AVG), for ilovelawyer-graphify: one vector per
+   * document, so embeddings never leave this database. Null when no chunk has an embedding. */
+  static async averageEmbedding(caseDocumentId: string, client: DbClient = prisma): Promise<number[] | null> {
+    const rows = await client.$queryRaw<{ centroid: string | null }[]>`
+      SELECT AVG("embedding")::text AS "centroid"
+      FROM "CaseDocumentChunk"
+      WHERE "caseDocumentId" = ${caseDocumentId} AND "embedding" IS NOT NULL
+    `;
+    const text = rows[0]?.centroid;
+    if (!text) return null;
+    const values = text.replace(/^\[|\]$/g, "").split(",").map(Number);
+    return values.length && values.every(Number.isFinite) ? values : null;
+  }
+
+  /** One page of a document's opened chunk texts after chunk `afterIndex`, for ilovelawyer-graphify.
+   * `nextAfter` is the index to pass for the next page, null after the last one. */
+  static async findTextPage(
+    caseDocumentId: string,
+    afterIndex: number,
+    limit: number,
+    client: DbClient = prisma,
+  ): Promise<{ chunks: { index: number; page: number | null; text: string }[]; nextAfter: number | null }> {
+    const rows = await client.caseDocumentChunk.findMany({
+      where: { caseDocumentId, chunkIndex: { gt: afterIndex } },
+      select: { chunkIndex: true, chunkText: true, pageNumber: true },
+      orderBy: { chunkIndex: "asc" },
+      take: limit,
+    });
+    return {
+      chunks: rows.map((r) => ({ index: r.chunkIndex, page: r.pageNumber, text: openText(r.chunkText) })),
+      nextAfter: rows.length === limit ? rows[rows.length - 1].chunkIndex : null,
+    };
+  }
+
   /** A document's chunks in order, paged — up to the chunk that reaches `maxChars` characters
    * (default FULL_TEXT_MAX_CHARS_PER_DOCUMENT), for the same reason as findIdsByDocument. */
   static async findByDocument(

@@ -21,6 +21,7 @@ import ClientGmailCtrl from "../controllers/client-gmail.controller";
 import SupportContentCtrl from "../controllers/support-content.controller";
 import SupportActionCtrl from "../controllers/support-action.controller";
 import SupportTicketCtrl from "../controllers/support-ticket.controller";
+import ClientDocumentGraphCtrl from "../controllers/client-document-graph.controller";
 
 // A spoken answer is a short clip (180s at most in the app); in memory, since it goes straight to S3
 // for the Transcribe job.
@@ -172,6 +173,12 @@ router.patch("/cases/:caseId/evidence-suggestions/:suggestionId", asyncHandler(C
 // Done reads the case again (the intake reading), so it needs AI-processing consent.
 router.post("/cases/:caseId/evidence/done", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.evidenceDone));
 // The client's own note on a document: no AI involved.
+// The document graph (ilovelawyer-graphify): which of the case's documents are linked, and why. Ahead of the
+// /documents/:documentId routes so "graph" is never read as a document id. 404 GRAPHIFY_DISABLED while it's off.
+router.get("/cases/:caseId/documents/graph", asyncHandler(ClientDocumentGraphCtrl.caseGraph));
+router.get("/cases/:caseId/documents/:documentId/local-graph", asyncHandler(ClientDocumentGraphCtrl.localGraph));
+router.get("/cases/:caseId/documents/:documentId/connections", asyncHandler(ClientDocumentGraphCtrl.connections));
+router.patch("/cases/:caseId/document-links/:linkId", asyncHandler(ClientDocumentGraphCtrl.setLinkHidden));
 router.get("/cases/:caseId/documents/folders", asyncHandler(ClientCaseCtrl.listDocumentFolders));
 router.post("/cases/:caseId/documents/folders", asyncHandler(ClientCaseCtrl.createDocumentFolder));
 router.patch("/cases/:caseId/documents/category", asyncHandler(ClientCaseCtrl.categorizeDocuments));
