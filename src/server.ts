@@ -22,6 +22,7 @@ import TrialGuestPurgeQueue from "./queues/trial-guest-purge.queue";
 import ClientRequestSweepQueue from "./queues/client-request-sweep.queue";
 import SupportTicketSweepQueue from "./queues/support-ticket-sweep.queue";
 import PlanTrialSweepQueue from "./queues/plan-trial-sweep.queue";
+import LawyerInviteSweepQueue from "./queues/lawyer-invite-sweep.queue";
 
 import { DOCUMENT_EXTRACTION_IN_API, FREE_CREDIT_USD, PORT } from "./config";
 import logger from "./utils/logger";
@@ -74,6 +75,7 @@ TrialGuestPurgeQueue.start();
 ClientRequestSweepQueue.start();
 SupportTicketSweepQueue.start();
 PlanTrialSweepQueue.start();
+LawyerInviteSweepQueue.start();
 DictationSweepQueue.start();
 
 if (FREE_CREDIT_USD === null) logger.error("FREE_CREDIT_USD is not set: new accounts get no free AI credit and are not limited");

@@ -27,6 +27,28 @@ export function formatDay(date: Date, tenantCode: string | undefined): string {
   return date.toLocaleDateString(locale, { dateStyle: "full", timeZone: TIME_ZONES[tenantCode ?? ""] ?? "Europe/London" });
 }
 
+/** The zone's short name, as people there say it. Intl only knows "GMT+8" and "GMT+9" for PH and
+ * KR; on UK it tells GMT from BST. */
+const ZONE_NAMES: Record<string, string> = { PH: "PHT", KR: "KST" };
+
+/**
+ * The moment, to the minute, in the site's time zone (no per-user zone is stored): "Thursday,
+ * 10 December 2026 at 3:00 pm (PHT)", on UK "… at 7:00 am (GMT)" or "(BST)", and on KR
+ * "2026년 12월 10일 목요일 오후 4:00 (KST)". Used wherever an email gives a deadline that's
+ * enforced to the second, like a trial's end (AccountLimitsSvc) or an invite's expiry.
+ */
+export function formatDateTime(date: Date, tenantCode: string | undefined): string {
+  const code = tenantCode ?? "";
+  const timeZone = TIME_ZONES[code] ?? "Europe/London";
+  const parts = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone, timeZoneName: "short" }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
+  const hour = Number(part("hour"));
+  const clock = `${hour % 12 || 12}:${part("minute")}`;
+  const zone = ZONE_NAMES[code] ?? part("timeZoneName");
+  const day = formatDay(date, tenantCode);
+  return code === "KR" ? `${day} ${hour < 12 ? "오전" : "오후"} ${clock} (${zone})` : `${day} at ${clock} ${hour < 12 ? "am" : "pm"} (${zone})`;
+}
+
 /** The lawyer app's plans page, on the account's own region. */
 function plansLink(user: TrialUser): string {
   return `${emailLinkOriginForAccount({ role: "LAWYER", tenant: user.tenant }, null)}${PLANS_PAGE_PATH}`;
@@ -61,7 +83,7 @@ export default class PlanTrialSvc {
       try {
         const { count } = await prisma.user.updateMany({ where: { id: user.id, planTrialReminderSentAt: null }, data: { planTrialReminderSentAt: now } });
         if (count !== 1) continue;
-        const endsOn = formatDay(user.planTrialEndsAt!, user.tenant?.code);
+        const endsOn = formatDateTime(user.planTrialEndsAt!, user.tenant?.code);
         const link = plansLink(user);
         await NotificationSvc.create({
           userId: user.id,

@@ -8,7 +8,7 @@ import OrganizationEmailInviteRepo from "../repositories/organization-email-invi
 import TenantRepo from "../repositories/tenant.repository";
 import SecurityAuditSvc from "./security-audit.service";
 import PlanGateSvc from "./plan-gate.service";
-import { formatDay } from "./plan-trial.service";
+import { formatDateTime } from "./plan-trial.service";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 import { sendEmail } from "../utils/mailer";
@@ -18,6 +18,7 @@ import { emailLinkOrigin, emailLinkOriginForAccount } from "../utils/tenant-host
 import { DAY_MS } from "../constants/plan-trial.constants";
 import {
   LAWYER_INVITE_EXPIRY_DAYS,
+  LAWYER_INVITE_REMINDER_HOURS,
   LAWYER_INVITE_TRIAL_DAYS,
   type LawyerInviteViewStatus,
 } from "../constants/lawyer-invite.constants";
@@ -49,6 +50,10 @@ const LOOKUP_STATUS: Record<LawyerInviteViewStatus, LawyerInviteLookupDto["statu
 const hashToken = (token: string) => crypto.createHash("sha256").update(token).digest("hex");
 const newToken = () => crypto.randomBytes(32).toString("base64url");
 const expiryFrom = (now: Date) => new Date(now.getTime() + LAWYER_INVITE_EXPIRY_DAYS * DAY_MS);
+/** The reminder's lead time, in ms. */
+const REMINDER_LEAD_MS = LAWYER_INVITE_REMINDER_HOURS * 60 * 60 * 1000;
+/** Most reminders one sweep sends; the next run picks up the rest. */
+const REMINDER_BATCH = 200;
 
 function viewStatus(invite: { status: LawyerInviteStatus; expiresAt: Date }, now: Date): LawyerInviteViewStatus {
   return invite.status === "PENDING" && invite.expiresAt <= now ? "EXPIRED" : invite.status;
@@ -67,6 +72,10 @@ export function toAdminLawyerInvite(i: AdminLawyerInviteRow, now: Date = new Dat
     lastSentAt: i.lastSentAt,
     createdAt: i.createdAt,
     revokedAt: i.revokedAt,
+    // When the lawyer was reminded the link expires soon; null until then, and again after a resend.
+    reminderSentAt: i.reminderSentAt,
+    // A pending link within LAWYER_INVITE_REMINDER_HOURS of expiring: worth a resend if nothing happens.
+    expiringSoon: viewStatus(i, now) === "PENDING" && i.expiresAt.getTime() - now.getTime() <= REMINDER_LEAD_MS,
     note: i.note,
     invitedBy: i.invitedBy ? { id: i.invitedBy.id, name: i.invitedBy.name || i.invitedBy.email } : null,
     lawyer: i.acceptedBy
@@ -193,6 +202,38 @@ export default class LawyerInviteSvc {
     return { ...toAdminLawyerInvite(rotated, now), emailSent };
   }
 
+  /**
+   * "Your invitation expires soon" to each lawyer whose pending link expires within
+   * LAWYER_INVITE_REMINDER_HOURS, once per send (a resend clears reminderSentAt), run hourly by
+   * LawyerInviteSweepQueue. Each invite is claimed before its email goes, with a new token in the
+   * same step (only a hash is kept, so the first link can't be repeated): overlapping runs never
+   * send twice, and the expiry stays where it was. An address that now has an account or a firm
+   * invite is left alone: the invite can't be taken any more. How many were sent.
+   */
+  static async remindDue(now: Date = new Date()): Promise<number> {
+    const due = await LawyerInviteRepo.findDueReminders(now, REMINDER_LEAD_MS, REMINDER_BATCH);
+    let sent = 0;
+    for (const invite of due) {
+      try {
+        if (!(await LawyerInviteSvc.invitable(invite.email))) continue;
+        const token = newToken();
+        const claimed = await LawyerInviteRepo.claimReminder(invite.id, hashToken(token), now);
+        if (!claimed) continue;
+        await SecurityAuditSvc.record({
+          action: "system.lawyer_invite.reminded",
+          actorId: null,
+          targetType: "lawyer_invite",
+          targetId: invite.id,
+          payload: { email: invite.email, site: invite.tenant.code, expiresAt: invite.expiresAt.toISOString() },
+        });
+        if (await LawyerInviteSvc.sendReminder(claimed, token)) sent++;
+      } catch (err) {
+        logger.error("Lawyer invite: reminder failed", { err, inviteId: invite.id });
+      }
+    }
+    return sent;
+  }
+
   /** POST /api/admin/lawyer-invites/:id/revoke: the link stops working. Pending (or expired) only. */
   static async revoke(id: string, adminId: string, now: Date = new Date()) {
     const invite = await LawyerInviteSvc.findOrThrow(id);
@@ -270,6 +311,11 @@ export default class LawyerInviteSvc {
     return invite;
   }
 
+  /** Whether the address could still take an invite: no account, no live firm invite. */
+  private static async invitable(email: string): Promise<boolean> {
+    return !(await AuthRepo.findByEmail(email)) && !(await OrganizationEmailInviteRepo.hasLiveInvite(email));
+  }
+
   private static async assertInvitable(email: string) {
     if (await AuthRepo.findByEmail(email)) {
       throw new HttpError("This email already has an ilovelawyer account.", 409, "EMAIL_HAS_ACCOUNT");
@@ -285,7 +331,7 @@ export default class LawyerInviteSvc {
     try {
       const site = invite.tenant.code;
       const signupLink = `${emailLinkOrigin(site, null)}/signup?${LAWYER_INVITE_SIGNUP_PARAM}=${encodeURIComponent(token)}`;
-      const expiresOn = formatDay(invite.expiresAt, site);
+      const expiresOn = formatDateTime(invite.expiresAt, site);
       const html = await renderTemplate("lawyer-invite", { trialDays: invite.trialDays, signupLink, expiresOn });
       const text = `ilovelawyer has invited you to join as a solo lawyer, with a ${invite.trialDays}-day free trial.\n\nCreate your account with this email address and fill in your lawyer application. Because we invited you, there's no review to wait for: your free trial starts as soon as your application is in.\n\nCreate your account: ${signupLink}\n\nThis invitation expires on ${expiresOn}.`;
       await sendEmail({ to: invite.email, subject: "You're invited to ilovelawyer", text, html });
@@ -296,12 +342,28 @@ export default class LawyerInviteSvc {
     }
   }
 
+  /** The reminder email: the new link, and when it stops working. False when it couldn't be sent. */
+  private static async sendReminder(invite: AdminLawyerInviteRow, token: string): Promise<boolean> {
+    try {
+      const site = invite.tenant.code;
+      const signupLink = `${emailLinkOrigin(site, null)}/signup?${LAWYER_INVITE_SIGNUP_PARAM}=${encodeURIComponent(token)}`;
+      const expiresOn = formatDateTime(invite.expiresAt, site);
+      const html = await renderTemplate("lawyer-invite-reminder", { trialDays: invite.trialDays, signupLink, expiresOn });
+      const text = `A reminder: ilovelawyer has invited you to join as a solo lawyer, with a ${invite.trialDays}-day free trial, and your invitation expires on ${expiresOn}.\n\nCreate your account with this email address before then. Here's a new link: the one in our first email no longer works.\n\nCreate your account: ${signupLink}`;
+      await sendEmail({ to: invite.email, subject: "Your ilovelawyer invitation expires soon", text, html });
+      return true;
+    } catch (err) {
+      logger.error("Lawyer invite: reminder email failed", { err, inviteId: invite.id });
+      return false;
+    }
+  }
+
   /** Non-fatal: the application and the trial are saved by then. */
   private static async sendTrialStarted(userId: string, trialDays: number) {
     try {
       const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, name: true, planTrialEndsAt: true, tenant: { select: { code: true } } } });
       if (!user?.planTrialEndsAt) return;
-      const endsOn = formatDay(user.planTrialEndsAt, user.tenant?.code);
+      const endsOn = formatDateTime(user.planTrialEndsAt, user.tenant?.code);
       const appLink = `${emailLinkOriginForAccount({ role: "LAWYER", tenant: user.tenant }, null)}${APP_HOME_PATH}`;
       const html = await renderTemplate("lawyer-invite-trial-started", { name: user.name || "there", trialDays, endsOn, appLink });
       const text = `Thanks for completing your lawyer application. Your ${trialDays}-day free trial of ilovelawyer has started and ends on ${endsOn}.\n\nBefore it ends you can choose a plan to keep using the AI and creating cases.\n\nOpen ilovelawyer: ${appLink}`;

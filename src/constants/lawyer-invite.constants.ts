@@ -22,5 +22,11 @@ export function inviteTrialRunning(user: { lawyerInvite: unknown; planTrialEndsA
 }
 
 /** The most addresses one bulk invite takes (POST /api/admin/lawyer-invites/bulk). Each is sent its
- * own email, one after another, so a larger list is split across requests. */
-export const LAWYER_INVITE_BULK_MAX = 100;
+ * own email, one after another. Kept small on purpose (#78): every address gets a sign-up link
+ * whose application is approved on submission, and a sent email can't be taken back, so a wrong
+ * paste can't reach more than this many people. */
+export const LAWYER_INVITE_BULK_MAX = 10;
+
+/** How long before a pending invite's link expires the lawyer is reminded, once per send
+ * (LawyerInviteSvc.remindDue, hourly). The admin list flags the invite as expiring soon from then. */
+export const LAWYER_INVITE_REMINDER_HOURS = 24;

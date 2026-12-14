@@ -5197,6 +5197,9 @@ model LawyerInvite {
   acceptedAt   DateTime?
   revokedAt    DateTime?
   lastSentAt   DateTime           @default(now())
+  // When the "expires soon" email went (LawyerInviteSvc.remindDue); cleared by a resend, whose
+  // new expiry gets its own reminder.
+  reminderSentAt DateTime?
   // For other admins only; never shown to the lawyer.
   note         String?
   createdAt    DateTime           @default(now())
