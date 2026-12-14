@@ -23,6 +23,7 @@ import {
 } from "../constants/lawyer-invite.constants";
 import Joi from "joi";
 import type { LawyerCountry } from "../constants/lawyer-application.constants";
+import { lawyerInviteEmailCopy } from "../constants/lawyer-invite-email.constants";
 
 /** The lawyer app's sign-up page reads this query parameter to prefill and lock the email. */
 export const LAWYER_INVITE_SIGNUP_PARAM = "lawyerInvite";
@@ -279,16 +280,18 @@ export default class LawyerInviteSvc {
     }
   }
 
-  /** The invite email, with the link on the site's own lawyer app. Non-fatal: the invite is saved,
+  /** The invite email, in the site's own words (lawyer-invite-email.constants), with the link on
+   * the site's own lawyer app. Non-fatal: the invite is saved,
    * and the admin can resend; the result says whether it went. */
   private static async sendInvite(invite: AdminLawyerInviteRow, token: string): Promise<boolean> {
     try {
       const site = invite.tenant.code;
       const signupLink = `${emailLinkOrigin(site, null)}/signup?${LAWYER_INVITE_SIGNUP_PARAM}=${encodeURIComponent(token)}`;
       const expiresOn = formatDay(invite.expiresAt, site);
-      const html = await renderTemplate("lawyer-invite", { trialDays: invite.trialDays, signupLink, expiresOn });
-      const text = `ilovelawyer has invited you to join as a solo lawyer, with a ${invite.trialDays}-day free trial.\n\nCreate your account with this email address and fill in your lawyer application. Because we invited you, there's no review to wait for: your free trial starts as soon as your application is in.\n\nCreate your account: ${signupLink}\n\nThis invitation expires on ${expiresOn}.`;
-      await sendEmail({ to: invite.email, subject: "You're invited to ilovelawyer", text, html });
+      const copy = lawyerInviteEmailCopy(site);
+      const vars = { trialDays: invite.trialDays, signupLink, expiresOn };
+      const html = await renderTemplate(copy.template, { ...vars, footerNote: copy.footerNote });
+      await sendEmail({ to: invite.email, subject: copy.subject, text: copy.text(vars), html });
       return true;
     } catch (err) {
       logger.error("Lawyer invite: email failed", { err, inviteId: invite.id });
