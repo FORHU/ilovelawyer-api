@@ -3,11 +3,28 @@
  * built from, drops anything that doesn't resolve, drops a sourceless item, and requires at least
  * two surviving sources for a conflict. No DB, no Chat Wonder call. */
 import { expect } from "chai";
+import { reviewPartyRoles } from "../src/services/intake-party-review";
 import { describe, it } from "mocha";
+
 import { parseIntakeReply, buildIntakePrompt, caseDetailsBlock, caseDetailsPeople, deriveFormFields, readinessBlock, type IntakeMessageInput } from "../src/utils/client-intake-extract";
 import type { CaseDoc } from "../src/utils/case-document-handles";
 import type { CaseIntake } from "../src/types/client-intake";
 import { applyFactEdits, type QuestionTurn } from "../src/utils/client-question-turn";
+
+describe("a representative and the parties to the dispute", () => {
+  it("accepts sourced roles, preserves a genuine individual claim and rejects an invented person or citation", async () => {
+    const sources = ["Rook Ltd employed me. Quinn was its director. I am also claiming against Sol personally."];
+    const candidates = ["Rook Ltd", "Quinn", "Sol", "Tess"].map(name => ({ name }));
+    const roles = await reviewPartyRoles(candidates, sources, sources, async () => JSON.stringify({ roles: [
+      { name: "Rook Ltd", kind: "opponent", evidence: "Rook Ltd employed me." },
+      { name: "Quinn", kind: "other", evidence: "Quinn was its director." },
+      { name: "Sol", kind: "opponent", evidence: "I am also claiming against Sol personally." },
+      { name: "Tess", kind: "opponent", evidence: "Tess was their director." },
+      { name: "A stranger", kind: "opponent", evidence: "A stranger" },
+    ] }));
+    expect([...roles]).to.deep.equal([["Rook Ltd", "opponent"], ["Quinn", "other"], ["Sol", "opponent"]]);
+  });
+});
 
 const docs: CaseDoc[] = [
   { id: "doc-1", name: "Employment contract.pdf" },
@@ -101,6 +118,13 @@ describe("Client intake extraction", () => {
       expect(parsed.incidentTown?.sources[0]?.messageId).to.equal("msg-1");
       expect(extract("York").incidentTown).to.equal(null);
       expect(parsed.reasonGiven).to.deep.equal([]);
+    });
+
+    it("keeps a cited district and city as a single place", () => {
+      const account = [{ ...messages[0]!, text: "I live in Busan. I worked in Seo-gu, Incheon." }];
+      const place = (town: string) => parseIntakeReply(reply({ summary: "Unpaid wages", incidentTown: [{ text: town, sentence: 2, sources: ["M1"] }] }), [], account)!.incidentTown?.text;
+      expect(place("Seo-gu, Incheon")).to.equal("Seo-gu, Incheon");
+      expect(place("Seo-gu, Busan")).to.be.undefined;
     });
 
     it("validates a single sourced place even when the reader unwraps its array", () => {

@@ -17,6 +17,7 @@ export interface ClientIntakeCaseSource {
   caseName: string;
   organization?: { tenant: { code: string } } | null;
   caseAreas: string[];
+  clientCaseAreas?: string[] | null;
   ukJurisdiction: string | null;
   outsideUk: boolean;
   jurisdiction: string | null;
@@ -38,6 +39,7 @@ export default class ClientIntakeRepo {
         caseName: true,
         organization: { select: { tenant: { select: { code: true } } } },
         caseAreas: true,
+        clientCaseAreas: true,
         ukJurisdiction: true,
         outsideUk: true,
         jurisdiction: true,

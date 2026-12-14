@@ -90,6 +90,48 @@ describe("Client questions", () => {
   });
 
   describe("conversation", () => {
+    it("resolves a nested, sourced town without treating a supervisor as another opponent", () => {
+      const words = "I worked for Bay Freight in Seo-gu, Incheon. Jo managed the team.";
+      const edits = [
+        { field: "where", value: "Incheon", town: "Incheon", evidence: words },
+        { detail: "relationship", value: "Jo managed the team.", evidence: "Jo managed the team." },
+      ];
+      const parse = (town: string) => parseTurn(JSON.stringify({ reply: "When was the pay due?", edits: [{ ...edits[0], town }, edits[1]] }), words, "en", words, words, true);
+      expect(parse("Seo-gu, Incheon")?.town).to.equal("Seo-gu, Incheon");
+      expect(parse("Incheon")?.edits.map(e => e.detail)).to.deep.equal(["place", "relationship"]);
+      expect(parse("Seoul")?.town).to.equal(undefined);
+    });
+    it("continues the Korean interview when the field review fails, without saving an unsupported edit", async () => {
+      const story = "My final wages are unpaid. I want them back.";
+      const text = "I worked at Bay Freight in Incheon. Jo managed shifts and Kim was the director.";
+      const next = "You worked for Bay Freight in Incheon. When was your final pay due?";
+      const parsed = parseIntakeReply(JSON.stringify({ summary: "Unpaid wages" }), [], [])!;
+      const intake = { ...parsed, missing: [{ question: "When was your final pay due?" }], formFields: deriveFormFields({ ...parsed, typeOfAction: ["Employment"], venue: null }) };
+      const rows = [{ id: "s", role: "user", content: story }, { id: "q", role: "assistant", content: "Where did you work?" }];
+      stash(ClientCaseSvc, ["load"]); stash(ClientIntakeSvc, ["get", "scheduleAuto"]); stash(IntakeChatSvc, ["forgetSession"]);
+      stash(IntakeChatRepo, ["listByCase", "hasPendingTurn"]); stash(CaseQuestionsRepo, ["find", "saveConversation"]);
+      stash(chatWonder, ["getChatWonderSessionId", "callChatWonderRest"]);
+      (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, documents: [], parties: [], caseAreas: [] });
+      (ClientIntakeSvc as any).get = async () => intake;
+      (ClientIntakeSvc as any).scheduleAuto = (IntakeChatSvc as any).forgetSession = async () => {};
+      (IntakeChatRepo as any).listByCase = async () => rows;
+      (IntakeChatRepo as any).hasPendingTurn = async () => false;
+      (CaseQuestionsRepo as any).find = async () => null;
+      (CaseQuestionsRepo as any).saveConversation = async (_c: string, _o: string, _u: string, exchange: Parameters<typeof CaseQuestionsRepo.saveConversation>[3]) => {
+        expect(exchange.plan).to.equal(undefined);
+        rows.push({ id: exchange.messageId, role: "user", content: exchange.text! }, { id: "next", role: "assistant", content: exchange.reply });
+        return true;
+      };
+      (chatWonder as any).getChatWonderSessionId = async () => "session";
+      (chatWonder as any).callChatWonderRest = async (prompt: string) => {
+        if (prompt.includes("Review only the client-facing prose")) return { response: JSON.stringify({ accepted: false, reason: "Focus on one date.", corrected: { reply: next } }) };
+        if (prompt.includes("Write a reply only")) return { response: JSON.stringify({ reply: "When did you quit and when was pay due?" }) };
+        return { response: JSON.stringify({ reply: "Your manager owes the wages.", edits: [{ detail: "terms", value: "£6,000", evidence: text }] }) };
+      };
+      const result = await ClientQuestionsSvc.conversation(KR, "user", CASE_ID, { after: "q", text });
+      expect(result.messages?.at(-1)?.text).to.equal(next);
+      expect(rows.at(-2)?.content).to.equal(text);
+    });
     for (const replyStatus of [null, "DONE"]) {
       it(`applies a later ${replyStatus ? "Interview" : "Story"} correction once without inserting a conversation reply`, async () => {
         const old = "£360 withheld", text = "I checked the statement. It was £385, not £360.";
@@ -210,6 +252,17 @@ describe("Client questions", () => {
       expect(read([change, { people: [{ name: "Invented", kind: "opponent" }] }])).to.be.null;
     });
 
+    it("keeps an accepted rename when a later extraction lists the old spelling as a contact", () => {
+      const text = "Landlord: Mina Vale, not Mina Reyes.";
+      const people = [{ name: "Mina Reyes", kind: "other", role: "contact", sources: ["M1"] }];
+      const parsed = parseIntakeReply(JSON.stringify({ people }), [], [{ id: "story", role: "user", text: "My landlord is Mina Reyes.", at: new Date() }])!;
+      const file = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) };
+      const edit = { detail: "otherSide" as const, value: "Mina Vale", evidence: text, replace: { before: "Mina Reyes", after: "Mina Vale" },
+        people: [{ name: "Mina Vale", kind: "opponent" as const }, { name: "Mina Reyes", kind: "unknown" as const }] };
+      const result = applyFactEdits(file as any, [{ id: "turn", messageId: "correction", answer: text, skipped: false, question: "", why: "", edits: [edit] }]);
+      expect(result.people.map(p => p.name)).to.deep.equal(["Mina Vale"]);
+    });
+
     for (const [oldName, newName, evidence] of [
       ["Oak Ltd", "Elm Ltd", "My employer is Elm Ltd, not Oak Ltd."],
       ["문해솔", "김도윤", "집주인 이름은 문해솔이 아니라 김도윤이에요."],
@@ -242,15 +295,15 @@ describe("Client questions", () => {
       const text = "They offered £200. Can I add the payslip tomorrow?";
       const correction = "Correction: £520 was withheld. Please pause here.";
       const outputs = [
-        response("I’ve noted the wages Vale Ltd held back in York."),
+        response("I’ve noted the wages Vale Ltd held back in York. When was the pay due?"),
         JSON.stringify({ accepted: true }),
         response("Yes, you can add it later.", [{ detail: "goal", value: "Recover unpaid wages and accept £200.", evidence: "They offered £200." }]),
         JSON.stringify({ accepted: false, reason: "The offer is a status update. The client never said they accepted it or changed their goal." }),
-        response("Yes, you can add the payslip later. I’ve recorded their offer.", [{ detail: "status", value: "Vale Ltd offered £200.", evidence: "They offered £200." }]),
+        response("Yes, you can add the payslip later. I’ve recorded their offer. Have they paid any of it?", [{ detail: "status", value: "Vale Ltd offered £200.", evidence: "They offered £200." }]),
         JSON.stringify({ accepted: true }),
         response("I have corrected it.", [{ detail: "otherSide", value: "Mika", people: [{ name: "Mika", kind: "opponent" }], evidence: "Please pause here." }]),
         response("I've updated the withheld amount to £520. We can pause here.", [{ detail: "terms", value: "£520 withheld", evidence: "£520 was withheld", replace: { before: "£620", after: "£520" } }]),
-        JSON.stringify({ accepted: true }),
+        JSON.stringify({ accepted: true, endReason: "paused" }),
       ];
       const prompts: string[] = [];
       stash(ClientCaseSvc, ["load"]); stash(ClientIntakeSvc, ["get", "scheduleAuto"]);
@@ -289,7 +342,7 @@ describe("Client questions", () => {
       const open = () => ClientQuestionsSvc.conversation(UK, "user", CASE_ID);
       const send = (after: string, text: string) => ClientQuestionsSvc.conversation(UK, "user", CASE_ID, { after, text });
       const first = await open();
-      expect(first.messages?.map((m) => m.text)).to.deep.equal([story, "I’ve noted the wages Vale Ltd held back in York."]);
+      expect(first.messages?.map((m) => m.text)).to.deep.equal([story, "I’ve noted the wages Vale Ltd held back in York. When was the pay due?"]);
       expect(prompts[0]).to.include("opening message").and.include(story).and.include('"opponents":["Vale Ltd"]').and.include("Recover unpaid wages");
       expect(prompts[0]).to.include("Wage statement reference W21").and.include("VERSION_OF").and.not.include("SHARES_ENTITY");
       const cursor = first.messages!.at(-1)!.id;

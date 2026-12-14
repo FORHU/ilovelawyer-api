@@ -32,23 +32,27 @@ const scenarios = {
   },
 };
 
-async function journey(key, url, token) {
-  const s = scenarios[key];
-  assert(s, "Choose UK, KR, PH-en or PH-tl");
+function caseRequests(url, token, site) {
   const base = new URL(url);
   if (!["localhost", "127.0.0.1", "[::1]"].includes(base.hostname)) throw Error("Use a local test API");
   assert(token, "Set INTAKE_QA_TOKEN for the fixture client");
-  async function request(path, body, binary = false) {
+  return async function request(path, body, binary = false) {
     const r = await axios.request({
       url: new URL("/api/client/cases/" + path, base).href,
       method: body === undefined ? "GET" : "POST",
-      headers: { authorization: "Bearer " + token, "x-client-app": "user", "x-client-tenant": s.site },
+      headers: { authorization: "Bearer " + token, "x-client-app": "user", "x-client-tenant": site },
       data: body, proxy: false, timeout: 180000, validateStatus: () => true,
       responseType: binary ? "arraybuffer" : "json",
     });
     if (r.status < 200 || r.status >= 300) throw Error(path + " HTTP " + r.status + " " + (r.data?.code ?? r.data?.message ?? ""));
     return r.data;
-  }
+  };
+}
+
+async function journey(key, url, token) {
+  const s = scenarios[key];
+  assert(s, "Choose UK, KR, PH-en or PH-tl");
+  const request = caseRequests(url, token, s.site);
   const created = await request("story", { text: s.story });
   const id = created.case.id;
   const open = () => request(id + "/questions", { mode: "conversation" });
@@ -91,6 +95,6 @@ async function journey(key, url, token) {
   assert(includes(document, s.pdfLabel) && includes(document, s.newName) && includes(document, s.town), "Export labels, place and corrected participant");
   return id;
 }
-module.exports = {journey, scenarios};
+module.exports = { caseRequests, journey, scenarios };
 if (require.main === module) journey(process.argv[2], process.env.INTAKE_QA_URL, process.env.INTAKE_QA_TOKEN)
   .then(id => console.log("PASS", id)).catch(err => { console.error(err.message); process.exitCode = 1; });

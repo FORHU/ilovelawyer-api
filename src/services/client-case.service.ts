@@ -22,7 +22,7 @@ import DocumentExtractionQueue from "../queues/document-extraction.queue";
 import { asTenantCode, isTenantCode, type TenantCode } from "../types/tenant-code";
 import { JevUnavailableError } from "../utils/typesafeClient";
 import {
-  READINESS_CRITERIA,
+  readinessCriteria,
   assessLawyerReadiness,
   isLawyerReadinessJevEnabled,
   type ReadinessAssessment,
@@ -249,11 +249,11 @@ function notReadyMessage(docs: { name: string; ragStatus: string }[]) {
   return sentences.join(" ");
 }
 
-function unchecked(ukJurisdiction: string | null, unavailable = false): LawyerReadiness {
+function unchecked(ukJurisdiction: string | null, site: string, unavailable = false): LawyerReadiness {
   return {
     enabled: true,
     ready: false,
-    criteria: READINESS_CRITERIA.map((c) => ({ key: c.key, label: c.label, met: false, confidence: 0 })),
+    criteria: readinessCriteria(site).map((c) => ({ key: c.key, label: c.label, met: false, confidence: 0 })),
     caseAreas: [],
     ukJurisdiction,
     blockedBy: null,
@@ -584,23 +584,27 @@ export default class ClientCaseSvc {
    * it isn't personal injury. When Jev can't be reached the answer is "unavailable", never "ready".
    */
   static async lawyerReadiness(workspace: ClientWorkspace, userId: string, caseId: string): Promise<LawyerReadiness> {
-    if (!isLawyerReadinessJevEnabled()) return { ...unchecked(null), enabled: false };
+    if (!isLawyerReadinessJevEnabled()) return { ...unchecked(null, workspace.tenantCode), enabled: false };
     const row = await ClientCaseSvc.load(workspace, caseId);
     const { messages } = await ClientCaseSvc.listMessages(workspace, userId, caseId);
     const latestAnswer = [...messages].reverse().find((m) => m.role === "ai");
-    if (!latestAnswer) return unchecked(row.ukJurisdiction);
+    if (!latestAnswer) return unchecked(row.ukJurisdiction, workspace.tenantCode);
 
+    // A client can correct a fact while the assistant is still composing its reply.
+    const latestMessageId = messages.at(-1)!.id;
     const cached = row.lawyerReadiness as unknown as LawyerReadiness | null;
     // A check from before a case could have several areas (it has no caseAreas) is asked again, and
     // so is one from before outsideUk (#973) that called a not-known-yet case outside the UK.
     const staleOutsideUk = cached?.blockedBy === "OUTSIDE_UK" && !row.outsideUk;
-    if (cached?.basedOnMessageId === latestAnswer.id && Array.isArray(cached.caseAreas) && !staleOutsideUk) return cached;
+    const stalePlace = workspace.tenantCode !== "UK" && cached?.criteria?.some(c => c.key === "place" && /\bUK\b/.test(c.label));
+    if (cached?.basedOnMessageId === latestMessageId && Array.isArray(cached.caseAreas) && !staleOutsideUk && !stalePlace) return cached;
 
     // The case's own site's areas (a KR case's codes are KR's list).
     const [options, label] = await Promise.all([CaseAreaSvc.forJev(workspace.tenantCode), CaseAreaSvc.labeller(workspace.tenantCode)]);
     let assessment: ReadinessAssessment;
     try {
       assessment = await assessLawyerReadiness({
+        tenantCode: workspace.tenantCode,
         caseDetails: {
           title: row.caseName,
           areas: label(CaseAreaSvc.clientPicks(row)).map((a) => a.name),
@@ -616,7 +620,7 @@ export default class ClientCaseSvc {
     } catch (err) {
       if (!(err instanceof JevUnavailableError)) throw err;
       logger.warn("Lawyer readiness: Jev unavailable", { caseId, reason: err.reason });
-      return unchecked(row.ukJurisdiction, true);
+      return unchecked(row.ukJurisdiction, workspace.tenantCode, true);
     }
 
     // The UK's rules: outside the UK, and personal injury (the UK bans referral fees on it), block a
@@ -638,7 +642,7 @@ export default class ClientCaseSvc {
       blockedBy,
       unavailable: false,
       checkedAt: new Date().toISOString(),
-      basedOnMessageId: latestAnswer.id,
+      basedOnMessageId: latestMessageId,
     };
     // Once the case is ready, Jev's areas are the ones matching uses, replacing the client's picks.
     // When Jev is sure of none, the client's stay.

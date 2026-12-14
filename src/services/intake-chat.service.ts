@@ -9,6 +9,7 @@ import ClientIntakeSvc from "./client-intake.service";
 import IntakeChatGenerationQueue, { IntakeChatGenerationJob } from "../queues/intake-chat-generation.queue";
 import { streamIntakeChatWonderMessage, getChatWonderSessionIdForIntake, IntakeGenerationCancelledError } from "../utils/intakeChatWonder";
 import { chatDocumentContext } from "./intake-document-context";
+import { assessedBasics, caseBasics } from "../utils/client-intake-basics";
 import { caseDetailsBlock, intakeFacts, readinessBlock } from "../utils/client-intake-extract";
 import { redis } from "../lib/redis";
 import { emitToUser } from "../lib/socket";
@@ -325,6 +326,8 @@ export default class IntakeChatSvc {
     // was missing entirely until caught live (2026-10-29): the shared pipeline this replaced must
     // have carried it some other way, and it was never rebuilt here when the pipeline was split.
     let caseContext = "";
+    let readinessContext = "";
+    let fileBasics: ReturnType<typeof caseBasics> | undefined;
     try {
       const organizationId = await CaseRepo.findOrganizationId(caseId);
       const row = organizationId ? await ClientCaseRepo.findById(caseId, organizationId) : null;
@@ -345,29 +348,28 @@ export default class IntakeChatSvc {
           job.tenantCode === "UK",
         );
         const draft = await ClientIntakeSvc.get({ id: organizationId!, tenantCode: job.tenantCode, role: "OWNER" }, caseId);
+        fileBasics = caseBasics(row, draft, job.tenantCode);
+        readinessContext = readinessBlock(draft.basics ?? fileBasics);
         caseContext += `\nCase file from earlier turns. The client's latest correction takes precedence:\n${JSON.stringify(intakeFacts(draft))}`;
       }
     } catch (err) {
       logger.warn("Intake chat generation: case-details grounding unavailable, continuing without it", { err, caseId });
     }
 
-    // Readiness grounding: Jev's own independent check (confirmReadyWithJev below reuses the same
-    // call) already decides every turn whether each must-have is covered — the same verdict the
-    // client's readiness checklist UI shows. Without this, the model has to re-derive "already
-    // answered" purely by re-reading raw chat text itself every turn, which is where the re-asking
-    // bugs came from (caught live 2026-11-03): it kept asking things already answered — a goal
-    // stated inline with the problem, "nothing's been signed" restated as an emphatic answer —
-    // because nothing told it those were already settled. Cached per latest-AI-message-id
-    // (ClientCaseSvc.lawyerReadiness), so this costs nothing extra beyond what the checklist UI's
-    // own query already pays for the same turn.
-    let readinessContext = "";
+    // The Overview uses the case basics until Jev has an actual assessment. Use the same
+    // criteria in the interview so a disabled or unavailable check cannot reopen a known fact.
     try {
       const organizationId = await CaseRepo.findOrganizationId(caseId);
       if (organizationId) {
         const { default: ClientCaseSvc } = await import("./client-case.service");
         const workspace: ClientWorkspace = { id: organizationId, role: "OWNER", tenantCode: job.tenantCode };
         const readiness = await ClientCaseSvc.lawyerReadiness(workspace, userId, caseId);
-        readinessContext = readinessBlock(readiness.criteria);
+        if (readiness.enabled && !readiness.unavailable && readiness.checkedAt !== null && readiness.criteria.length) {
+          const criteria = fileBasics ? assessedBasics(fileBasics, readiness.criteria) : readiness.criteria;
+          readinessContext = readinessBlock(criteria);
+          const status = readiness.criteria.find(c => c.key === "status" && !c.met);
+          if (fileBasics && status) readinessContext += `\nAfter any missing basics, the readiness check also needs: ${status.label}. Check the latest account before asking.`;
+        }
       }
     } catch (err) {
       logger.warn("Intake chat generation: readiness grounding unavailable, continuing without it", { err, caseId });

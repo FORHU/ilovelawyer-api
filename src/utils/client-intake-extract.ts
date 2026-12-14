@@ -228,11 +228,11 @@ export function readinessBlock(criteria: { label: string; met: boolean }[]): str
   if (!met.length && !open.length) return "";
   const parts: string[] = [];
   if (met.length) {
-    parts.push(`Already confirmed by an independent check — do not ask about these again, regardless of how the conversation reads:\n${met.join("\n")}`);
+    parts.push(`Already confirmed in the case — do not ask about these again. A client correction can change them:\n${met.join("\n")}`);
   }
   if (open.length) {
     parts.push(
-      `Still open at the last independent check. Read the latest client message first. These are possible gaps for a later follow-up, including details the client may have deferred. Answer what they asked and respect a pause. Only claim readiness after the readiness check passes:\n${open.join("\n")}`,
+      `Still open in the case. Check these against the latest message, earlier answers and document excerpts. Answer the client first and respect a pause. On an ordinary turn, ask one remaining question in their language, prioritising place, the other side, events and the desired outcome. Skip anything already supplied, unknown to the client or deferred. Then use the outstanding case-specific questions. Only claim readiness after the readiness check passes:\n${open.join("\n")}`,
     );
   }
   return parts.join("\n\n");
@@ -306,7 +306,7 @@ Conversation (cite by its handle, e.g. M1):
 ${chatLines || "(no conversation yet)"}
 
 From the conversation and the documents only — never invent or infer anything not stated — extract:
-- For every person add "kind": "client", "opponent", "witness", "other" or "unknown". "client" means the person whose job, property, money, injury or dispute is at issue. When a speaker helps someone else, mark the helper "other" and the affected person "client" if the source identifies them. Merely introducing oneself does not establish who owns the claim. Keep all names for redaction even when their role is unknown.
+- For every person add "kind": "client", "opponent", "witness", "other" or "unknown". "client" means the person whose job, property, money, injury or dispute is at issue. When a speaker helps someone else, mark the helper "other" and the affected person "client" if the source identifies them. Merely introducing oneself does not establish who owns the claim. An organisation can be the other side. People named only as its employees, representatives or contacts are other, even when they communicated for it. Only mark an individual opponent if the client or a document identifies a distinct personal dispute with them. Preserve separately alleged individual conduct and actual co-parties. Keep all names for redaction even when their role is unknown.
 - A building or street named only as an address is a location, not a participant.
 - Distinguish what has happened from what the client anticipates, who made each allegation, and what they want to prepare for. A threatened claim, hearing or complaint is not filed or scheduled unless the source says so.
 - ${incidentTownInstruction((input.tenantCode ?? "UK") === "UK", true)}
@@ -377,13 +377,20 @@ function stableId(kind: string, text: string): string {
 
 const MAX_LIST = 40;
 
+/** Localities can include a district and city as one source-grounded place. */
+export function isLocalityName(value: unknown): value is string {
+  if (typeof value !== "string" || !value.trim() || value.length > 100) return false;
+  const components = value.trim().split(/,\s*/u);
+  return components.length <= 3 && components.every(part => /^[\p{L}\p{M}][\p{L}\p{M}\p{N} .’'-]*$/u.test(part));
+}
+
 export function parseIncidentTown(value: unknown, messages: IntakeMessageInput[]): NonNullable<IntakeFormFields["incidentTown"]> | null {
   // Some readers unwrap a single sourced location. Both shapes must pass the same checks.
   const entries = Array.isArray(value) ? value : [value];
   if (entries.length !== 1) return null;
   const [raw] = arr(entries);
   const town = str(raw?.text);
-  if (!raw || !town || town.length > 100 || !/^[\p{L}\p{M}][\p{L}\p{M}\p{N} .’'-]*$/u.test(town)) return null;
+  if (!raw || !isLocalityName(town)) return null;
   const literal = town.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Korean place names in ordinary sentences take attached case particles.
   const korean = /[가-힣]$/u.test(town);

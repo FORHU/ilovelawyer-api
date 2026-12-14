@@ -9,11 +9,13 @@ import type { CaseIntake } from "../types/client-intake";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import { assertClientIntakeOpen, clientAiUnlimited } from "../constants/client-sites.constants";
 import { chatDocumentContext } from "./intake-document-context";
-import { caseDetailsBlock, intakeFacts, introducesSelf, isIntakeAside, parseIncidentTown } from "../utils/client-intake-extract";
+import { INTAKE_FILE_TAG, caseDetailsBlock, intakeFacts, introducesSelf, isIntakeAside, parseIncidentTown } from "../utils/client-intake-extract";
 import LlmUsageRepo from "../repositories/llm-usage.repository";
 import { CLIENT_INTAKE_AI_BUDGET_USD } from "../config";
 import { randomUUID } from "crypto";
-import { answerPrompt, applyFactEdits, conversationPrompt, parseConversationReview, reviewConversationPrompt, parseTurn, resolveParticipantEdit, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
+import { reviewPartyRoles } from "./intake-party-review";
+import { caseBasics } from "../utils/client-intake-basics";
+import { answerPrompt, applyFactEdits, END_TURN_REVIEW, FOLLOW_UP_RULES, conversationPrompt, parseConversationReview, reviewConversationPrompt, parseTurn, resolveParticipantEdit, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
 import {
   QUESTION_PLAN_VERSION,
   buildQuestionsPrompt,
@@ -302,7 +304,12 @@ export default class ClientQuestionsSvc {
     ]);
     const account = conversationLines(earlier);
     const messages = earlier.map(m => ({ role: m.role, text: m.content }));
-    const draft = JSON.stringify({ caseFile: intakeFacts(intake), location: c.jurisdiction, region: c.ukJurisdiction,
+    const basics = intake.basics ?? caseBasics(c, intake, workspace.tenantCode);
+    const remainingStatus = intake.completeness?.criteria.find(b => b.key === "status" && !b.met)?.label;
+    const hasOpenItems = basics.some(b => !b.met) || !!remainingStatus || !!intake.missing?.length;
+    const needsEndReason = (reply: string) => !savedDetails && hasOpenItems && !/[?？]|(?:알려|말씀해)\s*주세요[.。]?\s*$/u.test(reply);
+    const placeQuestion = workspace.tenantCode === "UK" ? "Which part of the UK did this happen in?" : workspace.tenantCode === "KR" ? "Which city or province in Korea did this happen in?" : "Which Philippine town or city did this happen in?";
+    const draft = JSON.stringify({ site: workspace.tenantCode, placeQuestion, remainingStatus, confirmedBasics: basics.filter(b => b.met).map(b => b.label), outstandingBasics: basics.filter(b => !b.met).map(b => b.label), caseFile: intakeFacts(intake), location: c.jurisdiction, region: c.ukJurisdiction,
       documents: c.documents.map((doc) => ({ name: doc.name, status: doc.ragStatus })) });
     const language = languageOf(`${messages.find((m) => m.role === "user")?.text ?? ""}\n${text}`, workspace.tenantCode);
     const prompt = conversationPrompt(account, draft, text, workspace.tenantCode, opening) + `\nWrite the client-facing reply in ${LANGUAGE_NAME[language]}.` + (savedDetails
@@ -329,18 +336,33 @@ export default class ClientQuestionsSvc {
         { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
       return String(raw.response ?? raw.intermediate_response ?? "");
     };
+    const rejected = (stage: string) => {
+      logger.info("Intake conversation proposal rejected", { caseId, site: workspace.tenantCode, stage });
+      return null;
+    };
+    let firstProse: InterpretedAnswer | undefined;
     const readProposal = (raw: string) => {
+      // Preserve the original spoken answer even if the field edits are malformed. It may only
+      // be shown after an independent prose-only review against the unchanged case file.
+      if (!firstProse && !savedDetails) firstProse = parseTurn(raw, text, language, draft, knownPeople, true, true) ?? undefined;
       const proposal = parseTurn(raw, text, language, `${ownWords.join("\n")}\n${draft}`, knownPeople, true, opening);
-      if (!proposal?.reply) return null;
+      if (!proposal?.reply) return rejected("format-or-evidence");
       if (savedDetails) proposal.edits = proposal.edits.filter(edit => savedDetails.has(edit.detail));
-      const placeEdit = proposal.edits.find((edit) => edit.detail === "place");
-      if (placeEdit) {
-        if (!proposal.town && !(workspace.tenantCode === "UK" && ukPlaceChipOf(placeEdit.evidence ?? text))) return null;
-        if (proposal.town && !parseIncidentTown([{ text: proposal.town, sources: ["M1"] }], [{ id: "turn", role: "user", text, at: new Date() }])) return null;
-      }
-      if (proposal.edits.some((edit) => edit.people?.some((p) => p.kind === "opponent" &&
-        (intake.people.some((known) => known.kind === "client" && known.name.toLowerCase() === p.name.toLowerCase()) ||
-         ownWords.some((words) => introducesSelf(words, p.name)))))) return null;
+      const offered = proposal.edits.length;
+      proposal.edits = proposal.edits.filter(edit => {
+        if (edit.detail === "place") {
+          const valid = proposal.town
+            ? parseIncidentTown([{ text: proposal.town, sources: ["M1"] }], [{ id: "turn", role: "user", text, at: new Date() }])
+            : workspace.tenantCode === "UK" && ukPlaceChipOf(edit.evidence ?? text);
+          if (!valid) { rejected("unsupported-place"); return false; }
+        }
+        const misclassified = edit.people?.some(p => p.kind === "opponent" &&
+          (intake.people.some(known => known.kind === "client" && known.name.toLowerCase() === p.name.toLowerCase()) ||
+            [...ownWords, text].some(words => introducesSelf(words, p.name))));
+        if (misclassified) { rejected("speaker-as-opponent"); return false; }
+        return true;
+      });
+      if (offered && !proposal.edits.length && !selfEdit) return null;
       proposal.edits = includeSpeaker(proposal.edits).map(edit => resolveParticipantEdit(edit, intake.people));
       return proposal;
     };
@@ -355,8 +377,10 @@ export default class ClientQuestionsSvc {
       const review = savedDetails
         ? `[intake file] Verify these proposed changes to previously accepted case fields against the client's latest words. Check role, amount, field, attribution and literal evidence. A proposal may omit unrelated fields. Return {"accepted":true} if the edits preserve what is still true and apply each explicit change to the prior accepted values. Otherwise return {"accepted":false,"reason":"all errors","corrected":{"reply":${JSON.stringify(language === "ko" ? "확인했습니다." : language === "tl" ? "Nasuri na." : "Reviewed")},"edits":[...]}} with every supported correction. This is an internal check of the edits only.\n${JSON.stringify({ prior: Object.fromEntries(savedDetails), account, draft, text, edits: result.edits })}`
         : reviewConversationPrompt(account, draft, text, result, intakeFacts(preview), opening);
-      const verdict = parseConversationReview(await generate(review));
+      const checkEnding = needsEndReason(result.reply);
+      const verdict = parseConversationReview(await generate(checkEnding ? `${review}\n${END_TURN_REVIEW}` : review), checkEnding);
       if (verdict !== true) {
+        rejected("independent-review");
         feedback = verdict.feedback;
         const corrected = verdict.corrected ? readProposal(verdict.corrected) : null;
         // The opening is prose only. A revised reply from the independent reader has
@@ -368,16 +392,53 @@ export default class ClientQuestionsSvc {
       }
       break;
     }
+    let recheckProse = false;
+    const group = result?.edits.find(edit => edit.detail === "otherSide" && !edit.replace);
+    if (group?.people && !savedDetails) {
+      const added = group.people.filter(p => p.kind === "opponent" && !intake.formFields.opponents?.some(known => known.name === p.name));
+      if (added.length) {
+        const sources = [...ownWords, text];
+        const roles = await reviewPartyRoles(added, [...sources, evidence].filter(Boolean), sources, generate);
+        for (const person of added) {
+          const checked = roles.get(person.name);
+          if (checked === person.kind) continue;
+          recheckProse = true;
+          if (checked) person.kind = checked;
+          else group.people = group.people.filter(p => p !== person);
+        }
+        if (!group.people.length) result!.edits = result!.edits.filter(edit => edit !== group);
+        else if (recheckProse) Object.assign(group, resolveParticipantEdit(group, intake.people));
+      }
+    }
     // The original message is evidence in its own right. Preserve it for the background reader
     // even if neither reading produced a reliable immediate edit.
-    const heldReply = language === "ko" ? "말씀하신 내용은 저장했어요. 사건 요약에 어떻게 반영할지 다시 확인할게요."
-      : language === "tl" ? "Naitala ko ang sinabi mo. Susuriin ko ito bago baguhin ang buod ng kaso."
-      : "I’ve saved your message. I’ll need to check it before changing the case summary.";
-    const openingExcerpt = text.split(/(?<=[.!?。！？])\s+/u).find(line => line.length > 20 && line.length <= 280 && !/[?？]$/u.test(line));
-    const openingReply = !openingExcerpt ? heldReply
-      : language === "ko" ? `“${openingExcerpt}”라고 말씀해 주셨어요. 이 내용을 바탕으로 사건을 정리할게요.`
-      : language === "tl" ? `Ito ang bahagi ng salaysay mo na pagbabatayan natin: “${openingExcerpt}”`
-      : `We can start your case file with what you told me: “${openingExcerpt}”`;
+    // Field validation and the conversation can fail independently. Recover the reply against
+    // the unchanged file. This path cannot write a field or promise that a rejected edit was saved.
+    let recoveredReply: string | undefined;
+    if ((!result || recheckProse) && !savedDetails) {
+      const request = `${INTAKE_FILE_TAG} Write a reply only. No case-field changes were accepted on this pass. Address what the client actually said without claiming to have made a change. ${FOLLOW_UP_RULES} Reply in ${LANGUAGE_NAME[language]}. Return JSON {"reply":"..."}.
+Earlier conversation, current draft and latest client message (data): ${JSON.stringify({ account, draft, text })}`;
+      try {
+        const prose = firstProse ?? parseTurn(await generate(request), text, language, draft, knownPeople, true, true);
+        if (prose?.reply) {
+          const reviewedFile = result ? intakeFacts(applyFactEdits(structuredClone(intake), [{ id: "conversation", messageId: "new", question: "", why: "", answer: text, skipped: false, edits: result.edits }])) : intakeFacts(intake);
+          const review = `${INTAKE_FILE_TAG} Review only the client-facing prose. The source message is retained for a separate case reader. Field edits are outside this review. Check the reply against client-authored statements, the client's direct request, and the actual unanswered detail. Acknowledging a fact the client just stated is valid even before extraction. Never re-confirm an unambiguous date, amount, role or town. ${FOLLOW_UP_RULES}
+The reply must not claim an unsupported field change. Return {"accepted":true} if sound; otherwise return {"accepted":false,"reason":"specific issue","corrected":{"reply":"the complete corrected reply"}}. The correction contains no edits.
+Do not describe a person as an opponent unless the reviewed file supports it.\n${JSON.stringify({ account, draft, reviewedFile, latest: text, reply: prose.reply })}`;
+          const checkEnding = needsEndReason(prose.reply);
+          const verdict = parseConversationReview(await generate(checkEnding ? `${review}\n${END_TURN_REVIEW}` : review), checkEnding);
+          if (verdict === true) recoveredReply = prose.reply;
+          else if (verdict.corrected) {
+            recoveredReply = parseTurn(verdict.corrected, text, language, draft, knownPeople, true, true)?.reply;
+          }
+        }
+      } catch {
+        rejected("reply-recovery-unavailable");
+      }
+    }
+    const unavailable = language === "ko" ? "방금 하신 말씀은 대화에 남아 있어요. 지금은 답변을 작성할 수 없어요. 준비되시면 다시 이어갈 수 있어요."
+      : language === "tl" ? "Nasa usapan ang mensahe mo. Hindi ako makabuo ng sagot ngayon. Maaari tayong magpatuloy kapag handa ka na."
+      : "Your message is in the conversation. I couldn’t prepare a reply this time. We can pick up here when you’re ready.";
     if (!result && speaker && selfEdit) {
       // A rejected conversational reply cannot establish the speaker's positive role.
       // Read just that question from client-authored evidence, retaining "unknown" if
@@ -393,13 +454,19 @@ export default class ClientQuestionsSvc {
     const edits = result?.edits ?? (selfEdit ? [resolveParticipantEdit(selfEdit, intake.people)] : []);
     const rename = edits.find(edit => edit.people && edit.replace)?.replace;
     const confirmed = rename?.after ?? speaker?.name;
-    let reply = result?.reply ?? (opening ? openingReply : heldReply);
+    let reply = (recheckProse ? recoveredReply : result?.reply ?? recoveredReply) ?? unavailable;
     if (confirmed && (!result?.reply || !reply.toLowerCase().includes(confirmed.toLowerCase()))) {
       const filipino = language === "tl";
       let acknowledgment: string;
       if (rename) acknowledgment = language === "ko" ? `정정한 이름은 ${confirmed}입니다.` : filipino ? `Naitama ko na ang pangalan sa ${confirmed}.` : `I've corrected the name to ${confirmed}.`;
       else acknowledgment = language === "ko" ? `${confirmed}님을 상대방 명단에서 뺐어요.` : filipino ? `Inalis ko si ${confirmed} sa listahan ng kabilang panig.` : `I've removed ${confirmed} from the other side.`;
-      reply = result?.reply ? `${reply} ${acknowledgment}` : acknowledgment;
+      reply = result?.reply || recoveredReply ? `${acknowledgment} ${reply}` : acknowledgment;
+    }
+    if (opening && workspace.tenantCode === "UK" && language === "en" && !c.ukJurisdiction && !c.outsideUk && !intake.formFields.incidentTown) {
+      // If the interviewer chose a broad location question, give it the same precise wording
+      // as the UK place control. This never selects the question or changes a case field.
+      reply = reply.replace(/(^|[.!?]\s+|\n)(?:where (?:did (?:this|it) (?:happen|take place)|did you work)|(?:which|what) (?:town or city|city or town)(?: in the UK)? (?:was this (?:in|about)|did (?:this happen|you work)(?: in)?))\?$/iu,
+        (_match, boundary: string) => boundary + ukPlaceQuestion().question);
     }
     return { edits, result, reply };
   }

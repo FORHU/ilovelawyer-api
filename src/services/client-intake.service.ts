@@ -14,8 +14,11 @@ import { CLIENT_STORY_MAX_LENGTH } from "../constants/client-case.constants";
 import { clientAiUnlimited } from "../constants/client-sites.constants";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
 import CaseAccess from "../utils/case-access";
+import { isLawyerReadinessJevEnabled } from "../utils/lawyer-readiness-jev";
+import { assessedBasics, caseBasics } from "../utils/client-intake-basics";
 import { intakeDocumentContext } from "./intake-document-context";
-import { buildIntakePrompt, parseIntakeReply, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, type IntakeMessageInput } from "../utils/client-intake-extract";
+import { reviewPartyRoles } from "./intake-party-review";
+import { buildIntakePrompt, parseIntakeReply, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
 import type { CaseIntake, IntakeCompleteness, IntakeFormFields, IntakePerson } from "../types/client-intake";
@@ -204,6 +207,16 @@ export default class ClientIntakeSvc {
         });
         parsed = parseIntakeReply(String(reply.response ?? reply.intermediate_response ?? ""), ready, messages, suggestion?.areas.map((a) => a.code));
       }
+      const candidates = parsed?.people.filter(p => !["client", "witness"].includes(participantKind(p))) ?? [];
+      if (candidates.length > 1) {
+        const clientMessages = [source.notes ?? "", ...messages.filter(m => m.role === "user").map(m => m.text)].filter(Boolean);
+        const roles = await reviewPartyRoles(candidates, [...clientMessages, documentExcerpts].filter(Boolean), clientMessages, async instruction => {
+          const decision = await callChatWonderRest(instruction, await getChatWonderSessionId(), undefined, tenantCode,
+            { audience: "clients", usage: { feature: "clientIntake", userId, caseId } });
+          return String(decision.response ?? decision.intermediate_response ?? "");
+        });
+        for (const candidate of candidates) candidate.kind = roles.get(candidate.name) ?? candidate.kind;
+      }
     } catch (err) {
       logger.warn("Client intake: generation failed", { err, caseId });
     }
@@ -277,7 +290,7 @@ export default class ClientIntakeSvc {
       missing: parsed.missing,
       conflicts: parsed.conflicts,
       storySoFar: parsed.storySoFar,
-      completeness: completenessOf(source.lawyerReadiness),
+      completeness: completenessOf(source.lawyerReadiness, tenantCode),
       formFields: deriveFormFields({
         people,
         timeline: parsed.timeline,
@@ -346,7 +359,8 @@ export default class ClientIntakeSvc {
 
     const liveJob = job?.status === "IN_PROGRESS" && !isJobStale(job) ? job : null;
     const data = (stored?.data as unknown as CaseIntake | null) ?? null;
-    const { latestMessageId } = await ClientIntakeSvc.conversationOf(source);
+    const { messages, latestMessageId } = await ClientIntakeSvc.conversationOf(source);
+    const assessment = completenessOf(source.lawyerReadiness, workspace.tenantCode, [latestMessageId, messages.at(-1)?.id]);
     const currentFp = await fingerprintOf(source, latestMessageId);
     const stale = !!data && stored?.fingerprint !== currentFp;
     const lastRunFailed = !liveJob && !!job && (job.status === "FAILED" || job.status === "IN_PROGRESS");
@@ -355,12 +369,13 @@ export default class ClientIntakeSvc {
 
     const status: CaseIntake["status"] = liveJob ? "RUNNING" : data ? (stale ? "STALE" : "READY") : lastRunFailed ? "FAILED" : "EMPTY";
 
+    const withBasics = (file: CaseIntake): CaseIntake => ({ ...file, basics: assessedBasics(caseBasics(source, file, workspace.tenantCode), file.completeness?.criteria) });
     if (!data) {
       // No AI run yet, but parties/typeOfAction/venue are the case-creation form's own data, so
       // they're real here too — only witnesses/timeline/clientGoals (AI-extracted) are empty.
       const caseAreaNames = (await CaseAreaSvc.refsOf(source.caseAreas)).map((a) => a.name);
       const people = caseDetailsPeople(source.parties).map((p) => ({ id: "", name: p.name, role: p.role, text: p.role, sources: [] }));
-      return applyFactEdits({
+      return withBasics(applyFactEdits({
         generatedAt: null,
         status,
         updates: { allowed: !liveJob, leftToday },
@@ -375,7 +390,7 @@ export default class ClientIntakeSvc {
         missing: [],
         conflicts: [],
         storySoFar: [],
-        completeness: completenessOf(source.lawyerReadiness),
+        completeness: assessment,
         formFields: deriveFormFields({
           people,
           timeline: [],
@@ -386,10 +401,10 @@ export default class ClientIntakeSvc {
           typeOfAction: caseAreaNames,
           venue: source.jurisdiction ?? (workspace.tenantCode === "UK" ? source.ukJurisdiction : null),
         }),
-      }, openPlan(source.clientQuestions?.plan ?? null)?.turns ?? []);
+      }, openPlan(source.clientQuestions?.plan ?? null)?.turns ?? []));
     }
 
-    return {
+    return withBasics({
       ...data,
       // An intake saved before story lines existed has none; the next run adds them.
       storySoFar: data.storySoFar ?? [],
@@ -403,8 +418,8 @@ export default class ClientIntakeSvc {
           : deriveFormFields({ people: data.people, timeline: data.timeline, goals: data.goals, relationship: [], roleAndTerms: [], reasonGiven: [], typeOfAction: [], venue: null }),
       status,
       updates: { allowed: !liveJob, leftToday },
-      completeness: completenessOf(source.lawyerReadiness),
-    };
+      completeness: assessment,
+    });
   }
 
   /** The compact JSON handed to chat-wonder's intake persona as `intake_context` (behind
@@ -430,7 +445,7 @@ export default class ClientIntakeSvc {
         missing: data?.missing.map((m) => ({ question: m.question, why: m.why })) ?? [],
         conflicts: data?.conflicts.map((c) => ({ description: c.description })) ?? [],
         questionsForLawyer: data?.questionsForLawyer.map((q) => ({ text: q.text })) ?? [],
-        unmetReadinessCriteria: completenessOf(source.lawyerReadiness)?.criteria.filter((c) => !c.met).map((c) => c.key) ?? [],
+        unmetReadinessCriteria: completenessOf(source.lawyerReadiness, source.organization?.tenant?.code)?.criteria.filter((c) => !c.met).map((c) => c.key) ?? [],
       });
     } catch (err) {
       logger.warn("Client intake: prompt context unavailable", { err, caseId });
@@ -546,8 +561,10 @@ export async function fingerprintOf(source: ClientIntakeCaseSource, latestMessag
 /** Lawyer Readiness (lawyer-readiness-jev.ts), already computed and stored on the case by
  * ClientCaseSvc.lawyerReadiness — reused here rather than asking Jev again. Null when the check
  * is off or has never run. */
-function completenessOf(stored: unknown): IntakeCompleteness | null {
-  const r = stored as { enabled?: boolean; ready?: boolean; criteria?: { key: string; label: string; met: boolean }[] } | null;
-  if (!r?.enabled || !r.criteria) return null;
+function completenessOf(stored: unknown, site?: string, currentMessages?: (string | null | undefined)[]): IntakeCompleteness | null {
+  const r = stored as { enabled?: boolean; ready?: boolean; basedOnMessageId?: string; checkedAt?: string | null; unavailable?: boolean; criteria?: { key: string; label: string; met: boolean }[] } | null;
+  if (!isLawyerReadinessJevEnabled() || !r?.enabled || r.unavailable || r.checkedAt === null || !r.criteria?.length) return null;
+  if (currentMessages && r.basedOnMessageId && !currentMessages.includes(r.basedOnMessageId)) return null;
+  if (site && site !== "UK" && r.criteria.some(c => c.key === "place" && /\bUK\b/.test(c.label))) return null;
   return { ready: !!r.ready, criteria: r.criteria.map((c) => ({ key: c.key, label: c.label, met: c.met })) };
 }

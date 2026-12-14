@@ -120,6 +120,7 @@ export interface IntakeFormFields {
 }
 
 export interface CaseIntake {
+  basics?: IntakeCompleteness["criteria"];
   /** Original account language for exports, absent on older case files. */
   storyLanguage?: "en" | "ko" | "tl";
   generatedAt: string | null;

@@ -173,6 +173,18 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
     });
   });
 
+  it("grounds a Jev-off interview in the same missing basics as the Overview", async () => {
+    (ClientCaseSvc as any).lawyerReadiness = async () => ({
+      enabled: false, criteria: [{ key: "place", label: "Unchecked UK region", met: false }],
+    });
+    await IntakeChatSvc.processIntakeGenerationJob(JOB);
+    expect(sentDocumentContext).not.to.include("Unchecked UK region");
+    const [covered, outstanding] = (sentDocumentContext ?? "").split("Still open");
+    expect(covered).to.include("Where in the UK").and.include("The other side");
+    expect(outstanding).to.include("What happened and when").and.include("What you want");
+    expect(outstanding).not.to.include("Where in the UK");
+  });
+
   it("still asks Jev once for pre-reply grounding even when intake didn't declare readiness", async () => {
     (intakeChatWonder as any).streamIntakeChatWonderMessage = async () => ({ content: "Tell me more.", lawyerMatches: [], caseReady: false });
     await IntakeChatSvc.processIntakeGenerationJob(JOB);
@@ -232,10 +244,10 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
     };
     await IntakeChatSvc.processIntakeGenerationJob(JOB);
     expect(sentDocumentContext).to.include("Already confirmed");
-    expect(sentDocumentContext).to.include("What you want to get out of it");
+    expect((sentDocumentContext ?? "").split("Still open")[0]).to.include("What you want");
     expect(sentDocumentContext).to.include("Still open");
     expect(sentDocumentContext).to.include("Only claim readiness after the readiness check passes");
-    expect(sentDocumentContext).to.include("What happened, and roughly when");
+    expect((sentDocumentContext ?? "").split("Still open")[1]).to.include("What happened and when");
   });
 
   it("still refreshes the overview every turn, whether or not Jev confirms readiness", async () => {
