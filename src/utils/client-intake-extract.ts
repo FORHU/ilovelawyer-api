@@ -123,9 +123,27 @@ export function caseDetailsPeople(parties: { name: string; designation: string }
 export function participantKind(person: Pick<IntakePerson, "kind" | "role">): NonNullable<IntakePerson["kind"]> {
   if (person.kind) return person.kind;
   if (/^(?:the )?(?:opposing party|opponent|other side)$/i.test(person.role)) return "opponent";
+  if (person.role.toLowerCase() === "other") return "other";
   // Older files stored a witness label without a structured kind.
   if (/witness|목격자|증인/i.test(person.role)) return "witness";
   return "unknown";
+}
+
+/** Combine the case-form and sourced description of one participant. A shared name alone is
+ * insufficient when the speaker, a witness or another party has a different role. */
+export function mergeCaseParticipants(people: IntakePerson[]): IntakePerson[] {
+  const formOnly = (p: IntakePerson) => p.sources.length > 0 && p.sources.every(s => s.kind === "CASE_DETAILS");
+  const name = (p: IntakePerson) => p.name.normalize("NFC").trim().toLowerCase();
+  const result = people.slice();
+  for (const form of people.filter(formOnly)) {
+    const matches = result.filter(p => !formOnly(p) && name(p) === name(form) && participantKind(p) === participantKind(form));
+    if (matches.length !== 1) continue;
+    const person = matches[0]!;
+    const index = result.indexOf(person);
+    result[index] = person.sources.some(s => s.kind === "CASE_DETAILS") ? person : { ...person, sources: [...person.sources, ...form.sources] };
+    result.splice(result.indexOf(form), 1);
+  }
+  return result;
 }
 
 /** A literal first-person introduction rules out filing the speaker as their own opponent.
@@ -320,6 +338,7 @@ From the conversation and the documents only — never invent or infer anything 
 - deadlines: a hearing, deadline or time limit, ONLY when a specific date or clearly stated time is actually given — never computed from a legal rule. Include the date if given (YYYY-MM-DD), else null, and say what was said.
 - relationship: the nature of the relationship between the client and the other side that this claim arises from (e.g. "employee of Acme Logistics since 2021", "tenant of 12 Mill Street", "customer under a 2024 service contract") — only when actually stated, never guessed from the type of case alone.
 - accountDetails: take each distinct statement about the original arrangement, money or subsequent events in the dispute. Exclude requests about using the app, pausing or adding files, and prefaces about checking a source before correcting a fact. In a mixed message, extract the actual case development on its own. Classify money by what happened to it. Use "originalTerms" for the agreement, "actualPayment" for money actually paid or received (including a later partial refund), "amountInDispute" for what was withheld, charged or remains owed, and "offer" for money proposed. Use "laterDevelopment" for other developments, including a statement that a payment has not arrived. Record each stated amount with its meaning, even when several appear in one sentence. The other side's reasons belong in reasonGiven and the client's desired outcome belongs in goals. For each client-sourced item copy their original clause exactly, including any qualification of the offer or its outcome. Do not infer amounts by subtraction. Document-only developments belong in the attributed facts and timeline.
+- In accountDetails retain only clauses that still apply after a later correction. A clause naming someone now excluded from the dispute is superseded as an attribution. Never transfer their statement or demand to a newly identified party without a source.
 - reasonGiven: the reason the OTHER side gave for the action being disputed (why they say they dismissed, evicted, refused, terminated, etc.) — the reason as stated, never a reason you infer must be true.
 - missing: open questions a solicitor would need answered that nothing above covers yet (no sources needed). When the client was asked something and said they don't know or aren't sure, never guess the answer: list it here as a question for the lawyer to ask them.
 - conflicts: unresolved disagreements about the case, with one source handle from each side. Omit superseded estimates when the client has already clarified which figure is correct.
@@ -395,7 +414,7 @@ export function parseIncidentTown(value: unknown, messages: IntakeMessageInput[]
   // Korean place names in ordinary sentences take attached case particles.
   const korean = /[가-힣]$/u.test(town);
   const district = "(?:특별자치시|광역시|특별시|시|도|군|구)?";
-  const suffix = korean ? `${district}(?:에서는|에서|에는|으로|까지|에|의|은|는|이|가|로)?` : "";
+  const suffix = korean ? `${district}(?:에서는|에서|에는|으로|까지|이라고|라고|입니다|이에요|예요|이고|이고요|이며|이었고|였습니다|였고|였어요|에|의|은|는|이|가|로)?` : "";
   const named = new RegExp(`(?<![\\p{L}\\p{M}])${literal}${suffix}(?![\\p{L}\\p{M}])`, "iu");
   const homeMention = korean ? new RegExp(`(?<![\\p{L}\\p{M}])${literal}${district}에(?:서|는)?\\s*(?:살(?:아요|고|지만|았어요)|삽니다|거주(?:해요|합니다|하고|하지만))|(?:거주지|집\\s*주소|사는\\s*곳)(?:은|는|가|이)?\\s*${literal}${district}`, "gu") : null;
   const evidence = str(raw.evidence);

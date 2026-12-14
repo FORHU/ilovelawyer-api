@@ -191,6 +191,8 @@ function ukRegion(input: CaseSummaryInput, l: Labels): string {
 export function buildCaseSummaryDocument(input: CaseSummaryInput): CaseSummaryDocument {
   const l = LABELS[input.lang];
   const { intake } = input;
+  const partyRoles: Record<string, string> = input.lang === "ko" ? { "Opposing party": "상대방", Witness: "증인", Other: "기타" }
+    : input.lang === "tl" ? { "Opposing party": "Kabilang panig", Witness: "Saksi", Other: "Iba pa" } : {};
 
   const details: { label: string; value: string }[] = [];
   if (input.areas.length) details.push({ label: l.typeOfIssue, value: input.areas.join(", ") });
@@ -211,7 +213,11 @@ export function buildCaseSummaryDocument(input: CaseSummaryInput): CaseSummaryDo
     {
       kind: "list" as const,
       title: l.people,
-      items: intake.people.map((p) => ({ text: p.role && p.role !== p.name ? `${p.name} — ${p.role}` : p.name, source: sourceLine(p.sources, l) })),
+      items: intake.people.map(p => {
+        const label = partyRoles[p.role];
+        const role = typeof label === "string" && p.sources.some(s => s.kind === "CASE_DETAILS") ? label : p.role;
+        return { text: role && role !== p.name ? `${p.name} — ${role}` : p.name, source: sourceLine(p.sources, l) };
+      }),
     },
     {
       kind: "dated" as const,

@@ -562,11 +562,12 @@ describe("Client story", () => {
       expect(caseRow.jurisdiction).to.equal("부산");
       const correction = "정정합니다. 대구에서 받았어요.";
       accounts.push({ id: "m2", role: "user", content: correction, createdAt: new Date(3) });
+      caseRow.updatedAt = new Date(4); // Unrelated case activity after the correction.
       aiReply = { incidentTown: [{ text: "대구", sources: ["M2"], correctionQuote: correction }] };
       await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
       expect(caseRow.jurisdiction).to.equal("대구");
       expect(saved.at(-1)?.data.formFields.venue).to.equal("대구");
-      Object.assign(caseRow, { jurisdiction: "광주", updatedAt: new Date(4) });
+      Object.assign(caseRow, { jurisdiction: "광주", updatedAt: new Date(5), clientLocationUpdatedAt: new Date(5) });
       await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
       expect(caseRow.jurisdiction).to.equal("광주");
       expect(writes).to.equal(2);

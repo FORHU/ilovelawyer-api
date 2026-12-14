@@ -4,14 +4,50 @@
  * two surviving sources for a conflict. No DB, no Chat Wonder call. */
 import { expect } from "chai";
 import { reviewPartyRoles } from "../src/services/intake-party-review";
+import { supersededAccountItems } from "../src/services/intake-account-review";
 import { describe, it } from "mocha";
 
-import { parseIntakeReply, buildIntakePrompt, caseDetailsBlock, caseDetailsPeople, deriveFormFields, readinessBlock, type IntakeMessageInput } from "../src/utils/client-intake-extract";
+import { parseIntakeReply, buildIntakePrompt, caseDetailsBlock, caseDetailsPeople, deriveFormFields, mergeCaseParticipants, readinessBlock, type IntakeMessageInput } from "../src/utils/client-intake-extract";
 import type { CaseDoc } from "../src/utils/case-document-handles";
 import type { CaseIntake } from "../src/types/client-intake";
 import { applyFactEdits, type QuestionTurn } from "../src/utils/client-question-turn";
 
 describe("a representative and the parties to the dispute", () => {
+  it("only revises a case-form role from a correction that names the participant in the client's own account", async () => {
+    const note = "Cedar is a shop name. Birch Ltd is the company claiming against me.";
+    const changes: string[] = [];
+    await reviewPartyRoles([{ name: "Cedar" }, { name: "Birch Ltd" }, { name: "Kim" }], [note, "Kim was an agent."], [note],
+      async () => JSON.stringify({ roles: [
+        { name: "Cedar", kind: "other", evidence: "Cedar is a shop name.", correctionQuote: "Cedar is a shop name." },
+        { name: "Birch Ltd", kind: "opponent", evidence: note, correctionQuote: "Birch Ltd is the company claiming against me." },
+        { name: "Kim", kind: "other", evidence: "Kim was an agent.", correctionQuote: "Kim was an agent." },
+      ] }), (name, role) => changes.push(name + "/" + role));
+    expect(changes).to.deep.equal(["Cedar/other", "Birch Ltd/opponent"]);
+  });
+
+  it("withdraws earlier claims only against a later client passage and preserves independent documents", async () => {
+    const account = ["Vale charged me £60.", "Vale was my last landlord and was not involved."].map((text, i) => ({ id: String(i), role: "user" as const, text, at: new Date(i) }));
+    const source = { kind: "CLIENT" as const, messageId: "0", documentId: null, documentName: null, page: null };
+    const old = { id: "old", text: account[0]!.text, sources: [source] };
+    const document = { ...old, id: "doc", sources: [{ ...source, kind: "DOCUMENT" as const, messageId: null, documentId: "f" }] };
+    const newer = { ...old, id: "new", sources: [{ ...source, messageId: "1" }] };
+    const ids = await supersededAccountItems([old, document, newer], account, async () => JSON.stringify({
+      withdrawn: [old, document, newer].map(item => ({ id: item.id, quote: account[1]!.text })),
+    }));
+    expect([...ids]).to.deep.equal(["old"]);
+    const unverified = await supersededAccountItems([old], account, async () => '{"withdrawn":[{"id":"old","quote":"not their words"}]}');
+    expect(unverified.size).to.equal(0);
+  });
+  it("merges one form entry with its sourced opponent and preserves a same-named witness", () => {
+    const form = { id: "form", name: "민서", role: "Opposing party", text: "Opposing party", sources: [{ kind: "CASE_DETAILS" as const, messageId: null, documentId: null, documentName: null, page: null }] };
+    const opponent = { ...form, id: "person", role: "임대인", kind: "opponent" as const, sources: [{ ...form.sources[0]!, kind: "CLIENT" as const, messageId: "m1" }] };
+    const witness = { ...opponent, id: "witness", kind: "witness" as const };
+    const people = mergeCaseParticipants([form, opponent, witness]);
+    expect(people.map(p => p.id)).to.deep.equal(["person", "witness"]);
+    expect(people[0]!.role).to.equal("임대인");
+    expect(people[0]!.sources.map(s => s.kind)).to.deep.equal(["CLIENT", "CASE_DETAILS"]);
+    expect(mergeCaseParticipants(people)).to.deep.equal(people);
+  });
   it("accepts sourced roles, preserves a genuine individual claim and rejects an invented person or citation", async () => {
     const sources = ["Rook Ltd employed me. Quinn was its director. I am also claiming against Sol personally."];
     const candidates = ["Rook Ltd", "Quinn", "Sol", "Tess"].map(name => ({ name }));
@@ -152,6 +188,13 @@ describe("Client intake extraction", () => {
         expect(place("대전"), home).to.be.undefined;
         expect(place("부산 수영구")).to.equal("부산 수영구");
       }
+    });
+
+    it("accepts a connected Korean copula in a workplace address", () => {
+      const account = [{ ...messages[0]!, text: "거주지는 전주시이고 근무지는 충청북도 청주시이고 임금 문제는 직장에서 생겼어요." }];
+      const place = (text: string) => parseIntakeReply(reply({ summary: "임금 문제", incidentTown: [{ text, sources: ["M1"] }] }), [], account)!.incidentTown;
+      expect(place("충청북도 청주시")?.text).to.equal("충청북도 청주시");
+      expect(place("전주시")).to.equal(null);
     });
 
     it("grounds a location in the cited original sentence across Korean grammatical changes", () => {

@@ -677,7 +677,11 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
       incident = reread;
     }
     if (!incident?.sources.some((s) => s.kind === "CLIENT" && s.messageId)) return !!intake.generatedAt && incident !== undefined;
-    const stored = await ClientIntakeSvc.storeStoryPlace(workspace, userId, row, incident);
+    const citedIds = new Set(incident.sources.filter(s => s.kind === "CLIENT").map(s => s.messageId));
+    const accounts = await IntakeChatRepo.listByCase(row.id);
+    const sourceAt = accounts.filter(m => m.role === "user" && citedIds.has(m.id)).at(-1)?.createdAt;
+    if (row.clientLocationUpdatedAt && !sourceAt) return true;
+    const stored = await ClientIntakeSvc.storeStoryPlace(workspace, userId, row, incident, undefined, sourceAt);
     if (stored === "changed") throw planningChanged();
     // An older reading also lacks classified participants. Refresh it through the usual
     // budgeted intake job after the location change has made its fingerprint stale.

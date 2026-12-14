@@ -129,10 +129,12 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
     let restoreSession: (() => void)[];
     let sessions: string[];
     let contexts: (string | undefined)[];
+    let clientHistory: (string[] | undefined)[];
 
     beforeEach(() => {
       sessions = [];
       contexts = [];
+      clientHistory = [];
       restoreSession = [stash(IntakeChatSvc as any, ["newSession"]), stash(IntakeChatRepo, ["listByCase"])];
       (IntakeChatSvc as any).newSession = async () => "fresh-session";
       (IntakeChatRepo as any).listByCase = async () => [
@@ -140,10 +142,12 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
         { id: "m00", role: "user", content: "I was fired after raising a grievance." },
         { id: "sys", role: "system", content: "internal note" },
         { id: JOB.jobId, role: "user", content: JOB.userInput },
+        { id: "future", role: "user", content: "A later queued turn" },
       ];
-      (intakeChatWonder as any).streamIntakeChatWonderMessage = async (sessionId: string, _u: string, _c: unknown, documentContext: string | undefined) => {
+      (intakeChatWonder as any).streamIntakeChatWonderMessage = async (sessionId: string, _u: string, _c: unknown, documentContext: string | undefined, ...options: unknown[]) => {
         sessions.push(sessionId);
         contexts.push(documentContext);
+        clientHistory.push(options[5] as string[] | undefined);
         if (sessionId === JOB.sessionId) throw new Error("Unknown session.");
         return { content: "When did they dismiss you?", lawyerMatches: [], caseReady: false };
       };
@@ -158,6 +162,7 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
       expect(contexts[1]).to.include("You: Hi, what happened?\nClient: I was fired after raising a grievance.");
       expect(contexts[1]).not.to.include("internal note");
       expect(contexts[1]).not.to.include(JOB.userInput);
+      expect(clientHistory).to.deep.equal([undefined, ["I was fired after raising a grievance."]]);
       expect(emitted.some(([, event]) => event === "chat:done")).to.equal(true);
       expect(emitted.some(([, event]) => event === "chat:error")).to.equal(false);
     });

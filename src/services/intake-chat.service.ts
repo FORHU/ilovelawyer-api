@@ -427,11 +427,18 @@ export default class IntakeChatSvc {
       }
     };
 
+    let earlierClientMessages: string[] | undefined;
     const stream = (sid: string, context: string) =>
-      streamIntakeChatWonderMessage(sid, userInput, checkpointedOnChunk, context || undefined, signal, () => emitEvent("chat:answer-complete", {}), caseId, userId, job.tenantCode);
+      streamIntakeChatWonderMessage(sid, userInput, checkpointedOnChunk, context || undefined, signal, () => emitEvent("chat:answer-complete", {}), caseId, userId, job.tenantCode, earlierClientMessages);
     // documentContext plus the chat before this turn, for a session that has never seen it.
-    const withEarlierChat = async () =>
-      [documentContext, earlierConversationBlock(await IntakeChatRepo.listByCase(caseId), parentMessageId)].filter(Boolean).join("\n\n");
+    const withEarlierChat = async () => {
+      const rows = await IntakeChatRepo.listByCase(caseId);
+      const end = rows.findIndex(m => m.id === parentMessageId);
+      const client = rows.slice(0, Math.max(end, 0)).filter(m => m.role === "user" && m.content.trim());
+      earlierClientMessages = client.length ? [client[0]!.content.slice(0, CLIENT_STORY_MAX_LENGTH),
+        ...client.slice(1).slice(-11).map(m => m.content.slice(0, EARLIER_CONVERSATION_MAX_CHARS_PER_MESSAGE))] : [];
+      return [documentContext, earlierConversationBlock(rows, parentMessageId)].filter(Boolean).join("\n\n");
+    };
 
     try {
       let result: Awaited<ReturnType<typeof stream>>;
