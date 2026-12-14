@@ -43,8 +43,15 @@ export const LAWYER_UPLOAD_MIN_RATE_BYTES_PER_SECOND = 512 * 1024;
 export const LAWYER_UPLOAD_MAX_EXPIRY_SECONDS = 24 * 3600;
 
 /** Files above this go up in parts (S3 multipart upload), which a single PUT can't do past 5 GB
- * and which lets a failed part be retried alone. */
+ * and which lets a failed part be retried alone.
+ *
+ * Changing this or MULTIPART_PART_BYTES while uploads are in flight (grants last up to a day): a
+ * grant made before the change keeps its own part size (DocumentUploadGrant.partSize), so its
+ * completion still checks the parts it was signed for. A grant made before partSize existed has
+ * none, and is checked against the current constants: change them only when no such grant is
+ * open, or its upload fails with MULTIPART_INCOMPLETE. */
 export const MULTIPART_THRESHOLD_BYTES = 100 * 1024 * 1024;
-/** Default part size; raised for huge files to stay within S3's 10,000 parts. */
+/** Default part size; raised for huge files to stay within S3's 10,000 parts. See the note on
+ * MULTIPART_THRESHOLD_BYTES before changing it. */
 export const MULTIPART_PART_BYTES = 100 * 1024 * 1024;
 export const S3_MAX_PARTS = 10_000;

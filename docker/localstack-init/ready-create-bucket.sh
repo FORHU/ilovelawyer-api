@@ -23,12 +23,24 @@ awslocal s3api put-bucket-policy --bucket "$BUCKET" --policy "{
 # bucket, so the preflight needs a CORS rule same as the public-read policy above -- this is a
 # local emulator with a world-readable bucket already, so "*" costs nothing extra and never needs
 # updating as new local dev origins (ph./uk./*.localhost, *.ilovelawyer.local, etc.) are added.
+#
+# ExposeHeaders ETag lets the browser read each multipart part's ETag. S3_CORS_EXPOSE_ETAG=0 leaves
+# it out, to reproduce a deployed bucket without it (issue #845): the browser then gets no ETag and
+# the API completes the upload from S3 ListParts. Switch a running LocalStack either way with
+#   docker exec -e S3_CORS_EXPOSE_ETAG=0 ilovelawyer-localstack sh /etc/localstack/init/ready.d/create-bucket.sh
+#   docker exec -e S3_CORS_EXPOSE_ETAG=1 ilovelawyer-localstack sh /etc/localstack/init/ready.d/create-bucket.sh
+if [ "${S3_CORS_EXPOSE_ETAG:-1}" = "0" ]; then
+  EXPOSE=""
+  echo "create-bucket: CORS on $BUCKET does NOT expose ETag (S3_CORS_EXPOSE_ETAG=0)"
+else
+  EXPOSE='"ExposeHeaders": ["ETag"],'
+fi
 awslocal s3api put-bucket-cors --bucket "$BUCKET" --cors-configuration "{
   \"CORSRules\": [{
     \"AllowedOrigins\": [\"*\"],
     \"AllowedMethods\": [\"GET\", \"PUT\", \"HEAD\", \"POST\"],
     \"AllowedHeaders\": [\"*\"],
-    \"ExposeHeaders\": [\"ETag\"],
+    $EXPOSE
     \"MaxAgeSeconds\": 3000
   }]
 }"

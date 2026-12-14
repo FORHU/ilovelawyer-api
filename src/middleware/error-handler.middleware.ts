@@ -23,6 +23,7 @@ export default function errorHandler(err: unknown, req: Request, res: Response, 
     // 4xx are expected refusals; a 5xx HttpError is a real failure (bad AI reply, unreadable
     // data) and was otherwise invisible in the logs.
     if (err.statusCode >= 500) logger.error("Request failed", { status: err.statusCode, code: err.code, route: req.route?.path });
+    if (err.headers) res.set(err.headers);
     return res.status(err.statusCode).json({ message: err.message, ...(err.code ? { code: err.code } : {}), ...(err.details ?? {}) });
   }
 
