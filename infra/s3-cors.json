@@ -1,0 +1,55 @@
+{
+  "CORSRules": [
+    {
+      "AllowedHeaders": [
+        "*"
+      ],
+      "AllowedMethods": [
+        "PUT"
+      ],
+      "AllowedOrigins": [
+        "https://app.ilovelawyer.com",
+        "https://api.ilovelawyer.com",
+        "https://admin.ilovelawyer.com",
+        "https://ph.ilovelawyer.com",
+        "https://uk.ilovelawyer.com",
+        "https://www.ilovelawyer.com",
+        "https://uk-dev.ilovelawyer.com",
+        "https://ph-dev.ilovelawyer.com",
+        "http://localhost:3000",
+        "http://localhost:3001",
+        "http://localhost:3002",
+        "http://ph.ilovelawyer:3002",
+        "http://uk.ilovelawyer:3002",
+        "http://ph.ilovelawyer.local:3002",
+        "http://uk.ilovelawyer.local:3002",
+        "http://uk.localhost:3002",
+        "http://192.168.1.29:3000",
+        "http://192.168.1.37:3000",
+        "http://192.168.1.37:3001",
+        "http://192.168.1.37:3002",
+        "http://192.168.1.37:3004",
+        "http://uk-dev.ilovelawyer.local:3002",
+        "http://ph-dev.ilovelawyer.local:3002",
+        "https://uk-admin.ilovelawyer.com",
+        "https://uk-local.ilovelawyer.com:3002",
+        "https://app-dev.ilovelawyer.com",
+        "https://ilovelawyer.com",
+        "http://localhost:3004",
+        "https://client-local.ilovelawyer.com:3004",
+        "https://ph-client-dev.ilovelawyer.com",
+        "https://kr-client-dev.ilovelawyer.com",
+        "https://uk-client-dev.ilovelawyer.com",
+        "https://kr-dev.ilovelawyer.com",
+        "https://kr.ilovelawyer.com",
+        "https://kr-client.ilovelawyer.com",
+        "https://ph-client.ilovelawyer.com",
+        "https://uk-client.ilovelawyer.com"
+      ],
+      "ExposeHeaders": [
+        "ETag"
+      ],
+      "MaxAgeSeconds": 3000
+    }
+  ]
+}
