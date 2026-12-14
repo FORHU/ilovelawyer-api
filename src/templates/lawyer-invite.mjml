@@ -1,7 +1,10 @@
-<mj-text font-size="22px" line-height="30px" font-weight="bold" color="#0b0b0f">You're invited to ilovelawyer</mj-text>
+<mj-text font-size="22px" line-height="30px" font-weight="bold" color="#0b0b0f">You're invited to the ilovelawyer UK lawyer pilot</mj-text>
 <mj-text>Hello,</mj-text>
-<mj-text>ilovelawyer has invited you to join as a solo lawyer, with a {{trialDays}}-day free trial.</mj-text>
-<mj-text>Create your account with this email address and fill in your lawyer application. Because we invited you, there's no review to wait for: your free trial starts as soon as your application is in.</mj-text>
-<mj-button href="{{signupLink}}">Create your account</mj-button>
-<mj-text>Or copy and paste this link: {{signupLink}}</mj-text>
-<mj-text>This invitation expires on {{expiresOn}}.</mj-text>
+<mj-text>We'd like to invite you to the ilovelawyer UK lawyer pilot. ilovelawyer is a workspace where lawyers prepare cases and explore research questions with AI assistance, and your invitation includes a <strong>{{trialDays}}-day free trial</strong>.</mj-text>
+<mj-text>Getting started takes a few minutes:</mj-text>
+<mj-text padding="0 32px 6px 32px"><ol style="margin:0;padding-left:20px;"><li>Create your account with this email address.</li><li>Complete your lawyer application.</li><li>Your free trial starts as soon as your application is in. Because we invited you, there's no review to wait for.</li></ol></mj-text>
+<mj-button href="{{signupLink}}">Accept your invitation</mj-button>
+<mj-text>During the pilot, please use only the fictional materials supplied for it. You can't upload your own case files.</mj-text>
+<mj-text>This invitation expires on <strong>{{expiresOn}}</strong>.</mj-text>
+<mj-text>The ilovelawyer team</mj-text>
+<mj-text font-size="13px" line-height="20px" color="#71717a">If the button doesn't work, copy and paste this link into your browser: {{signupLink}}</mj-text>

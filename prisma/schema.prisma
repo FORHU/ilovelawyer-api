@@ -89,9 +89,10 @@ model User {
   privacyNoticeShownAt DateTime?
 
   // "I am 18 or older", ticked at sign-up. Required for a KR client account (password or first-time
-  // Google: AGE_CONFIRMATION_REQUIRED) and asked nowhere else. ageConfirmedAt is server time;
-  // ageConfirmationVersion is the AGE_CONFIRMATION_VERSION wording shown. Both are set together or
-  // not at all. Null for every account opened before this, and for UK/PH and lawyer accounts.
+  // Google: AGE_CONFIRMATION_REQUIRED); recorded for a UK/PH client that sends it (the web client's
+  // sign-up form asks on every site). ageConfirmedAt is server time; ageConfirmationVersion is the
+  // AGE_CONFIRMATION_VERSION wording shown. Both are set together or not at all. Null for every
+  // account opened before this, for a UK/PH client that didn't send it, and for lawyer accounts.
   ageConfirmedAt         DateTime?
   ageConfirmationVersion String?
 
