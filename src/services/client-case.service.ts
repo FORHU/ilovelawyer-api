@@ -408,14 +408,14 @@ export default class ClientCaseSvc {
     return ClientCaseSvc.get(workspace, caseId);
   }
 
-  static async prepareChanges(workspace: ClientWorkspace, caseId: string, input: ClientCaseChanges): Promise<CaseData> {
-    const row = await ClientCaseSvc.load(workspace, caseId);
+  static async prepareChanges(workspace: ClientWorkspace, caseId: string, input: ClientCaseChanges, db?: Prisma.TransactionClient): Promise<CaseData> {
+    const row = await ClientCaseSvc.load(workspace, caseId, db);
     const picked = CaseAreaSvc.clientPicks(row);
     const caseAreas = input.areas === undefined ? undefined : await CaseAreaSvc.forCase(input.areas, picked, workspace.tenantCode);
     // `outsideUk: false` on its own only clears "outside the UK"; on a case in the UK it changes nothing.
     let region = workspace.tenantCode === "UK" ? regionOf(input) : undefined;
     if (workspace.tenantCode === "UK" && !region && input.outsideUk === false && row.outsideUk) region = { ukJurisdiction: null, outsideUk: false };
-    const live = await ClientRequestRepo.findLiveForCase(caseId);
+    const live = await ClientRequestRepo.findLiveForCase(caseId, db);
     if (live) {
       const held = isHeld(live);
       // A request needs a UK jurisdiction to be matched, so it can't be taken away while one is open.
@@ -783,8 +783,8 @@ export default class ClientCaseSvc {
 
   /** The client's own case, or 404. Also used by GmailCaseImportSvc to check the case before
    * reading Gmail. */
-  static async load(workspace: ClientWorkspace, caseId: string) {
-    const row = await ClientCaseRepo.findById(caseId, workspace.id);
+  static async load(workspace: ClientWorkspace, caseId: string, db?: Prisma.TransactionClient) {
+    const row = await ClientCaseRepo.findById(caseId, workspace.id, db);
     if (!row) throw new HttpError("Case not found", 404);
     return row;
   }

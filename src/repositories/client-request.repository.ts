@@ -107,8 +107,8 @@ export default class ClientRequestRepo {
 
   /** The case's open request with its status, for deciding what a change to the case may do. */
   /** The case's open request, with how many lawyers are on it now (open claims). */
-  static async findLiveForCase(caseId: string) {
-    const live = await prisma.clientRequest.findFirst({
+  static async findLiveForCase(caseId: string, db: Prisma.TransactionClient = prisma) {
+    const live = await db.clientRequest.findFirst({
       where: { caseId, status: { notIn: CLOSED_REQUEST_STATUSES } },
       select: { id: true, status: true, _count: { select: { claims: { where: { outcome: null } } } } },
     });

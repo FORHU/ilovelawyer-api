@@ -24,6 +24,7 @@ enum ApprovalStatus {
 }
 
 model User {
+  clientConversations ClientConversation[]
   lawyerAddendumAcceptances LawyerAddendumAcceptance[]
   id                   String    @id @default(uuid())
   // Always stored trimmed + lowercased (see normalizeEmail in src/utils/auth.utils.ts and the
@@ -1069,6 +1070,8 @@ enum ClientSide {
 }
 
 model Case {
+  clientConversation ClientConversation?
+  conversationFilings ClientConversationTurn[]
   clientUploadReceipts ClientUploadReceipt[]
   approvedHandoff ApprovedHandoff?
   clientEvidenceReferences ClientEvidenceReference[]
@@ -2245,6 +2248,7 @@ model PayoutSettings {
 }
 
 model Party {
+  intakeToolDraft Boolean? @default(false)
   id           String  @id @default(uuid())
   // On a portfolio copy (see CaseCopySvc): the party in the original case this was copied
   // from, so the copy can later be compared with the original item by item. No foreign key.
@@ -2306,6 +2310,7 @@ model Folder {
 }
 
 model Document {
+  conversationUpload ClientConversationUpload?
   clientEvidenceReferences ClientEvidenceReference[]
   evidenceDraftId String? @unique
   evidenceSuggestionId String?
@@ -4136,6 +4141,7 @@ model CaseEdgeArchive {
 }
 
 model Organization {
+  clientConversations ClientConversation[]
   id                         String             @id @default(uuid())
   name                       String
   slug                       String             @unique
@@ -5273,4 +5279,49 @@ model ApprovedHandoffTransfer {
   sourceFile    File? @relation(fields: [sourceFileId], references: [id], onDelete: Restrict)
   @@index([caseId, status])
   @@index([sourceFileId])
+}
+
+/// An account conversation may acquire a primary case. Legacy case messages remain keyed by Case.id.
+model ClientConversation {
+  id             String @id
+  userId         String
+  organizationId String
+  caseId         String? @unique
+  title          String?
+  revision       Int @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  user           User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  case           Case? @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  turns          ClientConversationTurn[]
+  uploads        ClientConversationUpload[]
+  @@index([userId, organizationId, updatedAt])
+}
+
+model ClientConversationTurn {
+  id             String @id
+  conversationId String
+  replyId        String @unique
+  text           String @db.Text
+  reply          String @db.Text
+  draft          String? @db.Text
+  corrections    String? @db.Text
+  suggestions    String[] @default([])
+  documentIds    String[] @default([])
+  filing         String
+  filedCaseId    String?
+  createdAt      DateTime @default(now())
+  conversation   ClientConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  filedCase      Case? @relation(fields: [filedCaseId], references: [id], onDelete: SetNull)
+  @@index([conversationId, createdAt])
+}
+
+model ClientConversationUpload {
+  key            String @id
+  conversationId String
+  documentId     String? @unique
+  conversation   ClientConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  document       Document? @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  @@index([conversationId])
 }

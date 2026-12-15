@@ -32,8 +32,8 @@ export default class ClientCaseRepo {
     });
   }
 
-  static async findById(id: string, organizationId: string) {
-    return prisma.case.findFirst({ where: { id, organizationId, status: "ACTIVE", clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
+  static async findById(id: string, organizationId: string, db: Prisma.TransactionClient = prisma) {
+    return db.case.findFirst({ where: { id, organizationId, status: "ACTIVE", clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
   }
 
   /** Active or archived: for restoring and deleting an archived case. */

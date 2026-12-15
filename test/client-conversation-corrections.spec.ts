@@ -215,4 +215,53 @@ describe("account conversation case corrections", () => {
     expect(await prisma.clientConversationTurn.count({ where: { conversationId: id } })).to.equal(0);
     expect((await prisma.clientConversation.findUniqueOrThrow({ where: { id } })).revision).to.equal(conversation.revision);
   });
+
+  it("only files relevant, eligible earlier user messages when a case emerges", async () => {
+    await openConversation(scope, id);
+    const earlier: string[] = [];
+    for (const [connection, text] of [
+      ["private", "Please keep my private note outside the case."],
+      ["general", "Generally, what is a reference number?"],
+      ["unclear", "Here is the reference on the envelope."],
+    ]) {
+      const turnId = randomUUID();
+      earlier.push(turnId);
+      proposed = { connection, reply: "I understand." };
+      await sendConversationTurn(scope, id, { id: turnId, text });
+    }
+    const current = randomUUID();
+    proposed = { connection: "personal", reply: "I can help you prepare.", relatedTurnIds: earlier };
+    const state = await sendConversationTurn(scope, id, { id: current, text: "That envelope is about my delivery claim." });
+    expect(state.caseId).to.be.a("string");
+    const filed = await prisma.intakeMessage.findMany({ where: { caseId: state.caseId!, role: "user" } });
+    expect(filed.map(t => t.id)).to.have.members([earlier[2], current]);
+    expect(state.messages.filter(t => t.role === "user")).to.have.length(4);
+    proposed = { connection: "current", reply: "I can help with that." };
+    await sendConversationTurn(scope, id, { id: randomUUID(), text: "Summarize this case." });
+    expect(seenContext.history.map((t: {id: string}) => t.id)).not.to.include(earlier[0]);
+  });
+
+  it("can retry the identical turn after a provider outage and creates only one case", async () => {
+    await openConversation(scope, id);
+    const input = { id: randomUUID(), text: "I need help preparing for a possible delivery claim." };
+    const runModel = model.callChatWonderRest;
+    let first = true;
+    stub(model, "callChatWonderRest", async (...args: unknown[]) => {
+      if (first) {
+        first = false;
+        throw new Error("provider unavailable");
+      }
+      return runModel(...args);
+    });
+    proposed = { connection: "personal", reply: "I can help you prepare." };
+    let failure;
+    try { await sendConversationTurn(scope, id, input); } catch (err) { failure = err; }
+    expect(failure).to.be.instanceOf(Error);
+    expect(await prisma.clientConversationTurn.count({ where: { conversationId: id } })).to.equal(0);
+    expect(await prisma.case.count({ where: { organizationId: scope.workspace.id } })).to.equal(0);
+    const state = await sendConversationTurn(scope, id, input);
+    expect((await sendConversationTurn(scope, id, input)).caseId).to.equal(state.caseId);
+    expect(await prisma.case.count({ where: { organizationId: scope.workspace.id } })).to.equal(1);
+    expect(await prisma.clientConversationTurn.count({ where: { conversationId: id } })).to.equal(1);
+  });
 });

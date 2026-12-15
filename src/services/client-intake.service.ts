@@ -474,7 +474,7 @@ export default class ClientIntakeSvc {
           typeOfAction: caseAreaNames,
           venue: source.jurisdiction ?? (workspace.tenantCode === "UK" ? source.ukJurisdiction : null),
         }),
-      }, openPlan(source.clientQuestions?.plan ?? null)?.turns ?? []));
+      }, openPlan(source.clientQuestions?.plan ?? null)?.turns ?? [], undefined, source.caseName));
     }
 
     const people = mergeCaseParticipants(data.people ?? []);
