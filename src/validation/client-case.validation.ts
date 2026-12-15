@@ -55,20 +55,17 @@ const notes = Joi.string().trim().allow("").when("$tenantCode", {
 const areas = Joi.array().items(Joi.string().max(40)).min(1).unique();
 const area = Joi.string().max(40);
 
-// Whether the client said the case is outside the UK. Sent with ukJurisdiction null: true is outside
-// the UK, false is not known yet. Left out, a null ukJurisdiction means outside the UK, as it did for
-// apps that predate this field (ClientCaseSvc.regionOf). Can't be true alongside a UK jurisdiction.
-const outsideUk = Joi.boolean().when("ukJurisdiction", {
-  is: Joi.string().required(),
-  then: Joi.valid(false).messages({ "any.only": "outsideUk can't be true when ukJurisdiction is set" }),
-});
+// "Outside the UK" is no longer offered: there are no lawyers outside the UK to take the case. Only
+// false is taken (on an edit, alone, it clears the mark from an older case: ClientCaseSvc.regionOf).
+const outsideUk = Joi.boolean()
+  .valid(false)
+  .messages({ "any.only": "Pick England and Wales, Scotland or Northern Ireland." });
 
 export const createClientCaseSchema = Joi.object({
   title: Joi.string().trim().min(1).max(CLIENT_CASE_TITLE_MAX_LENGTH).required(),
   areas,
   area,
-  // null: outside the UK, or not known yet (see outsideUk). The client still gets the AI, but no
-  // lawyer until it's set.
+  // null: not known yet. The client still gets the AI, but no lawyer until it's set.
   ukJurisdiction: Joi.string()
     .valid(...UK_JURISDICTIONS)
     .allow(null)

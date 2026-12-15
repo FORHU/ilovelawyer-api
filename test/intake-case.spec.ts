@@ -192,7 +192,7 @@ describe("PATCH /api/v1/intake-cases/:caseId", () => {
       expect(res.body).to.include({ title: "New title", ukJurisdiction: "England and Wales", outsideUk: false });
     });
 
-    it("marks the case outside the UK only when chat-wonder says so", async () => {
+    it("drops chat-wonder's outside the UK, which is no longer offered, and leaves the place not known yet", async () => {
       const userId = await seedClient(createdUserIds);
       const caseId = await seedCase(userId, null);
 
@@ -202,19 +202,20 @@ describe("PATCH /api/v1/intake-cases/:caseId", () => {
         .send({ userId, outsideUk: true });
 
       expect(res.status).to.equal(200);
-      expect(res.body).to.include({ ukJurisdiction: null, outsideUk: true });
+      expect(res.body).to.include({ ukJurisdiction: null, outsideUk: false });
     });
 
-    it("refuses outside the UK alongside a part of the UK", async () => {
+    it("still saves the rest of what chat-wonder drafted alongside outside the UK", async () => {
       const userId = await seedClient(createdUserIds);
       const caseId = await seedCase(userId, null);
 
       const res = await request(app)
         .patch(`/api/v1/intake-cases/${caseId}`)
         .set("x-api-key", CHAT_WONDER_API_KEY)
-        .send({ userId, ukJurisdiction: "Scotland", outsideUk: true });
+        .send({ userId, title: "New title", ukJurisdiction: "Scotland", outsideUk: true });
 
-      expect(res.status).to.equal(400);
+      expect(res.status).to.equal(200);
+      expect(res.body).to.include({ title: "New title", ukJurisdiction: "Scotland", outsideUk: false });
     });
   });
 

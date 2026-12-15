@@ -491,9 +491,8 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
       if (edit.detail === "place") {
         const uk = workspace.tenantCode === "UK";
         const region = uk ? ukPlaceChipOf(result?.town ?? edit.evidence ?? text) ?? result?.ukJurisdiction : null;
-        const outside = region === "Outside the UK";
         const priorTownFits = !uk || !region || c.ukJurisdiction === region;
-        const changes = { where: outside ? "" : result?.town ?? (priorTownFits ? c.jurisdiction : "") ?? "", ...(uk && { ukJurisdiction: outside ? null : region ?? null, outsideUk: outside }) };
+        const changes = { where: result?.town ?? (priorTownFits ? c.jurisdiction : "") ?? "", ...(uk && { ukJurisdiction: region ?? null, outsideUk: false }) };
         await CaseAccess.assertCanEdit(caseId, userId);
         const prepared = await ClientCaseSvc.prepareChanges(workspace, caseId, changes);
         place = { jurisdiction: prepared.jurisdiction, ukJurisdiction: prepared.ukJurisdiction, outsideUk: prepared.outsideUk };
@@ -718,7 +717,7 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
     const locationReply = question.detail === "place" && result.answer || result.edits.find((e) => e.detail === "place")?.value;
     if (!chip && locationReply && !result.town) {
       const region = uk && ukPlaceChipOf(locationReply);
-      if (uk && region && region !== "Outside the UK") result.town = singleUkTown(result.answer ?? text);
+      if (uk && region) result.town = singleUkTown(result.answer ?? text);
       if (!result.town && (!region || !locationReply.toLowerCase().includes(region.toLowerCase()))) {
         const reading = await ClientIntakeSvc.readStoryTown(workspace, userId, caseId, { question: asked.question, text });
         if (reading) {
@@ -740,11 +739,8 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
         const town = confirmed ? proposed : result.town ?? singleUkTown(value) ?? plan.knownTown;
         const region = confirmed ? ukPlaceChipOf(proposed) : result.ukJurisdiction ?? ukPlaceChipOf(value) ?? (result.town && ukPlaceChipOf(result.town));
         if (region) {
-          if (region === "Outside the UK") Object.assign(place, { ukJurisdiction: null, outsideUk: true, where: "" });
-          else {
-            place.ukJurisdiction = region;
-            if (town) place.where = town;
-          }
+          place.ukJurisdiction = region;
+          if (town) place.where = town;
           value = town && place.where ? `${town}, ${region}` : region;
           follow = place.where ? undefined : ukPlaceQuestion().followUps[region];
           delete plan.proposedTown;
@@ -768,9 +764,9 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
       if (edit.detail !== "place") continue;
       const region = result.ukJurisdiction ?? ukPlaceChipOf(edit.value);
       if (workspace.tenantCode === "UK" && region) {
-        Object.assign(place, { ukJurisdiction: region === "Outside the UK" ? null : region, outsideUk: region === "Outside the UK", where: region === "Outside the UK" ? "" : result.town ?? "" });
+        Object.assign(place, { ukJurisdiction: region, outsideUk: false, where: result.town ?? "" });
         edit.value = place.where ? `${place.where}, ${region}` : region;
-        edit.answersQuestion = !!place.where || !!place.outsideUk;
+        edit.answersQuestion = !!place.where;
         if (plan.proposedTown || plan.knownTown) {
           const proposedQuestion = plan.questions.find((q) => q.detail === "place" && q.status === "OPEN");
           if (proposedQuestion) Object.assign(proposedQuestion, ukPlaceQuestion());

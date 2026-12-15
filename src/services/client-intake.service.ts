@@ -541,7 +541,7 @@ export default class ClientIntakeSvc {
     const uk = workspace.tenantCode === "UK";
     if (row.outsideUk && uk && !incident.ukJurisdiction) return "known";
     const townRegion = ukPlaceChipOf(incident.text);
-    const inferredRegion = incident.ukJurisdiction ?? (townRegion === "Outside the UK" ? null : townRegion);
+    const inferredRegion = incident.ukJurisdiction ?? townRegion;
     if (!replacing && uk && row.ukJurisdiction && inferredRegion && row.ukJurisdiction !== inferredRegion) return "known";
     const region = uk ? inferredRegion ?? (replacing && !sameTown ? null : row.ukJurisdiction) : null;
     if (sameTown && !row.outsideUk && row.ukJurisdiction === region) return "known";

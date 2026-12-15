@@ -93,7 +93,6 @@ export function ukPlaceChipOf(answer: string): (typeof UK_PLACE_CHIPS)[number] |
   const exact = UK_PLACE_CHIPS.find((chip) => chip.toLowerCase() === text);
   if (exact) return exact;
   const named = new Set<(typeof UK_PLACE_CHIPS)[number]>();
-  if (/\b(?:outside the uk|abroad|overseas|not in the uk)\b/.test(text)) named.add("Outside the UK");
   if (/\bnorthern ireland\b/.test(text)) named.add("Northern Ireland");
   if (/\bscotland\b/.test(text)) named.add("Scotland");
   for (const match of ukTownMatches(text)) named.add(match.region as keyof typeof UK_TOWNS);
@@ -176,8 +175,9 @@ export function capQuestions<T extends { detail: QuestionDetail }>(questions: T[
 }
 
 /** The UK's place question, written by the app rather than the AI: its chips are the exact values
- * the case stores (ukJurisdiction, or outside the UK), and a UK place is then asked for its town. */
-export const UK_PLACE_CHIPS = ["England and Wales", "Scotland", "Northern Ireland", "Outside the UK"] as const;
+ * the case stores (ukJurisdiction), and a UK place is then asked for its town. "Outside the UK" is no
+ * longer one: there are no lawyers outside the UK to take the case. */
+export const UK_PLACE_CHIPS = ["England and Wales", "Scotland", "Northern Ireland"] as const;
 export function ukPlaceQuestion(): PlannedQuestion {
   // The town follow-up offers that part of the UK's largest towns; any other is typed.
   const town = (chips: string[]): QuestionPrompt => ({ question: "Which town or city?", why: "It helps find a lawyer near you.", chips });

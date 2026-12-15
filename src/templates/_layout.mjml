@@ -26,7 +26,7 @@
     <mj-section background-color="#f4f4f5" padding="20px 32px">
       <mj-column>
         <mj-text align="center" font-size="12px" line-height="18px" color="#71717a">
-          You're receiving this email because of activity on your ilovelawyer account.
+          {{#if footerNote}}{{footerNote}}{{else}}You're receiving this email because of activity on your ilovelawyer account.{{/if}}
         </mj-text>
         <mj-text align="center" font-size="12px" line-height="18px" color="#a1a1aa">
           &copy; {{year}} ilovelawyer. All rights reserved.

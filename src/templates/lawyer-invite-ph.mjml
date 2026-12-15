@@ -1,0 +1,10 @@
+<mj-text font-size="22px" line-height="30px" font-weight="bold" color="#0b0b0f">You're invited to join ilovelawyer</mj-text>
+<mj-text>Hello,</mj-text>
+<mj-text>We'd like to invite you to ilovelawyer, a case workspace built for Philippine lawyers. Your invitation includes a <strong>{{trialDays}}-day free trial</strong>.</mj-text>
+<mj-text>Keep a case's documents and key dates in one place, review a case with an AI chat grounded in its documents, and get research answers that cite Philippine jurisprudence, with each source there to check.</mj-text>
+<mj-text>Getting started takes a few minutes:</mj-text>
+<mj-text padding="0 32px 6px 32px"><ol style="margin:0;padding-left:20px;"><li>Create your account with this email address.</li><li>Complete your lawyer application.</li><li>Your free trial starts as soon as your application is in. Because we invited you, there's no review to wait for.</li></ol></mj-text>
+<mj-button href="{{signupLink}}">Accept your invitation</mj-button>
+<mj-text>This invitation expires on <strong>{{expiresOn}}</strong>.</mj-text>
+<mj-text>The ilovelawyer team</mj-text>
+<mj-text font-size="13px" line-height="20px" color="#71717a">If the button doesn't work, copy and paste this link into your browser: {{signupLink}}</mj-text>
