@@ -34,11 +34,15 @@ const missing = () => new HttpError("Conversation not found.", 404);
 const changed = () => new HttpError("The conversation changed. Reopen it and try again.", 409, "CONVERSATION_CHANGED");
 const docFields = { id: true, name: true, ragStatus: true, caseId: true, extractionRevision: true } as const;
 const owner = ({ workspace, userId }: Scope) => ({ organizationId: workspace.id, userId });
+const accessible = (scope: Scope): Prisma.ClientConversationWhereInput => ({
+  ...owner(scope),
+  OR: [{ caseId: null }, { case: { ...owner(scope), status: "ACTIVE", clientPurgeAt: null } }],
+});
 const redact = (scope: Scope, text: string) => maskResidentNumbers(text, scope.workspace.tenantCode);
 const opened = (value: string) => openIntakeMessage({ content: value })?.content ?? "";
 
 export async function ownConversation(scope: Scope, id: string, db: Db = prisma) {
-  const row = await db.clientConversation.findFirst({ where: { id, ...owner(scope) } });
+  const row = await db.clientConversation.findFirst({ where: { id, ...accessible(scope) } });
   if (!row) throw missing();
   return row;
 }
@@ -121,8 +125,10 @@ export async function conversationState(scope: Scope, id: string) {
 export async function listConversations(scope: Scope) {
   const rows = await prisma.clientConversation.findMany({
     where: {
-      ...owner(scope),
-      OR: [{ caseId: { not: null } }, { turns: { some: {} } }, { uploads: { some: { documentId: { not: null } } } }],
+      ...accessible(scope),
+      AND: {
+        OR: [{ caseId: { not: null } }, { turns: { some: {} } }, { uploads: { some: { documentId: { not: null } } } }],
+      },
     },
     orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
     select: { id: true, caseId: true, title: true, updatedAt: true },
@@ -311,7 +317,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   );
   const result = await prisma.$transaction(async (tx) => {
     const advanced = await tx.clientConversation.updateMany({
-      where: { id, ...owner(scope), revision: state.revision },
+      where: { id, ...accessible(scope), revision: state.revision },
       data: { revision: { increment: 1 } },
     });
     if (!advanced.count) {

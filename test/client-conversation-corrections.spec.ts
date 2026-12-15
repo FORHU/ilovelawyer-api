@@ -7,7 +7,7 @@ import ClientBillingSvc from "../src/services/client-billing.service";
 import ClientIntakeSvc from "../src/services/client-intake.service";
 import ClientIntakeRepo from "../src/repositories/client-intake.repository";
 import CaseQuestionsRepo from "../src/repositories/case-questions.repository";
-import { chooseConversationCase, openConversation, sendConversationTurn } from "../src/services/client-conversation.service";
+import { chooseConversationCase, conversationState, listConversations, openConversation, sendConversationTurn } from "../src/services/client-conversation.service";
 import { fileConversationEdits } from "../src/services/client-conversation-corrections.service";
 import { buildCaseSummaryDocument } from "../src/utils/client-case-summary-document";
 
@@ -239,6 +239,27 @@ describe("account conversation case corrections", () => {
     proposed = { connection: "current", reply: "I can help with that." };
     await sendConversationTurn(scope, id, { id: randomUUID(), text: "Summarize this case." });
     expect(seenContext.history.map((t: {id: string}) => t.id)).not.to.include(earlier[0]);
+  });
+
+  it("hides the conversation of an archived or pending-deletion case in account history and on direct access", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    async function visible() {
+      let allowed = true;
+      try { await conversationState(scope, id); } catch (err: any) {
+        expect(err.statusCode).to.equal(404);
+        allowed = false;
+      }
+      expect((await listConversations(scope)).conversations.some(c => c.id === id)).to.equal(allowed);
+      return allowed;
+    }
+    expect(await visible()).to.equal(true);
+    await prisma.case.update({ where: { id: caseId }, data: { status: "ARCHIVED" } });
+    expect(await visible()).to.equal(false);
+    await prisma.case.update({ where: { id: caseId }, data: { status: "ACTIVE", clientPurgeAt: new Date() } });
+    expect(await visible()).to.equal(false);
+    await prisma.case.update({ where: { id: caseId }, data: { clientPurgeAt: null } });
+    expect(await visible()).to.equal(true);
   });
 
   it("can retry the identical turn after a provider outage and creates only one case", async () => {
