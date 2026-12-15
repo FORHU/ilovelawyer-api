@@ -833,6 +833,7 @@ describe("Client app cases", () => {
 
   it("serves exactly these routes", () => {
     expect(listRoutes(clientRoute).map((r) => `${r.method} ${r.path}`)).to.deep.equal([
+      "GET /cases/:caseId/intake-sources/:messageId",
       "GET /cases/:caseId/intake-map",
       "GET /conversations",
       "POST /conversations",

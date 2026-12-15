@@ -30,17 +30,50 @@ const proposal = Joi.object({
   suggestions: Joi.array().items(Joi.string().trim().max(220)).max(4).default([]),
   draft: Joi.string().max(64000).allow(null).default(null),
   relatedTurnIds: Joi.array().items(Joi.string().uuid()).max(50).unique().default([]),
-  edits: Joi.array().max(8).default([]),
+  edits: Joi.array().max(32).default([]),
 });
+
+/** Some providers emit raw newlines in prose. Recover those string characters only. */
+export function parseConversationJson(raw: string) {
+  const source = raw.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, "");
+  try {
+    return JSON.parse(source);
+  } catch (error) {
+    let quoted = false;
+    let escaped = false;
+    let clean = "";
+    for (const char of source) {
+      if (quoted && char.charCodeAt(0) < 32) {
+        if (escaped) throw error;
+        clean += "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0");
+        continue;
+      }
+      clean += char;
+      if (escaped) escaped = false;
+      else if (quoted && char === "\\") escaped = true;
+      else if (char === '"') quoted = !quoted;
+    }
+    if (clean === source) throw error;
+    return JSON.parse(clean);
+  }
+}
 
 export function readConversationProposal(raw: string): ConversationProposal {
   let decoded: unknown;
   try {
-    decoded = JSON.parse(raw.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, ""));
+    decoded = parseConversationJson(raw);
   } catch {
     /* Return the same recoverable error as invalid fields. */
   }
-  const result = proposal.validate(decoded, { convert: true });
+  const source = decoded && typeof decoded === "object" && !Array.isArray(decoded) ? decoded as Record<string, unknown> : {};
+  const draft = source.draft ?? source.editableDraft;
+  const result = proposal.validate({
+    reply: source.reply, connection: source.connection,
+    suggestions: Array.isArray(source.suggestions) ? source.suggestions.filter(s => typeof s === "string" && s.trim() && s.length <= 220).slice(0,4) : [],
+    draft: typeof draft === "string" && draft.length <= 64000 ? draft : null,
+    relatedTurnIds: Array.isArray(source.relatedTurnIds) ? [...new Set(source.relatedTurnIds.filter(s => typeof s === "string" && !Joi.string().uuid().validate(s).error))].slice(0,50) : [],
+    edits: Array.isArray(source.edits) ? source.edits.slice(0,32) : [],
+  }, { convert: false });
   if (!decoded || result.error)
     throw new HttpError("The reply could not be read. Please try again.", 502, "INTAKE_TURN_INVALID");
   return result.value;

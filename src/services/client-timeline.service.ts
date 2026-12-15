@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import type { CaseTimelineEvent, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import type { ClientWorkspace } from "./client-case.service";
+import ClientIntakeRepo from "../repositories/client-intake.repository";
+import { assertCaseFilingReviewed } from "./client-filing-audit.service";
 import HttpError from "../utils/http-error";
 import { openIntakeField, sealIntakeField } from "../utils/intake-field-crypto";
 import type { EventFields, EventView, Link } from "../validation/client-timeline.validation";
@@ -160,7 +162,8 @@ export default class ClientTimeline {
           })
         )
           throw conflict();
-        const intake = await tx.caseClientIntake.findUnique({ where: { caseId }, select: { data: true } });
+        await assertCaseFilingReviewed(caseId, tx);
+        const intake = await ClientIntakeRepo.find(caseId, tx);
         const timeline = (intake?.data as { timeline?: { id: string }[] } | null)?.timeline;
         if (!Array.isArray(timeline) || timeline.filter((item) => item?.id === intakeItemId).length !== 1) throw conflict();
       }

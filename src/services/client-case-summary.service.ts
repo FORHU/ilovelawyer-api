@@ -30,6 +30,9 @@ export default class ClientCaseSummarySvc {
     if (intake.status === "RUNNING") {
       throw new HttpError("Your overview is still being prepared. Try again in a moment.", 409, "INTAKE_RUNNING");
     }
+    if (intake.status === "FAILED") {
+      throw new HttpError("The overview could not be rebuilt. Refresh it before downloading.", 409, "INTAKE_FAILED");
+    }
     if (!intake.generatedAt) {
       throw new HttpError("There's nothing to put in a case summary yet. Tell us about your case in the chat first.", 409, "INTAKE_EMPTY");
     }

@@ -13,7 +13,8 @@ import ClientIntakeSvc from "../services/client-intake.service";
 import ClientBillingSvc from "../services/client-billing.service";
 import ClientCaseSummarySvc from "../services/client-case-summary.service";
 import ClientStorySvc from "../services/client-story.service";
-import ClientQuestionsSvc, { type AnswerVia } from "../services/client-questions.service";
+import LegacyConversationSvc from "../services/client-legacy-conversation.service";
+import { type AnswerVia } from "../services/client-questions.service";
 import ClientFolders from "../services/client-document-folder.service";
 import ClientEvidenceSvc from "../services/client-evidence.service";
 import HttpError from "../utils/http-error";
@@ -88,7 +89,7 @@ export default class ClientCaseCtrl {
    * the reading finishes in the background (poll GET .../intake). */
   static async startStory(req: Request, res: Response) {
     const { text } = validate<{ text: string }>(startClientStorySchema, req.body);
-    res.status(202).json(await ClientStorySvc.start(clientWorkspaceOf(req), req.user.userId, text));
+    res.status(202).json(await LegacyConversationSvc.story(clientWorkspaceOf(req), req.user.userId, text, undefined, req.get("Idempotency-Key")));
   }
 
   /** The story's key facts, as chips for the screen while it's read. */
@@ -99,22 +100,17 @@ export default class ClientCaseCtrl {
   /** "Something's not right": the client's fix to the story, read together with it. */
   static async correctStory(req: Request, res: Response) {
     const { text } = validate<{ text: string }>(correctClientStorySchema, req.body);
-    res.status(202).json(await ClientStorySvc.correct(clientWorkspaceOf(req), req.user.userId, req.params.caseId, text));
+    res.status(202).json(await LegacyConversationSvc.story(clientWorkspaceOf(req), req.user.userId, text, req.params.caseId, req.get("Idempotency-Key")));
   }
 
-  /** The Questions step: starts the case's questions (writing the list once), or picks them up
-   * where the client left off. */
+  /** Open the reviewed conversation from an older Questions link. */
   static async startQuestions(req: Request, res: Response) {
-    if (req.body?.mode === "conversation") {
-      res.json(await ClientQuestionsSvc.conversation(clientWorkspaceOf(req), req.user.userId, req.params.caseId));
-      return;
-    }
-    res.status(200).json(await ClientQuestionsSvc.start(clientWorkspaceOf(req), req.user.userId, req.params.caseId));
+    res.status(200).json(await LegacyConversationSvc.start(clientWorkspaceOf(req), req.user.userId, req.params.caseId));
   }
 
   static async converse(req: Request, res: Response) {
     const input = validate<{ after: string | null; text: string }>(intakeConversationSchema, req.body);
-    res.json(await ClientQuestionsSvc.conversation(clientWorkspaceOf(req), req.user.userId, req.params.caseId, input));
+    res.json(await LegacyConversationSvc.converse(clientWorkspaceOf(req), req.user.userId, req.params.caseId, input));
   }
 
   /** The evidence step: the proof suggested for the case, written once with the AI. */
@@ -185,19 +181,19 @@ export default class ClientCaseCtrl {
 
   /** Where the case's questions are, without starting them (null when there's no list). */
   static async questions(req: Request, res: Response) {
-    res.status(200).json(await ClientQuestionsSvc.read(clientWorkspaceOf(req), req.params.caseId, req.query.mode === "conversation"));
+    res.status(200).json(await LegacyConversationSvc.questions(clientWorkspaceOf(req), req.user.userId, req.params.caseId));
   }
 
   /** The client's answer to the question they're on. */
   static async answerQuestion(req: Request, res: Response) {
     const input = validate<{ questionId: string; text: string; via: AnswerVia }>(answerClientQuestionSchema, req.body);
-    res.status(200).json(await ClientQuestionsSvc.answer(clientWorkspaceOf(req), req.user.userId, req.params.caseId, input));
+    res.status(200).json(await LegacyConversationSvc.answer(clientWorkspaceOf(req), req.user.userId, req.params.caseId, input));
   }
 
   /** "I don't know, skip". */
   static async skipQuestion(req: Request, res: Response) {
     const input = validate<{ questionId: string; text?: string }>(skipClientQuestionSchema, req.body);
-    res.status(200).json(await ClientQuestionsSvc.skip(clientWorkspaceOf(req), req.user.userId, req.params.caseId, input));
+    res.status(200).json(await LegacyConversationSvc.skip(clientWorkspaceOf(req), req.user.userId, req.params.caseId, input));
   }
 
   static async update(req: Request, res: Response) {

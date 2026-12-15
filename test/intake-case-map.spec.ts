@@ -6,6 +6,7 @@ import ClientIntakeSvc from "../src/services/client-intake.service";
 import DocumentChunkSvc from "../src/services/document-chunk.service";
 import GraphifyClient from "../src/lib/graphify-client";
 import { caseIntakeMap, conversationEvidence } from "../src/services/intake-case-map.service";
+import { intakeReaderEvidence } from "../src/services/intake-document-context";
 import type { IntakeSource } from "../src/types/client-intake";
 
 describe("conversation passages and case map sources", () => {
@@ -64,6 +65,9 @@ describe("conversation passages and case map sources", () => {
       stub(DocumentChunkSvc,"relevantChunksForDocument",rank);
       const result = await evidence("retainage expires", [id("foreign-case"),id("foreign-draft"),id("archived"),id("long")]);
       expect(result).to.include("retainage clause expires on 1 June").and.include('"page":150').and.include("from draft!");
+      const cited = result.split("\n").map(line => JSON.parse(line)).find(p => p.page === 150);
+      expect(cited).to.include({ documentId: id("long"), extractionRevision: "v2" });
+      expect(cited.chunkIds).to.deep.equal([id("long149")]);
       expect(result).not.to.include("foreign-case").and.not.to.include("foreign-draft").and.not.to.include("archived");
     }
   });
@@ -77,6 +81,16 @@ describe("conversation passages and case map sources", () => {
     try { expect(await evidence("retainage", [])).not.to.include("from second!"); }
     finally { await prisma.document.update({where:{id:id("second")},data:{extractionRevision:"v2"}}); }
   });
+  it("gives the background reader a verified graph quote beyond the sampled prefix of the same chunk", async () => {
+    stub(require("../src/lib/graphify-client"), "graphifyEnabled", () => true);
+    stub(GraphifyClient, "caseGraph", async () => ({ attributes: { caseId }, nodes: [], edges: [] }));
+    stub(GraphifyClient, "evidenceMentions", async () => ({ caseId, mentions: [{ documentId: id("long"), chunkIndex: 149,
+      revision: "v2", page: 2, quote: "Seo signed it.", entity: { id: "seo", type: "PERSON", canonicalName: "Seo" } }] }));
+    const reader = await intakeReaderEvidence(caseId, (await docs()).filter(d => d.id === id("long")));
+    const cited = reader.documents[0]!.passages.find(p => p.text.includes("Seo signed it."));
+    expect(cited).to.exist;
+    expect(cited).to.deep.include({ pageNumber: 150, chunkIds: [id("long149")] });
+  });
   it("links only verified graph quotes and current case sources, losing deleted and assistant-only assertions", async () => {
     const userMsg = id("user-message"), assistantMsg = id("assistant-message");
     await prisma.intakeMessage.createMany({data: [
@@ -87,7 +101,8 @@ describe("conversation passages and case map sources", () => {
       {kind,messageId:kind==="CLIENT"?ref:null,documentId:kind==="DOCUMENT"?ref:null,documentName:null,page});
     intake.facts = [
       {id:"refund",text:"I want a refund.",sources:[source("CLIENT",userMsg)]},
-      {id:"clause",text:"Current clause",sources:[source("DOCUMENT",id("long"),150)]},
+      {id:"clause",text:"Seo signed it.",sources:[{...source("DOCUMENT",id("long"),150), extractionRevision:"v2", chunkIds:[id("long149")], quote:"Seo signed it."}]},
+      {id:"unsupported",text:"Unverified legacy claim",sources:[source("DOCUMENT",id("long"),99)]},
       {id:"removed",text:"Archived excerpt",sources:[source("DOCUMENT",id("archived"))]},
       {id:"draft",text:"Unfiled excerpt",sources:[source("DOCUMENT",id("draft"))]},
       {id:"assistant",text:"Assistant interpretation",sources:[source("CLIENT",assistantMsg)]},
@@ -104,11 +119,11 @@ describe("conversation passages and case map sources", () => {
       {key:id("long"),attributes:{extractionRevision:"v2"}},{key:id("second"),attributes:{extractionRevision:"v1"}},
     ],edges:[{source:id("long"),target:id("second"),attributes:{kind:"STALE_LINK"}}]}));
     const map = await caseIntakeMap(workspace,caseId);
-    expect(map.sources).to.deep.include({nodeId:"entity:seo",documentId:id("long"),page:150,quote:"Seo signed it."});
+    expect(map.sources).to.deep.include({nodeId:"entity:seo",documentId:id("long"),page:150,quote:"Seo signed it.",extractionRevision:"v2",chunkIds:[id("long149")]});
     expect(map.sources).to.deep.include({nodeId:"fact:refund",messageId:userMsg});
-    expect(map.sources).to.deep.include({nodeId:"fact:clause",documentId:id("long"),page:150});
+    expect(map.sources).to.deep.include({nodeId:"fact:clause",documentId:id("long"),page:150,quote:"Seo signed it.",extractionRevision:"v2",chunkIds:[id("long149")]});
     expect(map.edges).to.deep.include({from:"fact:refund",to:"message:"+userMsg,label:"source"});
-    for (const excluded of ["Assistant interpretation","Archived excerpt","Unfiled excerpt","misquoted","other-case","STALE_LINK","entity:stale"]) {
+    for (const excluded of ["Assistant interpretation","Archived excerpt","Unfiled excerpt","Unverified legacy claim","misquoted","other-case","STALE_LINK","entity:stale"]) {
       expect(JSON.stringify(map)).not.to.include(excluded);
     }
   });

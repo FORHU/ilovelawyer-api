@@ -1,3 +1,4 @@
+import LegacyConversationSvc from "../src/services/client-legacy-conversation.service";
 /** ClientStorySvc: the story-first way into a case (POST /api/client/cases/story and
  * POST /api/client/cases/:caseId/story). No live Postgres: repositories and services are
  * monkeypatched on their CommonJS module objects, same idiom as test/client-intake.spec.ts. */
@@ -599,6 +600,10 @@ describe("Client story", () => {
 
     beforeEach(() => {
       stubStoryDeps();
+      stash(LegacyConversationSvc, ["story"]);
+      (LegacyConversationSvc as any).story = async (_ws: unknown, _u: string, text: string, caseId?: string) => ({
+        ...(caseId ? {} : { case: { id: CASE_ID } }), messageId: "msg-1", intake: runningIntake, text,
+      });
       stash(prisma.user as any, ["findUnique"]);
       stash(ClientCaseSvc, ["workspaceFor"]);
       stash(ConsentRepo, ["find"]);
@@ -615,13 +620,12 @@ describe("Client story", () => {
       expect(res.body.case.id).to.equal(CASE_ID);
       expect(res.body.messageId).to.equal("msg-1");
       expect(res.body.intake.status).to.equal("RUNNING");
-      expect(messages[0]!.content).to.equal(STORY);
+      expect(res.body.text).to.equal(STORY);
     });
 
-    it("POST /cases/story refuses a story that's too short or too long", async () => {
-      const short = await post("/cases/story", "story-client-2", { text: "fired" });
-      expect(short.status).to.equal(400);
-      expect(short.body.message).to.equal("Tell us a little more: a sentence or two is enough.");
+    it("POST /cases/story accepts a greeting and rejects empty or oversized input", async () => {
+      expect((await post("/cases/story", "story-client-2", { text: "Hi" })).status).to.equal(202);
+      expect((await post("/cases/story", "story-client-2", { text: " " })).status).to.equal(400);
       expect((await post("/cases/story", "story-client-2", { text: "a".repeat(CLIENT_STORY_MAX_LENGTH + 1) })).status).to.equal(400);
       expect(created).to.deep.equal([]);
     });
@@ -650,7 +654,7 @@ describe("Client story", () => {
     it("POST /cases/:caseId/story adds the fix and answers 202", async () => {
       const res = await post(`/cases/${CASE_ID}/story`, "story-client-4", { text: "It was 4 March." });
       expect(res.status).to.equal(202);
-      expect(res.body).to.deep.equal({ messageId: "msg-1", intake: runningIntake });
+      expect(res.body).to.deep.include({ messageId: "msg-1", intake: runningIntake });
     });
 
     it("POST /cases/:caseId/story refuses an empty fix", async () => {

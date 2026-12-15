@@ -4,7 +4,9 @@ import { deriveFormFields, introducesSelf, isIntakeAside, isLocalityName, partic
 import { createHash } from "crypto";
 
 export interface FactEdit {
-  detail: QuestionDetail;
+  detail: QuestionDetail | "fact";
+  /** A quoted client statement being corrected, scoped to the original source message. */
+  previous?: { messageId: string; quote: string } | null;
   /** A locality explicitly named and checked against this client's correction. */
   town?: string | null;
   /** The complete corrected display value for this detail, including other still-valid amounts or names. */
@@ -56,7 +58,13 @@ export function resolveParticipantEdit(edit: FactEdit, participants: Participant
       if (proposed && proposed.kind !== "unknown") continue;
       const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const excluded = new RegExp("(?:[,;]\\s*(?:not|hindi(?:\\s+si)?)\\s+" + literal + "(?=\\s*[,.;!?]|\\s*$)|(?:^|[\\s,])" + literal + "(?:이|가)?\\s*(?:아니라|아니고)\\s)", "iu");
-      if (excluded.test(edit.evidence)) {
+      // Older saved edits omitted the old name. Recover a contrast only inside the same
+      // clause that identifies the new person in this role.
+      const role = kind === "witness" ? /witness|saw|saksi|nakakita|목격|증인/iu :
+        /landlord|tenant|employer|company|opponent|other side|claimant|respondent|defendant|may-ari|kalaban|amo|상대|집주인|임대인|고용주|사업주|이름/iu;
+      const linked = edit.evidence.split(/[.!?。;\n]|\s+(?:and|but|pero|at|그런데|하지만)\s+/iu)
+        .some(clause => excluded.test(clause) && role.test(clause) && added.some(p => clause.includes(p.name)));
+      if (linked) {
         changes.set(key, { name, kind: "unknown" });
         removed.push(name);
       }
@@ -329,6 +337,18 @@ function mentionsLiteral(text: string, literal: string): boolean {
   return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "iu").test(text);
 }
 
+// Generated follow-up questions have no source IDs. A number alone cannot identify which
+// expense or quantity they ask about when a correction has a reviewed source quote.
+export function correctionPromptMatches(edit: FactEdit, prompt: string, legacyField: boolean): boolean {
+  if (!edit.replace) return false;
+  if (edit.previous === undefined) return legacyField;
+  if (!edit.previous || !mentionsLiteral(prompt, edit.replace.before)) return false;
+  const anchorWords = edit.previous.quote.toLowerCase().replace(edit.replace.before.toLowerCase(), " ").match(/\p{L}{3,}/gu) ?? [];
+  const promptWords = new Set(prompt.toLowerCase().match(/\p{L}{3,}/gu) ?? []);
+  return anchorWords.some(word => !/^(?:the|for|and|was|were|with|this|that|have|had|from|they|paid|been|what|how|ang|mga|para|siya|ako|ito|iyon|may|입니다|했습니다)$/u.test(word) &&
+    promptWords.has(word));
+}
+
 /** Current client-confirmed readings, with each correction linked to the actual client message.
  * Apply after extraction as well as on reads so a job started before the correction cannot undo it. */
 export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messageOrder?: Map<string, number>, caseTitle?: string): CaseIntake {
@@ -359,8 +379,24 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
       item.sources.some(s => s.kind === "CLIENT" && s.messageId && (messageOrder?.get(s.messageId) ?? -1) > position);
     for (const saved of turn.edits ?? []) {
       if (saved.detail === "status" && (isIntakeAside(saved.value) || (saved.evidence && isIntakeAside(saved.evidence)))) continue;
+      if (saved.detail === "fact") {
+        const identity = createHash("sha256").update(JSON.stringify([turn.messageId, saved.value])).digest("hex").slice(0, 20);
+        intake.facts = intake.facts.filter(f => f.id !== identity);
+        if (saved.previous) {
+          const previous = saved.previous;
+          intake.facts = intake.facts.filter(f => f.text !== previous.quote ||
+            !f.sources.length || !f.sources.every(s => s.kind === "CLIENT" && s.messageId === previous.messageId));
+        }
+        intake.facts.push({ id: identity, text: saved.value, sources: [{ ...source, quote: saved.evidence }] });
+        continue;
+      }
       const edit = resolveParticipantEdit(saved, intake.people);
-      const item = { id: editId(turn.messageId, edit.detail), text: edit.value, sources: [source] };
+      if (edit.detail === "fact") continue;
+      const citedSource = edit.evidence ? { ...source, quote: edit.evidence } : source;
+      const item = { id: editId(turn.messageId, edit.detail), text: edit.value, sources: [citedSource] };
+      const key = fieldOf[edit.detail];
+      const originalField = key ? fields[key] ?? [] : [];
+      const removed = new Set<CaseIntake["facts"][number]>();
       if (edit.replace) {
         const { before, after } = edit.replace;
         const expression = before.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -374,17 +410,31 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
           if (namePattern ? text.includes(after) : mentionsLiteral(text, after)) return text;
           return text.replace(namePattern ?? literal, () => after);
         };
-        // Only replace an earlier client account. A document keeps the wording it supplied.
+        const legacyMatches = originalField.filter(old => !fromLaterMessage(old) && old.sources.length === 1 &&
+          old.sources[0].kind === "CLIENT" && old.sources[0].messageId && corrected(old.text) !== old.text);
+        const prior = edit.previous === undefined && legacyMatches.length === 1
+          ? { messageId: legacyMatches[0]!.sources[0].messageId, quote: legacyMatches[0]!.text } : edit.previous;
+        const formerSources = rename ? intake.people.filter(p => p.name.toLowerCase() === before.toLowerCase())
+          .flatMap(person => person.sources.filter(s => s.kind === "CLIENT").map(s => s.messageId)) : [];
+        const identifies = (old: CaseIntake["facts"][number]) =>
+          !!prior && old.sources.length > 0 && old.sources.every(s => s.kind === "CLIENT" && s.messageId === prior.messageId) &&
+            (old.text === prior.quote || old.sources.every(s => s.quote === prior.quote)) ||
+          rename && old.text.toLowerCase() === before.toLowerCase() && old.sources.length > 0 &&
+            old.sources.every(s => s.kind === "CLIENT" && formerSources.includes(s.messageId));
+        // A single source message may describe multiple expenses or events. Match its claim
+        // as well as its owner before replacing a derived field, timeline item or fact.
         for (const list of [intake.facts, intake.timeline, fields.timeline, intake.storySoFar, intake.goals, fields.clientGoals, fields.roleAndTerms,
           fields.relationship, fields.reasonGiven, fields.currentStatus]) {
           for (const old of list ?? []) {
-            if (!fromLaterMessage(old) && !describesCorrection(old.text, old.sources) && old.text !== corrected(old.text) && old.sources.length && old.sources.every((s) => s.kind === "CLIENT")) {
+            if (identifies(old) && !fromLaterMessage(old) && !describesCorrection(old.text, old.sources) && old.text !== corrected(old.text)) {
+              removed.add(old);
               old.text = corrected(old.text);
               old.sources = [...old.sources.filter((s) => s.messageId !== source.messageId), source];
             }
           }
         }
         for (const gap of intake.missing ?? []) {
+          if (!correctionPromptMatches(edit, gap.question + " " + gap.why, legacyMatches.length === 1)) continue;
           gap.question = corrected(gap.question);
           gap.why = corrected(gap.why);
         }
@@ -404,7 +454,7 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
             person.text = change.kind;
           }
           person.kind = change.kind;
-          if (!person.sources.some((s) => s.messageId === source.messageId)) person.sources.push(source);
+          if (!person.sources.some((s) => s.messageId === source.messageId)) person.sources.push(citedSource);
         }
       }
       if (edit.replace && edit.people?.some(p => p.name === edit.replace!.after)) {
@@ -412,12 +462,12 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
         intake.people = intake.people.filter(p => p.name.toLowerCase() !== former ||
           participantKind(p) !== "unknown" || p.sources.some(s => s.kind === "DOCUMENT") || fromLaterMessage(p));
       }
-      const key = fieldOf[edit.detail];
       if (key) {
         // A document can disagree with the client. Keep its independently sourced account.
         const prior = fields[key] ?? [];
         const documents = prior.filter(i => i.sources.some(s => s.kind === "DOCUMENT"));
-        const newer = prior.filter(i => fromLaterMessage(i) && !documents.includes(i));
+        const newer = prior.filter(i => !documents.includes(i) && i.id !== item.id &&
+          (fromLaterMessage(i) || edit.replace && !removed.has(i)));
         fields[key] = [...documents, ...(edit.value ? [item] : []), ...newer];
         if (key === "clientGoals") intake.goals = fields.clientGoals;
       }

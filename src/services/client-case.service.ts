@@ -46,6 +46,7 @@ import { evidenceSyncStatus } from "../utils/evidence-sync-status";
 import { suggestNextEvidence } from "../utils/chatWonder";
 import { supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
 import { defaultCaseLanguage } from "../utils/case-analysis-language";
+import { caseFilingReviews } from "./client-filing-audit.service";
 
 type EngagedLawyer = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>;
 
@@ -298,23 +299,29 @@ export default class ClientCaseSvc {
   static async list(workspace: ClientWorkspace, archived = false) {
     const [rows, label] = await Promise.all([ClientCaseRepo.list(workspace.id, archived ? "ARCHIVED" : "ACTIVE"), CaseAreaSvc.labeller(workspace.tenantCode)]);
     const ids = rows.map((row) => row.id);
-    const [events, questions, missing] = await Promise.all([
+    const [events, questions, missing, reviews] = await Promise.all([
       CaseTimelineRepo.countByCase(ids),
       CaseQuestionsRepo.findMany(ids),
       MissingEvidenceRepo.topOpenForClient(ids),
+      caseFilingReviews(ids),
     ]);
-    return rows.map((row) => ({
-      ...toDto(row, label, workspace.tenantCode),
-      progress: caseProgress({
-        notes: row.notes,
-        areaCount: CaseAreaSvc.clientPicks(row).length,
-        place: row.jurisdiction || row.ukJurisdiction,
-        documentCount: row.documents.length,
-        eventCount: events.get(row.id) ?? 0,
-        questions: questions.get(row.id) ?? null,
-        topMissingEvidence: missing.get(row.id) ?? null,
-      }),
-    }));
+    return rows.map((original) => {
+      const filingReview = reviews.get(original.id);
+      const row = filingReview?.quarantine ? withheldCase(original) : original;
+      return {
+        ...toDto(row, label, workspace.tenantCode),
+        filingReview,
+        progress: caseProgress({
+          notes: row.notes,
+          areaCount: CaseAreaSvc.clientPicks(row).length,
+          place: row.jurisdiction || row.ukJurisdiction,
+          documentCount: row.documents.length,
+          eventCount: events.get(row.id) ?? 0,
+          questions: questions.get(row.id) ?? null,
+          topMissingEvidence: filingReview?.quarantine ? null : missing.get(row.id) ?? null,
+        }),
+      };
+    });
   }
 
   static async get(workspace: ClientWorkspace, caseId: string) {
@@ -562,9 +569,7 @@ export default class ClientCaseSvc {
     }
   }
 
-  /** The Stop button: ends an answer that's still being written, keeps what was written so far as
-   * the reply, and gives the message's credit back (once — a second Stop refunds nothing). An
-   * answer that already finished or failed comes back with its current replyStatus. */
+  /** Stops a pending Interview and refunds it once. Completed turns return their terminal state. */
   static async cancelMessage(workspace: ClientWorkspace, userId: string, caseId: string, messageId: string) {
     await ClientCaseSvc.load(workspace, caseId);
     return IntakeChatSvc.cancelIntakeGeneration(workspace, userId, caseId, messageId);
@@ -678,6 +683,7 @@ export default class ClientCaseSvc {
   static async sendVoiceMessage(workspace: ClientWorkspace, userId: string, caseId: string, audioKey: string) {
     assertClientIntakeOpen(workspace.tenantCode);
     await ClientCaseSvc.load(workspace, caseId);
+    if (!audioKey.startsWith(`voice-messages/${caseId}/`) || audioKey.includes("..")) throw new HttpError("Recording not found", 404);
     const charged = ClientBillingSvc.chargesChatCredits(workspace.tenantCode);
     if (charged) await ClientBillingSvc.spendCredit(caseId);
     try {
@@ -786,6 +792,12 @@ export default class ClientCaseSvc {
   static async load(workspace: ClientWorkspace, caseId: string, db?: Prisma.TransactionClient) {
     const row = await ClientCaseRepo.findById(caseId, workspace.id, db);
     if (!row) throw new HttpError("Case not found", 404);
-    return row;
+    const review = (await caseFilingReviews([caseId], db)).get(caseId);
+    return review?.quarantine ? withheldCase(row) : row;
   }
+}
+
+function withheldCase(row: ClientCaseRow): ClientCaseRow {
+  return { ...row, caseName: "Filing review required", notes: null, jurisdiction: null, ukJurisdiction: null,
+    clientSide: null, parties: [], documents: [], lawyerReadiness: null };
 }

@@ -2,6 +2,7 @@ import { extname } from "node:path";
 import { Prisma } from "@prisma/client";
 import prisma from "../../lib/prisma";
 import DocumentExtractionQueue from "../../queues/document-extraction.queue";
+import { assertCaseFilingReviewed } from "../../services/client-filing-audit.service";
 import CaseCopySvc from "../../services/case-copy.service";
 import HttpError from "../../utils/http-error";
 import CaseAccess from "../../utils/case-access";
@@ -27,9 +28,10 @@ async function transfer(caseId: string, id: string) {
       if (!locked.length) return;
       const row = await tx.approvedHandoffTransfer.findUniqueOrThrow({
         where: { id },
-        include: { handoff: { select: { case: { select: { userId: true, organizationId: true } } } } },
+        include: { handoff: { select: { case: { select: { userId: true, organizationId: true, copiedFromCaseId: true } } } } },
       });
       const owner = row.handoff.case;
+      if (owner.copiedFromCaseId) await assertCaseFilingReviewed(owner.copiedFromCaseId, tx);
       if (!owner.userId) throw new Error("Approved case has no lawyer");
       const original = unpack<TransferMetadata>(row.metadata, "metadata");
       const key = `documents/cases/${caseId}/approved/${row.destinationId}${extname(original.key)}`;
@@ -100,6 +102,7 @@ export async function unsharedClientDocumentCount(caseId: string, recorded: numb
 
 export async function approvedHandoff(caseId: string, userId: string, retrySource?: string) {
   const owned = await CaseAccess.loadAccessibleCase(caseId, userId);
+  if (owned.copiedFromCaseId) await assertCaseFilingReviewed(owned.copiedFromCaseId);
   if (retrySource !== undefined) {
     await CaseAccess.assertCanEdit(caseId, userId);
     const snapshot = await prisma.approvedHandoff.findUnique({ where: { caseId }, select: { context: true } });

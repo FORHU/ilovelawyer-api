@@ -1,4 +1,5 @@
 import { siteDay } from "../utils/client-site-day";
+import prisma from "../lib/prisma";
 import ClientCaseSvc, { type ClientCaseChanges, type ClientWorkspace } from "./client-case.service";
 import CaseAccess from "../utils/case-access";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
@@ -15,7 +16,7 @@ import { CLIENT_INTAKE_AI_BUDGET_USD } from "../config";
 import { randomUUID } from "crypto";
 import { reviewPartyRoles } from "./intake-party-review";
 import { caseBasics } from "../utils/client-intake-basics";
-import { answerPrompt, applyFactEdits, FOLLOW_UP_RULES, SUGGESTED_REPLIES, conversationPrompt, parseConversationReview, reviewConversationPrompt, parseTurn, resolveParticipantEdit, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
+import { answerPrompt, applyFactEdits, correctionPromptMatches, FOLLOW_UP_RULES, SUGGESTED_REPLIES, conversationPrompt, parseConversationReview, reviewConversationPrompt, parseTurn, resolveParticipantEdit, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
 import {
   QUESTION_PLAN_VERSION,
   buildQuestionsPrompt,
@@ -96,7 +97,7 @@ export function stateOf(row: Pick<CaseQuestionsRow, "status" | "total" | "plan">
     if (turn.value && detail in correctedDetails) correctedDetails[detail] = turn.value;
     for (const edit of turn.edits ?? []) {
       if (edit.detail === "status" && (isIntakeAside(edit.value) || (edit.evidence && isIntakeAside(edit.evidence)))) continue;
-      correctedDetails[edit.detail] = edit.value;
+      if (edit.detail !== "fact") correctedDetails[edit.detail] = edit.value;
     }
   }
   for (const q of questions) if (q.storyAnswer) correctedDetails[q.detail] = q.storyAnswer.value;
@@ -136,14 +137,16 @@ function revisePending(plan: QuestionPlan, edits: FactEdit[], workspace: ClientW
         q.status = "ANSWERED";
         continue;
       }
-      if (edit.replace) {
+      const matches = (prompt: QuestionPrompt) => correctionPromptMatches(edit,
+        [prompt.question, prompt.why, ...prompt.chips].join(" "), q.detail === edit.detail);
+      if (edit.replace && matches(q)) {
         const { before, after } = edit.replace;
         q.followUps = Object.fromEntries(Object.entries(q.followUps).map(([chip, prompt]) => [chip.split(before).join(after), prompt]));
       }
       const prompts: QuestionPrompt[] = [q, ...Object.values(q.followUps)];
       if (q.followUp?.status === "OPEN") prompts.push(q.followUp);
       for (const p of prompts) {
-        if (edit.replace) {
+        if (edit.replace && matches(p)) {
           const { before, after } = edit.replace;
           p.question = p.question.split(before).join(after);
           p.why = p.why.split(before).join(after);
@@ -234,7 +237,7 @@ async function currentFactRows(workspace: ClientWorkspace, caseId: string, state
   const structured = new Set<QuestionDetail>();
   for (const turn of plan.turns ?? []) {
     if (turn.value) structured.delete(turn.id.split(".")[0] as QuestionDetail);
-    for (const edit of turn.edits ?? []) structured.add(edit.detail);
+    for (const edit of turn.edits ?? []) if (edit.detail !== "fact") structured.add(edit.detail);
   }
   for (const question of plan.questions) if (question.storyAnswer) structured.delete(question.detail);
   if (!structured.size) return state;
@@ -357,7 +360,7 @@ export default class ClientQuestionsSvc {
       if (!firstProse && !savedDetails) firstProse = parseTurn(raw, text, language, draft, knownPeople, true, true) ?? undefined;
       const proposal = parseTurn(raw, text, language, `${ownWords.join("\n")}\n${draft}`, knownPeople, true, opening);
       if (!proposal?.reply) return rejected("format-or-evidence");
-      if (savedDetails) proposal.edits = proposal.edits.filter(edit => savedDetails.has(edit.detail));
+      if (savedDetails) proposal.edits = proposal.edits.filter(edit => edit.detail !== "fact" && savedDetails.has(edit.detail));
       const offered = proposal.edits.length;
       proposal.edits = proposal.edits.filter(edit => {
         if (edit.detail === "place") {
@@ -522,9 +525,13 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
     const pending = thread.slice(first + 1, last + 1).filter(m => m.role === "user" &&
       (m.replyStatus === "DONE" || (m.replyStatus == null && !paired.has(m.id))));
     if (!pending.length) return false;
+    // Conversation turns have already completed filing and fact review, including a decision to save no edits.
+    const reviewed = new Set((await prisma.clientConversationTurn.findMany({ where: { id: { in: pending.map(m => m.id) } },
+      select: { id: true } })).map(t => t.id));
     const workspace = await ClientCaseSvc.workspaceFor(userId, "");
     let changed = false;
     for (const message of pending) {
+      if (reviewed.has(message.id)) continue;
       const row = await CaseQuestionsRepo.find(caseId);
       if (!row?.plan || row.plan.reviewedMessageId === message.id || row.plan.turns?.some(t => t.messageId === message.id)) continue;
       const c = await ClientCaseSvc.load(workspace, caseId);
@@ -533,7 +540,7 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
       const savedDetails = new Map<QuestionDetail, string>();
       for (const t of row.plan.turns ?? []) {
         if ((positions.get(t.messageId ?? "") ?? -1) < position) {
-          for (const edit of t.edits ?? []) savedDetails.set(edit.detail, edit.value);
+          for (const edit of t.edits ?? []) if (edit.detail !== "fact") savedDetails.set(edit.detail, edit.value);
         }
       }
       const turn = await ClientQuestionsSvc.interpret(workspace, userId, c, earlier, message.content, false, savedDetails);

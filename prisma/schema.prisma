@@ -576,6 +576,17 @@ model CaseClientIntake {
   case        Case      @relation(fields: [caseId], references: [id], onDelete: Cascade)
 }
 
+/// Prior reader outputs retained for audit, never served as the current case intake.
+model CaseClientIntakeRevision {
+  id          String   @id @default(cuid())
+  caseId      String
+  generatedAt DateTime
+  fingerprint String?
+  data        Json
+  case        Case     @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  @@unique([caseId, generatedAt])
+}
+
 /// The Questions step after a client's story (client-questions.service.ts): the details the
 /// case still needs, asked one at a time. One row per case. `plan` is the whole list as JSON
 /// (questions, chips, follow-ups, each detail's status and answer), sealed with the intake key
@@ -1184,6 +1195,7 @@ model Case {
   clientRequests              ClientRequest[]
   clientOverview              CaseClientOverview?
   clientIntake                CaseClientIntake?
+  clientIntakeRevisions       CaseClientIntakeRevision[]
   clientQuestions             CaseQuestions?
   intakeMessages              IntakeMessage[]
 
@@ -5306,10 +5318,17 @@ model ClientConversationTurn {
   text           String @db.Text
   reply          String @db.Text
   draft          String? @db.Text
+  filedDraft     String? @db.Text
   corrections    String? @db.Text
+  replyNeedsRetry Boolean @default(false)
+  replyLanguage   String?
+  appliedReceipt  String? @db.Text
+  accountAudioKey String?
   suggestions    String[] @default([])
   documentIds    String[] @default([])
   filing         String
+  /// Offsets into the sealed original and eligible attachment IDs; null for pre-scope turns.
+  filingScope    Json?
   filedCaseId    String?
   createdAt      DateTime @default(now())
   conversation   ClientConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)

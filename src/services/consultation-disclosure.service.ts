@@ -1,3 +1,4 @@
+import { assertCaseFilingReviewed } from "./client-filing-audit.service";
 import { createHash } from "node:crypto";
 import CaseAreaSvc from "./case-area.service";
 import prisma from "../lib/prisma";
@@ -81,6 +82,7 @@ export async function excludedDocuments(workspace: ClientWorkspace, caseId: stri
     },
   });
   if (!source) throw new HttpError("Case not found", 404);
+  await assertCaseFilingReviewed(caseId);
   return { excludedDocuments: excludedFrom(source.documents) };
 }
 
@@ -122,6 +124,7 @@ export async function consultationPreview(
     },
   });
   if (!source) throw new HttpError("Case not found", 404);
+  await assertCaseFilingReviewed(caseId, db);
   const stored = await ClientIntakeRepo.find(caseId, db);
   const intake = stored?.data as unknown as CaseIntake | null;
   const people = redactionPeople(source.parties, intake?.people ?? [], "a person", stored?.redactionAliases);
@@ -168,6 +171,7 @@ export async function freezeDisclosure(
   names: string[],
   reviewedPreview?: Awaited<ReturnType<typeof consultationPreview>>,
 ) {
+  if (reviewedPreview) await assertCaseFilingReviewed(caseId, db);
   const preview = reviewedPreview ?? await consultationPreview(workspace, caseId, db);
   if (input.summaryVersion !== preview.summaryVersion)
     throw new HttpError(

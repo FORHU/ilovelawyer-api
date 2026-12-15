@@ -1,7 +1,7 @@
 import { expect } from "chai";
 import request from "supertest";
 import crypto from "crypto";
-import { describe, it, before, after } from "mocha";
+import { describe, it, after } from "mocha";
 import app from "../src/app";
 import prisma from "../src/lib/prisma";
 import { CHAT_WONDER_API_KEY } from "../src/config";
@@ -46,46 +46,31 @@ describe("PATCH /api/v1/intake-cases/:caseId", () => {
     await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
   });
 
-  it("writes the real case details chat-wonder's create_case tool drafted", async () => {
-    const userId = await seedClient(createdUserIds);
-    const caseId = await seedCase(userId);
-
-    const res = await request(app)
-      .patch(`/api/v1/intake-cases/${caseId}`)
-      .set("x-api-key", CHAT_WONDER_API_KEY)
-      .send({
-        userId,
-        title: "Dismissed after whistleblowing disclosure",
-        areas: ["EMPLOYMENT"],
-        ukJurisdiction: "England and Wales",
-        side: "CLAIMANT",
-        notes: "Raised a concern about safety, dismissed two weeks later.",
-      });
-
-    expect(res.status).to.equal(200);
-    expect(res.body.title).to.equal("Dismissed after whistleblowing disclosure");
-    expect(res.body.side).to.equal("CLAIMANT");
-  });
-
-  it("keeps tool-only participant proposals separate from the client's roster and roster edit time", async () => {
+  it("refuses unconstrained model proposals and preserves manual case details", async () => {
     const userId = await seedClient(createdUserIds);
     const caseId = await seedCase(userId);
     await prisma.party.create({ data: { caseId, name: "Manual Ltd", designation: "Opposing party" } });
-    const original = await prisma.case.findUniqueOrThrow({ where: { id: caseId }, select: { clientPartiesUpdatedAt: true } });
-    const patch = (name: string) => request(app).patch(`/api/v1/intake-cases/${caseId}`).set("x-api-key", CHAT_WONDER_API_KEY)
-      .send({ userId, others: [{ name, role: "Opposing party" }] });
-    const schedule = ClientIntakeSvc.scheduleAuto;
-    try {
-      ClientIntakeSvc.scheduleAuto = async () => {};
-      expect((await patch("First draft")).status).to.equal(200);
-      const result = await patch("Revised draft");
-      expect(result.status).to.equal(200);
-      expect(result.body.others.map((p: any) => p.name)).to.deep.equal(["Manual Ltd"]);
-      const rows = await prisma.party.findMany({ where: { caseId }, orderBy: { name: "asc" } });
-      expect(rows.map(p => [p.name, p.intakeToolDraft])).to.deep.equal([["Manual Ltd", false], ["Revised draft", true]]);
-      const current = await prisma.case.findUniqueOrThrow({ where: { id: caseId }, select: { clientPartiesUpdatedAt: true } });
-      expect(current).to.deep.equal(original);
-    } finally { ClientIntakeSvc.scheduleAuto = schedule; }
+    const patch = (body: object) => request(app).patch(`/api/v1/intake-cases/${caseId}`)
+      .set("x-api-key", CHAT_WONDER_API_KEY).send({ userId, ...body });
+    const proposed = { title: "Unverified", ukJurisdiction: "Scotland", outsideUk: true, where: "Glasgow", areas: ["OTHER"],
+      side: "CLAIMANT", notes: "Private assistant-only claim", others: [{ name: "Wrong party", role: "Opposing party" }] };
+    const res = await patch(proposed);
+    expect(res.status).to.equal(409);
+    expect(res.body.code).to.equal("INTAKE_SOURCE_REQUIRED");
+    const sourceId = crypto.randomUUID();
+    await prisma.intakeMessage.create({ data: { id: sourceId, role: "user", caseId, userId, content: "I paid the bill." } });
+    expect((await patch({ ...proposed, sourceMessageId: sourceId })).body.code).to.equal("INTAKE_SOURCE_REQUIRED");
+    const workspace = await ClientCaseSvc.workspaceFor(userId, "");
+    const thread = await prisma.clientConversation.create({ data: { id: crypto.randomUUID(), userId, organizationId: workspace.id, caseId } });
+    await prisma.clientConversationTurn.create({ data: { id: sourceId, replyId: crypto.randomUUID(), conversationId: thread.id,
+      text: "I paid the bill.", reply: "Thank you.", filing: "filed", filedCaseId: caseId,
+      filingScope: { version: 1, ranges: [[0,"I paid the bill.".length]], documentIds: [], full: true, paused: false } } });
+    const acknowledged = await patch({ ...proposed, sourceMessageId: sourceId });
+    expect(acknowledged.status).to.equal(200);
+    expect(acknowledged.body).to.include({ outcome: "already_reviewed", title: "Placeholder case", ukJurisdiction: "England and Wales" });
+    expect(acknowledged.body.others.map((p: { name: string }) => p.name)).to.deep.equal(["Manual Ltd"]);
+    expect(await prisma.party.count({ where: { caseId } })).to.equal(1);
+    await prisma.clientConversation.delete({ where: { id: thread.id } });
   });
 
   it("allows only the worker that read the previous snapshot to replace it", async () => {
@@ -101,6 +86,67 @@ describe("PATCH /api/v1/intake-cases/:caseId", () => {
     expect(await ClientIntakeRepo.saveResult(caseId, initial, first)).to.equal(false);
     expect(await ClientIntakeRepo.saveResult(caseId, initial, null)).to.equal(false);
     expect((await ClientIntakeRepo.find(caseId))!.data).to.include({ summary: "Client correction" });
+    const history = await prisma.caseClientIntakeRevision.findMany({ where: { caseId } });
+    expect(history.map(v => [v.fingerprint, (v.data as { summary: string }).summary])).to.deep.equal([["first revision", "Opening"]]);
+  });
+
+  it("keeps a legacy file out of current reads and exports until the rebuilt version commits", async () => {
+    const userId = await seedClient(createdUserIds);
+    const caseId = await seedCase(userId);
+    const workspace = await ClientCaseSvc.workspaceFor(userId, "Client");
+    const empty = await ClientIntakeSvc.get(workspace, caseId);
+    const { sourceValidationVersion, ...old } = empty;
+    await prisma.caseClientIntake.create({ data: { caseId, fingerprint: "historical", generatedAt: new Date(1),
+      data: { ...old, summary: "The court charged £912.", facts: [{ id: "old", text: "The court charged £912.", sources: [] }] } } });
+    const current = await ClientIntakeSvc.get(workspace, caseId);
+    expect(current.status).to.equal("STALE");
+    expect(current.facts).to.be.empty;
+    expect(current.summary).to.be.null;
+    const timeline = (await import("../src/services/client-timeline.service")).default;
+    await prisma.caseClientIntake.update({ where: { caseId }, data: { data: {
+      ...old, timeline: [{ id: "superseded", text: "The court charged £912." }],
+    } } });
+    const promotion = await timeline.add(workspace, caseId, crypto.randomUUID(), {
+      title: "Review", date: null, datePrecision: "UNKNOWN", approximate: false, disputed: false, people: [], links: [], explanation: "",
+    }, "superseded").catch(err => err.code);
+    expect(promotion).to.equal("TIMELINE_CONFLICT");
+    const exportService = (await import("../src/services/client-case-summary.service")).default;
+    const code = await exportService.exportPdf(workspace, userId, caseId, "en").catch(err => err.code);
+    expect(code).to.equal("INTAKE_STALE");
+    await prisma.aiGenerationJob.create({ data: { subjectId: caseId, kind: "clientIntake", status: "FAILED" } });
+    try {
+      expect((await ClientIntakeSvc.get(workspace, caseId)).status).to.equal("FAILED");
+      expect(await exportService.exportPdf(workspace, userId, caseId, "en").catch(err => err.code)).to.equal("INTAKE_FAILED");
+    } finally {
+      await prisma.aiGenerationJob.deleteMany({ where: { subjectId: caseId, kind: "clientIntake" } });
+    }
+    await prisma.caseClientIntake.update({ where: { caseId }, data: { generatedAt: null } });
+    const historical = await ClientIntakeRepo.find(caseId);
+    expect(await ClientIntakeRepo.saveResult(caseId, { data: empty, fingerprint: "revalidated" }, historical)).to.equal(true);
+    const archived = await prisma.caseClientIntakeRevision.findMany({ where: { caseId } });
+    expect(archived.map(r => r.fingerprint)).to.deep.equal(["historical"]);
+    expect(JSON.stringify(archived[0]?.data)).to.contain("The court charged £912.");
+  });
+
+  it("compares the live document revision inside the final write even when the prior snapshot has not changed", async () => {
+    const userId = await seedClient(createdUserIds);
+    const caseId = await seedCase(userId);
+    const workspace = await ClientCaseSvc.workspaceFor(userId, "Client");
+    const doc = await prisma.document.create({ data: { caseId, organizationId: workspace.id, userId, name: "Studio receipt", ragStatus: "READY", extractionRevision: "old" } });
+    try {
+      const expectedDocuments = (await ClientIntakeRepo.findCaseForIntake(caseId))!.documents;
+      const data = await ClientIntakeSvc.get(workspace, caseId);
+      await prisma.document.update({ where: { id: doc.id }, data: { extractionRevision: "new" } });
+      expect(await ClientIntakeRepo.saveResult(caseId, { data, fingerprint: "old" }, null, expectedDocuments)).to.equal(false);
+      expect(await ClientIntakeRepo.find(caseId)).to.be.null;
+      const corrected = (await ClientIntakeRepo.findCaseForIntake(caseId))!.documents;
+      const message = await prisma.intakeMessage.create({ data: { caseId, userId, role: "user", content: "Corrected recording." } });
+      const oldDigest = crypto.createHash("sha256").update("Original recording.").digest("hex");
+      expect(await ClientIntakeRepo.saveResult(caseId, { data, fingerprint: "old voice message",
+        messageDigests: { [message.id]: oldDigest } }, null, corrected)).to.equal(false);
+      await prisma.document.update({ where: { id: doc.id }, data: { caseId: null } });
+      expect(await ClientIntakeRepo.saveResult(caseId, { data, fingerprint: "new" }, null, corrected)).to.equal(false);
+    } finally { await prisma.document.delete({ where: { id: doc.id } }); }
   });
 
   it("rejects a userId that belongs to a lawyer account, not a client", async () => {
@@ -151,19 +197,6 @@ describe("PATCH /api/v1/intake-cases/:caseId", () => {
     expect(wrongKey.status).to.equal(401);
   });
 
-  it("accepts setting clientSide on a case with none yet, without erroring", async () => {
-    const userId = await seedClient(createdUserIds);
-    const caseId = await seedCase(userId);
-
-    const res = await request(app)
-      .patch(`/api/v1/intake-cases/${caseId}`)
-      .set("x-api-key", CHAT_WONDER_API_KEY)
-      .send({ userId, side: "CLAIMANT" });
-
-    expect(res.status).to.equal(200);
-    expect(res.body.side).to.equal("CLAIMANT");
-  });
-
   it("rejects the legacy singular area field instead of silently ignoring it", async () => {
     const userId = await seedClient(createdUserIds);
     const caseId = await seedCase(userId);
@@ -188,90 +221,4 @@ describe("PATCH /api/v1/intake-cases/:caseId", () => {
     expect(res.status).to.equal(400);
   });
 
-  it("leaves every other field untouched on a partial payload", async () => {
-    const userId = await seedClient(createdUserIds);
-    const caseId = await seedCase(userId);
-
-    const res = await request(app)
-      .patch(`/api/v1/intake-cases/${caseId}`)
-      .set("x-api-key", CHAT_WONDER_API_KEY)
-      .send({ userId, title: "New title" });
-
-    expect(res.status).to.equal(200);
-    expect(res.body.title).to.equal("New title");
-    expect(res.body.areas.map((a: { code: string }) => a.code)).to.deep.equal(["EMPLOYMENT"]);
-    expect(res.body.ukJurisdiction).to.equal("England and Wales");
-  });
-
-  describe("where the case is (#973)", () => {
-    it("sets the part of the UK on a case started from the first message", async () => {
-      const userId = await seedClient(createdUserIds);
-      const caseId = await seedCase(userId, null);
-
-      const res = await request(app)
-        .patch(`/api/v1/intake-cases/${caseId}`)
-        .set("x-api-key", CHAT_WONDER_API_KEY)
-        .send({ userId, ukJurisdiction: "England and Wales", where: "Manchester" });
-
-      expect(res.status).to.equal(200);
-      expect(res.body).to.include({ ukJurisdiction: "England and Wales", outsideUk: false, where: "Manchester" });
-    });
-
-    it("ignores a null part of the UK rather than calling the case outside the UK", async () => {
-      const userId = await seedClient(createdUserIds);
-      const caseId = await seedCase(userId);
-
-      const res = await request(app)
-        .patch(`/api/v1/intake-cases/${caseId}`)
-        .set("x-api-key", CHAT_WONDER_API_KEY)
-        .send({ userId, title: "New title", ukJurisdiction: null });
-
-      expect(res.status).to.equal(200);
-      expect(res.body).to.include({ title: "New title", ukJurisdiction: "England and Wales", outsideUk: false });
-    });
-
-    it("drops chat-wonder's outside the UK, which is no longer offered, and leaves the place not known yet", async () => {
-      const userId = await seedClient(createdUserIds);
-      const caseId = await seedCase(userId, null);
-
-      const res = await request(app)
-        .patch(`/api/v1/intake-cases/${caseId}`)
-        .set("x-api-key", CHAT_WONDER_API_KEY)
-        .send({ userId, outsideUk: true });
-
-      expect(res.status).to.equal(200);
-      expect(res.body).to.include({ ukJurisdiction: null, outsideUk: false });
-    });
-
-    it("still saves the rest of what chat-wonder drafted alongside outside the UK", async () => {
-      const userId = await seedClient(createdUserIds);
-      const caseId = await seedCase(userId, null);
-
-      const res = await request(app)
-        .patch(`/api/v1/intake-cases/${caseId}`)
-        .set("x-api-key", CHAT_WONDER_API_KEY)
-        .send({ userId, title: "New title", ukJurisdiction: "Scotland", outsideUk: true });
-
-      expect(res.status).to.equal(200);
-      expect(res.body).to.include({ title: "New title", ukJurisdiction: "Scotland", outsideUk: false });
-    });
-  });
-
-  describe("a KR client's case (Chat Wonder's intake_kr)", () => {
-    it("drops the UK's place fields and keeps the town, so a model slip never writes a UK region onto a Korean case", async () => {
-      const userId = await seedClient(createdUserIds);
-      // The client signed up on the KR site: their workspace (made by seedCase) is a KR one.
-      await prisma.user.update({ where: { id: userId }, data: { tenant: { connect: { code: "KR" } } } });
-      const caseId = await seedCase(userId, null);
-      expect((await ClientCaseSvc.workspaceFor(userId, "Sam Client")).tenantCode).to.equal("KR");
-
-      const res = await request(app)
-        .patch(`/api/v1/intake-cases/${caseId}`)
-        .set("x-api-key", CHAT_WONDER_API_KEY)
-        .send({ userId, ukJurisdiction: "England and Wales", where: "서울 강남구" });
-
-      expect(res.status).to.equal(200);
-      expect(res.body).to.include({ ukJurisdiction: null, outsideUk: false, where: "서울 강남구" });
-    });
-  });
 });

@@ -16,7 +16,10 @@ import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder"
 import CaseAccess from "../utils/case-access";
 import { isLawyerReadinessJevEnabled } from "../utils/lawyer-readiness-jev";
 import { assessedBasics, caseBasics } from "../utils/client-intake-basics";
-import { intakeDocumentContext } from "./intake-document-context";
+import { intakeReaderEvidence } from "./intake-document-context";
+import { reviewDocumentClaims, sourcedOverview } from "./intake-claim-review";
+import { INTAKE_SOURCE_VALIDATION_VERSION } from "../utils/intake-document-provenance";
+import { assertCaseFilingReviewed } from "./client-filing-audit.service";
 import { reviewPartyRoles } from "./intake-party-review";
 import { supersededAccountItems } from "./intake-account-review";
 import { retainSourcedIntake } from "../utils/client-intake-retention";
@@ -101,7 +104,7 @@ export default class ClientIntakeSvc {
       const { latestMessageId, messageDigests } = await ClientIntakeSvc.conversationOf(source);
       const fp = await fingerprintOf(source, latestMessageId);
       const stored = await ClientIntakeRepo.find(caseId);
-      if (stored?.fingerprint === fp && !messagesChanged(stored.messageDigests, messageDigests)) return;
+      if (stored?.fingerprint === fp && !stored.needsValidation && !messagesChanged(stored.messageDigests, messageDigests)) return;
 
       if (!clientAiUnlimited(source.organization?.tenant.code)) {
         const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
@@ -158,6 +161,7 @@ export default class ClientIntakeSvc {
   }
 
   private static async generateInner(caseId: string, userId: string, owner?: Date): Promise<void> {
+    await assertCaseFilingReviewed(caseId);
     let source = await ClientIntakeRepo.findCaseForIntake(caseId);
     if (!source) return;
 
@@ -183,7 +187,7 @@ export default class ClientIntakeSvc {
       const current = await ClientIntakeSvc.conversationOf(live);
       return !messagesChanged(messageDigests, current.messageDigests) && fingerprint === await fingerprintOf(live, current.latestMessageId);
     };
-    const ready = source.documents.filter((d) => d.ragStatus === "READY").map((d) => ({ id: d.id, name: d.name }));
+    const ready = source.documents.filter((d) => d.ragStatus === "READY");
 
     // A case made from a story still has a title cut from it and the "Other" area: this run also
     // suggests real ones (from the site's own areas), applied below.
@@ -199,7 +203,7 @@ export default class ClientIntakeSvc {
     const corrections = openPlan(source.clientQuestions?.plan ?? null)?.turns?.filter(turn => turn.messageId && turn.edits?.length) ?? [];
     let parsed: ReturnType<typeof parseIntakeReply> = null;
     try {
-      const documentExcerpts = await intakeDocumentContext(caseId, ready, "extraction");
+      const { documents, context: documentExcerpts } = await intakeReaderEvidence(caseId, ready);
       const prompt = buildIntakePrompt({
         tenantCode,
         caseDetails: {
@@ -231,10 +235,15 @@ export default class ClientIntakeSvc {
         const reply = await callChatWonderRest(prompt + instructions + retry, await getChatWonderSessionId(), undefined, tenantCode, {
           audience: "clients", usage: { feature: "clientIntake", userId, caseId },
         });
-        parsed = parseIntakeReply(String(reply.response ?? reply.intermediate_response ?? ""), ready, messages, suggestion?.areas.map((a) => a.code));
+        parsed = parseIntakeReply(String(reply.response ?? reply.intermediate_response ?? ""), documents, messages, suggestion?.areas.map((a) => a.code));
       }
+      if (parsed) await reviewDocumentClaims(parsed, documents, messages, async prompt => {
+        const reply = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, tenantCode,
+          { audience: "clients", usage: { feature: "clientIntake", userId, caseId } });
+        return String(reply.response ?? reply.intermediate_response ?? "");
+      });
       const candidates = parsed?.people.filter(p => !["client", "witness"].includes(participantKind(p))) ?? [];
-      if (parsed && prior?.data) {
+      if (parsed && prior?.data && (prior.data as unknown as CaseIntake).sourceValidationVersion === INTAKE_SOURCE_VALIDATION_VERSION) {
         const unchanged = userIds.filter(id => !prior.messageDigests || prior.messageDigests[id] === messageDigests[id]);
         retainSourcedIntake(parsed, prior.data as unknown as CaseIntake, new Set(unchanged), ready, userIds);
       }
@@ -280,6 +289,7 @@ export default class ClientIntakeSvc {
         }
       }
     } catch (err) {
+      parsed = null;
       logger.warn("Client intake: generation failed", { err, caseId });
     }
 
@@ -344,8 +354,9 @@ export default class ClientIntakeSvc {
       generatedAt: new Date().toISOString(),
       storyLanguage: languageOf(firstMessage ?? source.notes ?? "", tenantCode),
       status: "READY",
+      sourceValidationVersion: INTAKE_SOURCE_VALIDATION_VERSION,
       updates: { allowed: true, leftToday: CLIENT_INTAKE_DAILY_CAP },
-      summary: parsed.summary,
+      summary: sourcedOverview(parsed, messages),
       people,
       timeline: parsed.timeline,
       facts: parsed.facts,
@@ -372,7 +383,7 @@ export default class ClientIntakeSvc {
 
     if (parsed.incidentTown !== undefined) intake.formFields.incidentTown = parsed.incidentTown;
     if (await sourceStillMatches()) {
-      await ClientIntakeRepo.saveResult(caseId, { data: intake, fingerprint, messageDigests, lastCorrectionMessageId: corrections.at(-1)?.messageId }, prior);
+      await ClientIntakeRepo.saveResult(caseId, { data: intake, fingerprint, messageDigests, lastCorrectionMessageId: corrections.at(-1)?.messageId }, prior, source.documents, owner);
     }
   }
 
@@ -423,6 +434,7 @@ export default class ClientIntakeSvc {
   /** The file and the case fields used to check its revision travel together to exports. */
   static async getWithSource(workspace: ClientWorkspace, caseId: string, includeFiles = false) {
     await ClientIntakeSvc.assertOwned(workspace, caseId);
+    await assertCaseFilingReviewed(caseId);
     const source = await ClientIntakeRepo.findCaseForIntake(caseId, includeFiles, workspace.id);
     if (!source) throw new HttpError("Case not found", 404);
     const [stored, job] = await Promise.all([
@@ -435,12 +447,12 @@ export default class ClientIntakeSvc {
     const { messages, latestMessageId, messageDigests } = await ClientIntakeSvc.conversationOf(source);
     const assessment = completenessOf(source.lawyerReadiness, workspace.tenantCode, [latestMessageId, messages.at(-1)?.id]);
     const currentFp = await fingerprintOf(source, latestMessageId);
-    const stale = !!data && (stored?.fingerprint !== currentFp || messagesChanged(stored.messageDigests, messageDigests));
+    const stale = !!stored?.needsValidation || (!!data && (stored?.fingerprint !== currentFp || messagesChanged(stored.messageDigests, messageDigests)));
     const lastRunFailed = !liveJob && !!job && (job.status === "FAILED" || job.status === "IN_PROGRESS");
     // A KR case is never capped, so it always has the full day's count left.
     const leftToday = clientAiUnlimited(workspace.tenantCode) ? CLIENT_INTAKE_DAILY_CAP : Math.max(0, CLIENT_INTAKE_DAILY_CAP - ClientIntakeRepo.usedToday(stored));
 
-    const status: CaseIntake["status"] = liveJob ? "RUNNING" : data ? (stale ? "STALE" : "READY") : lastRunFailed ? "FAILED" : "EMPTY";
+    const status: CaseIntake["status"] = liveJob ? "RUNNING" : stale ? (lastRunFailed ? "FAILED" : "STALE") : data ? "READY" : lastRunFailed ? "FAILED" : "EMPTY";
 
     const withBasics = (file: CaseIntake) => ({ source, intake: { ...file, basics: assessedBasics(caseBasics(source, file, workspace.tenantCode), file.completeness?.criteria) } });
     if (!data) {
@@ -449,7 +461,8 @@ export default class ClientIntakeSvc {
       const caseAreaNames = (await CaseAreaSvc.refsOf(source.caseAreas)).map((a) => a.name);
       const people = caseDetailsPeople(source.parties).map((p) => ({ id: "", name: p.name, role: p.role, text: p.role, sources: [] }));
       return withBasics(applyFactEdits({
-        generatedAt: null,
+        generatedAt: stored?.generatedAt?.toISOString() ?? null,
+        sourceValidationVersion: INTAKE_SOURCE_VALIDATION_VERSION,
         status,
         updates: { allowed: !liveJob, leftToday },
         summary: null,
@@ -643,6 +656,7 @@ function ukDay(at: Date): string {
 export async function fingerprintOf(source: ClientIntakeCaseSource, latestMessageId: string | null): Promise<string> {
   const notes = source.documents.map(d => source.organization?.tenant.code === "KR" && d.clientNoteBy !== "CLIENT" ? "" : d.clientNote ?? "");
   const basis = JSON.stringify([
+    INTAKE_SOURCE_VALIDATION_VERSION,
     source.caseName,
     source.caseAreas,
     source.ukJurisdiction,
@@ -658,7 +672,7 @@ export async function fingerprintOf(source: ClientIntakeCaseSource, latestMessag
     // before notes existed still matches. A sealed value changes only when its note is saved again.
     ...(notes.some(Boolean) ? [notes] : []),
     ...(source.clientCaseAreas?.length ? [source.clientCaseAreas] : []),
-    ...(source.documents.length ? [source.documents.map(d => [d.id, d.name, d.ragStatus])] : []),
+    ...(source.documents.length ? [source.documents.map(d => [d.id, d.name, d.ragStatus, d.extractionRevision])] : []),
     ...(openPlan(source.clientQuestions?.plan ?? null)?.turns?.filter(t => t.messageId && t.edits?.length).map(t => [t.messageId, t.edits]) ?? []),
   ]);
   return crypto.createHash("sha256").update(basis).digest("hex");

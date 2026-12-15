@@ -13,6 +13,7 @@ import DocumentExtractionQueue from "../queues/document-extraction.queue";
 import prisma from "../lib/prisma";
 import {
   chooseConversationCase,
+  caseConversationSource,
   conversationState,
   editConversationDraft,
   listConversations,
@@ -34,6 +35,7 @@ function valid(schema: Joi.Schema, body: unknown) {
   if (error) throw new HttpError(error.message, 400);
   return value;
 }
+const viewCase = (req: Request): string | undefined => req.query.viewCaseId === undefined ? undefined : valid(uuid, req.query.viewCaseId);
 const turn = Joi.object({
   id: uuid.required(),
   text: Joi.string().trim().allow("").max(32000),
@@ -46,6 +48,13 @@ const filing = Joi.object({
   caseId: uuid.when("destination", { is: "existing", then: Joi.required(), otherwise: Joi.forbidden() }),
 });
 
+router.get(
+  "/cases/:caseId/intake-sources/:messageId",
+  requireClientIntake,
+  asyncHandler(async (req, res) => {
+    res.json(await caseConversationSource(scope(req), req.params.caseId, req.params.messageId));
+  }),
+);
 router.get(
   "/cases/:caseId/intake-map",
   requireClientIntake,
@@ -73,7 +82,7 @@ router.get(
   "/conversations/:id",
   requireClientIntake,
   asyncHandler(async (req, res) => {
-    res.json(await conversationState(scope(req), req.params.id));
+    res.json(await conversationState(scope(req), req.params.id, viewCase(req)));
   }),
 );
 router.post(
@@ -83,7 +92,7 @@ router.post(
   limit,
   asyncHandler(async (req, res) => {
     try {
-      res.json(await sendConversationTurn(scope(req), req.params.id, valid(turn, req.body)));
+      res.json(await sendConversationTurn(scope(req), req.params.id, valid(turn, req.body), viewCase(req)));
     } catch (err) {
       if (axios.isAxiosError(err) && (!err.response || err.response.status >= 500 || err.response.status === 429)) {
         throw new HttpError(
@@ -103,7 +112,7 @@ router.post(
   limit,
   asyncHandler(async (req, res) => {
     const body = valid(filing, req.body);
-    res.json(await chooseConversationCase(scope(req), req.params.id, body.turnId, body.destination, body.caseId));
+    res.json(await chooseConversationCase(scope(req), req.params.id, body.turnId, body.destination, body.caseId, viewCase(req)));
   }),
 );
 router.patch(
@@ -111,7 +120,7 @@ router.patch(
   requireClientIntake,
   asyncHandler(async (req, res) => {
     const { draft } = valid(Joi.object({ draft: Joi.string().allow("").max(64000).required() }), req.body);
-    res.json(await editConversationDraft(scope(req), req.params.id, req.params.messageId, draft));
+    res.json(await editConversationDraft(scope(req), req.params.id, req.params.messageId, draft, viewCase(req)));
   }),
 );
 router.post(
