@@ -23,6 +23,30 @@ function editId(messageId: string, detail: QuestionDetail): string {
   return createHash("sha256").update(`${messageId}:${detail}`).digest("hex").slice(0, 16);
 }
 
+/** Some readers keep the correction announcement in the display value as well as its source quote.
+ * Compare edits from one message only. An attribution, negation or other factual prefix stays intact. */
+export function coalesceConversationFacts(edits: FactEdit[]): FactEdit[] {
+  const result: FactEdit[] = [];
+  for (const edit of edits) {
+    const duplicate = edit.detail === "fact" && edit.evidence ? result.findIndex(prior => {
+      if (prior.detail !== "fact" || prior.evidence !== edit.evidence) return false;
+      if (prior.previous && edit.previous &&
+          (prior.previous.messageId !== edit.previous.messageId || prior.previous.quote !== edit.previous.quote)) return false;
+      if (prior.value === edit.value) return true;
+      const [longer, shorter] = prior.value.length > edit.value.length ? [prior.value, edit.value] : [edit.value, prior.value];
+      if (longer !== edit.evidence || !longer.endsWith(shorter)) return false;
+      const prefix = longer.slice(0, -shorter.length).trim();
+      return /^(?:correction|pagwawasto|정정)\s*[:：]$/iu.test(prefix) || isIntakeAside(prefix);
+    }) : -1;
+    if (duplicate === -1) result.push(edit);
+    else {
+      const prior = result[duplicate], shorter = prior.value.length <= edit.value.length ? prior : edit;
+      result[duplicate] = { ...shorter, ...(prior.previous || edit.previous ? { previous: prior.previous ?? edit.previous } : {}) };
+    }
+  }
+  return result;
+}
+
 type Participant = Pick<IntakePerson, "name" | "role" | "kind">;
 
 /** Role changes are deltas. An addition preserves other members. A replacement must
@@ -377,7 +401,7 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
     const position = messageOrder?.get(turn.messageId);
     const fromLaterMessage = (item: { sources: typeof intake.facts[number]["sources"] }) => position !== undefined &&
       item.sources.some(s => s.kind === "CLIENT" && s.messageId && (messageOrder?.get(s.messageId) ?? -1) > position);
-    for (const saved of turn.edits ?? []) {
+    for (const saved of coalesceConversationFacts(turn.edits ?? [])) {
       if (saved.detail === "status" && (isIntakeAside(saved.value) || (saved.evidence && isIntakeAside(saved.evidence)))) continue;
       if (saved.detail === "fact") {
         const identity = createHash("sha256").update(JSON.stringify([turn.messageId, saved.value])).digest("hex").slice(0, 20);

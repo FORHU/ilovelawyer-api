@@ -131,6 +131,17 @@ describe("filing privacy through account and case conversations", () => {
     expect(filed.messages.filter(m => m.role === "user").map(m => m.text)).to.deep.equal([observation]);
   });
 
+  it("resolves disagreement about the destination from the person's original words while preserving an uncertain connection", async () => {
+    const text = "I returned the project car and need to organize my handover notes.";
+    decision = { destination: "candidate", evidence: text, passages: [text] };
+    clarify = () => ({ filing: { destination: "candidate", evidence: text, passages: "all", documentIds: [], duration: "turn" } });
+    expect((await send(text)).caseId).to.equal(null);
+    const next = "This concerns my own rental. I need to keep both accounts of the handover.";
+    decision = { destination: "candidate", evidence: next, passages: "all" };
+    clarify = () => ({ filing: { destination: "new", evidence: "This concerns my own rental.", passages: "all", documentIds: [], duration: "turn" } });
+    expect((await send(next)).caseId).to.be.a("string");
+  });
+
   it("retains a reviewed private voice recording in account history with no case audio URL", async () => {
     const Chat = (await import("../src/services/intake-chat.service")).default;
     const queue = (await import("../src/queues/intake-chat-generation.queue")).default;

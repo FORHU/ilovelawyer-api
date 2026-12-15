@@ -26,6 +26,7 @@ describe("account conversation case corrections", () => {
   let revised: {reply: string; draft?: string | null; suggestions?: string[]};
   let seenContext: any;
   let seenReview: any;
+  let reviewDraft: ((input: any) => object) | undefined;
   const restores: (() => void)[] = [];
   function stub(target: any, key: string, fn: Function) {
     const original = target[key];
@@ -43,6 +44,7 @@ describe("account conversation case corrections", () => {
     scope = { userId, workspace: await ClientCaseSvc.workspaceFor(userId, "Client") };
     id = randomUUID();
     seenContext = seenReview = null;
+    reviewDraft = undefined;
     malformedOnce = null;
     review = data => ({ accepted: data.proposed.map((_: unknown, i: number) => i) });
     roles = () => ({ withdrawn: [] });
@@ -55,6 +57,7 @@ describe("account conversation case corrections", () => {
     stub(model, "callChatWonderRest", async (prompt: string) => {
       if (prompt.startsWith("[intake file]")) {
         const input = JSON.parse(prompt.slice(prompt.indexOf("\n") + 1));
+        if (input.draftReview) return { response: JSON.stringify(reviewDraft?.(input.draftReview) ?? {}) };
         if ("reviewTurn" in input) {
           const connection = (proposed as { connection: string }).connection;
           const destination = ({ personal: "new", current: "current", private: "unfiled", general: "general", unclear: "candidate", separate: "ask" } as Record<string,string>)[connection];
@@ -127,6 +130,44 @@ describe("account conversation case corrections", () => {
     const facts = (await ClientIntakeSvc.get(scope.workspace, caseId)).facts.filter(f => f.sources.some(s => s.messageId === messageId));
     expect(facts.map(f => f.text)).to.have.members(["I collected the parcel on 8 May.", "I paid 42 at collection."]);
     expect(new Set(facts.map(f => f.id)).size).to.equal(2);
+  });
+
+  it("reviews nested relationship values from their literal Filipino sentence without assigning a party role", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    const evidence = "Si Dani ang may-ari ng puwesto at ako ang umuupa.";
+    proposed = { connection: "current", reply: "Nauunawaan ko.", edits: [
+      { detail: "relationship", value: { people: [{ name: "Dani", kind: "other" }], relation: "may-ari ng puwesto" }, evidence },
+      { detail: "relationship", value: { relation: "umuupa sa puwesto" }, evidence },
+    ] };
+    const messageId = randomUUID();
+    await sendConversationTurn(scope, id, { id: messageId, text: "Itatama ko. " + evidence });
+    expect(seenReview?.proposed).to.deep.equal([{ detail: "relationship", evidence, value: evidence }]);
+    const reopened = await ClientIntakeSvc.get(scope.workspace, caseId);
+    expect(reopened.formFields.relationship?.map(v => v.text)).to.deep.equal([evidence]);
+    expect(reopened.formFields.relationship?.[0].sources[0]).to.include({ messageId, quote: evidence });
+    expect(reopened.formFields.opponents).to.be.empty;
+    expect(reopened.people).to.be.empty;
+  });
+
+  it("coalesces two accepted wordings of the same sourced correction and preserves other claims", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    const corrected = "Tess was collecting another bike and did not see the handover.";
+    const evidence = "Correction: " + corrected;
+    const separate = "I brought the inspection photographs.";
+    proposed = { connection: "current", reply: "OK", edits: [
+      edit("fact", corrected, evidence), { detail: "witness", value: corrected, evidence },
+      edit("fact", separate, evidence + " " + separate),
+    ] };
+    await sendConversationTurn(scope, id, { id: randomUUID(), text: evidence + " " + separate });
+    const saved = await ClientIntakeSvc.get(scope.workspace, caseId);
+    expect(saved.facts.map(f => f.text)).to.have.members([corrected, separate]);
+    expect(saved.facts.find(f => f.text === corrected)?.sources[0].quote).to.equal(evidence);
+    proposed = { connection: "current", reply: "OK", edits: [edit("fact", corrected)] };
+    await sendConversationTurn(scope, id, { id: randomUUID(), text: corrected });
+    const later = await ClientIntakeSvc.get(scope.workspace, caseId);
+    expect(later.facts.filter(f => f.text === corrected)).to.have.length(2);
   });
 
   it("processes a detailed opening with more facts than matching fields and supersedes only the corrected account", async () => {
@@ -320,6 +361,47 @@ describe("account conversation case corrections", () => {
     expect((await conversationState(scope, id)).messages.at(-1)?.suggestions).to.deep.equal([safe]);
   });
 
+  it("checks a rewritten client question against the delivered answer when the proposed quick replies speak for the client", async () => {
+    const safe = "Could you make the inspection request shorter?";
+    proposed = { connection: "general", reply: "Ask for the inspection record.", suggestions: ["I can organise your account.", "I'll gather my evidence."] };
+    const requests: any[] = [];
+    assess = data => {
+      requests.push(data);
+      return { missingEdits: [], reply: "keep", draft: "omit", correctionRequested: false,
+        suggestions: data.reviewTurn.suggestions.map((_: string, i: number) => i), suggestedQuestion: safe };
+    };
+    await openConversation(scope, id);
+    const result = await sendConversationTurn(scope, id, { id: randomUUID(), text: "How could I ask for the inspection record?" });
+    expect(result.messages.at(-1)?.suggestions).to.deep.equal([safe]);
+    expect(requests.some(r => r.final && r.reviewTurn.reply === "Ask for the inspection record." && r.reviewTurn.suggestions.includes(safe))).to.equal(true);
+    assess = data => ({ reply: "keep", draft: "omit", suggestions: [], suggestedQuestion: data.final ? safe : "Could you add Tess as the inspector?" });
+    const next = await sendConversationTurn(scope, id, { id: randomUUID(), text: "How could I explain the inspection request?" });
+    expect(next.messages.at(-1)?.suggestions).to.deep.equal([]);
+  });
+
+  it("answers a submitted quick reply without treating the offered question as a client-verified fact", async () => {
+    const caseId = await makeCase(); await openConversation(scope, id, caseId);
+    const question = "Which inspection photos could I compare?";
+    proposed = { connection: "current", reply: "You can set out each account separately.", suggestions: [question] };
+    const first = await sendConversationTurn(scope, id, { id: randomUUID(), text: "How do I compare the inspection accounts?" }, caseId);
+    expect(first.messages.at(-1)?.suggestions).to.deep.equal([question]);
+    proposed = { connection: "current", reply: "Start with photographs of the same area, if available.",
+      edits: [edit("fact", "inspection photos", question)] };
+    const result = await sendConversationTurn(scope, id, { id: randomUUID(), text: question }, caseId);
+    expect(result.messages.at(-1)?.text).to.equal("Start with photographs of the same area, if available.");
+    expect((await ClientIntakeSvc.get(scope.workspace, caseId)).facts).to.be.empty;
+
+    const fact = "I took photos of the window at handover.";
+    proposed = { connection: "current", reply: "You can compare the same angle.", edits: [edit("fact", fact)] };
+    await sendConversationTurn(scope, id, { id: randomUUID(), text: question + " " + fact }, caseId);
+    expect((await ClientIntakeSvc.get(scope.workspace, caseId)).facts.map(f => f.text)).to.include(fact);
+    const { messages } = await (ClientIntakeSvc as any).conversationOf({ id: caseId });
+    const fromClient = messages.filter((m: { role: string }) => m.role === "user").map((m: { text: string }) => m.text);
+    expect(fromClient).to.include(fact);
+    expect(fromClient.join(" ")).not.to.include(question);
+    expect((await conversationState(scope, id, caseId)).messages.map(m => m.text)).to.include(question);
+  });
+
   it("keeps only questions independently approved against the extracted answer after a proposed edit is rejected", async () => {
     const caseId = await makeCase(); await openConversation(scope, id, caseId);
     const request = "How do I organize the inspection photos?";
@@ -336,6 +418,26 @@ describe("account conversation case corrections", () => {
     expect(result.messages.at(-1)?.text).to.equal("Use one row per photograph.");
     expect(result.messages.at(-1)?.suggestions).to.deep.equal([safe]);
     expect((await conversationState(scope, id, caseId)).messages.at(-1)?.suggestions).to.deep.equal([safe]);
+  });
+
+  it("checks the actual editable wording when the final reviewer mistakes the introduction for the draft", async () => {
+    await openConversation(scope, id);
+    const request = "Could you draft a subject for asking the supplier for a copy?";
+    const wording = "Request for a copy of the delivery note";
+    proposed = { connection: "general", reply: "A subject line might help.", edits: [] };
+    revised = { reply: "Use this subject line:", draft: wording };
+    assess = () => ({ missingEdits: [], reply: "rewrite", draft: "rewrite", correctionRequested: false });
+    reviewDraft = input => {
+      expect(input.wording).to.equal(wording);
+      expect(input).not.to.have.property("reply");
+      return { requested: request, approvedWording: wording };
+    };
+    const result = await sendConversationTurn(scope, id, { id: randomUUID(), text: request });
+    expect(result.messages.at(-1)).to.include({ draft: wording, replyNeedsRetry: false });
+    revised.draft = "I accept the claimed costs.";
+    reviewDraft = () => ({ requested: request, approvedWording: wording });
+    const wrong = await sendConversationTurn(scope, id, { id: randomUUID(), text: request });
+    expect(wrong.messages.at(-1)).to.include({ draft: null, replyNeedsRetry: true });
   });
 
   it("delivers a separately verified requested draft when the proposed introduction is ungrounded", async () => {
@@ -677,6 +779,50 @@ describe("account conversation case corrections", () => {
       catch (err: any) { status = err.status ?? err.statusCode; }
       expect(status).to.equal(404);
     }
+  });
+
+  it("orders a pending place correction against destination edits using the database clock when the application clock is ahead or behind", async () => {
+    const original = await makeCase(), destination = await makeCase();
+    await openConversation(scope, id, original);
+    const transaction = prisma.$transaction.bind(prisma);
+    let skew = 300_000;
+    // Prisma's @default(now()) is normally supplied by its query engine. Emulate that
+    // clock on writes where the service relies on the implicit application default.
+    stub(prisma, "$transaction", (fn: any, options: any) => typeof fn !== "function" ? transaction(fn, options) :
+      transaction(tx => fn(new Proxy(tx, { get(target, key) {
+        if (key !== "clientConversationTurn") return Reflect.get(target, key);
+        const delegate = target.clientConversationTurn;
+        return new Proxy(delegate, { get(model, method) {
+          if (method !== "create") return Reflect.get(model, method);
+          return (args: {data: Record<string, unknown>}) => delegate.create({ ...args,
+            data: { createdAt: new Date(Date.now() + skew), ...args.data } as any });
+        } });
+      } })), options));
+    const sendPlace = async (town: string) => {
+      const text = "The incident happened in " + town + ".", turnId = randomUUID();
+      proposed = { connection:"separate", reply:"Which case should I use?", edits:[edit("place", town, text)] };
+      await sendConversationTurn(scope, id, {id:turnId, text});
+      return turnId;
+    };
+    const older = await sendPlace("Leeds");
+    await prisma.case.update({where:{id:destination},data:{jurisdiction:"Cardiff"}});
+    await chooseConversationCase(scope, id, older, "existing", destination);
+    expect((await ClientCaseSvc.load(scope.workspace, destination)).jurisdiction).to.equal("Cardiff");
+    skew = -300_000;
+    let moved = false;
+    stub(model, "getChatWonderSessionId", async () => {
+      if (!moved) {
+        moved = true;
+        await prisma.case.update({where:{id:destination},data:{jurisdiction:"Newport"}});
+      }
+      return "controlled";
+    });
+    const duringReview = await sendPlace("Bath");
+    await chooseConversationCase(scope, id, duringReview, "existing", destination);
+    expect((await ClientCaseSvc.load(scope.workspace, destination)).jurisdiction).to.equal("Newport");
+    const newer = await sendPlace("York");
+    await chooseConversationCase(scope, id, newer, "existing", destination);
+    expect((await ClientCaseSvc.load(scope.workspace, destination)).jurisdiction).to.equal("York");
   });
 
   it("rolls back the message, reply and conversation revision if the case plan was being replaced", async () => {

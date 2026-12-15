@@ -23,6 +23,7 @@ import { assertCaseFilingReviewed } from "./client-filing-audit.service";
 import { reviewPartyRoles } from "./intake-party-review";
 import { supersededAccountItems } from "./intake-account-review";
 import { retainSourcedIntake } from "../utils/client-intake-retention";
+import { withoutSuggestedQuestions } from "../utils/client-conversation-turn";
 import { buildIntakePrompt, parseIntakeReply, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, mergeCaseParticipants, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
@@ -615,9 +616,19 @@ export default class ClientIntakeSvc {
     const rows = (await IntakeChatRepo.listByCase(source.id)).filter((m) => m.role === "user" || m.role === "assistant");
     // The client's first message is where they tell what happened (a whole story, on the story-first
     // way in), so it's read in full; later turns are answers and are cut to MAX_MESSAGE_CHARS.
-    const firstId = rows.find((m) => m.role === "user")?.id;
-    const recent = rows.slice(-MAX_MESSAGES);
-    const first = firstId && rows.find((row) => row.id === firstId);
+    const offered = new Set<string>();
+    const evidenceRows = rows.flatMap(row => {
+      if (row.role === "assistant") {
+        for (const suggestion of row.suggestions ?? []) offered.add(suggestion);
+        return [row];
+      }
+      const content = withoutSuggestedQuestions(row.content, offered);
+      // Keep the original conversation and digests intact. Only client-authored passages can substantiate extracted facts.
+      return content ? [{ ...row, content }] : [];
+    });
+    const recent = evidenceRows.slice(-MAX_MESSAGES);
+    const first = evidenceRows.find(row => row.role === "user");
+    const firstId = first?.id;
     if (first && !recent.some((row) => row.id === first.id)) recent[0] = first;
     const messages = recent.map((m): IntakeMessageInput => ({
       id: m.id,

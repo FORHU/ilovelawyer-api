@@ -22,6 +22,14 @@ export interface ConversationProposal {
   edits: unknown[];
 }
 
+/** A suggested question can be typed or submitted from the composer. Its exact text
+ * supplies no evidence, but any additional words authored by the client still can. */
+export function withoutSuggestedQuestions(text: string, earlierSuggestions: ReadonlySet<string>): string {
+  if (!earlierSuggestions.size) return text;
+  const sentences = text.split(/(?<=[.!?。！？])(?=\s)|(?<=[\r\n])/u);
+  return sentences.filter(sentence => !/[?？]$/u.test(sentence.trimEnd()) || !earlierSuggestions.has(sentence.trim())).join("").trim();
+}
+
 const proposal = Joi.object({
   reply: Joi.string().trim().min(1).max(32000).required(),
   connection: Joi.string()

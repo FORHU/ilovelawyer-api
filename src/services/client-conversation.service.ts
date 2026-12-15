@@ -11,7 +11,7 @@ import { openIntakeMessage, sealIntakeMessageContent, sealIntakeSuggestions } fr
 import { openIntakeField, sealIntakeField } from "../utils/intake-field-crypto";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
 import { attachmentStatusReply, previousAccountAttachments } from "../utils/conversation-attachments";
-import { readConversationProposal } from "../utils/client-conversation-turn";
+import { readConversationProposal, withoutSuggestedQuestions } from "../utils/client-conversation-turn";
 import type { FactEdit } from "../utils/client-question-turn";
 import { chooseScopedFiling, filedContent, filingPassage, refersToEarlierPassage, reviewedFilingPassage, storedScope } from "../utils/conversation-filing";
 import { assertCaseFilingReviewed, caseFilingReviews } from "./client-filing-audit.service";
@@ -286,6 +286,10 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   const reservation = legacy?.reservation;
   if (reservation && reservation.caseId !== state.caseId) throw missing();
   if (legacy?.openingSourceId && (legacy.openingSourceId !== input.id || !state.caseId)) throw missing();
+  // Keep the time the client spoke, before model review or a later choice of case.
+  // The location-revision trigger uses the same PostgreSQL clock at millisecond precision.
+  const sourceTime = prior ? prior.createdAt : (await prisma.$queryRaw<{ at: Date }[]>`SELECT
+    (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3) AS at`)[0]!.at;
   const version = state.caseId ? await prisma.case.findFirstOrThrow({
     where: { id: state.caseId, ...owner(scope), status: "ACTIVE", clientPurgeAt: null }, select: { updatedAt: true },
   }) : null;
@@ -411,8 +415,14 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
     accountHistory.some(m => !history.some(h => h.id === m.id && h.text === m.text));
   const candidates = [...new Map([...proposal.edits, ...(assessment?.missingEdits ?? [])]
     .map(edit => [JSON.stringify(edit), edit])).values()];
-  const { accepted, rejected } = await reviewConversationEdits(scope, state.caseId, filingScope.text, candidates,
+  const earlierSuggestions = new Set((viewCaseId && caseView ? caseView.messages : state.messages)
+    .filter(m => m.role === "assistant").flatMap(m => m.suggestions));
+  const factText = withoutSuggestedQuestions(filingScope.text, earlierSuggestions);
+  const { accepted, rejected } = await reviewConversationEdits(scope, state.caseId, factText, factText ? candidates : [],
     assessment?.correctionRequested || candidates.some(e => e && typeof e === "object" && ("previous" in e || "replace" in e)) ? known : undefined);
+  const checked = assessment ? checkedSpeech(proposal, assessment) : null;
+  const suggestedQuestions = checked?.suggestions.length ? checked.suggestions :
+    assessment?.suggestedQuestion ? [assessment.suggestedQuestion] : [];
   const corrections = sealConversationEdits(accepted);
   let answerUnavailable = false;
   let replyNeedsRetry = false;
@@ -426,17 +436,23 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
       accepted,
       evidence,
       context.availableDocuments,
+      suggestedQuestions,
       input.language,
-    ) : "";
-    const revised = answer && assessment ? { reply: answer, draft: checkedSpeech(proposal, assessment).draft, suggestions: [] } :
-      await answerFromContext(readAccountHistory, accepted, assessment?.feedback, assessment?.draft === "rewrite", true,
-        assessment ? checkedSpeech(proposal, assessment).suggestions : []);
+    ) : null;
+    const revised = answer && checked ? { ...answer, draft: checked.draft } :
+      await answerFromContext(readAccountHistory, accepted, assessment?.feedback, assessment?.draft === "rewrite", true, suggestedQuestions);
     draftNeedsRetry = revised ? "incompleteDraft" in revised && !!revised.incompleteDraft : assessment?.draft === "rewrite";
     answerUnavailable = !revised;
     replyNeedsRetry = answerUnavailable || draftNeedsRetry;
     Object.assign(proposal, revised ?? unavailableAnswer(scope, context));
-  } else {
-    Object.assign(proposal, checkedSpeech(proposal, assessment));
+  } else if (checked) {
+    if (!checked.suggestions.length && suggestedQuestions.length) {
+      // The reviewer can propose new wording. A separate reader must approve it against the delivered answer.
+      const candidate = { ...checked, suggestions: suggestedQuestions };
+      const check = await assessConversation(scope, state.caseId, context, "", candidate, accepted, true);
+      if (check?.reply === "keep") checked.suggestions = checkedSpeech(candidate, check).suggestions;
+    }
+    Object.assign(proposal, checked);
   }
   async function acknowledge(tx: Db, turn: ClientConversationTurn, edits: FactEdit[]) {
     if (!assessment?.correctionRequested && !(rejected && answerUnavailable)) return;
@@ -493,6 +509,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
         id: input.id,
         conversationId: id,
         replyId: randomUUID(),
+        createdAt: sourceTime,
         text: sealIntakeMessageContent(text),
         reply: sealIntakeMessageContent(redact(scope, proposal.reply)),
         replyNeedsRetry,
