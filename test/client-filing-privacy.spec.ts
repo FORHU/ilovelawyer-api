@@ -158,12 +158,17 @@ describe("filing privacy through account and case conversations", () => {
     stub(queue, "enqueue", (j: unknown) => { job = j; });
     const { messageId } = await Chat.enqueueIntakeGeneration(scope.workspace, scope.userId, caseId!,
       "Keep this out of the case. My key is BIRCH-28.", []);
+    // Older job rows persisted the raw request while waiting for transcription or a reply.
+    await prisma.intakeMessage.update({ where: { id: messageId }, data: { content: "Unreviewed legacy request BIRCH-28" } });
     const before = await Chat.listMessages(scope.workspace, scope.userId, caseId!);
     expect(JSON.stringify(before)).not.to.include("BIRCH-28");
+    const source = () => caseConversationSource(scope, caseId!, messageId).then(() => "visible", (e: Error) => e.message);
+    expect(await source()).to.equal("Case source not found.");
     await Chat.cancelIntakeGeneration(scope.workspace, scope.userId, caseId!, messageId);
     await Chat.processIntakeGenerationJob(job);
     const after = await Chat.listMessages(scope.workspace, scope.userId, caseId!);
     expect(JSON.stringify(after)).not.to.include("BIRCH-28");
+    expect(await source()).to.equal("Case source not found.");
   });
   it("runs a queued legacy Interview under the same privacy review and completes a redelivery once", async () => {
     const Chat = (await import("../src/services/intake-chat.service")).default;

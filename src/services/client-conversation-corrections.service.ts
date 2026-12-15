@@ -197,6 +197,7 @@ export async function independentConversationAnswer(scope: Scope, caseId: string
 export async function fileConversationEdits(tx: Prisma.TransactionClient, scope: Scope, caseId: string, messageId: string, sealed: string | null): Promise<FactEdit[]> {
   if (!sealed) return [];
   const message = await tx.intakeMessage.findFirst({ where: { id: messageId, caseId, userId: scope.userId, role: "user",
+    OR: [{ replyStatus: null }, { replyStatus: "DONE" }],
     case: { organizationId: scope.workspace.id, userId: scope.userId, status: "ACTIVE", clientPurgeAt: null } },
     select: { content: true, createdAt: true, case: { select: { clientLocationUpdatedAt: true } } } });
   if (!message) throw new HttpError("Case message not found.", 404);
@@ -211,7 +212,7 @@ export async function fileConversationEdits(tx: Prisma.TransactionClient, scope:
   const recorded = plan.turns?.find(t => t.messageId === messageId);
   if (recorded) return recorded.edits ?? [];
 
-  const messages = await tx.intakeMessage.findMany({ where: { caseId, userId: scope.userId, role: "user" },
+  const messages = await tx.intakeMessage.findMany({ where: { caseId, userId: scope.userId, role: "user", OR: [{ replyStatus: null }, { replyStatus: "DONE" }] },
     select: { id: true, content: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
   const positions = new Map(messages.map((m, i) => [m.id, i]));
   const position = positions.get(messageId)!;

@@ -142,7 +142,7 @@ export async function caseConversationSource(scope: Scope, caseId: string, messa
   await ClientCaseSvc.load(scope.workspace, caseId);
   await assertCaseFilingReviewed(caseId);
   const row = await prisma.intakeMessage.findFirst({
-    where: { caseId, id: messageId, role: "user", userId: scope.userId },
+    where: { caseId, id: messageId, role: "user", userId: scope.userId, OR: [{ replyStatus: null }, { replyStatus: "DONE" }] },
     select: { id: true, role: true, content: true, documentIds: true },
   });
   const message = row && openIntakeMessage(row);
