@@ -19,6 +19,7 @@ describe("account conversation case corrections", () => {
   let id: string;
   let proposed: object;
   let review: (p: any) => object;
+  let reviewAnswer: (p: any) => object;
   let seenContext: any;
   let seenReview: any;
   const restores: (() => void)[] = [];
@@ -39,12 +40,15 @@ describe("account conversation case corrections", () => {
     id = randomUUID();
     seenContext = seenReview = null;
     review = data => ({ accepted: data.proposed.map((_: unknown, i: number) => i) });
+    reviewAnswer = () => ({ requestQuote: null, sentences: [] });
     stub(ClientBillingSvc, "pricing", async () => ({ case: { credits: 0 } }));
     stub(ClientIntakeSvc, "scheduleAuto", async () => {});
     stub(model, "getChatWonderSessionId", async () => "controlled");
     stub(model, "callChatWonderRest", async (prompt: string) => {
       if (prompt.startsWith("[intake file]")) {
-        seenReview = JSON.parse(prompt.slice(prompt.indexOf("\n") + 1));
+        const input = JSON.parse(prompt.slice(prompt.indexOf("\n") + 1));
+        if ("proposedSentences" in input) return { response: JSON.stringify(reviewAnswer(input)) };
+        seenReview = input;
         return { response: JSON.stringify(review(seenReview)) };
       }
       seenContext = JSON.parse(prompt.slice("[intake conversation] ".length));
@@ -139,6 +143,37 @@ describe("account conversation case corrections", () => {
     expect(state.messages.at(-1)?.text).to.include("Alin ang gusto mong itama").and.not.include("kalaban");
     expect(state.messages.find(m => m.role === "user")?.text).to.equal(text);
     expect(await CaseQuestionsRepo.find(caseId)).to.equal(null);
+  });
+
+  it("preserves an independently verified answer to a direct request alongside a rejected correction", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    const request = "Can you suggest a neutral subject line for an email requesting an update?";
+    const text = "Robin spoke in the meeting. " + request;
+    const answer = "A neutral subject line would be “Request for an update”.";
+    proposed = { connection: "current", reply: "I’ve marked Robin as the opponent. " + answer, edits: [
+      { ...edit("otherSide", "Robin", "Robin spoke in the meeting."), people: [{ name: "Robin", kind: "opponent" }] },
+    ] };
+    review = () => ({ accepted: [] });
+    reviewAnswer = data => {
+      expect(data.acceptedEdits).to.be.empty;
+      expect(data.proposedSentences).to.deep.equal(["I’ve marked Robin as the opponent.", answer]);
+      return { requestQuote: request, sentences: [1] };
+    };
+    const state = await sendConversationTurn(scope, id, { id: randomUUID(), text });
+    expect(state.messages.at(-1)?.text).to.equal(answer + "\n\nI’ve kept your message in our conversation. Which detail should I correct, and what should it say?");
+    expect(await CaseQuestionsRepo.find(caseId)).to.equal(null);
+  });
+
+  it("discards an ungrounded answer selection when every proposed correction fails structural validation", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    const text = "I don’t know the amount.";
+    proposed = { connection: "current", reply: "The file shows a £200 payment.", edits: [edit("status", "£200")] };
+    reviewAnswer = () => ({ requestQuote: "What amount did I pay?", sentences: [0] });
+    const state = await sendConversationTurn(scope, id, { id: randomUUID(), text });
+    expect(state.messages.at(-1)?.text).not.to.include("£200");
+    expect(state.messages.at(-1)?.text).to.include("Which detail should I correct");
   });
 
   it("defers pending corrections until the user chooses a destination and refuses a different owner or assistant message", async () => {
