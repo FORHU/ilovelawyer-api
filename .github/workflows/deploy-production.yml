@@ -240,6 +240,21 @@ jobs:
           OWN_STRIPE_ACCOUNT_SITES: ${{ vars.OWN_STRIPE_ACCOUNT_SITES }}
           # Who's emailed when client requests expire unclaimed (comma-separated). Unset: logged only.
           OPS_ALERT_EMAILS: ${{ vars.OPS_ALERT_EMAILS }}
+          # graphify: the client document-graph service, deployed from FORHU/forhu-graphify
+          # by its own Deploy Production workflow. Off unless GRAPHIFY_ENABLED is "true" --
+          # with it off this API publishes no graphify events and the client graph routes
+          # answer 404 GRAPHIFY_DISABLED, which is the safe default and what production did
+          # before graphify existed there.
+          #
+          # GRAPHIFY_API_URL is a container name on the ilovelawyer-prod network
+          # (http://graphify-api:3005), not a public hostname: graphify has no Caddy vhost
+          # here either. GRAPHIFY_API_KEY and GRAPHIFY_CALLBACK_SECRET must hold the SAME
+          # values as the `production` environment of FORHU/forhu-graphify -- they are one
+          # shared secret between the two services, not two independent ones.
+          GRAPHIFY_ENABLED: ${{ vars.GRAPHIFY_ENABLED }}
+          GRAPHIFY_API_URL: ${{ vars.GRAPHIFY_API_URL }}
+          GRAPHIFY_API_KEY: ${{ secrets.GRAPHIFY_API_KEY }}
+          GRAPHIFY_CALLBACK_SECRET: ${{ secrets.GRAPHIFY_CALLBACK_SECRET }}
           USE_JEV_PROPOSITION: ${{ vars.USE_JEV_PROPOSITION }}
           USE_JEV_VALIDITY: ${{ vars.USE_JEV_VALIDITY }}
           USE_JEV_MESSAGE_TRIAGE: ${{ vars.USE_JEV_MESSAGE_TRIAGE }}
@@ -274,6 +289,13 @@ jobs:
           printf 'NODE_ENV=production\n'                    > env.tmp
           printf 'PORT=%s\n' '${{ env.APP_PORT }}'         >> env.tmp
           printf 'AWS_REGION=%s\n' '${{ env.AWS_REGION }}' >> env.tmp
+
+          # Not a secret and not a variable: the queue name is fixed by
+          # forhu-terraform-v2/ilovelawyer-prod/graphify-queues.tf, and the other
+          # *_QUEUE_URL values being secrets is why several of them are quietly empty
+          # today. Unprefixed `graphify-events` -- the dev- pair belongs to the dev host.
+          printf 'GRAPHIFY_EVENTS_QUEUE_URL=https://sqs.%s.amazonaws.com/%s/graphify-events\n' \
+            '${{ env.AWS_REGION }}' '${{ env.ACCOUNT_ID }}' >> env.tmp
 
           # Written only when set. The old workflow wrote every name
           # unconditionally, which is why CLOUDFRONT_URL and
@@ -319,7 +341,8 @@ jobs:
             MAX_CASES_PER_ACCOUNT CASE_SPEND_LIMIT_USD \
             CLIENT_PAYMENT_PROVIDER LAWYER_PAYMENT_PROVIDER \
             FORHU_PAYMENT_URL FORHU_PAYMENT_API_KEY FORHU_PAYMENT_CALLBACK_SECRET OWN_STRIPE_ACCOUNT_SITES \
-            OPS_ALERT_EMAILS
+            OPS_ALERT_EMAILS \
+            GRAPHIFY_ENABLED GRAPHIFY_API_URL GRAPHIFY_API_KEY GRAPHIFY_CALLBACK_SECRET
           do
             add "$name" "$(printenv "$name" || true)"
           done
@@ -329,6 +352,15 @@ jobs:
           if printf '%s\n' "${CLIENT_PAYMENT_PROVIDER:-}" "${LAWYER_PAYMENT_PROVIDER:-}" | grep -qix stripe \
              && { [ -z "${FORHU_PAYMENT_URL:-}" ] || [ -z "${FORHU_PAYMENT_API_KEY:-}" ] || [ -z "${FORHU_PAYMENT_CALLBACK_SECRET:-}" ]; }; then
             echo "::error::A payment provider is \"stripe\" but FORHU_PAYMENT_URL, FORHU_PAYMENT_API_KEY or FORHU_PAYMENT_CALLBACK_SECRET is unset."
+            exit 1
+          fi
+
+          # All three or none. With GRAPHIFY_ENABLED=true but no URL or key, every client
+          # graph route 500s and every event published is one graphify cannot be asked
+          # about. Refuse to deploy instead.
+          if [ "${GRAPHIFY_ENABLED:-}" = "true" ] \
+             && { [ -z "${GRAPHIFY_API_URL:-}" ] || [ -z "${GRAPHIFY_API_KEY:-}" ] || [ -z "${GRAPHIFY_CALLBACK_SECRET:-}" ]; }; then
+            echo "::error::GRAPHIFY_ENABLED is true but GRAPHIFY_API_URL, GRAPHIFY_API_KEY or GRAPHIFY_CALLBACK_SECRET is unset."
             exit 1
           fi
 
