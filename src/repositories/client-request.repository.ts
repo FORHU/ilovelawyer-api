@@ -7,6 +7,7 @@ import prisma from "../lib/prisma";
 import { shownStatus } from "../utils/client-request-status";
 import { PRACTICE_AREAS_INCLUDE } from "./practice-area.repository";
 import { closeOpenQuotations } from "./quotation.repository";
+import { withDocumentRevisions } from "./client-intake.repository";
 
 /** A request is open until it's closed, expired or withdrawn; a case has at most one open. */
 export const CLOSED_REQUEST_STATUSES: ClientRequestStatus[] = ["CLOSED", "EXPIRED", "WITHDRAWN"];
@@ -107,8 +108,8 @@ export default class ClientRequestRepo {
 
   /** The case's open request with its status, for deciding what a change to the case may do. */
   /** The case's open request, with how many lawyers are on it now (open claims). */
-  static async findLiveForCase(caseId: string) {
-    const live = await prisma.clientRequest.findFirst({
+  static async findLiveForCase(caseId: string, db: Prisma.TransactionClient = prisma) {
+    const live = await db.clientRequest.findFirst({
       where: { caseId, status: { notIn: CLOSED_REQUEST_STATUSES } },
       select: { id: true, status: true, _count: { select: { claims: { where: { outcome: null } } } } },
     });
@@ -300,7 +301,7 @@ export default class ClientRequestRepo {
   /** Everything the brief is written from (#508): the case, its parties and documents (names only,
    * so they can be taken out), the chat's consultation, and the client's name. */
   static async findForBrief(id: string) {
-    return prisma.clientRequest.findUnique({
+    const row = await prisma.clientRequest.findUnique({
       where: { id },
       include: {
         client: { select: { name: true, username: true, tenant: { select: { code: true } } } },
@@ -312,14 +313,17 @@ export default class ClientRequestRepo {
             ukJurisdiction: true,
             jurisdiction: true,
             clientSide: true,
-            parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } },
-            documents: { where: { status: "ACTIVE" }, select: { id: true, name: true, ragStatus: true }, orderBy: { createdAt: "asc" } },
+            parties: { select: { name: true, designation: true, intakeToolDraft: true }, orderBy: { id: "asc" } },
+            documents: { where: { status: "ACTIVE" }, select: { id: true, name: true, ragStatus: true, extractionRevision: true },
+              orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
           },
         },
         // Whether any lawyer is on it now: their brief, and any quote they sent, rest on it.
         claims: { where: { outcome: null }, select: { id: true }, take: 1 },
       },
     });
+    if (row) row.case.documents = await withDocumentRevisions(row.case.documents);
+    return row;
   }
 
   /** The status the client sees now (shownStatus): for the client-request:updated sent when one
@@ -541,7 +545,7 @@ export default class ClientRequestRepo {
       select: {
         caseId: true,
         client: { select: { name: true, username: true } },
-        case: { select: { parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } } } },
+        case: { select: { parties: { where: filedPartyWhere, select: { name: true, designation: true }, orderBy: { id: "asc" } } } },
       },
     });
   }
@@ -563,7 +567,7 @@ export default class ClientRequestRepo {
             ukJurisdiction: true,
             jurisdiction: true,
             clientSide: true,
-            parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } },
+            parties: { where: filedPartyWhere, select: { name: true, designation: true }, orderBy: { id: "asc" } },
             // #193: a document that couldn't be read never reaches the lawyer.
             documents: {
               where: { status: "ACTIVE", ragStatus: { not: "FAILED" }, ...(!includeClientDocuments && { id: { in: [] } }) },
@@ -590,3 +594,4 @@ export default class ClientRequestRepo {
     });
   }
 }
+import { filedPartyWhere } from "../constants/case-party.constants";

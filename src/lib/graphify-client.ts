@@ -20,12 +20,21 @@ export interface GraphifyConnections {
   connections: { document: { id: string; name: string; mimeType: string | null }; strength: number; links: Record<string, unknown>[] }[];
 }
 
+export interface GraphifyMention {
+  documentId: string;
+  chunkIndex: number;
+  page: number | null;
+  quote: string;
+  revision: string;
+  entity: { id: string; type: string; canonicalName: string };
+}
+
 /**
  * Calls ilovelawyer-graphify's /v1 routes with the shared service key. The caller has already checked the
  * client may open the case. Graphify being off answers 404 GRAPHIFY_DISABLED; graphify unreachable or
  * failing answers 503 GRAPHIFY_UNAVAILABLE; its own 400/404 pass through.
  */
-async function call<T>(method: "get" | "patch", path: string, options: { params?: Record<string, unknown>; data?: unknown; timeout?: number } = {}): Promise<T> {
+async function call<T>(method: "get" | "patch" | "post", path: string, options: { params?: Record<string, unknown>; data?: unknown; timeout?: number } = {}): Promise<T> {
   if (!graphifyEnabled()) throw new HttpError("The document graph is not available", 404, "GRAPHIFY_DISABLED");
   try {
     const res = await axios.request<T>({
@@ -49,6 +58,11 @@ async function call<T>(method: "get" | "patch", path: string, options: { params?
 const enc = encodeURIComponent;
 
 export default class GraphifyClient {
+  static evidenceMentions(caseId: string, query: string, limit: number) {
+    return call<{ caseId: string; mentions: GraphifyMention[] }>(
+      "post", `/cases/${enc(caseId)}/evidence-mentions`, { data: { query: query.slice(0, 2000), limit }, timeout: 1500 });
+  }
+
   static caseGraph(caseId: string, params: { kinds?: string; minConfidence?: number }, timeout?: number) {
     return call<GraphifyGraph>("get", `/cases/${enc(caseId)}/graph`, { params, timeout });
   }

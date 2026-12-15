@@ -1,3 +1,4 @@
+import LegacyConversationSvc from "../src/services/client-legacy-conversation.service";
 /** The Questions step's list (ClientQuestionsSvc.start, POST /api/client/cases/:caseId/questions)
  * and its pure half (utils/client-questions-plan.ts). No live Postgres: repositories and services are
  * monkeypatched on their CommonJS module objects, same idiom as test/client-story.spec.ts. */
@@ -7,7 +8,7 @@ import request from "supertest";
 import app from "../src/app";
 import prisma from "../src/lib/prisma";
 import loginToken from "../src/utils/loginToken";
-import ClientQuestionsSvc, { stateOf } from "../src/services/client-questions.service";
+import ClientQuestionsSvc, { recordConversationEdits, stateOf } from "../src/services/client-questions.service";
 import ClientCaseSvc, { type ClientWorkspace } from "../src/services/client-case.service";
 import ClientIntakeSvc from "../src/services/client-intake.service";
 import CaseAccess from "../src/utils/case-access";
@@ -177,6 +178,36 @@ describe("Client questions", () => {
       expect(calls).to.equal(2);
     });
 
+    it("preserves a witness when a separate clause excludes that person from a payment", () => {
+      const evidence = "Jan witnessed the delivery. The payment went to Vera, not Morgan.";
+      const update = resolveParticipantEdit({ detail: "witnesses", evidence, value: "Jan",
+        people: [{ name: "Jan", kind: "witness" }] }, [{ name: "Morgan", kind: "witness", role: "witness" }]);
+      expect(update.value).to.equal("Morgan, Jan");
+      expect(update.replace).to.be.undefined;
+    });
+
+    it("applies a reviewed literal replacement only to its prior claim even within one source message", () => {
+      const room = "I paid 82 for the room.", chairs = "I rented 82 chairs.";
+      const raw = parseIntakeReply(JSON.stringify({ facts: [room, chairs].map(text => ({ text, sources: ["M1"] })), roleAndTerms: [
+        {text: room, sources:["M1"]}, {text: chairs, sources:["M1"]},
+      ] }), [], [{ id: "old", role: "user", text: room + " " + chairs, at: new Date() }])!;
+      const file = { ...raw, formFields: deriveFormFields({ ...raw, typeOfAction: [], venue: null }) };
+      file.missing = [{id:"chairs",question:"When were the 82 chairs returned?",why:"Identify the return date."}];
+      const evidence = "The room cost 86, not 82.";
+      const change: FactEdit = { detail: "terms", evidence, value: evidence, replace: {before:"82", after:"86"}, previous:{messageId:"old", quote:room} };
+      const updated = applyFactEdits(file as any, [{ id: "turn", messageId: "current", answer: evidence, skipped: false, question: "", why: "", edits: [change] }]);
+      expect(updated.facts.map(f => f.text)).to.have.members([room.replace("82", "86"), chairs]);
+      expect(updated.formFields.roleAndTerms.map(f => f.text)).to.have.members([evidence, chairs]);
+      expect(updated.missing[0]?.question).to.include("82 chairs");
+      const q = { id:"reasonGiven", detail:"reasonGiven", question:"Which venue issued the 82 chairs?", why:"Confirm the inventory.",
+        status:"OPEN", answer:null, chips:[], followUps:{} } as const;
+      const plan: QuestionPlan = { version:2, questions:[{...q, chips:[]},
+        { ...q, id:"terms", detail:"terms", chips:[], question:"When did you pay 82 for the room?" }], dropped:[] };
+      recordConversationEdits(plan, UK, evidence, "current", [change]);
+      expect(plan.questions[0].question).to.include("82 chairs");
+      expect(plan.questions[1].question).to.include("86 for the room");
+    });
+
     it("distinguishes a name replacement from adding an opponent or assigning an existing person another role", () => {
       const participants = ["North Ltd", "East Ltd"].map(name => ({ name, role: "employer", kind: "opponent" as const }));
       const addition: FactEdit = { detail: "otherSide", value: "West Ltd", evidence: "West Ltd was also involved.", people: [{ name: "West Ltd", kind: "opponent" }] };
@@ -309,12 +340,13 @@ describe("Client questions", () => {
       stash(ClientCaseSvc, ["load"]); stash(ClientIntakeSvc, ["get", "scheduleAuto"]);
       stash(IntakeChatRepo, ["listByCase", "hasPendingTurn"]); stash(CaseQuestionsRepo, ["find", "saveConversation"]);
       stash(chatWonder, ["callChatWonderRest", "getChatWonderSessionId"]); stash(IntakeChatSvc, ["forgetSession"]); stash(LlmUsageRepo, ["sumCostUsd"]);
-      const documents = [{ id: "doc-a", name: "letter.txt", ragStatus: "READY" }, { id: "doc-b", name: "copy.txt", ragStatus: "READY" }];
+      const documents = [{ id: "doc-a", name: "letter.txt", ragStatus: "READY", extractionRevision: "v1" },
+        { id: "doc-b", name: "copy.txt", ragStatus: "READY", extractionRevision: "v2" }];
       stash(GraphifyClient, ["caseGraph"]); stash(graphify, ["graphifyEnabled"]); stash(excerpts, ["buildFactExcerptPack"]);
       (graphify as any).graphifyEnabled = () => true;
       (GraphifyClient as any).caseGraph = async (caseId: string) => {
         expect(caseId).to.equal(CASE_ID);
-        return { attributes: { caseId }, nodes: documents.map(d => ({ key: d.id, attributes: {} })), edges: [
+        return { attributes: { caseId }, nodes: documents.map(d => ({ key: d.id, attributes: { extractionRevision: d.extractionRevision } })), edges: [
           { source: "doc-a", target: "doc-b", attributes: { kind: "VERSION_OF" } },
           { source: "doc-a", target: "archived", attributes: { kind: "SHARES_ENTITY" } },
         ] };
@@ -1361,13 +1393,13 @@ describe("Client questions", () => {
       stash(prisma.user as any, ["findUnique"]);
       stash(ClientCaseSvc, ["workspaceFor"]);
       stash(ConsentRepo, ["find"]);
-      stash(ClientQuestionsSvc, ["start"]);
+      stash(LegacyConversationSvc, ["start"]);
       role = "USER";
       sensitiveAgreed = true;
       (prisma.user as any).findUnique = async () => ({ role, name: "Sam Client", username: "sam.1234" });
       (ConsentRepo as any).find = async (_userId: string, purpose: string) => (purpose === "SENSITIVE_INFO" && sensitiveAgreed ? { withdrawnAt: null } : null);
       (ClientCaseSvc as any).workspaceFor = async (userId: string) => ({ ...UK, tenantCode: userId === "ph-client" ? "PH" : "UK" });
-      (ClientQuestionsSvc as any).start = async () => ({ status: "OPEN", total: 1, answered: 0, skipped: 0, current: { id: "goal" }, history: [] });
+      (LegacyConversationSvc as any).start = async () => ({ status: "OPEN", total: 1, answered: 0, skipped: 0, current: { id: "goal" }, history: [] });
     });
 
     it("answers with where the questions are", async () => {
@@ -1390,13 +1422,13 @@ describe("Client questions", () => {
     });
 
     it("answers and skips, refusing an answer with no text or an unknown way of giving it", async () => {
-      stash(ClientQuestionsSvc, ["answer", "skip"]);
+      stash(LegacyConversationSvc, ["answer", "skip"]);
       const seen: unknown[] = [];
-      (ClientQuestionsSvc as any).answer = async (_ws: unknown, _u: string, _c: string, input: unknown) => {
+      (LegacyConversationSvc as any).answer = async (_ws: unknown, _u: string, _c: string, input: unknown) => {
         seen.push(input);
         return { status: "OPEN" };
       };
-      (ClientQuestionsSvc as any).skip = async (_ws: unknown, _u: string, _c: string, input: unknown) => {
+      (LegacyConversationSvc as any).skip = async (_ws: unknown, _u: string, _c: string, input: unknown) => {
         seen.push(input);
         return { status: "OPEN" };
       };

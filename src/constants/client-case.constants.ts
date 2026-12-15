@@ -6,7 +6,7 @@ export const CLIENT_CASE_WHERE_MAX_LENGTH = 120;
 export const CLIENT_MESSAGE_MAX_LENGTH = 4000;
 /** A new client's story, told before any question is asked (POST /client/cases/story). Long enough
  * for ten minutes of speech; short enough to sit in one extraction prompt in full. */
-export const CLIENT_STORY_MIN_LENGTH = 20;
+export const CLIENT_STORY_MIN_LENGTH = 1;
 export const CLIENT_STORY_MAX_LENGTH = 8000;
 /** "Something's not right" after reading what we understood: a fix, not a second story. */
 export const CLIENT_STORY_CORRECTION_MAX_LENGTH = 1500;

@@ -1,3 +1,4 @@
+import { assertCaseFilingReviewed, caseFilingReviews } from "./client-filing-audit.service";
 import { approvalPermissions, isKrConsultationVersion, krSharingVersion } from "../markets/kr/consultation";
 import logger from "../utils/logger";
 import KrApprovalEmail from "../markets/kr/approval-alert";
@@ -176,6 +177,7 @@ function assertScopedWorkspace(request: LawyerRequest, lawyer: LawyerContext) {
 }
 
 async function toDto(r: LawyerRequest, lawyerId: string, terms: LawyerTerms, brief: unknown = r.brief, money: EngagementMoney | null = null) {
+  if (brief && (await caseFilingReviews([r.caseId])).get(r.caseId)?.quarantine) brief = null;
   const mine = r.claims.find((c) => c.lawyerId === lawyerId);
   return {
     id: r.id,
@@ -308,7 +310,8 @@ export default class ClientRequestLawyerSvc {
         ClientRequestLawyerSvc.offeredTo(r, lawyer.userId, profile, now),
     );
     const start = (query.page - 1) * query.limit;
-    return { total: inbox.length, data: await Promise.all(inbox.slice(start, start + query.limit).map((r) => toDto(r, lawyer.userId, fee))) };
+    return { total: inbox.length, data: await Promise.all(inbox.slice(start, start + query.limit).map(async r =>
+      toDto(r, lawyer.userId, fee, r.brief ? await ClientRequestBriefSvc.current(r.id, false) : null))) };
   }
 
   /** One request: routed to them and still open to joining (inside its 48h, with a place free), or
@@ -477,6 +480,7 @@ export default class ClientRequestLawyerSvc {
    */
   static async parties(lawyer: LawyerContext, id: string) {
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
+    await assertCaseFilingReviewed(request.caseId);
     if (isKrConsultationVersion(request.consentVersion)) {
       const granted = await ClientRequestRepo.consentedConflictNames(id, lawyer.userId, krSharingVersion(!!request.disclosure));
       if (!granted) throw new HttpError("이름 제공 동의가 필요합니다.", 403, "CONSENT_REQUIRED");
@@ -516,6 +520,7 @@ export default class ClientRequestLawyerSvc {
    */
   static async intakePackage(lawyer: LawyerContext, id: string): Promise<IntakePackageForLawyer> {
     const request = await ClientRequestLawyerSvc.engagedRequest(lawyer, id, "This request isn't engaged.");
+    await assertCaseFilingReviewed(request.caseId);
     if (request.disclosure) {
       const disclosure = readDisclosure(request.disclosure);
       if (disclosure.lawyerId !== lawyer.userId) throw NOT_FOUND();

@@ -10,10 +10,12 @@ import { siteDay } from "./client-site-day";
  * enough that most citations stopped matching. Messages get the same treatment here (M1, M2, …).
  */
 import crypto from "crypto";
-import { docsForPrompt, documentHandles, excerptsWithHandles, resolveDocumentRef, type CaseDoc } from "./case-document-handles";
+import { docsForPrompt, documentHandles, excerptsWithHandles, resolveDocumentRef } from "./case-document-handles";
 import type { CaseIntake, IntakeEvent, IntakeFormFields, IntakeItem, IntakePerson, IntakeSource, IntakeStoryLine } from "../types/client-intake";
 import { CLIENT_STORY_MAX_LENGTH } from "../constants/client-case.constants";
 import { UK_JURISDICTIONS } from "../types/client-handoff";
+import type { Passage } from "./case-document-excerpts";
+import { containsSourceQuote } from "./intake-document-provenance";
 
 export interface IntakeMessageInput {
   id: string;
@@ -22,7 +24,7 @@ export interface IntakeMessageInput {
   at: Date;
 }
 
-function sourceSentences(text: string): string[] {
+export function sourceSentences(text: string): string[] {
   return text.trim().split(/(?<=[.!?。！？])\s+|[\r\n]+/u).filter(Boolean);
 }
 
@@ -51,6 +53,8 @@ export function incidentTownInstruction(uk: boolean, numbered = false): string {
 export interface IntakeDocumentInput {
   id: string;
   name: string;
+  extractionRevision?: string | null;
+  passages?: (Passage & { handle: string })[];
   /** The client's note on it (the evidence step), opened; shown beside its name. */
   note?: string | null;
 }
@@ -116,8 +120,16 @@ export function hasStoryPlaceholderDetails(caseDetails: { title: string; caseAre
 /** The deterministic part of `people`: the parties the client entered on the case form.
  * CASE_DETAILS-sourced, never asked of the AI — see the contract's note on why: a form field is
  * already client-confirmed, so there's nothing to extract and nothing to get wrong. */
-export function caseDetailsPeople(parties: { name: string; designation: string }[]): { name: string; role: string }[] {
-  return parties.map((p) => ({ name: p.name, role: p.designation }));
+export function caseDetailsPeople(parties: { name: string; designation: string; intakeToolDraft?: boolean | null }[], sourced: IntakePerson[] = []): { name: string; role: string }[] {
+  return parties.filter(p => {
+    if (p.intakeToolDraft) return false;
+    if (p.intakeToolDraft !== null) return true;
+    // Historical rows lack provenance. Keep them unless the same name has one
+    // different, transcript-sourced role and no corroboration for the old role.
+    const named = sourced.filter(person => person.name.toLowerCase() === p.name.toLowerCase());
+    return !named.length || named.some(person => participantKind(person) === participantKind({ role: p.designation })) ||
+      !named.every(person => person.sources.some(s => s.kind === "CLIENT"));
+  }).map((p) => ({ name: p.name, role: p.designation }));
 }
 
 export function participantKind(person: Pick<IntakePerson, "kind" | "role">): NonNullable<IntakePerson["kind"]> {
@@ -259,7 +271,19 @@ export function readinessBlock(criteria: { label: string; met: boolean }[]): str
 export function intakeFacts(intake: CaseIntake) {
   const fields = intake.formFields;
   const texts = (items: IntakeItem[] | undefined) => items?.map((item) => item.text);
+  const claims = [...intake.people, ...intake.timeline, ...intake.facts, ...intake.goals, ...intake.deadlines, ...intake.conflicts,
+    ...(fields.relationship ?? []), ...(fields.roleAndTerms ?? []), ...(fields.reasonGiven ?? []), ...(fields.currentStatus ?? []),
+    ...(fields.incidentTown ? [fields.incidentTown] : [])];
+  const participants = new Map(intake.people.map(p => [p.id, { name: p.name, kind: participantKind(p) }]));
   return {
+    snapshotStatus: intake.status, generatedAt: intake.generatedAt,
+    provenance: claims.filter(c => c.sources?.length).map(c => ({
+      claim: "description" in c ? c.description : "name" in c && "role" in c ? `${c.name} · ${c.role}` : c.text,
+      ...(participants.has(c.id) && { participant: participants.get(c.id) }),
+      sources: c.sources.map(s => ({ author: s.kind, ...(s.messageId && { messageId: s.messageId }),
+        ...(s.documentId && { documentId: s.documentId, name: s.documentName, page: s.page,
+          extractionRevision: s.extractionRevision, chunkIds: s.chunkIds }), ...(s.quote && { quote: s.quote }) })),
+    })),
     people: intake.people.map(({ name, role, kind }) => ({ name, role, kind })),
     opponents: fields.opponents?.map((p) => p.name), witnesses: fields.witnesses?.map(p => p.name), incidentTown: fields.incidentTown?.text,
     venue: fields.venue, relationship: texts(fields.relationship), terms: texts(fields.roleAndTerms),
@@ -311,16 +335,16 @@ suggestedTitle and suggestedAreas need no sources.`
       .map((d, i) => `${d.id}: ${d.name}${input.documents[i]?.note ? ` (the client's note: ${input.documents[i]!.note})` : ""}`)
       .join("\n") || "(none uploaded yet)";
 
-  return `${INTAKE_FILE_TAG} You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. Write the summary and other client-visible descriptions, questions and explanations in the language of the client's account. Preserve names, source quotations, and JSON keys and enum values. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
+  return `${INTAKE_FILE_TAG} You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. Write client-visible descriptions, questions and explanations in the language of the client's account. Preserve names, source quotations, and JSON keys and enum values. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
 
 Today's date is ${input.today}.
 
 ${caseDetailsBlock(input.caseDetails, input.parties, (input.tenantCode ?? "UK") === "UK")}
 
-Documents on this case (cite by their handle, e.g. D1):
+Documents on this case (use the passage identifiers below for citations):
 ${docList}
 
-Conversation (cite by its handle, e.g. M1):
+Conversation (M1, M2, …). Only the client's messages are evidence. The AI's questions, suggestions and drafts supply context and cannot substantiate a case detail:
 ${chatLines || "(no conversation yet)"}
 
 From the conversation and the documents only — never invent or infer anything not stated — extract:
@@ -328,7 +352,7 @@ From the conversation and the documents only — never invent or infer anything 
 - A building or street named only as an address is a location, not a participant.
 - Distinguish what has happened from what the client anticipates, who made each allegation, and what they want to prepare for. A threatened claim, hearing or complaint is not filed or scheduled unless the source says so.
 - ${incidentTownInstruction((input.tenantCode ?? "UK") === "UK", true)}
-- Apply the client's latest explicit correction to their own account across all fields, including the summary and storySoFar. A chat correction replaces the earlier detail. Describe the underlying event once with the corrected facts. Editing the case file is not an event in the dispute or an unresolved conflict. Preserve disagreements with independent sources. An assistant question repeating an earlier assumption is not evidence. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
+- Apply the client's latest explicit correction to their own account across all fields, including storySoFar. A chat correction replaces the earlier detail. Describe the underlying event once with the corrected facts. Editing the case file is not an event in the dispute or an unresolved conflict. Preserve disagreements with independent sources. An assistant question repeating an earlier assumption is not evidence. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
 - people: include every named person, company or organisation from the conversation and documents, even when their role is unclear. All names are needed for redaction. Give each their name as written without an attached grammatical particle, their role in the client's language, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
 - timeline: dated events, each with a date (YYYY-MM-DD if a full date is given, or null if not), datePrecision ("DAY"/"MONTH"/"YEAR"/"UNKNOWN"), and its source handle(s). Never work out a date yourself — only use one that is actually stated or computable from a stated relative date ("last Tuesday") against today's date.
 - facts: other important factual statements, each with its source handle(s).
@@ -344,43 +368,66 @@ From the conversation and the documents only — never invent or infer anything 
 - conflicts: unresolved disagreements about the case, with one source handle from each side. Omit superseded estimates when the client has already clarified which figure is correct.
 - storySoFar: up to ${STORY_SO_FAR_MAX} short lines that tell the client back the most important things they told us, so they can check we understood. Write each line to the client ("You…", "Your manager…"), in the same language the client wrote in, in plain everyday words with no legal terms. Put the one key detail of each line — a date, an amount, or the key fact — between ** and ** (e.g. "Your manager let you go on **3 March 2026**, effective immediately."), and use no other formatting. Each line has a kind: "DEADLINE" for a date by which something must be done that the client or a document actually stated, "FACT" for anything else. Never add advice, a legal view, or anything the client didn't say.${suggestInstructions}
 
-Put citations in the structured sources arrays. Write the summary in plain text, without Markdown or internal source handles. Every sourced item must cite a real handle (Mn for the conversation, Dn p.N for a document, with the page if known). Do not repeat the known case details above as if you'd found them in the conversation.
+Put citations in the structured sources arrays. Cite client messages as "M1". Cite each document passage as {"passage":"P1","quote":"exact wording from that passage, with qualifications"}. Use only passage handles printed below. The API resolves the document, revision and page. Do not repeat the known case details above as if you'd found them in the conversation.
 
 ${input.documentExcerpts}
 
-The "summary" must be consistent with every other field you produce here, not written as if the documents list or excerpts above didn't exist. If a document is listed above, the summary must not say no documents were provided — say what they show instead, or that they're still being read if excerpts aren't available yet. If "timeline"/"facts" below cite a document for something, the summary citing or contradicting that same fact must agree with it.
+The API composes the overview from verified statements. Return null for summary.
 
 Reply with only this JSON and nothing else, omitting a list entirely (as []) when there's nothing to put in it:
-{"summary": "short, neutral, third person, in the client's language, no legal conclusions", "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sentence": 1, "sources": ["M1"]${(input.tenantCode ?? "UK") === "UK" ? ', "ukJurisdiction": null' : ""}}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "sources": ["M1"]}], "accountDetails": [{"kind":"originalTerms|actualPayment|amountInDispute|offer|laterDevelopment","text":"exact source clause","sources":["M1"]}], "reasonGiven": [{"text": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", "D1 p.2"]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
+{"summary": null, "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sentence": 1, "sources": ["M1"]${(input.tenantCode ?? "UK") === "UK" ? ', "ukJurisdiction": null' : ""}}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "sources": ["M1"]}], "accountDetails": [{"kind":"originalTerms|actualPayment|amountInDispute|offer|laterDevelopment","text":"exact source clause","sources":["M1"]}], "reasonGiven": [{"text": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", {"passage":"P1","quote":"exact document wording"}]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
 }
 
 interface RawSourced {
   sources?: unknown;
 }
 
-function parseSourceHandle(raw: unknown, docs: CaseDoc[], messages: IntakeMessageInput[]): IntakeSource | null {
+function parseSourceHandle(raw: unknown, docs: IntakeDocumentInput[], messages: IntakeMessageInput[]): IntakeSource | null {
+  let passageHandle: string | undefined, quote: unknown, suppliedPage: unknown;
+  if (raw && typeof raw === "object" && "passage" in raw && typeof raw.passage === "string") {
+    passageHandle = raw.passage.trim().toUpperCase();
+    quote = "quote" in raw ? raw.quote : null;
+    suppliedPage = "page" in raw ? raw.page : undefined;
+    raw = passageHandle;
+  }
   if (typeof raw !== "string") return null;
   const value = raw.trim();
   const pageMatch = /^(.+?)\s+p\.?\s*(\d+)$/i.exec(value);
   const ref = pageMatch ? pageMatch[1]! : value;
   const page = pageMatch ? Number(pageMatch[2]) : null;
 
-  const docId = resolveDocumentRef(ref, docs);
-  if (docId) {
-    const doc = docs.find((d) => d.id === docId)!;
-    return { kind: "DOCUMENT", messageId: null, documentId: docId, documentName: doc.name, page: Number.isInteger(page) && page! > 0 ? page : null };
+  const docId = !passageHandle && resolveDocumentRef(ref, docs);
+  if (docId || passageHandle) {
+    const doc = docs.find(d => passageHandle ? d.passages?.some(p => p.handle === passageHandle) : d.id === docId);
+    if (!doc?.extractionRevision) return null;
+    const matches = doc.passages?.filter(p => p.caseDocumentId === doc.id && (passageHandle
+      ? p.handle === passageHandle && (suppliedPage === undefined || suppliedPage === p.pageNumber) && containsSourceQuote(p.text, quote)
+      : page === null || p.pageNumber === page)) ?? [];
+    if (matches.length !== 1 || !matches[0]?.text.trim() || !matches[0].chunkIds.length) return null;
+    const passage = matches[0];
+    return { kind: "DOCUMENT", messageId: null, documentId: doc.id, documentName: doc.name, page: passage.pageNumber,
+      quote: typeof quote === "string" ? quote : passage.text, chunkIds: passage.chunkIds, extractionRevision: doc.extractionRevision };
   }
   const msgId = resolveMessageRef(ref, messages);
   if (msgId && messages.some((m) => m.id === msgId && m.role === "user")) return { kind: "CLIENT", messageId: msgId, documentId: null, documentName: null, page: null };
   return null;
 }
 
-function parseSources(raw: RawSourced, docs: CaseDoc[], messages: IntakeMessageInput[]): IntakeSource[] {
+function parseSources(raw: RawSourced, docs: IntakeDocumentInput[], messages: IntakeMessageInput[]): IntakeSource[] {
   const list = Array.isArray(raw.sources) ? raw.sources : [];
-  const resolved = list.map((s) => parseSourceHandle(s, docs, messages)).filter((s): s is IntakeSource => s !== null);
+  const found = list.map((s) => parseSourceHandle(s, docs, messages));
+  // The text of a claim relying on several records cannot survive the loss of one of them.
+  if (found.some((s, i) => !s && !/^\[?m\d+\]?$/i.test(String(list[i]).trim()))) return [];
+  const resolved = found.filter((s): s is IntakeSource => s !== null);
+  const claim = "text" in raw ? str(raw.text).replace(/\*\*/gu, "") : "";
+  for (const source of resolved) if (claim && source.kind === "CLIENT") {
+    const message = messages.find(m => m.id === source.messageId && m.role === "user");
+    const sentence = message && sourceSentences(message.text).find(s => s === claim);
+    if (sentence) source.quote = sentence;
+  }
   const seen = new Set<string>();
   return resolved.filter((s) => {
-    const key = `${s.kind}:${s.messageId ?? ""}:${s.documentId ?? ""}:${s.page ?? ""}`;
+    const key = JSON.stringify([s.kind, s.messageId, s.documentId, s.chunkIds, s.quote]);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -519,7 +566,7 @@ export function plainIntakeSummary(raw: unknown): string | null {
  * top-level `summary`. A conflict needs at least two surviving sources, or it's dropped: a single
  * source can't itself be a disagreement. A story line needs a source like any other item.
  * `areaCodes` are the site's case-area codes a suggestedAreas entry must be one of. */
-export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: IntakeMessageInput[], areaCodes: string[] = []): ParsedIntake | null {
+export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], messages: IntakeMessageInput[], areaCodes: string[] = []): ParsedIntake | null {
   const start = reply.indexOf("{");
   const end = reply.lastIndexOf("}");
   if (start < 0 || end <= start) return null;
@@ -542,7 +589,7 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
       const opposing = raw.kind === "opponent" || (raw.kind == null && participantKind({ role }) === "opponent");
       const nameInSource = sources.some((source) => source.kind === "DOCUMENT" ||
         messages.some((m) => m.id === source.messageId && m.text.toLowerCase().includes(name.toLowerCase())));
-      if (opposing && !nameInSource) return null;
+      if (!nameInSource) return null;
       const self = opposing && messages.some((m) => m.role === "user" && introducesSelf(m.text, name));
       const kind = self ? "unknown" : raw.kind;
       const supportedRole = self && participantKind({ role }) === "opponent" ? "unknown" : role;

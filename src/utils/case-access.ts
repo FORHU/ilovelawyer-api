@@ -81,7 +81,7 @@ export default class CaseAccess {
   static async loadAccessibleCase(caseId: string, userId: string) {
     const record = await prisma.case.findFirst({
       where: { id: caseId, ...CaseAccess.visibleWhere(userId) },
-      include: { parties: true },
+      include: { parties: { where: filedPartyWhere } },
     });
     if (!record) throw new HttpError("Case not found", 404);
     return record;
@@ -287,3 +287,4 @@ export default class CaseAccess {
     return record?.organization?.packageSku === "SOLO" ? 1 : 2;
   }
 }
+import { filedPartyWhere } from "../constants/case-party.constants";

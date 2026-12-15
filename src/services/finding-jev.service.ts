@@ -152,7 +152,7 @@ export default class FindingJevSvc {
   static async loadContext(caseId: string, findings: { category: FindingCategory; label: string }[]): Promise<CaseJevContext> {
     const [caseRow, parties, claims, timeline, contradictions, witnesses] = await Promise.all([
       prisma.case.findUnique({ where: { id: caseId }, select: { clientSide: true } }),
-      prisma.party.findMany({ where: { caseId } }),
+      prisma.party.findMany({ where: { caseId, ...filedPartyWhere } }),
       CaseClaimRepo.list(caseId),
       CaseTimelineRepo.list(caseId),
       EvidenceRepo.listContradictions(caseId),
@@ -262,3 +262,4 @@ export default class FindingJevSvc {
     return updated;
   }
 }
+import { filedPartyWhere } from "../constants/case-party.constants";

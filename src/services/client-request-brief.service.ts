@@ -1,4 +1,5 @@
 import { isKrConsultationVersion } from "../markets/kr/consultation";
+import { assertCaseFilingReviewed } from "./client-filing-audit.service";
 import crypto from "crypto";
 import type { ClientRequestStatus, Prisma } from "@prisma/client";
 import ClientRequestRepo from "../repositories/client-request.repository";
@@ -10,6 +11,7 @@ import { redactionPeople, redactBrief, type RedactionContext } from "../utils/br
 import { toAnonymisedIntake } from "../utils/client-intake-redaction";
 import ClientIntakeRepo from "../repositories/client-intake.repository";
 import { intakeFacts } from "../utils/client-intake-extract";
+import { INTAKE_SOURCE_VALIDATION_VERSION } from "../utils/intake-document-provenance";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import { excerptsWithHandles } from "../utils/case-document-handles";
 import type { AnonymisedIntake, CaseIntake } from "../types/client-intake";
@@ -106,13 +108,14 @@ type BriefSource = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findF
 export function briefFingerprint(source: BriefSource, latestMessageId: string | null, intakeFingerprint?: string | null): string {
   const c = source.case;
   const basis = JSON.stringify([
+    INTAKE_SOURCE_VALIDATION_VERSION,
     c.caseName,
     CaseAreaSvc.clientPicks(c),
     c.ukJurisdiction,
     c.jurisdiction,
     c.clientSide,
-    c.parties.map((p) => [p.name, p.designation]),
-    c.documents.map((d) => d.id),
+    c.parties.map(p => [p.name, p.intakeToolDraft ? null : p.designation]),
+    c.documents.map(d => [d.id, d.name, d.ragStatus, d.extractionRevision]),
     latestMessageId,
     source.note,
     intakeFingerprint ?? null,
@@ -160,7 +163,7 @@ function buildPrompt(source: BriefSource, caseAreas: string[], conversation: Con
     ...(korean ? [] : [`Part of the UK: ${c.ukJurisdiction ?? "not set"}`]),
     `Town or city: ${c.jurisdiction ?? "not set"}`,
     `The client is: ${c.clientSide === "CLAIMANT" ? "bringing the complaint" : c.clientSide === "RESPONDENT" ? "responding to one" : "not set"}`,
-    `Others involved: ${c.parties.map((p) => `${p.designation}`).join(", ") || "none listed"}`,
+    `Others involved: ${c.parties.filter(p => !p.intakeToolDraft).map(p => p.designation).join(", ") || "none listed"}`,
     `The client's note to the lawyer: ${source.note || "none"}`,
   ].join("\n");
   const chat = conversation.map((m) => `${m.from === "user" ? "Client" : "AI"} (${ukDay(m.at)}): ${m.text}`).join("\n\n");
@@ -228,6 +231,7 @@ export default class ClientRequestBriefSvc {
   static async generate(requestId: string): Promise<CaseBrief | null> {
     const source = await ClientRequestRepo.findForBrief(requestId);
     if (!source) return null;
+    await assertCaseFilingReviewed(source.caseId);
     if (source.disclosure) return source.brief as unknown as CaseBrief;
     if (isKrConsultationVersion(source.consentVersion)) return source.brief as unknown as CaseBrief;
     try {
@@ -285,9 +289,10 @@ export default class ClientRequestBriefSvc {
    * failed) and no lawyer is on the request. Several lawyers (phase 5): the request stays ROUTED while
    * they're on it, so it's the open claims that freeze it, not the status. For the lawyer-facing
    * reads (#509, #511). */
-  static async current(requestId: string): Promise<CaseBrief | null> {
+  static async current(requestId: string, refresh = true): Promise<CaseBrief | null> {
     const source = await ClientRequestRepo.findForBrief(requestId);
     if (!source) return null;
+    await assertCaseFilingReviewed(source.caseId);
     if (source.disclosure) return source.brief as unknown as CaseBrief;
     const stored = source.brief as unknown as CaseBrief | null;
     if (isKrConsultationVersion(source.consentVersion)) return stored;
@@ -295,7 +300,10 @@ export default class ClientRequestBriefSvc {
     const { latestMessageId } = await ClientRequestBriefSvc.conversationOf(source);
     const intakeFingerprint = (await ClientIntakeRepo.find(source.caseId))?.fingerprint;
     if (stored && source.briefFingerprint === briefFingerprint(source, latestMessageId, intakeFingerprint)) return stored;
-    return (await ClientRequestBriefSvc.generate(requestId)) ?? stored;
+    if (!refresh) return null;
+    const rebuilt = await ClientRequestBriefSvc.generate(requestId);
+    if (rebuilt || !stored) return rebuilt;
+    return ClientRequestBriefSvc.writeFallback(requestId);
   }
 
   /** A plain brief, written without the AI, for a request the AI couldn't summarise in time
@@ -305,6 +313,7 @@ export default class ClientRequestBriefSvc {
   static async writeFallback(requestId: string): Promise<CaseBrief | null> {
     const source = await ClientRequestRepo.findForBrief(requestId);
     if (!source || isKrConsultationVersion(source.consentVersion)) return null;
+    await assertCaseFilingReviewed(source.caseId);
     if (source.disclosure) return source.brief as unknown as CaseBrief;
     const site = siteOfBrief(source);
     const caseAreas = (await CaseAreaSvc.refsOf(CaseAreaSvc.clientPicks(source.case), site)).map((a) => a.name);

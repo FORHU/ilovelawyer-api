@@ -17,13 +17,13 @@ export interface RedactionContext {
 /** Use the current case-file role when replacing names in a brief. A name on the
  * original form can have been reclassified in the conversation since then. */
 export function redactionPeople(
-  parties: { name: string; designation: string }[],
+  parties: { name: string; designation: string; intakeToolDraft?: boolean | null }[],
   people: { name: string; kind?: string }[],
   generic: string,
   aliases: string[] = [],
 ): RedactionContext["people"] {
   const roles: Record<string, string> = { client: "the client", opponent: "the other side", witness: "a witness" };
-  const labels = new Map(parties.map(p => [p.name.trim().toLowerCase(), { name: p.name, label: labelForDesignation(p.designation) }]));
+  const labels = new Map(parties.map(p => [p.name.trim().toLowerCase(), { name: p.name, label: p.intakeToolDraft ? generic : labelForDesignation(p.designation) }]));
   for (const person of people) {
     const name = person.name?.trim();
     if (!name) continue;

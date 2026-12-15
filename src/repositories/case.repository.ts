@@ -1,3 +1,4 @@
+import { filedPartyWhere } from "../constants/case-party.constants";
 import { flagCaseFiles } from "./case-file-cleanup";
 import prisma from "../lib/prisma";
 import CaseAccess from "../utils/case-access";
@@ -72,6 +73,8 @@ export interface CaseData {
   clientSide?: ClientSide | null;
   notes?: string | null;
   parties?: PartyInput[];
+  /** The service-to-service intake tool can replace only its own proposed participants. */
+  intakeToolParties?: boolean;
   /** The language the case's AI analysis panels answer in (Case.language). Unset falls through to
    * the column's own "en" default — only KR-tenant creation sets this, to "ko". */
   language?: string;
@@ -96,7 +99,7 @@ export default class CaseRepo {
         ...caseFields,
         parties: parties ? { create: parties } : undefined,
       },
-      include: { parties: true },
+      include: { parties: { where: filedPartyWhere } },
     });
   }
 
@@ -127,14 +130,14 @@ export default class CaseRepo {
         ? {
             OR: [
               { caseName: { contains: search, mode: "insensitive" as const } },
-              { parties: { some: { name: { contains: search, mode: "insensitive" as const } } } },
+              { parties: { some: { ...filedPartyWhere, name: { contains: search, mode: "insensitive" as const } } } },
             ],
           }
         : {}),
     };
 
     const include = {
-      parties: true,
+      parties: { where: filedPartyWhere },
       views: { where: { userId }, select: { lastOpenedAt: true } },
       user: creatorSelect(scope),
     };
@@ -306,7 +309,7 @@ export default class CaseRepo {
   static async findById(id: string, scope: WorkspaceScope) {
     const record = await prisma.case.findFirst({
       where: { id, ...scopeWhere(scope), clientPurgeAt: null },
-      include: { parties: true, user: creatorSelect(scope) },
+      include: { parties: { where: filedPartyWhere }, user: creatorSelect(scope) },
     });
     return record ? withCreator(record, !scope.organizationId) : null;
   }
@@ -333,7 +336,7 @@ export default class CaseRepo {
   }
 
   static async update(id: string, scope: WorkspaceScope, data: CaseData) {
-    const { parties, ...caseFields } = data;
+    const { parties, intakeToolParties, ...caseFields } = data;
 
     const existing = await prisma.case.findFirst({ where: { id, ...scopeWhere(scope) }, select: { id: true } });
     if (!existing) return false;
@@ -342,9 +345,9 @@ export default class CaseRepo {
       await tx.case.update({ where: { id }, data: caseFields });
 
       if (parties) {
-        await tx.party.deleteMany({ where: { caseId: id } });
+        await tx.party.deleteMany({ where: { caseId: id, ...(intakeToolParties && { intakeToolDraft: true }) } });
         if (parties.length > 0) {
-          await tx.party.createMany({ data: parties.map((p) => ({ ...p, caseId: id })) });
+          await tx.party.createMany({ data: parties.map((p) => ({ ...p, caseId: id, intakeToolDraft: !!intakeToolParties })) });
         }
       }
     });
@@ -367,7 +370,7 @@ export default class CaseRepo {
   static async setStatus(id: string, scope: WorkspaceScope, status: CaseStatus) {
     const existing = await prisma.case.findFirst({ where: { id, ...scopeWhere(scope) }, select: { id: true } });
     if (!existing) return null;
-    return prisma.case.update({ where: { id }, data: { status }, include: { parties: true } });
+    return prisma.case.update({ where: { id }, data: { status }, include: { parties: { where: filedPartyWhere } } });
   }
 
   /** Stamped at the end of a full CaseRefreshSvc.refresh run — not scoped by organizationId

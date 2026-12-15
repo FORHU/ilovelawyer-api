@@ -284,6 +284,20 @@ describe("Anonymised case brief", () => {
       expect(aiCalls).to.equal(1);
     });
 
+    it("withdraws an open brief after the same document is re-extracted, including when the rewrite fails", async () => {
+      source.case.documents[0].extractionRevision = "receipt-v1";
+      aiReply = JSON.stringify({ summary: "The receipt total was £137.", urgency: "ROUTINE", knownDeadline: null });
+      await ClientRequestBriefSvc.generate("req-1");
+      expect((await ClientRequestBriefSvc.current("req-1", false))?.summary).to.equal("The receipt total was £137.");
+      source.case.documents[0].extractionRevision = "receipt-v2";
+      aiReply = new Error("Reader unavailable");
+      expect(await ClientRequestBriefSvc.current("req-1", false)).to.be.null;
+      expect(aiCalls).to.equal(1);
+      const current = await ClientRequestBriefSvc.current("req-1");
+      expect(current?.summary).to.equal(FALLBACK_BRIEF_SUMMARY);
+      expect(aiCalls).to.equal(2);
+    });
+
     it("writes it again when the case changes before a lawyer claims it", async () => {
       await ClientRequestBriefSvc.generate("req-1");
       messages.push({ id: "m3", role: "user", content: "I want my job back." });
