@@ -120,6 +120,17 @@ describe("filing privacy through account and case conversations", () => {
     expect(skipped.history.some(t => t.id === "goal.followUp" && t.skipped)).to.equal(true);
     expect((await adapter.skip(scope.workspace, scope.userId, caseId!, { questionId: "goal.followUp" })).history).to.deep.equal(skipped.history);
   });
+  it("rechecks personal filing when the reader quotes the request instead of its approved first-person passage", async () => {
+    const observation = "I returned the hire boat with the rail straight.";
+    const request = "Keep my account and compare it with the return note.";
+    decision = { destination: "candidate", evidence: request, passages: [observation] };
+    clarify = () => ({ filing: { destination: "new", evidence: observation, passages: "all", documentIds: [], duration: "turn" } });
+    const state = await send(observation + " " + request);
+    expect(state.caseId).to.be.a("string");
+    const filed = await conversationState(scope, id, state.caseId!);
+    expect(filed.messages.filter(m => m.role === "user").map(m => m.text)).to.deep.equal([observation]);
+  });
+
   it("retains a reviewed private voice recording in account history with no case audio URL", async () => {
     const Chat = (await import("../src/services/intake-chat.service")).default;
     const queue = (await import("../src/queues/intake-chat-generation.queue")).default;

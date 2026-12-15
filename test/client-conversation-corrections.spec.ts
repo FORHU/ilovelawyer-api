@@ -20,6 +20,7 @@ describe("account conversation case corrections", () => {
   let proposed: object;
   let malformedOnce: string | null;
   let review: (p: any) => object;
+  let roles: (p: any) => object;
   let reviewAnswer: (p: any) => object;
   let assess: (p: any) => object;
   let revised: {reply: string; draft?: string | null; suggestions?: string[]};
@@ -44,6 +45,7 @@ describe("account conversation case corrections", () => {
     seenContext = seenReview = null;
     malformedOnce = null;
     review = data => ({ accepted: data.proposed.map((_: unknown, i: number) => i) });
+    roles = () => ({ withdrawn: [] });
     reviewAnswer = () => ({ requestQuote: null, sentences: [] });
     assess = data => ({ missingEdits: [], reply: "keep", draft: "keep", suggestions: data.reviewTurn.suggestions.map((_: string, i: number) => i), correctionRequested: false });
     revised = { reply: "", suggestions: [], draft: null };
@@ -59,6 +61,7 @@ describe("account conversation case corrections", () => {
           return { response: JSON.stringify({ filing: { destination, evidence: input.clientMessage, passages: "all", documentIds: input.selectedDocumentIds, duration: "turn" }, ...assess(input) }) };
         }
         if ("proposedSentences" in input) return { response: JSON.stringify(reviewAnswer(input)) };
+        if ("roleCorrections" in input) return { response: JSON.stringify(roles(input)) };
         seenReview = input;
         return { response: JSON.stringify(review(seenReview)) };
       }
@@ -213,6 +216,75 @@ describe("account conversation case corrections", () => {
     expect((await ClientIntakeSvc.get(scope.workspace, caseId)).facts.map(f => f.text)).to.have.members([current, separate]);
   });
 
+  for (const example of [
+    { name: "Morgan", first: "Morgan saw the delivery.", later: "Morgan was collecting another carton and did not see the delivery.", declared: true },
+    { name: "지우", first: "지우는 열쇠를 돌려주는 것만 봤어요.", later: "지우는 열쇠를 돌려주는 것도 보지 못했고 전화로만 들었어요.", declared: false },
+  ]) it("resolves a linked client witness correction using both original passages for " + example.name, async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    const firstId = randomUUID();
+    proposed = { connection: "current", reply: "OK", edits: [
+      { ...edit("witnesses", example.first), people: [{ name: example.name, kind: "witness" }] },
+    ] };
+    await sendConversationTurn(scope, id, { id: firstId, text: example.first });
+    assess = () => ({ missingEdits: [], reply: "keep", draft: "omit", suggestions: [], correctionRequested: true });
+    proposed = { connection: "current", reply: "OK", edits: [edit("fact", example.later)] };
+    review = input => ({ accepted: [0], replacements: [{ edit: 0, claim: 0 }],
+      ...(example.declared && { roleChanges: [{ edit: 0, name: example.name, from: "witness", to: "other" }] }) });
+    let seen: unknown;
+    roles = data => {
+      seen = data.roleCorrections[0];
+      return { withdrawn: [{ index: 0, quote: example.later, to: "other" }] };
+    };
+    await sendConversationTurn(scope, id, { id: randomUUID(), text: example.later });
+    expect(seen).to.deep.include({ name: example.name, from: "witness", previous: example.first, current: example.later });
+    const reopened = await ClientIntakeSvc.get(scope.workspace, caseId);
+    expect(reopened.people.map(p => [p.name, p.kind])).to.deep.equal([[example.name, "other"]]);
+    expect(reopened.formFields.witnesses).to.be.empty;
+    expect(reopened.facts.map(f => f.text)).to.include(example.later);
+  });
+
+  it("preserves the earlier role when the client denies observing a separate event", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    const earlier = "Rowan saw the delivery.";
+    proposed = { connection: "current", reply: "OK", edits: [
+      { ...edit("witnesses", earlier), people: [{ name: "Rowan", kind: "witness" }] },
+    ] };
+    await sendConversationTurn(scope, id, { id: randomUUID(), text: earlier });
+    const correction = "Rowan did not see payment at the bank.";
+    proposed = { connection: "current", reply: "OK", edits: [edit("fact", correction)] };
+    assess = () => ({ missingEdits: [], reply: "keep", draft: "omit", suggestions: [], correctionRequested: true });
+    review = () => ({ accepted: [0], replacements: [{ edit: 0, claim: 0 }],
+      roleChanges: [{ edit: 0, name: "Rowan", from: "witness", to: "unknown" }] });
+    roles = () => ({ withdrawn: [] });
+    await sendConversationTurn(scope, id, { id: randomUUID(), text: correction });
+    const reopened = await ClientIntakeSvc.get(scope.workspace, caseId);
+    expect(reopened.formFields.witnesses.map(p => p.name)).to.deep.equal(["Rowan"]);
+    expect(reopened.facts.map(f => f.text)).to.include(correction);
+  });
+
+  it("resolves an accepted participant proposal that conflicts with the reviewed role and its earlier unstructured account", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    const earlier = "I repaired the bicycle. Quinn saw the collection.";
+    proposed = { connection: "current", reply: "OK", edits: [edit("fact", earlier)] };
+    await sendConversationTurn(scope, id, { id: randomUUID(), text: earlier });
+    const correction = "Quinn collected a different bike and did not see the collection.";
+    proposed = { connection: "current", reply: "OK", edits: [
+      { ...edit("witnesses", correction), people: [{ name: "Quinn", kind: "witness" }] },
+    ] };
+    assess = () => ({ missingEdits: [], reply: "keep", draft: "omit", suggestions: [], correctionRequested: true });
+    review = () => ({ accepted: [0], replacements: [{ edit: 0, claim: 0 }],
+      roleChanges: [{ edit: 0, name: "Quinn", from: "witness", to: "other" }] });
+    roles = () => ({ withdrawn: [{ index: 0, quote: correction, previousQuote: "Quinn saw the collection.", to: "other" }] });
+    await sendConversationTurn(scope, id, { id: randomUUID(), text: correction });
+    const reopened = await ClientIntakeSvc.get(scope.workspace, caseId);
+    expect(reopened.formFields.witnesses).to.be.empty;
+    expect(reopened.people.map(p => [p.name, p.kind])).to.deep.equal([["Quinn", "other"]]);
+    expect(reopened.facts.map(f => f.text)).to.include.members(["I repaired the bicycle.", correction]).and.not.include(earlier);
+  });
+
   it("projects a verified role correction even if the first reader filed it as ordinary prose", async () => {
     const caseId = await makeCase();
     await openConversation(scope, id, caseId);
@@ -233,6 +305,39 @@ describe("account conversation case corrections", () => {
     expect(snapshot.facts.map(f => f.text)).to.include(correction);
   });
 
+  it("retains a checked client question across a draft rewrite that proposed no quick replies", async () => {
+    await openConversation(scope, id);
+    const safe = "Could you make the inspection photo request shorter?";
+    const assertions = ["I sent the request.", "I can organise your inspection records.", "Could you find me a lawyer?",
+      "Could you include the £900 penalty?"];
+    proposed = { connection: "general", reply: "I have sent your message.", suggestions: [safe, ...assertions.slice(0, 3)] };
+    revised = { reply: "I sent it.", draft: "Could you share the inspection photographs?", suggestions: [assertions[3]] };
+    assess = data => ({ reply: "rewrite", draft: data.final ? "keep" : "rewrite",
+      suggestions: data.reviewTurn.suggestions.map((_: string, i: number) => i), safeParagraphs: [], correctionRequested: false });
+    const result = await sendConversationTurn(scope, id, { id: randomUUID(), text: "Could you draft a neutral request for the inspection photographs?" });
+    expect(result.messages.at(-1)?.draft).to.equal(revised.draft);
+    expect(result.messages.at(-1)?.suggestions).to.deep.equal([safe]);
+    expect((await conversationState(scope, id)).messages.at(-1)?.suggestions).to.deep.equal([safe]);
+  });
+
+  it("keeps only questions independently approved against the extracted answer after a proposed edit is rejected", async () => {
+    const caseId = await makeCase(); await openConversation(scope, id, caseId);
+    const request = "How do I organize the inspection photos?";
+    const safe = "Could you show me an example photo log?";
+    const unsafe = "Could you add Tess as the handover witness?";
+    proposed = { connection: "current", reply: "Use one row per photograph. Tess witnessed the handover.",
+      suggestions: [unsafe, safe], edits: [edit("fact", "Tess witnessed the handover.")] };
+    // The first reviewer over-approves both options; only the independent extraction
+    // knows which proposed facts were rejected and which reply sentences can be kept.
+    reviewAnswer = input => ({ requestQuote: request, sentences: [0],
+      suggestions: Array.isArray(input.proposedSuggestions) ? [input.proposedSuggestions.indexOf(safe), 29] : [] });
+    const turn = { id: randomUUID(), text: "Tess collected a separate bike. " + request };
+    const result = await sendConversationTurn(scope, id, turn);
+    expect(result.messages.at(-1)?.text).to.equal("Use one row per photograph.");
+    expect(result.messages.at(-1)?.suggestions).to.deep.equal([safe]);
+    expect((await conversationState(scope, id, caseId)).messages.at(-1)?.suggestions).to.deep.equal([safe]);
+  });
+
   it("delivers a separately verified requested draft when the proposed introduction is ungrounded", async () => {
     await openConversation(scope, id);
     proposed = { connection: "general", reply: "Your email has been sent.", edits: [] };
@@ -251,6 +356,23 @@ describe("account conversation case corrections", () => {
     const state = await sendConversationTurn(scope, id, { id: randomUUID(), text: "안녕하세요" });
     expect(state.caseId).to.equal(null);
     expect(state.messages.at(-1)?.text).to.equal((proposed as {reply: string}).reply);
+  });
+
+  it("returns a reviewed standalone request from a draft without an unsupported promise in the next sentence", async () => {
+    await openConversation(scope, id);
+    proposed = { connection: "general", reply: "I'll pay it for you.", edits: [] };
+    const request = "Could you send the itemized invoice?";
+    revised = { reply: "I have sent the request.", draft: request + " I will pay the balance tomorrow." };
+    assess = data => ({ missingEdits: [], reply: "rewrite", draft: "rewrite", suggestions: [],
+      feedback: ["Use a neutral request.", "The client has not agreed to pay."],
+      ...(data.final && { standaloneDraftQuote: request }) });
+    const state = await sendConversationTurn(scope, id, { id: randomUUID(), text: "Could you draft a message asking for an invoice?" });
+    expect(state.messages.at(-1)).to.include({ draft: request, replyNeedsRetry: false });
+    expect(seenContext.feedback).to.include("The client has not agreed to pay.");
+    revised.draft = "Do not write that I will pay the balance tomorrow.";
+    assess = () => ({ missingEdits: [], reply: "rewrite", draft: "rewrite", suggestions: [], standaloneDraftQuote: "I will pay the balance tomorrow." });
+    const unsafe = await sendConversationTurn(scope, id, { id: randomUUID(), text: "Keep my request neutral." });
+    expect(unsafe.messages.at(-1)).to.include({ draft: null, replyNeedsRetry: true });
   });
 
   it("keeps exact requested wording as an editable draft when the author puts it in the reply", async () => {
@@ -277,6 +399,64 @@ describe("account conversation case corrections", () => {
     const complete = await sendConversationTurn(scope, id, input);
     expect(complete.messages.at(-1)).to.include({ draft: revised.draft, replyNeedsRetry: false });
     expect(complete.messages).to.have.length(2);
+  });
+
+  it("keeps the reviewed reply and correction receipt through two incomplete attempts to draft for the case", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    const input = { id: randomUUID(), text: "The depot was in York. Please draft a line asking for its receipt." };
+    proposed = { connection: "current", reply: "I can help with the receipt.", edits: [edit("place", "York", "The depot was in York.")] };
+    revised = { reply: "Include the depot name and the collection date.", draft: "You have admitted liability." };
+    const wording = "Please send me a copy of the depot receipt.";
+    assess = data => ({ missingEdits: [], reply: "keep", draft: data.reviewTurn.draft === wording ? "keep" : "rewrite",
+      suggestions: [], correctionRequested: true });
+    const first = await sendConversationTurn(scope, id, input, caseId);
+    revised.draft = null;
+    const second = await sendConversationTurn(scope, id, input, caseId);
+    for (const result of [first, second]) {
+      const answer = result.messages.at(-1);
+      expect(answer).to.include({ id: first.messages.at(-1)?.id, replyNeedsRetry:true, draft:null });
+      expect(answer?.text).to.include("York").and.include(revised.reply).and.not.include("admitted liability");
+    }
+    revised.draft = wording;
+    const complete = await sendConversationTurn(scope, id, input, caseId);
+    expect(complete.messages.at(-1)).to.include({ id: first.messages.at(-1)?.id, replyNeedsRetry:false, draft:wording });
+    expect(complete.messages.at(-1)?.text).to.include("York").and.include(revised.reply);
+    expect(complete.messages).to.have.length(2);
+    expect((await CaseQuestionsRepo.find(caseId))?.plan?.turns).to.have.length(1);
+    expect((await conversationState(scope, id, caseId)).messages.at(-1)?.draft).to.equal(wording);
+  });
+
+  it("keeps an independently requested draft outstanding when final review approves an absent draft", async () => {
+    await openConversation(scope, id);
+    proposed = { connection: "general", reply: "I can help you write that.", edits: [] };
+    revised = { reply: "A direct request can include the receipt number.", draft: null };
+    assess = data => ({ missingEdits: [], reply: "keep", draft: data.final ? "keep" : "rewrite",
+      suggestions: [], correctionRequested:false });
+    const input = { id: randomUUID(), text: "Please draft a polite request for a receipt." };
+    const partial = await sendConversationTurn(scope, id, input);
+    expect(partial.messages.at(-1)).to.include({ text: revised.reply, draft:null, replyNeedsRetry:true });
+    revised.draft = "   ";
+    const retry = await sendConversationTurn(scope, id, input);
+    expect(retry.messages.at(-1)).to.include({ id:partial.messages.at(-1)?.id, draft:null, replyNeedsRetry:true });
+    revised.draft = "Would you please send a copy of the receipt?";
+    const complete = await sendConversationTurn(scope, id, input);
+    expect(complete.messages.at(-1)).to.include({ draft:revised.draft, replyNeedsRetry:false });
+  });
+
+  it("recovers an outstanding draft through a keyed legacy Story retry", async () => {
+    const legacy = (await import("../src/services/client-legacy-conversation.service")).default;
+    const key = randomUUID(), text = "Please draft a polite request for a receipt.";
+    proposed = { connection: "general", reply: "You can ask for a receipt.", edits: [] };
+    revised = { reply: "Include the date if you have it.", draft: null };
+    assess = data => ({ missingEdits: [], reply: "keep", draft: data.final ? "keep" : "rewrite",
+      suggestions: [], correctionRequested:false });
+    const first = await legacy.story(scope.workspace, scope.userId, text, undefined, key);
+    expect(first.accountMessages.at(-1)).to.include({ draft:null, replyNeedsRetry:true });
+    revised.draft = "Please send a copy of the receipt.";
+    const retry = await legacy.story(scope.workspace, scope.userId, text, undefined, key);
+    expect(retry.messageId).to.equal(first.messageId);
+    expect(retry.accountMessages.at(-1)).to.include({ draft:revised.draft, replyNeedsRetry:false });
   });
 
   it("keeps separately sourced witnesses from one message and accepts equivalent extraction formats once", async () => {
@@ -425,6 +605,22 @@ describe("account conversation case corrections", () => {
     expect(state.messages.at(-1)?.text).to.include("mensahe mo").and.not.include("kalaban").and.not.include("?");
     expect(state.messages.find(m => m.role === "user")?.text).to.equal(text);
     expect(await CaseQuestionsRepo.find(caseId)).to.equal(null);
+  });
+
+  it("preserves the list structure of reviewed preparation advice without reading collected facts back to the user", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    const request = "How do I organize the records?";
+    const text = "I have two emails. I have one invoice. " + request;
+    proposed = { connection: "current", reply: "I saved a decision.\n\n1. Keep the original emails.\n2. Keep the invoice.\n\nWrite down who sent each item.", edits: [
+      edit("fact", "I have two emails."), edit("fact", "I have one invoice."), edit("fact", "A decision was reached."),
+    ] };
+    reviewAnswer = data => ({ requestQuote: request, sentences: data.proposedSentences.flatMap((s: string, i: number) =>
+      s.includes("Keep ") || s.startsWith("Write down") ? [i] : []) });
+    const result = await sendConversationTurn(scope, id, { id: randomUUID(), text });
+    expect(result.messages.at(-1)?.text).to.equal("1. Keep the original emails.\n2. Keep the invoice.\n\nWrite down who sent each item.");
+    expect((await ClientIntakeSvc.get(scope.workspace, caseId)).facts.map(f => f.text))
+      .to.have.members(["I have two emails.", "I have one invoice."]);
   });
 
   it("preserves an independently verified answer to a direct request alongside a rejected correction", async () => {

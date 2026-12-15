@@ -5321,6 +5321,7 @@ model ClientConversationTurn {
   filedDraft     String? @db.Text
   corrections    String? @db.Text
   replyNeedsRetry Boolean @default(false)
+  draftNeedsRetry Boolean @default(false)
   replyLanguage   String?
   appliedReceipt  String? @db.Text
   accountAudioKey String?

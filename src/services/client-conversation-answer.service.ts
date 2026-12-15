@@ -1,9 +1,10 @@
+/// <reference lib="es2022.intl" />
 import Joi from "joi";
 import type { ClientWorkspace } from "./client-case.service";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
 import { INTAKE_FILE_TAG } from "../utils/client-intake-extract";
 import { parseConversationJson, type ConversationProposal } from "../utils/client-conversation-turn";
-import { languageOf } from "../utils/client-questions-plan";
+import { fitsLanguage, languageOf } from "../utils/client-questions-plan";
 import type { FactEdit } from "../utils/client-question-turn";
 
 type Scope = { workspace: ClientWorkspace; userId: string };
@@ -49,8 +50,28 @@ const spokenSchema = Joi.object({
 });
 
 const paragraphs = (text: string) => text.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
+function verifiedDraftExcerpt(draft: string | null, quote: unknown, language: string): string | undefined {
+  if (!draft || typeof quote !== "string" || !quote.trim() || !draft.includes(quote)) return;
+  const segments = Array.from(new Intl.Segmenter(language, { granularity: "sentence" }).segment(draft));
+  const ends = new Set(segments.map(s => s.index + s.segment.trimEnd().length));
+  for (const s of segments) {
+    const start = s.index + s.segment.length - s.segment.trimStart().length;
+    if (draft.startsWith(quote, start) && ends.has(start + quote.length)) return quote;
+  }
+}
 const indicesWithin = (value: unknown, count: number): number[] => Array.isArray(value) ?
   [...new Set(value.filter((v): v is number => Number.isInteger(v) && v >= 0 && v < count))] : [];
+// A tap is sent as a new user message. An assertion, promise or assistant speaking
+// to the client would put words into their account even when a reviewer returns its index.
+function isClientQuestion(label: string, context: AnswerContext, scope: Scope) {
+  if (!/^[^.!?。！？\r\n]{4,160}[?？]$/u.test(label) || !fitsLanguage(label, locale(scope, context), "chip")) return false;
+  if (/^(?:I\b|we\b|(?:can|could|shall|may) I (?:help you|prepare your|organise your|organize your))|(?:해드릴|도와드릴|알려드릴)|\b(?:tulungan kita|iyong kaso)\b/iu.test(label)) return false;
+  const professional = /lawyer|solicitor|attorney|matchmaking|변호사|abogado/iu;
+  if (professional.test(label) && !professional.test(context.latest.text)) return false;
+  const source = [context.latest.text, ...context.history.filter(m => m.role === "user").map(m => m.text), context.evidence].join("\n");
+  return (label.match(/\d+/gu) ?? []).every(number => source.includes(number));
+}
+
 function jsonResponse(raw: { response?: unknown; intermediate_response?: unknown }) {
   return parseConversationJson(String(raw.response ?? raw.intermediate_response ?? ""));
 }
@@ -91,7 +112,10 @@ export async function assessConversation(scope: Scope, caseId: string | null, co
     'Return JSON {missingEdits:[],reply:"keep"|"rewrite",draft:"keep"|"omit"|"rewrite",suggestions:[zero-based approved indices],correctionRequested:boolean}. ' +
     'Reject replies that claim any case write (the API reports writes), ignore a direct request, repeat a known fact as a question, ' +
     'misstate a role, push matching without a request, or prioritize a form field over the current task. ' +
-    'Allow a normal greeting, question, general answer or upload with no opening story. Accept suggestions only if specific and useful now. ' +
+    'Allow a normal greeting, question, general answer or upload with no opening story. Judge suggestions independently, even if the prose needs rewriting. ' +
+    'Approve indices only for short questions the client could send next to continue this task. Each must fit the delivered answer or approved excerpt. ' +
+    'Reject assistant offers, instructions to the user, answers stated as client facts, promised or completed actions, assumed people or documents, and unsolicited matching. ' +
+    'An index never establishes evidence. Empty is right for a greeting alone, a pause, a privacy choice, or no useful next question. ' +
     'Check each draft claim and its attribution, negations, uncertainty and timing. Distinguish a template from a claim about the case. ' +
     'Keep a draft only when requested and grounded. Choose omit for an unsolicited draft, rewrite for a missing or inaccurate requested draft. Legal options require actual sources. ' +
     'correctionRequested means the user wants to correct their case. Independently read fileableText for grounded facts or corrections ' +
@@ -108,6 +132,9 @@ export async function assessConversation(scope: Scope, caseId: string | null, co
     'On final review omit filing and return no new edits. When part of the reply is useful and the rest is unsafe, return safeParagraphs ' +
     'as zero-based indices of complete standalone paragraphs that directly answer this request and contain only supported claims. ' +
     'If the client asks for wording and a usable draft appears within the reply, return draftQuote with just the exact approved wording. ' +
+    'When a requested draft mixes a useful request with an unsupported sentence, return standaloneDraftQuote only if an exact contiguous ' +
+    'passage of complete sentences from the draft is independently accurate, keeps its original meaning and fulfills the requested draft on its own. ' +
+    'Leave it absent if removing a qualification or negation would change the meaning, or the excerpt would be incomplete. ' +
     'Approve a useful short answer even when the writer placed the draft inline. Omit draftQuote for unsolicited or unsupported text. ' +
     'A conditional explanation that different accounts can be attributed to their respective sources is accurate. ' +
     'A completed write or the contents of an unread file must never be assumed. Acknowledging a correction in conversation is allowed. ' +
@@ -124,35 +151,54 @@ export async function assessConversation(scope: Scope, caseId: string | null, co
     if (!decision || typeof decision !== "object" || Array.isArray(decision)) return null;
     let filing = readFilingDecision(decision.filing);
     if (!final && !caseId && !context.hasCase && spoken.connection === "personal" && !context.latest.documentIds.length &&
-        context.latest.text === fileableText && filing?.destination === "unfiled" && filing.duration === "turn" &&
-        filing.evidence === null && !filing.documentIds.length && Array.isArray(filing.passages) &&
-        filing.passages.some(quote => quote.trim() && fileableText.includes(quote))) {
-      filing = await clarifyPersonalFiling(scope, context) ?? filing;
+        context.latest.text === fileableText && filing?.duration === "turn" && !filing.documentIds.length && Array.isArray(filing.passages)) {
+      const { passages, evidence } = filing;
+      const contradictoryDenial = filing.destination === "unfiled" && evidence === null && passages.some(p => p.trim() && fileableText.includes(p));
+      const unsupportedCandidate = filing.destination === "candidate" && !!evidence && fileableText.includes(evidence) &&
+        passages.length > 0 && passages.every(p => p.trim() && fileableText.includes(p) && !p.includes(evidence));
+      if (contradictoryDenial || unsupportedCandidate) {
+        const clarification = await clarifyPersonalFiling(scope, context);
+        const verifiedEvidence = clarification?.evidence;
+        if (contradictoryDenial && clarification) filing = clarification;
+        // A second reader can verify the destination while retaining the first reader's narrower text scope.
+        else if (clarification?.destination === "new" && verifiedEvidence &&
+            (clarification.passages === "all" || passages.every(p => clarification.passages.includes(p))) &&
+            passages.some(p => p.includes(verifiedEvidence))) {
+          filing = { ...filing, destination: "new", evidence: verifiedEvidence };
+        }
+      }
     }
     const excerpt = typeof decision.draftQuote === "string" && decision.draftQuote.trim() && spoken.reply.includes(decision.draftQuote)
       && decision.draft !== "omit" ? decision.draftQuote : undefined;
+    const standalone = decision.draft === "rewrite"
+      ? verifiedDraftExcerpt(spoken.draft, decision.standaloneDraftQuote, locale(scope, context)) : undefined;
+    const draftQuote = excerpt ?? standalone;
+    const feedback = Array.isArray(decision.feedback) ? decision.feedback.filter((s: unknown) => typeof s === "string").join("\n") : decision.feedback;
     return { reply: decision.reply === "keep" ? "keep" : "rewrite",
-      draft: excerpt ? "keep" : decision.draft === "keep" || decision.draft === "rewrite" ? decision.draft : "omit",
-      draftQuote: excerpt,
+      draft: draftQuote ? "keep" : decision.draft === "keep" || decision.draft === "rewrite" ? decision.draft : "omit",
+      draftQuote,
       missingEdits: Array.isArray(decision.missingEdits) ? decision.missingEdits.filter((e: unknown) => e && typeof e === "object").slice(0,32) : [],
-      correctionRequested: decision.correctionRequested === true, suggestions: indicesWithin(decision.suggestions, spoken.suggestions.length),
+      correctionRequested: decision.correctionRequested === true, suggestions: indicesWithin(decision.suggestions, spoken.suggestions.length)
+        .filter(i => isClientQuestion(spoken.suggestions[i], context, scope)),
       safeParagraphs: indicesWithin(decision.safeParagraphs, paragraphs(spoken.reply).length),
-      feedback: typeof decision.feedback === "string" ? decision.feedback.slice(0,1200) : undefined,
+      feedback: typeof feedback === "string" ? feedback.slice(0,1200) : undefined,
       filing };
   } catch { return null; }
 }
 
 export function checkedSpeech(spoken: Spoken, review: TurnReview): Spoken {
   const allowed = new Set(review.suggestions);
-  return { reply: spoken.reply, draft: review.draft === "keep" ? review.draftQuote ?? spoken.draft : null,
-    suggestions: spoken.suggestions.filter((_, i) => allowed.has(i)) };
+  const draft = review.draft === "keep" ? review.draftQuote ?? spoken.draft : null;
+  return { reply: spoken.reply, draft: draft?.trim() ? draft : null,
+    suggestions: [...new Set(spoken.suggestions.filter((_, i) => allowed.has(i)))].slice(0, 4) };
 }
 
 /** A replacement answers the actual request, even if the first attempt supplied no useful sentence. */
 export async function rewriteConversationAnswer(scope: Scope, caseId: string | null, context: AnswerContext,
-  accepted: FactEdit[], feedback?: string): Promise<(Spoken & { incompleteDraft?: boolean }) | null> {
+  accepted: FactEdit[], feedback?: string, requestedDraft = false, suggestedQuestions: string[] = []): Promise<(Spoken & { incompleteDraft?: boolean }) | null> {
   try {
-    const raw = await callChatWonderRest("[intake conversation] " + JSON.stringify({ ...context, task: "answer", acceptedEdits: accepted, feedback }),
+    const raw = await callChatWonderRest("[intake conversation] " + JSON.stringify({ ...context, task: "answer", acceptedEdits: accepted, feedback,
+      ...(requestedDraft && { requestedDraft: true }) }),
       await getChatWonderSessionId(), undefined, scope.workspace.tenantCode,
       { audience: "clients", replyLanguage: context.language, usage: { feature: "clientIntakeConversation", userId: scope.userId, caseId } });
     const answer = jsonResponse(raw);
@@ -162,18 +208,22 @@ export async function rewriteConversationAnswer(scope: Scope, caseId: string | n
       suggestions: Array.isArray(answer.suggestions) ? answer.suggestions.filter((s: unknown) =>
         typeof s === "string" && s.trim() && s.length <= 220).slice(0,4) : [] }, { convert: false });
     if (parsed.error) return null;
+    // Review the earlier questions against the replacement reply as well; approval of an
+    // earlier answer alone cannot make a question appropriate to this one.
+    parsed.value.suggestions = [...new Set([...parsed.value.suggestions, ...suggestedQuestions])];
     const check = await assessConversation(scope, caseId, context, "", parsed.value, accepted, true);
     if (!check) return null;
-    if (check.reply === "keep") return { ...checkedSpeech(parsed.value, check), incompleteDraft: check.draft === "rewrite" };
+    const approved = checkedSpeech(parsed.value, check);
+    const incompleteDraft = check.draft === "rewrite" || requestedDraft && !approved.draft?.trim();
+    if (check.reply === "keep") return { ...approved, incompleteDraft };
     const allowed = new Set(check.safeParagraphs);
     const reply = paragraphs(parsed.value.reply).filter((_, i) => allowed.has(i)).join("\n\n");
-    const approved = checkedSpeech(parsed.value, check);
     if (!reply && approved.draft?.trim()) {
       const lead = { en: "Here is wording you can edit.", ko: "아래 문구를 상황에 맞게 수정해 보세요.", tl: "Maaari mong baguhin ang draft na ito." };
-      return { reply: lead[locale(scope, context)], draft: approved.draft, suggestions: [] };
+      return { reply: lead[locale(scope, context)], draft: approved.draft, suggestions: approved.suggestions };
     }
     if (!reply) return null;
-    return { ...approved, reply, incompleteDraft: check.draft === "rewrite" };
+    return { ...approved, reply, incompleteDraft };
   } catch { return null; }
 }
 

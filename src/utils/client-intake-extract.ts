@@ -24,7 +24,7 @@ export interface IntakeMessageInput {
   at: Date;
 }
 
-function sourceSentences(text: string): string[] {
+export function sourceSentences(text: string): string[] {
   return text.trim().split(/(?<=[.!?。！？])\s+|[\r\n]+/u).filter(Boolean);
 }
 
@@ -274,10 +274,12 @@ export function intakeFacts(intake: CaseIntake) {
   const claims = [...intake.people, ...intake.timeline, ...intake.facts, ...intake.goals, ...intake.deadlines, ...intake.conflicts,
     ...(fields.relationship ?? []), ...(fields.roleAndTerms ?? []), ...(fields.reasonGiven ?? []), ...(fields.currentStatus ?? []),
     ...(fields.incidentTown ? [fields.incidentTown] : [])];
+  const participants = new Map(intake.people.map(p => [p.id, { name: p.name, kind: participantKind(p) }]));
   return {
     snapshotStatus: intake.status, generatedAt: intake.generatedAt,
     provenance: claims.filter(c => c.sources?.length).map(c => ({
       claim: "description" in c ? c.description : "name" in c && "role" in c ? `${c.name} · ${c.role}` : c.text,
+      ...(participants.has(c.id) && { participant: participants.get(c.id) }),
       sources: c.sources.map(s => ({ author: s.kind, ...(s.messageId && { messageId: s.messageId }),
         ...(s.documentId && { documentId: s.documentId, name: s.documentName, page: s.page,
           extractionRevision: s.extractionRevision, chunkIds: s.chunkIds }), ...(s.quote && { quote: s.quote }) })),

@@ -1,6 +1,6 @@
 import { LANGUAGE_NAME, fitsLanguage, QUESTION_DETAILS, type PlanLanguage, type QuestionDetail, type QuestionPrompt } from "./client-questions-plan";
 import type { CaseIntake, IntakeFormFields, IntakePerson } from "../types/client-intake";
-import { deriveFormFields, introducesSelf, isIntakeAside, isLocalityName, participantKind, INTAKE_FILE_TAG } from "./client-intake-extract";
+import { deriveFormFields, introducesSelf, isIntakeAside, isLocalityName, participantKind, sourceSentences, INTAKE_FILE_TAG } from "./client-intake-extract";
 import { createHash } from "crypto";
 
 export interface FactEdit {
@@ -384,8 +384,17 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
         intake.facts = intake.facts.filter(f => f.id !== identity);
         if (saved.previous) {
           const previous = saved.previous;
-          intake.facts = intake.facts.filter(f => f.text !== previous.quote ||
-            !f.sources.length || !f.sources.every(s => s.kind === "CLIENT" && s.messageId === previous.messageId));
+          intake.facts = intake.facts.flatMap(f => {
+            if (!f.sources.length || !f.sources.every(s => s.kind === "CLIENT" && s.messageId === previous.messageId)) return [f];
+            if (f.text === previous.quote) return [];
+            // Some older statements wrap several independent sentences in a single fact. A
+            // reviewed withdrawal removes only its exact sentence from the original client's record.
+            const sentences = sourceSentences(f.text);
+            if (!sentences.includes(previous.quote) || sentences.filter(s => s === previous.quote).length !== 1) return [f];
+            return sentences.filter(s => s !== previous.quote).map(text => ({ ...f, text,
+              id: createHash("sha256").update(JSON.stringify([previous.messageId, text])).digest("hex").slice(0, 20),
+              sources: f.sources.map(s => ({ ...s, quote: text })) }));
+          });
         }
         intake.facts.push({ id: identity, text: saved.value, sources: [{ ...source, quote: saved.evidence }] });
         continue;
