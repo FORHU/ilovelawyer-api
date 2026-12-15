@@ -16,7 +16,7 @@ import CaseLawyerInviteSvc, { type RedeemResult } from "./case-lawyer-invite.ser
 import SecurityAuditSvc from "./security-audit.service";
 import AuditSvc, { AuditAction } from "./audit.service";
 import GoogleCalendarSvc from "./google-calendar.service";
-import verifyGoogleToken from "../utils/googleToken";
+import verifyGoogleToken, { verifyGoogleIdToken } from "../utils/googleToken";
 import HttpError from "../utils/http-error";
 import { sendEmail } from "../utils/mailer";
 import { renderTemplate } from "../utils/template";
@@ -236,6 +236,14 @@ export default class AuthSvc {
    * has its own role check. Called by every path that issues a session (refresh has its own
    * quieter version). 409 with code WRONG_APP, not 403, for the same reason as assertTenantAccess
    * above: the app's sign-in handler reads a 403 as "email not verified". */
+  /** The native app's account check, in place of assertTenantAccess: only a client account, and
+   * only on the market the app chose (an account with no site is on the default one). */
+  private static async assertNativeClient(user: { id: string; role: Role }, nativeTenant: TenantCode) {
+    if (user.role !== "USER") throw new HttpError("A client account is required", 409, "WRONG_APP");
+    const accountTenant = (await AuthRepo.findSiteCode(user.id)) ?? DEFAULT_CLIENT_TENANT_CODE;
+    if (accountTenant !== nativeTenant) throw new HttpError("Sign in to the tenant for this account", 409, "WRONG_SITE");
+  }
+
   private static assertClientApp(user: { role: Role }) {
     if (user.role === "ADMIN" || user.role === roleForClientApp(currentClientApp())) return;
     const message =
@@ -353,11 +361,7 @@ export default class AuthSvc {
       throw new HttpError("Password update required", 428);
     }
 
-    if (nativeTenant) {
-      if (user.role !== "USER") throw new HttpError("A client account is required", 409, "WRONG_APP");
-      const accountTenant = (await AuthRepo.findSiteCode(user.id)) ?? DEFAULT_CLIENT_TENANT_CODE;
-      if (accountTenant !== nativeTenant) throw new HttpError("Sign in to the tenant for this account", 409, "WRONG_SITE");
-    }
+    if (nativeTenant) await AuthSvc.assertNativeClient(user, nativeTenant);
     AuthSvc.assertClientApp(user);
     if (!nativeTenant) await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
     const deletionCancelled = await AuthSvc.restoreIfScheduled(user);
@@ -651,7 +655,10 @@ export default class AuthSvc {
   /** `acceptedTerms` only matters when this call would create the account — a returning
    * Google user is never re-asked. Without it, nothing is created and the client gets 428
    * TERMS_ACCEPTANCE_REQUIRED so it can show the Terms and retry with the same token.
-   * `confirmedAdult` is the same for a KR client's 18+ box: 428 AGE_CONFIRMATION_REQUIRED. */
+   * `confirmedAdult` is the same for a KR client's 18+ box: 428 AGE_CONFIRMATION_REQUIRED.
+   * `nativeTenant` is the Android/iOS app's market (/auth/native/google): the token is then the
+   * native SDK's ID token, the account must be a client on that market, and the session is a
+   * native one bound to it — the same rules as a native password login. */
   static async loginWithGoogle(
     idToken: string,
     remember = true,
@@ -659,11 +666,12 @@ export default class AuthSvc {
     acceptedTerms = false,
     caseInviteToken?: string,
     confirmedAdult = false,
+    nativeTenant?: TenantCode,
   ) {
     return AuthSvc.auditSignIn(
       "google",
       undefined,
-      () => AuthSvc.googleSignIn(idToken, remember, requestTenantCode, acceptedTerms, caseInviteToken, confirmedAdult),
+      () => AuthSvc.googleSignIn(idToken, remember, requestTenantCode, acceptedTerms, caseInviteToken, confirmedAdult, nativeTenant),
       (result) => result.user?.id,
     );
   }
@@ -675,8 +683,11 @@ export default class AuthSvc {
     acceptedTerms: boolean,
     caseInviteToken: string | undefined,
     confirmedAdult: boolean,
+    nativeTenant?: TenantCode,
   ) {
-    const { googleId, email: googleEmail, name, picture, isEmailVerified } = await verifyGoogleToken(idToken);
+    const { googleId, email: googleEmail, name, picture, isEmailVerified } = nativeTenant
+      ? await verifyGoogleIdToken(idToken)
+      : await verifyGoogleToken(idToken);
 
     if (!googleId) {
       throw new HttpError("Invalid Google token", 401);
@@ -759,8 +770,9 @@ export default class AuthSvc {
       const photoImport = AvatarSvc.importGooglePhoto(user.id, picture);
       await Promise.race([photoImport, new Promise((resolve) => setTimeout(resolve, GOOGLE_PHOTO_SIGNUP_WAIT_MS).unref())]);
     } else {
+      if (nativeTenant) await AuthSvc.assertNativeClient(user, nativeTenant);
       AuthSvc.assertClientApp(user);
-      await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
+      if (!nativeTenant) await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
       await AuthRepo.updateLastLogin(user.id);
       caseLawyerInvite = await AuthSvc.redeemCaseInvite(user, caseInviteToken);
     }
@@ -769,7 +781,7 @@ export default class AuthSvc {
     // returning user.
     const deletionCancelled = await AuthSvc.restoreIfScheduled(user);
 
-    const { accessToken, refreshToken } = loginToken(user.id, remember);
+    const { accessToken, refreshToken } = loginToken(user.id, remember, nativeTenant);
     const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
     await AuthRepo.createSession(user.id, refreshToken, expiresAt);
     await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: user.id, payload: { method: "google" } });
@@ -813,18 +825,30 @@ export default class AuthSvc {
    * account by its password. A verified email match alone isn't enough — a Google Workspace
    * domain can reassign an ex-employee's address to someone else, and linking must not skip
    * the gates login() enforces (verification, forced password update, Tenant). On success
-   * behaves like a completed login(). */
-  static async linkGoogle(idToken: string, password: string, remember = false, requestTenantCode: TenantCode | null = null) {
+   * behaves like a completed login(). `nativeTenant` as in loginWithGoogle. */
+  static async linkGoogle(
+    idToken: string,
+    password: string,
+    remember = false,
+    requestTenantCode: TenantCode | null = null,
+    nativeTenant?: TenantCode,
+  ) {
     return AuthSvc.auditSignIn(
       "google_link",
       undefined,
-      () => AuthSvc.linkGoogleAndSignIn(idToken, password, remember, requestTenantCode),
+      () => AuthSvc.linkGoogleAndSignIn(idToken, password, remember, requestTenantCode, nativeTenant),
       (result) => result.user?.id,
     );
   }
 
-  private static async linkGoogleAndSignIn(idToken: string, password: string, remember: boolean, requestTenantCode: TenantCode | null) {
-    const { googleId, email, isEmailVerified } = await verifyGoogleToken(idToken);
+  private static async linkGoogleAndSignIn(
+    idToken: string,
+    password: string,
+    remember: boolean,
+    requestTenantCode: TenantCode | null,
+    nativeTenant?: TenantCode,
+  ) {
+    const { googleId, email, isEmailVerified } = nativeTenant ? await verifyGoogleIdToken(idToken) : await verifyGoogleToken(idToken);
 
     if (!googleId) {
       throw new HttpError("Invalid Google token", 401);
@@ -861,8 +885,9 @@ export default class AuthSvc {
       throw new HttpError("Password update required", 428);
     }
 
+    if (nativeTenant) await AuthSvc.assertNativeClient(user, nativeTenant);
     AuthSvc.assertClientApp(user);
-    await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
+    if (!nativeTenant) await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
 
     // Idempotent for a retry of a link that already went through.
     if (user.googleId !== googleId) {
@@ -882,7 +907,7 @@ export default class AuthSvc {
 
     const deletionCancelled = await AuthSvc.restoreIfScheduled(user);
 
-    const { accessToken, refreshToken } = loginToken(user.id, remember);
+    const { accessToken, refreshToken } = loginToken(user.id, remember, nativeTenant);
 
     const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
     await AuthRepo.createSession(user.id, refreshToken, expiresAt);
