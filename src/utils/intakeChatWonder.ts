@@ -77,6 +77,7 @@ export function streamIntakeChatWonderMessage(
   caseId?: string,
   userId?: string,
   tenantCode?: TenantCode,
+  earlierClientMessages?: string[],
 ): Promise<IntakeChatWonderStreamResult> {
   if (signal?.aborted) return Promise.reject(new IntakeGenerationCancelledError());
   return new Promise((resolve, reject) => {
@@ -139,6 +140,7 @@ export function streamIntakeChatWonderMessage(
         session_id: string;
         use_full_legal_chain: boolean;
         document_context?: string;
+        intake_client_messages?: string[];
         case_id?: string;
         user_id?: string;
         jurisdiction?: TenantCode;
@@ -150,6 +152,7 @@ export function streamIntakeChatWonderMessage(
         use_full_legal_chain: false,
       };
       if (documentContext) payload.document_context = maskResidentNumbers(documentContext, tenantCode);
+      if (earlierClientMessages?.length) payload.intake_client_messages = earlierClientMessages.map(text => maskResidentNumbers(text, tenantCode));
       if (caseId) payload.case_id = caseId;
       if (userId) payload.user_id = userId;
       const jurisdiction = intakeJurisdictionFor(tenantCode);

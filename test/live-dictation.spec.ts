@@ -51,6 +51,8 @@ describe("LiveDictationSvc", () => {
     expect(languageForDictation("KR", "ko")).to.equal("ko-KR");
     expect(languageForDictation("KR", undefined)).to.equal("ko-KR");
     expect(languageForDictation("UK", "en")).to.equal("en-GB");
+    expect(languageForDictation("PH", "tl")).to.equal("tl-PH");
+    expect(languageForDictation("PH", "en")).to.equal("en-US");
   });
 
   it("distinguishes service access from unintelligible speech", () => {

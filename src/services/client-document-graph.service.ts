@@ -3,11 +3,10 @@ import GraphifyClient from "../lib/graphify-client";
 import DocumentRepo from "../repositories/document.repository";
 import HttpError from "../utils/http-error";
 import { firmScope } from "../utils/workspace";
-import { enrichConnections, enrichGraph } from "../utils/graphify-graph";
+import { enrichConnections, enrichGraph, GRAPH_LINK_KINDS } from "../utils/graphify-graph";
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
 
-const KINDS = ["DUPLICATE", "VERSION_OF", "SIMILAR_CONTENT", "SHARES_ENTITY", "REFERENCES", "SAME_THREAD", "SAME_EVENT"];
-const kinds = Joi.string().pattern(new RegExp(`^(${KINDS.join("|")})(,(${KINDS.join("|")}))*$`));
+const kinds = Joi.string().pattern(new RegExp(`^(${GRAPH_LINK_KINDS.join("|")})(,(${GRAPH_LINK_KINDS.join("|")}))*$`));
 const graphQuery = Joi.object({ kinds, minConfidence: Joi.number().min(0).max(1) });
 const localQuery = graphQuery.keys({ depth: Joi.number().integer().min(1).max(3) });
 const connectionsQuery = Joi.object({ limit: Joi.number().integer().min(1).max(50) });

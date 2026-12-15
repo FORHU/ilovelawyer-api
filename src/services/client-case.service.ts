@@ -22,7 +22,7 @@ import DocumentExtractionQueue from "../queues/document-extraction.queue";
 import { asTenantCode, isTenantCode, type TenantCode } from "../types/tenant-code";
 import { JevUnavailableError } from "../utils/typesafeClient";
 import {
-  READINESS_CRITERIA,
+  readinessCriteria,
   assessLawyerReadiness,
   isLawyerReadinessJevEnabled,
   type ReadinessAssessment,
@@ -34,7 +34,7 @@ import CaseQuestionsRepo from "../repositories/case-questions.repository";
 import { caseProgress } from "../utils/client-case-progress";
 import ClientIntakeSvc from "./client-intake.service";
 import { DEFAULT_CLIENT_TENANT_CODE } from "../constants/auth.constants";
-import { assertClientAiOpen } from "../constants/client-sites.constants";
+import { assertClientIntakeOpen } from "../constants/client-sites.constants";
 import AuthRepo from "../repositories/auth.repository";
 import { CLIENT_DOCUMENT_LINK_SECONDS } from "../constants/client-case.constants";
 import CaseAreaSvc, { type CaseAreaRef } from "./case-area.service";
@@ -250,11 +250,11 @@ function notReadyMessage(docs: { name: string; ragStatus: string }[]) {
   return sentences.join(" ");
 }
 
-function unchecked(ukJurisdiction: string | null, unavailable = false): LawyerReadiness {
+function unchecked(ukJurisdiction: string | null, site: string, unavailable = false): LawyerReadiness {
   return {
     enabled: true,
     ready: false,
-    criteria: READINESS_CRITERIA.map((c) => ({ key: c.key, label: c.label, met: false, confidence: 0 })),
+    criteria: readinessCriteria(site).map((c) => ({ key: c.key, label: c.label, met: false, confidence: 0 })),
     caseAreas: [],
     ukJurisdiction,
     blockedBy: null,
@@ -545,7 +545,7 @@ export default class ClientCaseSvc {
    * READY (checked before the credit is spent, so a refused send costs nothing). */
   static async sendMessage(workspace: ClientWorkspace, userId: string, caseId: string, text: string, documentIds: string[] = []) {
     // The intake persona is the UK's: never let it answer a client of a site that has none yet.
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     // Same ownership check consultationOf used to do as a side effect — explicit now that nothing
     // resolves a consultation here anymore.
     await ClientCaseSvc.load(workspace, caseId);
@@ -583,23 +583,27 @@ export default class ClientCaseSvc {
    * it isn't personal injury. When Jev can't be reached the answer is "unavailable", never "ready".
    */
   static async lawyerReadiness(workspace: ClientWorkspace, userId: string, caseId: string): Promise<LawyerReadiness> {
-    if (!isLawyerReadinessJevEnabled()) return { ...unchecked(null), enabled: false };
+    if (!isLawyerReadinessJevEnabled()) return { ...unchecked(null, workspace.tenantCode), enabled: false };
     const row = await ClientCaseSvc.load(workspace, caseId);
     const { messages } = await ClientCaseSvc.listMessages(workspace, userId, caseId);
     const latestAnswer = [...messages].reverse().find((m) => m.role === "ai");
-    if (!latestAnswer) return unchecked(row.ukJurisdiction);
+    if (!latestAnswer) return unchecked(row.ukJurisdiction, workspace.tenantCode);
 
+    // A client can correct a fact while the assistant is still composing its reply.
+    const latestMessageId = messages.at(-1)!.id;
     const cached = row.lawyerReadiness as unknown as LawyerReadiness | null;
     // A check from before a case could have several areas (it has no caseAreas) is asked again, and
     // so is one from before outsideUk (#973) that called a not-known-yet case outside the UK.
     const staleOutsideUk = cached?.blockedBy === "OUTSIDE_UK" && !row.outsideUk;
-    if (cached?.basedOnMessageId === latestAnswer.id && Array.isArray(cached.caseAreas) && !staleOutsideUk) return cached;
+    const stalePlace = workspace.tenantCode !== "UK" && cached?.criteria?.some(c => c.key === "place" && /\bUK\b/.test(c.label));
+    if (cached?.basedOnMessageId === latestMessageId && Array.isArray(cached.caseAreas) && !staleOutsideUk && !stalePlace) return cached;
 
     // The case's own site's areas (a KR case's codes are KR's list).
     const [options, label] = await Promise.all([CaseAreaSvc.forJev(workspace.tenantCode), CaseAreaSvc.labeller(workspace.tenantCode)]);
     let assessment: ReadinessAssessment;
     try {
       assessment = await assessLawyerReadiness({
+        tenantCode: workspace.tenantCode,
         caseDetails: {
           title: row.caseName,
           areas: label(CaseAreaSvc.clientPicks(row)).map((a) => a.name),
@@ -615,7 +619,7 @@ export default class ClientCaseSvc {
     } catch (err) {
       if (!(err instanceof JevUnavailableError)) throw err;
       logger.warn("Lawyer readiness: Jev unavailable", { caseId, reason: err.reason });
-      return unchecked(row.ukJurisdiction, true);
+      return unchecked(row.ukJurisdiction, workspace.tenantCode, true);
     }
 
     // The UK's rules: outside the UK, and personal injury (the UK bans referral fees on it), block a
@@ -637,7 +641,7 @@ export default class ClientCaseSvc {
       blockedBy,
       unavailable: false,
       checkedAt: new Date().toISOString(),
-      basedOnMessageId: latestAnswer.id,
+      basedOnMessageId: latestMessageId,
     };
     // Once the case is ready, Jev's areas are the ones matching uses, replacing the client's picks.
     // When Jev is sure of none, the client's stay.
@@ -671,7 +675,7 @@ export default class ClientCaseSvc {
    * as sendMessage, except the intake worker transcribes this turn before generating a reply (see
    * IntakeChatSvc.enqueueIntakeGeneration's audioKey param). */
   static async sendVoiceMessage(workspace: ClientWorkspace, userId: string, caseId: string, audioKey: string) {
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     await ClientCaseSvc.load(workspace, caseId);
     const charged = ClientBillingSvc.chargesChatCredits(workspace.tenantCode);
     if (charged) await ClientBillingSvc.spendCredit(caseId);

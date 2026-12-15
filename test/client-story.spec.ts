@@ -225,8 +225,8 @@ describe("Client story", () => {
         expect(calls).to.be.empty;
       });
 
-      it("is refused on a site whose AI isn't open, and 404s for another client's case", async () => {
-        expect((await errorOf(ClientStorySvc.facts({ ...workspace, tenantCode: "PH" }, "user-1", CASE_ID)))?.status).to.equal(403);
+      it("reads PH story facts and enforces case ownership", async () => {
+        await ClientStorySvc.facts({ ...workspace, tenantCode: "PH" }, "user-1", CASE_ID);
         expect((await errorOf(ClientStorySvc.facts(workspace, "user-1", "someone-elses")))?.status).to.equal(404);
       });
     });
@@ -246,10 +246,11 @@ describe("Client story", () => {
       expect(result).to.deep.equal({ case: { id: CASE_ID, title: created[0].title }, messageId: "msg-1", intake: runningIntake });
     });
 
-    it("is refused on a site whose AI isn't open, before anything is made", async () => {
-      const error = await errorOf(ClientStorySvc.start({ ...workspace, tenantCode: "PH" }, "user-1", STORY));
-      expect(error).to.deep.equal({ status: 403, code: "CLIENT_AI_NOT_OPEN" });
-      expect(created).to.deep.equal([]);
+    it("starts Philippine intake from the client's own words", async () => {
+      const story = "Ako si Mara. Sa Cebu City ang inuupahan ko. Gusto kong maghanda.";
+      await ClientStorySvc.start({ ...workspace, tenantCode: "PH" }, "user-1", story);
+      expect(messages[0]!.content).to.equal(story);
+      expect(scheduled).to.have.length(1);
     });
 
     it("removes the case again when the story couldn't be saved", async () => {
@@ -561,11 +562,12 @@ describe("Client story", () => {
       expect(caseRow.jurisdiction).to.equal("부산");
       const correction = "정정합니다. 대구에서 받았어요.";
       accounts.push({ id: "m2", role: "user", content: correction, createdAt: new Date(3) });
+      caseRow.updatedAt = new Date(4); // Unrelated case activity after the correction.
       aiReply = { incidentTown: [{ text: "대구", sources: ["M2"], correctionQuote: correction }] };
       await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
       expect(caseRow.jurisdiction).to.equal("대구");
       expect(saved.at(-1)?.data.formFields.venue).to.equal("대구");
-      Object.assign(caseRow, { jurisdiction: "광주", updatedAt: new Date(4) });
+      Object.assign(caseRow, { jurisdiction: "광주", updatedAt: new Date(5), clientLocationUpdatedAt: new Date(5) });
       await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
       expect(caseRow.jurisdiction).to.equal("광주");
       expect(writes).to.equal(2);
@@ -632,10 +634,10 @@ describe("Client story", () => {
       expect(created).to.deep.equal([]);
     });
 
-    it("POST /cases/story is refused on a site whose AI isn't open", async () => {
-      const res = await post("/cases/story", "ph-client", { text: STORY });
-      expect(res.status).to.equal(403);
-      expect(res.body.code).to.equal("CLIENT_AI_NOT_OPEN");
+    it("POST /cases/story accepts PH after consent and enforces a withdrawal", async () => {
+      expect((await post("/cases/story", "ph-client", { text: STORY })).status).to.equal(202);
+      sensitiveAgreed = false;
+      expect((await post("/cases/story", "ph-client", { text: STORY })).body.code).to.equal("CONSENT_REQUIRED");
     });
 
     it("POST /cases/story refuses a lawyer", async () => {

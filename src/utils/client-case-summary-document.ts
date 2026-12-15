@@ -1,3 +1,5 @@
+import { siteDay, timeZoneOf } from "./client-site-day";
+export { timeZoneOf } from "./client-site-day";
 import type { CaseIntake, IntakeSource } from "../types/client-intake";
 import type { TenantCode } from "../types/tenant-code";
 
@@ -10,7 +12,7 @@ import type { TenantCode } from "../types/tenant-code";
  * Overview labels it. Pure, so it can be tested without a PDF.
  */
 
-export type SummaryLang = "en" | "ko";
+export type SummaryLang = "en" | "ko" | "tl";
 
 export interface SummaryItem {
   text: string;
@@ -79,6 +81,10 @@ const LABELS = {
     people: "People and organisations involved",
     timeline: "Timeline",
     facts: "Facts",
+    relationship: "Relationship",
+    terms: "Role and terms",
+    reason: "Reason the other side gave",
+    status: "Where things stand",
     goals: "What you want",
     concerns: "Your concerns",
     questions: "Questions for a lawyer",
@@ -96,6 +102,21 @@ const LABELS = {
     fromDocument: (name: string, page: number | null) => (page ? `${name}, page ${page}` : name),
     aDocument: "a document",
   },
+  tl: {
+    kicker: "Buod ng kaso", typeOfIssue: "Uri ng usapin", partOfUk: "Bahagi ng UK",
+    outsideUk: "Labas ng UK", notKnown: "Hindi pa alam", where: "Lugar", summary: "Buod",
+    aiWritten: "Isinulat ng AI · ihambing sa iyong salaysay", description: "Sa iyong mga salita",
+    people: "Mga tao at organisasyong sangkot", timeline: "Pagkakasunod-sunod ng mga pangyayari",
+    facts: "Mga detalye", relationship: "Ugnayan", terms: "Tungkulin at napagkasunduan",
+    reason: "Dahilan ng kabilang panig", status: "Kasalukuyang kalagayan", goals: "Ang nais mong mangyari",
+    concerns: "Mga alalahanin mo", questions: "Mga tanong para sa abogado", deadlines: "Mga takdang petsang sinabi mo",
+    missing: "Impormasyong kulang pa", conflicts: "Magkasalungat na salaysay", documents: "Mga in-upload mong dokumento",
+    asOf: (date: string) => `Hanggang ${date}`, disclaimer: "Batay sa impormasyong ibinigay mo. Hindi ito payong legal.",
+    dateNotGiven: "Walang ibinigay na petsa", pageLabel: "Pahina {n} ng {total}",
+    source: (where: string) => `Pinagmulan: ${where}`, fromCaseDetails: "mga detalye ng kaso mo",
+    fromChat: "ang sinabi mo sa chat", fromDocument: (name: string, page: number | null) => page ? `${name}, pahina ${page}` : name,
+    aDocument: "isang dokumento",
+  },
   ko: {
     kicker: "사건 요약",
     typeOfIssue: "문제 유형",
@@ -109,6 +130,10 @@ const LABELS = {
     people: "관련된 사람과 기관",
     timeline: "경과",
     facts: "사실관계",
+    relationship: "당사자 관계",
+    terms: "역할과 약정 내용",
+    reason: "상대방이 제시한 이유",
+    status: "현재 상황",
     goals: "원하는 결과",
     concerns: "걱정되는 점",
     questions: "변호사에게 할 질문",
@@ -130,14 +155,7 @@ const LABELS = {
 
 type Labels = (typeof LABELS)[SummaryLang];
 
-/** Each site's own day: the summary's dates read as the client's calendar shows them. */
-const TIME_ZONES: Record<TenantCode, string> = { UK: "Europe/London", PH: "Asia/Manila", KR: "Asia/Seoul" };
-
-const LOCALES: Record<SummaryLang, string> = { en: "en-GB", ko: "ko-KR" };
-
-export function timeZoneOf(tenantCode: TenantCode): string {
-  return TIME_ZONES[tenantCode] ?? "Europe/London";
-}
+const LOCALES: Record<SummaryLang, string> = { en: "en-GB", ko: "ko-KR", tl: "fil-PH" };
 
 /** A calendar date the intake holds (YYYY-MM-DD; a bare YYYY-MM or YYYY is accepted too), at the
  * precision it was given. Read in UTC so the day never shifts. Anything unreadable prints as given. */
@@ -173,6 +191,8 @@ function ukRegion(input: CaseSummaryInput, l: Labels): string {
 export function buildCaseSummaryDocument(input: CaseSummaryInput): CaseSummaryDocument {
   const l = LABELS[input.lang];
   const { intake } = input;
+  const partyRoles: Record<string, string> = input.lang === "ko" ? { "Opposing party": "상대방", Witness: "증인", Other: "기타" }
+    : input.lang === "tl" ? { "Opposing party": "Kabilang panig", Witness: "Saksi", Other: "Iba pa" } : {};
 
   const details: { label: string; value: string }[] = [];
   if (input.areas.length) details.push({ label: l.typeOfIssue, value: input.areas.join(", ") });
@@ -193,7 +213,11 @@ export function buildCaseSummaryDocument(input: CaseSummaryInput): CaseSummaryDo
     {
       kind: "list" as const,
       title: l.people,
-      items: intake.people.map((p) => ({ text: p.role && p.role !== p.name ? `${p.name} — ${p.role}` : p.name, source: sourceLine(p.sources, l) })),
+      items: intake.people.map(p => {
+        const label = partyRoles[p.role];
+        const role = typeof label === "string" && p.sources.some(s => s.kind === "CASE_DETAILS") ? label : p.role;
+        return { text: role && role !== p.name ? `${p.name} — ${role}` : p.name, source: sourceLine(p.sources, l) };
+      }),
     },
     {
       kind: "dated" as const,
@@ -201,6 +225,10 @@ export function buildCaseSummaryDocument(input: CaseSummaryInput): CaseSummaryDo
       items: intake.timeline.map((e) => ({ text: e.text, date: formatIntakeDate(e.date, e.datePrecision, input.lang) ?? l.dateNotGiven, source: sourceLine(e.sources, l) })),
     },
     { kind: "list" as const, title: l.facts, items: plain(intake.facts) },
+    { kind: "list" as const, title: l.relationship, items: plain(intake.formFields?.relationship ?? []) },
+    { kind: "list" as const, title: l.terms, items: plain(intake.formFields?.roleAndTerms ?? []) },
+    { kind: "list" as const, title: l.reason, items: plain(intake.formFields?.reasonGiven ?? []) },
+    { kind: "list" as const, title: l.status, items: plain((intake.formFields?.currentStatus ?? []).filter(item => !intake.facts.some(fact => fact.id === item.id))) },
     { kind: "list" as const, title: l.goals, items: plain(intake.goals) },
     { kind: "list" as const, title: l.concerns, items: plain(intake.concerns) },
     { kind: "list" as const, title: l.questions, items: plain(intake.questionsForLawyer) },
@@ -212,7 +240,7 @@ export function buildCaseSummaryDocument(input: CaseSummaryInput): CaseSummaryDo
   return {
     lang: input.lang,
     kicker: l.kicker,
-    title: input.title,
+    title: intake.useCaseAreaForBriefTitle ? input.areas.join(", ") || l.kicker : input.title,
     details,
     aiSummary: intake.summary?.trim() ? { label: l.summary, tag: l.aiWritten, text: intake.summary.trim() } : null,
     description: input.notes.trim() ? { label: l.description, text: input.notes.trim() } : null,
@@ -235,6 +263,6 @@ export function caseSummaryFilename(title: string, now: Date, tenantCode: Tenant
       .replace(/^-+|-+$/g, "")
       .slice(0, 60)
       .replace(/-+$/, "") || "case";
-  const day = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: timeZoneOf(tenantCode) }).format(now);
+  const day = siteDay(now, tenantCode);
   return `case-summary-${slug}-${day}.pdf`;
 }

@@ -14,6 +14,27 @@ export interface RedactionContext {
   documentNames: string[];
 }
 
+/** Use the current case-file role when replacing names in a brief. A name on the
+ * original form can have been reclassified in the conversation since then. */
+export function redactionPeople(
+  parties: { name: string; designation: string }[],
+  people: { name: string; kind?: string }[],
+  generic: string,
+  aliases: string[] = [],
+): RedactionContext["people"] {
+  const roles: Record<string, string> = { client: "the client", opponent: "the other side", witness: "a witness" };
+  const labels = new Map(parties.map(p => [p.name.trim().toLowerCase(), { name: p.name, label: labelForDesignation(p.designation) }]));
+  for (const person of people) {
+    const name = person.name?.trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    const label = person.kind ? roles[person.kind] ?? generic : labels.get(key)?.label ?? generic;
+    labels.set(key, { name, label });
+  }
+  for (const name of aliases) if (!labels.has(name.toLowerCase())) labels.set(name.toLowerCase(), { name, label: generic });
+  return [...labels.values()];
+}
+
 /** Words in a name that identify nobody on their own, so they're never replaced alone. */
 const GENERIC_NAME_WORDS = new Set([
   "the", "and", "of", "for", "ltd", "limited", "plc", "llp", "llc", "inc", "co", "corp", "corporation",

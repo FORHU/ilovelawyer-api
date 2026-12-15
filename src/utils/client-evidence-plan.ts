@@ -8,7 +8,7 @@
  * general suggestions are used.
  */
 import type { TenantCode } from "../types/tenant-code";
-import { fitsLanguage, type PlanLanguage } from "./client-questions-plan";
+import { LANGUAGE_NAME, fitsLanguage, type PlanLanguage } from "./client-questions-plan";
 
 /** How a proof is best added, and so which button its card shows. */
 export const EVIDENCE_SOURCES = ["photos", "files", "email", "memo"] as const;
@@ -25,11 +25,14 @@ export interface EvidenceSuggestion {
   source: EvidenceSource;
 }
 
-const LANGUAGE_NAME: Record<PlanLanguage, string> = { en: "English", ko: "Korean" };
-
 /** The app's own suggestions, for when the AI's are missing or unusable: general proof most cases
  * have, rather than none. */
 const GENERAL: Record<PlanLanguage, EvidenceSuggestion[]> = {
+  tl: [
+    { title: "Mga mensahe sa kabilang panig", why: "Makikita kung ano ang sinabi at kailan.", source: "email" },
+    { title: "Kontrata o nakasulat na kasunduan", why: "Makikita kung ano ang napagkasunduan.", source: "files" },
+    { title: "Mga kaugnay na larawan", why: "Makakatulong ang mga ito sa paglalarawan ng nangyari.", source: "photos" },
+  ],
   en: [
     { title: "Messages with the other side", why: "Shows what was said, and when.", source: "email" },
     { title: "Any contract or written agreement", why: "Shows what was agreed.", source: "files" },

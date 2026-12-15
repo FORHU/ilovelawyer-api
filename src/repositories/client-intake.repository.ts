@@ -1,8 +1,9 @@
 import prisma from "../lib/prisma";
+import type { Prisma } from "@prisma/client";
 import type { CaseIntake } from "../types/client-intake";
 import { applyFactEdits } from "../utils/client-question-turn";
 import { openPlan } from "./case-questions.repository";
-import { introducesSelf, participantKind } from "../utils/client-intake-extract";
+import { introducesSelf, participantKind, plainIntakeSummary } from "../utils/client-intake-extract";
 import { openIntakeMessages } from "../utils/intake-message-content";
 
 /** What ClientIntakeSvc.generateInner reads to build the prompt: the case's own fields, its
@@ -16,6 +17,7 @@ export interface ClientIntakeCaseSource {
   caseName: string;
   organization?: { tenant: { code: string } } | null;
   caseAreas: string[];
+  clientCaseAreas?: string[] | null;
   ukJurisdiction: string | null;
   outsideUk: boolean;
   jurisdiction: string | null;
@@ -37,6 +39,7 @@ export default class ClientIntakeRepo {
         caseName: true,
         organization: { select: { tenant: { select: { code: true } } } },
         caseAreas: true,
+        clientCaseAreas: true,
         ukJurisdiction: true,
         outsideUk: true,
         jurisdiction: true,
@@ -50,37 +53,52 @@ export default class ClientIntakeRepo {
     });
   }
 
-  static async find(caseId: string) {
-    const row = await prisma.caseClientIntake.findUnique({ where: { caseId }, include: { case: { select: {
+  static async find(caseId: string, db: Prisma.TransactionClient = prisma) {
+    const row = await db.caseClientIntake.findUnique({ where: { caseId }, include: { case: { select: {
+      caseName: true,
       clientQuestions: { select: { plan: true } },
       intakeMessages: { where: { role: "user" }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1, select: { id: true, content: true } },
     } } } });
     if (!row) return null;
     const { case: source, ...stored } = row;
+    const redactionAliases = new Set<string>();
     if (stored.data) {
-      const data = stored.data as unknown as CaseIntake;
-      const turns = openPlan(source.clientQuestions?.plan ?? null)?.turns ?? [];
-      const opening = openIntakeMessages(source.intakeMessages)[0]?.content;
+      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string };
+      const turns = openPlan(source?.clientQuestions?.plan ?? null)?.turns ?? [];
+      // A spelling that left the active people list can still occur in old messages or a document.
+      for (const turn of turns) for (const edit of turn.edits ?? []) {
+        if (edit.replace && edit.people?.some(p => p.name === edit.replace!.after)) redactionAliases.add(edit.replace.before);
+      }
+      const latestCorrection = turns.filter(t => t.messageId && t.edits?.length).at(-1);
+      // A free-text paragraph has no per-claim source. Only show it if the reader
+      // had the latest accepted corrections when it wrote that paragraph.
+      data.summary = latestCorrection && data.lastCorrectionMessageId !== latestCorrection.messageId ? null : plainIntakeSummary(data.summary);
+      delete data.lastCorrectionMessageId;
+      const opening = openIntakeMessages(source?.intakeMessages ?? [])[0]?.content;
       // Older extractions can contain the opposite of what the opening story explicitly said.
       // Correct the reading before deriving the lists that the client and lawyer see.
       for (const person of data.people ?? []) {
         if (opening && participantKind(person) === "opponent" && introducesSelf(opening, person.name)) {
           person.kind = "unknown";
+          data.summary = null;
           if (participantKind({ role: person.role }) === "opponent") person.role = person.text = "unknown";
         }
       }
-      applyFactEdits(data, turns);
+      const messages = turns.some(turn => turn.messageId && turn.edits?.length)
+        ? await db.intakeMessage.findMany({ where: { caseId, role: "user" }, select: { id: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }) : [];
+      applyFactEdits(data, turns, new Map(messages.map((message, index) => [message.id, index])), source?.caseName);
     }
-    return stored;
+    return { ...stored, redactionAliases: [...redactionAliases] };
   }
 
   /** Written once a run produces usable content, or is given up on with `data: null` after a
    * parse failure that leaves nothing to show — see ClientOverviewRepo.saveResult, same shape. */
-  static async saveResult(caseId: string, data: { data: CaseIntake | null; fingerprint: string }) {
+  static async saveResult(caseId: string, data: { data: CaseIntake | null; fingerprint: string; lastCorrectionMessageId?: string }) {
+    const snapshot = data.data && { ...data.data, lastCorrectionMessageId: data.lastCorrectionMessageId };
     await prisma.caseClientIntake.upsert({
       where: { caseId },
-      create: { caseId, generatedAt: new Date(), data: data.data as object | undefined, fingerprint: data.fingerprint },
-      update: { generatedAt: new Date(), data: data.data as object | undefined, fingerprint: data.fingerprint },
+      create: { caseId, generatedAt: new Date(), data: snapshot as object | undefined, fingerprint: data.fingerprint },
+      update: { generatedAt: new Date(), data: snapshot as object | undefined, fingerprint: data.fingerprint },
     });
   }
 

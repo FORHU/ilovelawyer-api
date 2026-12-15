@@ -6,7 +6,7 @@ import {
 } from "@aws-sdk/client-transcribe-streaming";
 import prisma from "../lib/prisma";
 import { awsClientConfig } from "../lib/aws-client-config";
-import { assertClientAiOpen } from "../constants/client-sites.constants";
+import { assertClientIntakeOpen } from "../constants/client-sites.constants";
 import type { TenantCode } from "../types/tenant-code";
 import ClientCaseSvc from "./client-case.service";
 import ConsentSvc from "./consent.service";
@@ -31,8 +31,7 @@ const MIN_SAMPLE_RATE = 8_000;
 const MAX_SAMPLE_RATE = 48_000;
 
 /** The language a site's clients are heard in: one language per site, so Transcribe doesn't have to
- * guess it and partial results start sooner. PH's AI isn't open yet (CLIENT_AI_OPEN_TENANTS), so its
- * entry is a placeholder until its intake persona settles the language. */
+ * guess it and partial results start sooner. Recorded dictation detects Filipino as well. */
 export const LIVE_DICTATION_LANGUAGE: Record<TenantCode, LanguageCode> = {
   UK: "en-GB",
   KR: "ko-KR",
@@ -41,6 +40,7 @@ export const LIVE_DICTATION_LANGUAGE: Record<TenantCode, LanguageCode> = {
 
 /** Older native clients omit their interface language and retain the site's default. */
 export function languageForDictation(site: TenantCode, requested: unknown): LanguageCode {
+  if (site === "PH" && (requested === "tl" || requested === "fil")) return "tl-PH";
   if (site === "KR" && requested === "en") return "en-US";
   return LIVE_DICTATION_LANGUAGE[site];
 }
@@ -318,7 +318,7 @@ export default class LiveDictationSvc {
     const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, name: true, username: true } });
     if (user?.role !== "USER") throw new HttpError("This is only available in the client app", 403, "CLIENT_ACCOUNT_ONLY");
     const workspace = await ClientCaseSvc.workspaceFor(userId, user.name || user.username);
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     await ConsentSvc.assertMayRunAi(userId);
     return languageForDictation(workspace.tenantCode, requestedLanguage);
   }

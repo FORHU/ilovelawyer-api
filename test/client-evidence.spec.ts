@@ -243,8 +243,8 @@ describe("Client evidence", () => {
       expect((await errorOf(ClientEvidenceSvc.setDismissed(UK, CASE_ID, "someone-elses", true)))?.status).to.equal(404);
     });
 
-    it("is refused on a site whose AI isn't open, and 404s for another client's case", async () => {
-      expect(await errorOf(ClientEvidenceSvc.start({ ...UK, tenantCode: "PH" }, "user-1", CASE_ID))).to.deep.equal({ status: 403, code: "CLIENT_AI_NOT_OPEN" });
+    it("opens evidence collection in PH and 404s for another client's case", async () => {
+      expect((await ClientEvidenceSvc.start({ ...UK, tenantCode: "PH" }, "user-1", CASE_ID)).suggestions).not.to.be.empty;
       expect((await errorOf(ClientEvidenceSvc.read({ ...UK, id: "org-2" }, CASE_ID)))?.status).to.equal(404);
     });
   });

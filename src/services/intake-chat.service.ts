@@ -8,8 +8,9 @@ import CaseAreaSvc from "./case-area.service";
 import ClientIntakeSvc from "./client-intake.service";
 import IntakeChatGenerationQueue, { IntakeChatGenerationJob } from "../queues/intake-chat-generation.queue";
 import { streamIntakeChatWonderMessage, getChatWonderSessionIdForIntake, IntakeGenerationCancelledError } from "../utils/intakeChatWonder";
-import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
-import { excerptsWithHandles } from "../utils/case-document-handles";
+import { chatDocumentContext } from "./intake-document-context";
+import { ukTownGeography } from "../utils/client-questions-plan";
+import { assessedBasics, caseBasics } from "../utils/client-intake-basics";
 import { caseDetailsBlock, intakeFacts, readinessBlock } from "../utils/client-intake-extract";
 import { redis } from "../lib/redis";
 import { emitToUser } from "../lib/socket";
@@ -35,7 +36,6 @@ interface IntakeGenerationControl {
 
 const CANCEL_POLL_INTERVAL_MS = 1_000;
 const CHAT_WONDER_SESSION_TTL_S = 60 * 60 * 24; // 1 day, same as the lawyer/client pipeline's session TTL
-const MAX_DOCUMENT_EXCERPT_CHARS = 12_000;
 
 /** How much of the earlier chat is handed to a new Chat Wonder session (see earlierConversationBlock). */
 const EARLIER_CONVERSATION_MAX_MESSAGES = 30;
@@ -327,6 +327,8 @@ export default class IntakeChatSvc {
     // was missing entirely until caught live (2026-10-29): the shared pipeline this replaced must
     // have carried it some other way, and it was never rebuilt here when the pipeline was split.
     let caseContext = "";
+    let readinessContext = "";
+    let fileBasics: ReturnType<typeof caseBasics> | undefined;
     try {
       const organizationId = await CaseRepo.findOrganizationId(caseId);
       const row = organizationId ? await ClientCaseRepo.findById(caseId, organizationId) : null;
@@ -347,29 +349,28 @@ export default class IntakeChatSvc {
           job.tenantCode === "UK",
         );
         const draft = await ClientIntakeSvc.get({ id: organizationId!, tenantCode: job.tenantCode, role: "OWNER" }, caseId);
+        fileBasics = caseBasics(row, draft, job.tenantCode);
+        readinessContext = readinessBlock(draft.basics ?? fileBasics);
         caseContext += `\nCase file from earlier turns. The client's latest correction takes precedence:\n${JSON.stringify(intakeFacts(draft))}`;
       }
     } catch (err) {
       logger.warn("Intake chat generation: case-details grounding unavailable, continuing without it", { err, caseId });
     }
 
-    // Readiness grounding: Jev's own independent check (confirmReadyWithJev below reuses the same
-    // call) already decides every turn whether each must-have is covered — the same verdict the
-    // client's readiness checklist UI shows. Without this, the model has to re-derive "already
-    // answered" purely by re-reading raw chat text itself every turn, which is where the re-asking
-    // bugs came from (caught live 2026-11-03): it kept asking things already answered — a goal
-    // stated inline with the problem, "nothing's been signed" restated as an emphatic answer —
-    // because nothing told it those were already settled. Cached per latest-AI-message-id
-    // (ClientCaseSvc.lawyerReadiness), so this costs nothing extra beyond what the checklist UI's
-    // own query already pays for the same turn.
-    let readinessContext = "";
+    // The Overview uses the case basics until Jev has an actual assessment. Use the same
+    // criteria in the interview so a disabled or unavailable check cannot reopen a known fact.
     try {
       const organizationId = await CaseRepo.findOrganizationId(caseId);
       if (organizationId) {
         const { default: ClientCaseSvc } = await import("./client-case.service");
         const workspace: ClientWorkspace = { id: organizationId, role: "OWNER", tenantCode: job.tenantCode };
         const readiness = await ClientCaseSvc.lawyerReadiness(workspace, userId, caseId);
-        readinessContext = readinessBlock(readiness.criteria);
+        if (readiness.enabled && !readiness.unavailable && readiness.checkedAt !== null && readiness.criteria.length) {
+          const criteria = fileBasics ? assessedBasics(fileBasics, readiness.criteria) : readiness.criteria;
+          readinessContext = readinessBlock(criteria);
+          const status = readiness.criteria.find(c => c.key === "status" && !c.met);
+          if (fileBasics && status) readinessContext += `\nAfter any missing basics, the readiness check also needs: ${status.label}. Check the latest account before asking.`;
+        }
       }
     } catch (err) {
       logger.warn("Intake chat generation: readiness grounding unavailable, continuing without it", { err, caseId });
@@ -385,26 +386,19 @@ export default class IntakeChatSvc {
     // instead of leaking an internal uuid into the client's chat.
     let scopeDocs: { id: string; name: string }[] = [];
     try {
-      const docs = await DocumentRepo.listAllByCase(caseId);
+      const docs = (await DocumentRepo.listAllByCase(caseId)).filter(d => d.status === "ACTIVE");
       scopeDocs = docs.map((d) => ({ id: d.id, name: d.name }));
       const ready = docs.filter((d) => d.ragStatus === "READY").map((d) => ({ id: d.id, name: d.name }));
-      if (ready.length) {
-        const pack = await buildFactExcerptPack(ready);
-        if (pack.text) {
-          const excerpts = excerptsWithHandles(pack.text.slice(0, MAX_DOCUMENT_EXCERPT_CHARS), ready);
-          documentExcerptContext = wrapExtractedText(
-            "Facts already given in the client's uploaded documents — check here before asking something a document already answers.",
-            excerpts,
-          );
-        }
-      }
+      documentExcerptContext = await chatDocumentContext(caseId, ready);
     } catch (err) {
       logger.warn("Intake chat generation: document excerpt grounding unavailable, continuing without it", { err, caseId });
     }
 
     // One combined block, under chat-wonder's single "[CASE CONTEXT]" label (intake_prompt.txt /
     // the_server.py's _document_context_injection) — case-form facts first, then document excerpts.
-    const documentContext = [caseContext, readinessContext, documentExcerptContext].filter(Boolean).join("\n\n");
+    const geography = job.tenantCode === "UK" ? ukTownGeography(userInput) : undefined;
+    const placeHint = geography && `The latest message names ${geography.townNamedInStory}, in ${geography.regionOfTown}. When the client connects it to the disputed property, workplace or event, the location is answered even if the file is still being read. A home or mailing address alone is insufficient.`;
+    const documentContext = [caseContext, readinessContext, placeHint, documentExcerptContext].filter(Boolean).join("\n\n");
 
     let fullResponse: string;
     let lawyerMatches: unknown[] = [];
@@ -433,11 +427,18 @@ export default class IntakeChatSvc {
       }
     };
 
+    let earlierClientMessages: string[] | undefined;
     const stream = (sid: string, context: string) =>
-      streamIntakeChatWonderMessage(sid, userInput, checkpointedOnChunk, context || undefined, signal, () => emitEvent("chat:answer-complete", {}), caseId, userId, job.tenantCode);
+      streamIntakeChatWonderMessage(sid, userInput, checkpointedOnChunk, context || undefined, signal, () => emitEvent("chat:answer-complete", {}), caseId, userId, job.tenantCode, earlierClientMessages);
     // documentContext plus the chat before this turn, for a session that has never seen it.
-    const withEarlierChat = async () =>
-      [documentContext, earlierConversationBlock(await IntakeChatRepo.listByCase(caseId), parentMessageId)].filter(Boolean).join("\n\n");
+    const withEarlierChat = async () => {
+      const rows = await IntakeChatRepo.listByCase(caseId);
+      const end = rows.findIndex(m => m.id === parentMessageId);
+      const client = rows.slice(0, Math.max(end, 0)).filter(m => m.role === "user" && m.content.trim());
+      earlierClientMessages = client.length ? [client[0]!.content.slice(0, CLIENT_STORY_MAX_LENGTH),
+        ...client.slice(1).slice(-11).map(m => m.content.slice(0, EARLIER_CONVERSATION_MAX_CHARS_PER_MESSAGE))] : [];
+      return [documentContext, earlierConversationBlock(rows, parentMessageId)].filter(Boolean).join("\n\n");
+    };
 
     try {
       let result: Awaited<ReturnType<typeof stream>>;

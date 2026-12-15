@@ -120,11 +120,16 @@ export interface IntakeFormFields {
 }
 
 export interface CaseIntake {
+  basics?: IntakeCompleteness["criteria"];
+  /** Original account language for exports, absent on older case files. */
+  storyLanguage?: "en" | "ko" | "tl";
   generatedAt: string | null;
   status: IntakeStatus;
   updates: { allowed: boolean; leftToday: number };
   /** AI-written, neutral. Always shown labelled as an AI summary, never as established fact. */
   summary: string | null;
+  /** The saved case name cites a superseded fact. Use a neutral heading for the brief. */
+  useCaseAreaForBriefTitle?: boolean;
   people: IntakePerson[];
   timeline: IntakeEvent[];
   facts: IntakeItem[];

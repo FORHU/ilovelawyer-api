@@ -1,3 +1,4 @@
+import { siteDay } from "../utils/client-site-day";
 import ClientCaseSvc, { type ClientCaseChanges, type ClientWorkspace } from "./client-case.service";
 import CaseAccess from "../utils/case-access";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
@@ -6,12 +7,15 @@ import CaseQuestionsRepo, { type CaseQuestionsRow } from "../repositories/case-q
 import type { ClientCaseRow } from "../repositories/client-case.repository";
 import type { CaseIntake } from "../types/client-intake";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
-import { assertClientAiOpen } from "../constants/client-sites.constants";
-import { caseDetailsBlock, intakeFacts, introducesSelf, parseIncidentTown } from "../utils/client-intake-extract";
+import { assertClientIntakeOpen, clientAiUnlimited } from "../constants/client-sites.constants";
+import { chatDocumentContext } from "./intake-document-context";
+import { INTAKE_FILE_TAG, caseDetailsBlock, intakeFacts, introducesSelf, isIntakeAside, parseIncidentTown } from "../utils/client-intake-extract";
 import LlmUsageRepo from "../repositories/llm-usage.repository";
 import { CLIENT_INTAKE_AI_BUDGET_USD } from "../config";
 import { randomUUID } from "crypto";
-import { answerPrompt, applyFactEdits, conversationPrompt, parseConversationReview, reviewConversationPrompt, parseTurn, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
+import { reviewPartyRoles } from "./intake-party-review";
+import { caseBasics } from "../utils/client-intake-basics";
+import { answerPrompt, applyFactEdits, END_TURN_REVIEW, FOLLOW_UP_RULES, SUGGESTED_REPLIES, conversationPrompt, parseConversationReview, reviewConversationPrompt, parseTurn, resolveParticipantEdit, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
 import {
   QUESTION_PLAN_VERSION,
   buildQuestionsPrompt,
@@ -21,10 +25,12 @@ import {
   openDetails,
   parseQuestionsReply,
   languageOf,
+  LANGUAGE_NAME,
   plannedFollowUp,
   townQuestion,
   ukPlaceQuestion,
   ukPlaceChipOf,
+  ukTownGeography,
   singleUkTown,
   defaultPrompt,
   type PlanLanguage,
@@ -67,7 +73,7 @@ export interface QuestionsState {
   /** The questions already dealt with, oldest first, to redraw the thread on coming back. */
   history: Omit<QuestionTurn, "edits">[];
   correctedDetails?: Partial<Record<QuestionDetail, string>>;
-  messages?: { id: string; role: "user" | "assistant"; text: string }[];
+  messages?: { id: string; role: "user" | "assistant"; text: string; suggestions?: string[] }[];
 }
 
 /** The question the client is on: the open detail's own, or its follow-up once that's been asked. */
@@ -88,7 +94,10 @@ export function stateOf(row: Pick<CaseQuestionsRow, "status" | "total" | "plan">
   for (const turn of history) {
     const detail = turn.id.split(".")[0] as QuestionDetail;
     if (turn.value && detail in correctedDetails) correctedDetails[detail] = turn.value;
-    for (const edit of turn.edits ?? []) correctedDetails[edit.detail] = edit.value;
+    for (const edit of turn.edits ?? []) {
+      if (edit.detail === "status" && (isIntakeAside(edit.value) || (edit.evidence && isIntakeAside(edit.evidence)))) continue;
+      correctedDetails[edit.detail] = edit.value;
+    }
   }
   for (const q of questions) if (q.storyAnswer) correctedDetails[q.detail] = q.storyAnswer.value;
   return {
@@ -171,11 +180,6 @@ export type AnswerVia = "tap" | "typed" | "voice";
  * own language. */
 export const DEFAULT_SKIP_TEXT = "I'm not sure.";
 
-/** A day as the client sees it, UK time (as client-intake.service.ts's ukDay). */
-function ukDay(at: Date): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
-}
-
 function planningChanged(): HttpError {
   return new HttpError("The case changed while its questions were being prepared. Try again.", 409, "QUESTIONS_PREPARING");
 }
@@ -205,27 +209,43 @@ function useKnownPlace(plan: QuestionPlan, place: PlannedQuestion, row: ClientCa
  *
  * No chat credit is spent: the call counts toward the case's AI usage like the intake reading.
  */
-function mergeParticipantEdit(edit: FactEdit, fields: CaseIntake["formFields"]) {
-  if (!edit.people) return;
-  const kind = edit.detail === "otherSide" ? "opponent" : "witness";
-  const known = kind === "opponent" ? fields.opponents : fields.witnesses;
-  const names = new Map((known ?? []).map((person) => [person.name.toLowerCase(), person.name]));
-  for (const person of edit.people) {
-    if (person.kind === kind) names.set(person.name.toLowerCase(), person.name);
-    else names.delete(person.name.toLowerCase());
-  }
-  edit.value = [...names.values()].join(", ");
-}
-
 async function readConversation(caseId: string) {
   const [thread, row] = await Promise.all([IntakeChatRepo.listByCase(caseId), CaseQuestionsRepo.find(caseId)]);
-  const messages = thread.flatMap((m) => m.role === "user" || m.role === "assistant" ? [{ id: m.id, role: m.role, text: m.content }] : []);
+  const messages = thread.flatMap((m) => m.role === "user" || m.role === "assistant" ? [{ id: m.id, role: m.role, text: m.content, ...(m.role === "assistant" ? { suggestions: m.suggestions ?? [] } : {}) }] : []);
   const plan = row?.plan ?? { version: QUESTION_PLAN_VERSION, questions: [], dropped: [] };
   const state: QuestionsState = { ...stateOf({ plan, total: plan.questions.length, status: "DONE" }), current: null, history: [], messages };
   return { thread, row, plan, messages, state };
 }
 
 type ConversationInput = { after: string | null; text: string };
+
+/** Only structured edits have a corresponding case-file projection. Keep later manual
+ * answers from older question plans, and serve structured corrections from the same
+ * file as GET /intake so a stale display string cannot supersede a later correction. */
+async function currentFactRows(workspace: ClientWorkspace, caseId: string, state: QuestionsState, plan: QuestionPlan) {
+  const corrected = state.correctedDetails;
+  if (!corrected) return state;
+  const structured = new Set<QuestionDetail>();
+  for (const turn of plan.turns ?? []) {
+    if (turn.value) structured.delete(turn.id.split(".")[0] as QuestionDetail);
+    for (const edit of turn.edits ?? []) structured.add(edit.detail);
+  }
+  for (const question of plan.questions) if (question.storyAnswer) structured.delete(question.detail);
+  if (!structured.size) return state;
+  const { formFields } = await ClientIntakeSvc.get(workspace, caseId);
+  const textFields = { relationship: formFields.relationship, terms: formFields.roleAndTerms, status: formFields.currentStatus,
+    goal: formFields.clientGoals, reasonGiven: formFields.reasonGiven };
+  for (const detail of structured) {
+    if (corrected[detail] === undefined) continue;
+    if (detail === "otherSide" && formFields.opponents) corrected.otherSide = formFields.opponents.map(p => p.name).join(", ");
+    if (detail === "witnesses" && formFields.witnesses) corrected.witnesses = formFields.witnesses.map(p => p.name).join(", ");
+    if (detail in textFields) {
+      const items = textFields[detail as keyof typeof textFields];
+      if (items) corrected[detail] = items.filter(i => i.sources.every(s => s.kind === "CLIENT")).map(i => i.text).join(" · ");
+    }
+  }
+  return state;
+}
 
 function alreadySaved(messages: NonNullable<QuestionsState["messages"]>, after: string | null, text: string) {
   const index = after === null ? -1 : messages.findIndex((m) => m.id === after);
@@ -237,14 +257,14 @@ export default class ClientQuestionsSvc {
   /** Free story intake and the Interview share the case transcript. Only clients using the
    * legacy question UI attach their message to a planned question. */
   static async conversation(workspace: ClientWorkspace, userId: string, caseId: string, input?: ConversationInput): Promise<QuestionsState> {
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     const c = await ClientCaseSvc.load(workspace, caseId);
     const { thread, row, messages, plan, state } = await readConversation(caseId);
     const last = messages.at(-1);
     const after = last?.id ?? null;
     const text = input ? maskResidentNumbers(input.text, workspace.tenantCode) : last?.text;
     if (input && input.after !== after) {
-      if (text && alreadySaved(messages, input.after, text)) return state;
+      if (text && alreadySaved(messages, input.after, text)) return currentFactRows(workspace, caseId, state, plan);
       throw new HttpError("Your conversation has changed. Please try again.", 409, "QUESTION_NOT_CURRENT");
     }
     // Only the unpaired Story entry needs an opening reply. Never manufacture an answer to a
@@ -252,70 +272,222 @@ export default class ClientQuestionsSvc {
     if (!text) return state;
     if (!input && (messages.length !== 1 || last?.role !== "user" || thread.find((m) => m.id === after)?.replyStatus != null)) {
       if (last?.role === "assistant") await ClientIntakeSvc.scheduleAuto(caseId, userId, "questions");
-      return state;
+      return currentFactRows(workspace, caseId, state, plan);
     }
     if (row && !row.plan) throw planningChanged();
     if (await IntakeChatRepo.hasPendingTurn(caseId)) throw new HttpError("A reply is being written.", 409, "TURN_IN_PROGRESS");
-    if (await LlmUsageRepo.sumCostUsd(caseId) >= CLIENT_INTAKE_AI_BUDGET_USD) {
+    if (!clientAiUnlimited(workspace.tenantCode) && await LlmUsageRepo.sumCostUsd(caseId) >= CLIENT_INTAKE_AI_BUDGET_USD) {
       if (!input) return state;
       throw new HttpError("This case has reached its intake AI usage limit.", 402, "INTAKE_BUDGET_REACHED");
     }
-    const intake = await ClientIntakeSvc.get(workspace, caseId);
-    const account = conversationLines(input ? thread : thread.filter((m) => m.id !== after));
-    const draft = JSON.stringify({ caseFile: intakeFacts(intake), location: c.jurisdiction, region: c.ukJurisdiction,
+    const previous = input ? thread : thread.filter(m => m.id !== after);
+    const turn = await ClientQuestionsSvc.interpret(workspace, userId, c, previous, text, !input);
+    const messageId = input ? randomUUID() : last!.id;
+    const { edits, reply } = turn;
+    const place = await ClientQuestionsSvc.applyTurn(workspace, userId, c, plan, text, messageId, turn);
+    const saved = await CaseQuestionsRepo.saveConversation(caseId, workspace.id, userId, { after, messageId, text: input ? text : undefined,
+      reply, suggestions: turn.suggestions, previous: row, plan: edits.length ? plan : undefined, place });
+    if (saved) {
+      await IntakeChatSvc.forgetSession(caseId).catch(() => logger.warn("Client intake: could not clear interview context", { caseId }));
+      await ClientIntakeSvc.scheduleAuto(caseId, userId, "questions");
+    }
+    const latest = await readConversation(caseId);
+    if (!saved && input && !alreadySaved(latest.messages, input.after, text)) throw new HttpError("Your conversation has changed. Please try again.", 409, "QUESTION_NOT_CURRENT");
+    return currentFactRows(workspace, caseId, latest.state, latest.plan);
+  }
+
+  /** Interpret an incoming source message against the same evidence and corrected file on every intake surface. */
+  private static async interpret(workspace: ClientWorkspace, userId: string, c: ClientCaseRow, earlier: Awaited<ReturnType<typeof IntakeChatRepo.listByCase>>, text: string, opening: boolean, savedDetails?: Map<QuestionDetail, string>) {
+    const caseId = c.id;
+    const [intake, evidence] = await Promise.all([
+      ClientIntakeSvc.get(workspace, caseId),
+      chatDocumentContext(caseId, c.documents.filter(doc => doc.ragStatus === "READY")),
+    ]);
+    const account = conversationLines(earlier);
+    const messages = earlier.map(m => ({ role: m.role, text: m.content }));
+    const basics = intake.basics ?? caseBasics(c, intake, workspace.tenantCode);
+    const remainingStatus = intake.completeness?.criteria.find(b => b.key === "status" && !b.met)?.label;
+    const hasOpenItems = basics.some(b => !b.met) || !!remainingStatus || !!intake.missing?.length;
+    const needsEndReason = (reply: string) => !savedDetails && hasOpenItems && !/[?？]|(?:알려|말씀해)\s*주세요[.。]?\s*$/u.test(reply);
+    const placeQuestion = workspace.tenantCode === "UK" ? "Which part of the UK did this happen in?" : workspace.tenantCode === "KR" ? "Which city or province in Korea did this happen in?" : "Which Philippine town or city did this happen in?";
+    // The opening story is already saved, but its background extraction can still be pending.
+    // Empty fields at this point cannot tell the interviewer what the client omitted.
+    const draft = JSON.stringify({ site: workspace.tenantCode, placeQuestion, remainingStatus: opening ? undefined : remainingStatus,
+      confirmedBasics: basics.filter(b => b.met).map(b => b.label), outstandingBasics: opening ? undefined : basics.filter(b => !b.met).map(b => b.label),
+      geography: opening && workspace.tenantCode === "UK" ? ukTownGeography(text) : undefined,
+      caseFile: intakeFacts(intake), location: c.jurisdiction, region: c.ukJurisdiction,
       documents: c.documents.map((doc) => ({ name: doc.name, status: doc.ragStatus })) });
-    const openingRead = !input && !!intake.generatedAt;
-    const prompt = conversationPrompt(account, draft, text, workspace.tenantCode, openingRead);
+    const language = languageOf(`${messages.find((m) => m.role === "user")?.text ?? ""}\n${text}`, workspace.tenantCode);
+    const prompt = conversationPrompt(account, draft, text, workspace.tenantCode, opening) + `\nWrite the client-facing reply in ${LANGUAGE_NAME[language]}.` + (savedDetails
+      ? `\nThis message is already saved. The following are the prior accepted field values: ${JSON.stringify(Object.fromEntries(savedDetails))}. Record any explicit revision to those values even if the background draft already quotes the new message. Other facts are read separately. The reply is internal and will not be sent.` : "");
     const ownWords = messages.filter((m) => m.role === "user").map((m) => m.text);
     const knownPeople = [...intake.people.map((p) => p.name), ...ownWords].join("\n");
-    const language = languageOf(`${messages.find((m) => m.role === "user")?.text ?? ""}\n${text}`);
+    // The speaker's own introduction rules out their existing opposing role even if
+    // the model's narrative review fails. It alone cannot distinguish a client from a
+    // helper. Accept a more specific role only from a sourced proposed classification.
+    const speaker = opening ? undefined : intake.formFields.opponents?.find(p => introducesSelf(text, p.name));
+    const selfEdit: FactEdit | undefined = speaker ? { detail: "otherSide", value: "", evidence: text,
+      people: [{ name: speaker.name, kind: "unknown" }] } : undefined;
+    function includeSpeaker(edits: FactEdit[]) {
+      if (!speaker || !selfEdit) return edits;
+      const group = edits.find(edit => edit.detail === "otherSide");
+      const role = group?.people?.find(p => p.name.toLowerCase() === speaker.name.toLowerCase());
+      if (role && role.kind !== "opponent") return edits;
+      if (group) group.people = [...(group.people ?? []), ...selfEdit.people!];
+      else edits.push({ ...selfEdit });
+      return edits;
+    }
     const generate = async (instruction: string) => {
-      const raw = await callChatWonderRest(instruction, await getChatWonderSessionId(), undefined, workspace.tenantCode,
+      const raw = await callChatWonderRest([instruction, evidence].filter(Boolean).join("\n\n"), await getChatWonderSessionId(), undefined, workspace.tenantCode,
         { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
       return String(raw.response ?? raw.intermediate_response ?? "");
     };
+    const rejected = (stage: string) => {
+      logger.info("Intake conversation proposal rejected", { caseId, site: workspace.tenantCode, stage });
+      return null;
+    };
+    let firstProse: InterpretedAnswer | undefined;
     const readProposal = (raw: string) => {
-      const proposal = parseTurn(raw, text, language, `${ownWords.join("\n")}\n${draft}`, knownPeople, true, openingRead);
-      if (!proposal?.reply) return null;
-      const placeEdit = proposal.edits.find((edit) => edit.detail === "place");
-      if (placeEdit) {
-        if (!proposal.town && !(workspace.tenantCode === "UK" && ukPlaceChipOf(placeEdit.evidence ?? text))) return null;
-        if (proposal.town && !parseIncidentTown([{ text: proposal.town, sources: ["M1"] }], [{ id: "turn", role: "user", text, at: new Date() }])) return null;
-      }
-      if (proposal.edits.some((edit) => edit.people?.some((p) => p.kind === "opponent" &&
-        (intake.people.some((known) => known.kind === "client" && known.name.toLowerCase() === p.name.toLowerCase()) ||
-         ownWords.some((words) => introducesSelf(words, p.name)))))) return null;
+      // Preserve the original spoken answer even if the field edits are malformed. It may only
+      // be shown after an independent prose-only review against the unchanged case file.
+      if (!firstProse && !savedDetails) firstProse = parseTurn(raw, text, language, draft, knownPeople, true, true) ?? undefined;
+      const proposal = parseTurn(raw, text, language, `${ownWords.join("\n")}\n${draft}`, knownPeople, true, opening);
+      if (!proposal?.reply) return rejected("format-or-evidence");
+      if (savedDetails) proposal.edits = proposal.edits.filter(edit => savedDetails.has(edit.detail));
+      const offered = proposal.edits.length;
+      proposal.edits = proposal.edits.filter(edit => {
+        if (edit.detail === "place") {
+          const valid = proposal.town
+            ? parseIncidentTown([{ text: proposal.town, sources: ["M1"] }], [{ id: "turn", role: "user", text, at: new Date() }])
+            : workspace.tenantCode === "UK" && ukPlaceChipOf(edit.evidence ?? text);
+          if (!valid) { rejected("unsupported-place"); return false; }
+        }
+        const misclassified = edit.people?.some(p => p.kind === "opponent" &&
+          (intake.people.some(known => known.kind === "client" && known.name.toLowerCase() === p.name.toLowerCase()) ||
+            [...ownWords, text].some(words => introducesSelf(words, p.name))));
+        if (misclassified) { rejected("speaker-as-opponent"); return false; }
+        return true;
+      });
+      if (offered && !proposal.edits.length && !selfEdit) return null;
+      proposal.edits = includeSpeaker(proposal.edits).map(edit => resolveParticipantEdit(edit, intake.people));
       return proposal;
     };
     let result: InterpretedAnswer | null = null;
     let feedback = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
-      result = readProposal(await generate(prompt + (attempt ? `\nRevise your response. ${feedback || "Recheck the client's exact words, roles and cited evidence."}` : "")));
+    let amended: string | undefined;
+    for (let attempt = 0; attempt < 3 && (attempt < 2 || amended); attempt++) {
+      result = readProposal(amended ?? await generate(prompt + (attempt ? `\nRevise your response. ${feedback || "Each participant correction needs its evidence and people array inside the same edit. Recheck the exact words and roles."}` : "")));
+      amended = undefined;
       if (!result?.reply) continue;
-      const preview = applyFactEdits(structuredClone(intake), [...(plan.turns ?? []), { id: "conversation", messageId: "new", question: "", why: "", answer: text, skipped: false, edits: result.edits }]);
-      const verdict = parseConversationReview(await generate(reviewConversationPrompt(account, draft, text, result, intakeFacts(preview))));
+      const preview = applyFactEdits(structuredClone(intake), [{ id: "conversation", messageId: "new", question: "", why: "", answer: text, skipped: false, edits: result.edits }]);
+      const review = savedDetails
+        ? `[intake file] Verify these proposed changes to previously accepted case fields against the client's latest words. Check role, amount, field, attribution and literal evidence. A proposal may omit unrelated fields. Return {"accepted":true} if the edits preserve what is still true and apply each explicit change to the prior accepted values. Otherwise return {"accepted":false,"reason":"all errors","corrected":{"reply":${JSON.stringify(language === "ko" ? "확인했습니다." : language === "tl" ? "Nasuri na." : "Reviewed")},"edits":[...]}} with every supported correction. This is an internal check of the edits only.\n${JSON.stringify({ prior: Object.fromEntries(savedDetails), account, draft, text, edits: result.edits })}`
+        : reviewConversationPrompt(account, draft, text, result, intakeFacts(preview), opening);
+      const checkEnding = needsEndReason(result.reply);
+      const verdict = parseConversationReview(await generate(checkEnding ? `${review}\n${END_TURN_REVIEW}` : review), checkEnding);
       if (verdict !== true) {
+        rejected("independent-review");
         feedback = verdict.feedback;
-        result = verdict.corrected ? readProposal(verdict.corrected) : null;
-        if (result?.reply) break;
+        const corrected = verdict.corrected ? readProposal(verdict.corrected) : null;
+        // The opening is prose only. A revised reply from the independent reader has
+        // already been reviewed and cannot change the file.
+        if (opening && corrected) { result = corrected; break; }
+        amended = corrected ? verdict.corrected : undefined;
+        result = null;
         continue;
       }
       break;
     }
+    let recheckProse = false;
+    const group = result?.edits.find(edit => edit.detail === "otherSide" && !edit.replace);
+    if (group?.people && !savedDetails) {
+      const added = group.people.filter(p => p.kind === "opponent" && !intake.formFields.opponents?.some(known => known.name === p.name));
+      if (added.length) {
+        const sources = [...ownWords, text];
+        const roles = await reviewPartyRoles(added, [...sources, evidence].filter(Boolean), sources, generate);
+        for (const person of added) {
+          const checked = roles.get(person.name);
+          if (checked === person.kind) continue;
+          recheckProse = true;
+          if (checked) person.kind = checked;
+          else group.people = group.people.filter(p => p !== person);
+        }
+        if (!group.people.length) result!.edits = result!.edits.filter(edit => edit !== group);
+        else if (recheckProse) Object.assign(group, resolveParticipantEdit(group, intake.people));
+      }
+    }
     // The original message is evidence in its own right. Preserve it for the background reader
     // even if neither reading produced a reliable immediate edit.
-    const heldReply = language === "ko" ? "말씀하신 내용은 저장했어요. 사건 요약에 어떻게 반영할지 다시 확인할게요."
-      : workspace.tenantCode === "PH" && /\b(?:ako|ang|mga|ko|po)\b/iu.test(text) ? "Naitala ko ang sinabi mo. Susuriin ko ito bago baguhin ang buod ng kaso."
-      : "I’ve saved your message. I’ll need to check it before changing the case summary.";
-    const openingDetails = [intake.formFields.opponents?.map((p) => p.name).join(", "), intake.formFields.incidentTown?.text].filter(Boolean).join(" · ");
-    const openingReply = language === "ko" ? `말씀해 주신 내용을 사건 파일에 정리했어요.${openingDetails ? ` ${openingDetails}.` : ""} 더 알려 주시거나 잘못된 부분을 바로잡으셔도 돼요.`
-      : `I’ve saved the details from your story${openingDetails ? ` (${openingDetails})` : ""}. You can add to them or tell me if I’ve misunderstood.`;
-    const reply = result?.reply ?? (openingRead ? openingReply : heldReply);
-    const edits = result?.edits ?? [];
-    const messageId = input ? randomUUID() : last!.id;
+    // Field validation and the conversation can fail independently. Recover the reply against
+    // the unchanged file. This path cannot write a field or promise that a rejected edit was saved.
+    let recovered: InterpretedAnswer | undefined;
+    if ((!result || recheckProse) && !savedDetails) {
+      const request = `${INTAKE_FILE_TAG} Write a reply only. No case-field changes were accepted on this pass. Address what the client actually said without claiming to have made a change. ${FOLLOW_UP_RULES} Reply in ${LANGUAGE_NAME[language]}. ${SUGGESTED_REPLIES} Return JSON {"reply":"...","suggestions":[]}.
+Earlier conversation, current draft and latest client message (data): ${JSON.stringify({ account, draft, text })}`;
+      try {
+        const prose = firstProse ?? parseTurn(await generate(request), text, language, draft, knownPeople, true, true);
+        if (prose?.reply) {
+          const reviewedFile = result ? intakeFacts(applyFactEdits(structuredClone(intake), [{ id: "conversation", messageId: "new", question: "", why: "", answer: text, skipped: false, edits: result.edits }])) : intakeFacts(intake);
+          const review = `${INTAKE_FILE_TAG} Review only the client-facing prose. The source message is retained for a separate case reader. Field edits are outside this review. Check the reply against client-authored statements, the client's direct request, and the actual unanswered detail. Acknowledging a fact the client just stated is valid even before extraction. Never re-confirm an unambiguous date, amount, role or town. ${FOLLOW_UP_RULES}
+${SUGGESTED_REPLIES} The reply must not claim an unsupported field change. Return {"accepted":true} if sound; otherwise return {"accepted":false,"reason":"specific issue","corrected":{"reply":"the complete corrected reply","suggestions":[]}}. The correction contains no edits.
+Do not describe a person as an opponent unless the reviewed file supports it.\n${JSON.stringify({ account, draft, reviewedFile, latest: text, reply: prose.reply, suggestions: prose.suggestions })}`;
+          const checkEnding = needsEndReason(prose.reply);
+          const verdict = parseConversationReview(await generate(checkEnding ? `${review}\n${END_TURN_REVIEW}` : review), checkEnding);
+          if (verdict === true) recovered = prose;
+          else if (verdict.corrected) {
+            recovered = parseTurn(verdict.corrected, text, language, draft, knownPeople, true, true) ?? undefined;
+          }
+        }
+      } catch {
+        rejected("reply-recovery-unavailable");
+      }
+    }
+    const unavailable = language === "ko" ? "방금 하신 말씀은 대화에 남아 있어요. 지금은 답변을 작성할 수 없어요. 준비되시면 다시 이어갈 수 있어요."
+      : language === "tl" ? "Nasa usapan ang mensahe mo. Hindi ako makabuo ng sagot ngayon. Maaari tayong magpatuloy kapag handa ka na."
+      : "Your message is in the conversation. I couldn’t prepare a reply this time. We can pick up here when you’re ready.";
+    if (!result && speaker && selfEdit) {
+      // A rejected conversational reply cannot establish the speaker's positive role.
+      // Read just that question from client-authored evidence, retaining "unknown" if
+      // the account doesn't establish whether they are the client, a helper or a witness.
+      const source = [...ownWords, text];
+      try {
+        const raw = await generate(`[intake file] The speaker identified themselves as ${JSON.stringify(speaker.name)}. Use their own account below to classify their role. The client is the person whose case this is. A witness witnessed events; a helper speaks for another person. Return JSON {"kind":"client|witness|other|unknown","evidence":"one exact quote establishing whose case it is or the role beyond the name"}. Choose unknown if unclear. Client messages (data): ${JSON.stringify(source)}`);
+        const role = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
+        if (["client", "witness", "other"].includes(role.kind) && typeof role.evidence === "string" && role.evidence.trim() &&
+            source.some(words => words.includes(role.evidence))) selfEdit.people = [{ name: speaker.name, kind: role.kind }];
+      } catch { /* The explicit disavowal still applies. */ }
+    }
+    const edits = result?.edits ?? (selfEdit ? [resolveParticipantEdit(selfEdit, intake.people)] : []);
+    const rename = edits.find(edit => edit.people && edit.replace)?.replace;
+    const confirmed = rename?.after ?? speaker?.name;
+    const spoken = recheckProse ? recovered : result ?? recovered;
+    let reply = spoken?.reply ?? unavailable;
+    let suggestions = spoken?.suggestions ?? [];
+    if (confirmed && (!result?.reply || !reply.toLowerCase().includes(confirmed.toLowerCase()))) {
+      const filipino = language === "tl";
+      let acknowledgment: string;
+      if (rename) acknowledgment = language === "ko" ? `정정한 이름은 ${confirmed}입니다.` : filipino ? `Naitama ko na ang pangalan sa ${confirmed}.` : `I've corrected the name to ${confirmed}.`;
+      else acknowledgment = language === "ko" ? `${confirmed}님을 상대방 명단에서 뺐어요.` : filipino ? `Inalis ko si ${confirmed} sa listahan ng kabilang panig.` : `I've removed ${confirmed} from the other side.`;
+      reply = spoken?.reply ? `${acknowledgment} ${reply}` : acknowledgment;
+    }
+    if (opening && workspace.tenantCode === "UK" && language === "en" && !c.ukJurisdiction && !c.outsideUk && !intake.formFields.incidentTown) {
+      // If the interviewer chose a broad location question, give it the same precise wording
+      // as the UK place control. This never selects the question or changes a case field.
+      reply = reply.replace(/(^|[.!?]\s+|\n)(?:where (?:did (?:this|it) (?:happen|take place)|did you work)|(?:which|what) (?:town or city|city or town)(?: in the UK)? (?:was this (?:in|about)|did (?:this happen|you work)(?: in)?))\?$/iu,
+        (_match, boundary: string) => boundary + ukPlaceQuestion().question);
+    }
+    if (workspace.tenantCode === "UK" && language === "en" &&
+        /which part of the UK did this happen in(?:\?|: England and Wales, Scotland,? or Northern Ireland\?)$/iu.test(reply)) {
+      suggestions = ukPlaceQuestion().chips;
+    }
+    return { edits, result, reply, suggestions };
+  }
+
+  private static async applyTurn(workspace: ClientWorkspace, userId: string, c: ClientCaseRow, plan: QuestionPlan, text: string, messageId: string,
+    { edits, result }: { edits: FactEdit[]; result: InterpretedAnswer | null }) {
+    const caseId = c.id;
     let place;
     for (const edit of edits) {
-      mergeParticipantEdit(edit, intake.formFields);
       if (edit.detail === "place") {
         const uk = workspace.tenantCode === "UK";
         const region = uk ? ukPlaceChipOf(result?.town ?? edit.evidence ?? text) ?? result?.ukJurisdiction : null;
@@ -332,20 +504,60 @@ export default class ClientQuestionsSvc {
       revisePending(plan, edits, workspace);
       plan.turns.push({ id: "conversation", question: "", why: "", answer: text, skipped: false, messageId, edits });
     }
-    const saved = await CaseQuestionsRepo.saveConversation(caseId, workspace.id, userId, { after, messageId, text: input ? text : undefined,
-      reply, previous: row, plan: edits.length ? plan : undefined, place });
-    if (saved) {
-      await IntakeChatSvc.forgetSession(caseId).catch(() => logger.warn("Client intake: could not clear interview context", { caseId }));
-      await ClientIntakeSvc.scheduleAuto(caseId, userId, "questions");
+    return place;
+  }
+
+  /** A Story edit or a completed Interview turn already has its own transcript entry.
+   * If the file has accepted edits, interpret the later message before reapplying them.
+   * Use the same review as Questions without appending another reply or charging chat credits. */
+  static async reviewSavedMessages(caseId: string, userId: string, through: string, savedPlan: QuestionPlan): Promise<boolean> {
+    const firstEdit = savedPlan.turns?.find(turn => turn.messageId && turn.edits?.length)?.messageId;
+    if (!firstEdit || firstEdit === through || savedPlan.reviewedMessageId === through) return false;
+    const thread = await IntakeChatRepo.listByCase(caseId);
+    const positions = new Map(thread.map((message, index) => [message.id, index]));
+    const last = positions.get(through) ?? -1;
+    const first = Math.max(positions.get(firstEdit) ?? -1, positions.get(savedPlan.reviewedMessageId ?? "") ?? -1);
+    if (first < 0 || last <= first) return false;
+    const paired = new Set(thread.filter(m => m.role === "assistant").map(m => m.parentMessageId));
+    const pending = thread.slice(first + 1, last + 1).filter(m => m.role === "user" &&
+      (m.replyStatus === "DONE" || (m.replyStatus == null && !paired.has(m.id))));
+    if (!pending.length) return false;
+    const workspace = await ClientCaseSvc.workspaceFor(userId, "");
+    let changed = false;
+    for (const message of pending) {
+      const row = await CaseQuestionsRepo.find(caseId);
+      if (!row?.plan || row.plan.reviewedMessageId === message.id || row.plan.turns?.some(t => t.messageId === message.id)) continue;
+      const c = await ClientCaseSvc.load(workspace, caseId);
+      const position = positions.get(message.id)!;
+      const earlier = thread.slice(0, position);
+      const savedDetails = new Map<QuestionDetail, string>();
+      for (const t of row.plan.turns ?? []) {
+        if ((positions.get(t.messageId ?? "") ?? -1) < position) {
+          for (const edit of t.edits ?? []) savedDetails.set(edit.detail, edit.value);
+        }
+      }
+      const turn = await ClientQuestionsSvc.interpret(workspace, userId, c, earlier, message.content, false, savedDetails);
+      if (!turn.result && !turn.edits.length) break;
+      // A newer accepted edit on the same subject wins even if its background job
+      // runs first. Unrelated edits from this message still belong in the file.
+      const later = row.plan.turns?.findIndex(t => t.messageId && (positions.get(t.messageId) ?? Infinity) > position) ?? -1;
+      if (later >= 0) {
+        const newer = row.plan.turns!.slice(later).flatMap(t => t.edits ?? []);
+        turn.edits = turn.edits.filter(edit => !newer.some(next => next.detail === edit.detail ||
+          next.people?.some(p => edit.people?.some(q => q.name.toLowerCase() === p.name.toLowerCase()))));
+      }
+      const place = await ClientQuestionsSvc.applyTurn(workspace, userId, c, row.plan, message.content, message.id, turn);
+      if (later >= 0 && turn.edits.length) row.plan.turns!.splice(later, 0, row.plan.turns!.pop()!);
+      row.plan.reviewedMessageId = message.id;
+      if (!await CaseQuestionsRepo.saveReviewed(caseId, workspace.id, row.updatedAt, row.plan, place)) break;
+      changed = true;
     }
-    const latest = await readConversation(caseId);
-    if (!saved && input && !alreadySaved(latest.messages, input.after, text)) throw new HttpError("Your conversation has changed. Please try again.", 409, "QUESTION_NOT_CURRENT");
-    return latest.state;
+    return changed;
   }
 
   /** Starts the questions, or picks them up where the client left off. */
   static async start(workspace: ClientWorkspace, userId: string, caseId: string): Promise<QuestionsState> {
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     const caseRow = await ClientCaseSvc.load(workspace, caseId);
 
     const existing = await CaseQuestionsRepo.find(caseId);
@@ -464,7 +676,11 @@ export default class ClientQuestionsSvc {
       incident = reread;
     }
     if (!incident?.sources.some((s) => s.kind === "CLIENT" && s.messageId)) return !!intake.generatedAt && incident !== undefined;
-    const stored = await ClientIntakeSvc.storeStoryPlace(workspace, userId, row, incident);
+    const citedIds = new Set(incident.sources.filter(s => s.kind === "CLIENT").map(s => s.messageId));
+    const accounts = await IntakeChatRepo.listByCase(row.id);
+    const sourceAt = accounts.filter(m => m.role === "user" && citedIds.has(m.id)).at(-1)?.createdAt;
+    if (row.clientLocationUpdatedAt && !sourceAt) return true;
+    const stored = await ClientIntakeSvc.storeStoryPlace(workspace, userId, row, incident, undefined, sourceAt);
     if (stored === "changed") throw planningChanged();
     // An older reading also lacks classified participants. Refresh it through the usual
     // budgeted intake job after the location change has made its fingerprint stale.
@@ -477,11 +693,13 @@ export default class ClientQuestionsSvc {
   static async read(workspace: ClientWorkspace, caseId: string, conversation = false): Promise<QuestionsState | null> {
     const c = await ClientCaseSvc.load(workspace, caseId);
     if (conversation) {
-      const { messages, state } = await readConversation(caseId);
-      return messages.length ? state : null;
+      const { messages, state, plan } = await readConversation(caseId);
+      return messages.length ? currentFactRows(workspace, caseId, state, plan) : null;
     }
     const row = await CaseQuestionsRepo.find(caseId);
-    return row && row.status !== "PLANNING" ? stateOf(resume(row, workspace.tenantCode, c)) : null;
+    if (!row || row.status === "PLANNING") return null;
+    const state = stateOf(resume(row, workspace.tenantCode, c));
+    return row.plan ? currentFactRows(workspace, caseId, state, row.plan) : state;
   }
 
   static async answer(workspace: ClientWorkspace, userId: string, caseId: string, input: { questionId: string; text: string; via: AnswerVia }): Promise<QuestionsState> {
@@ -602,7 +820,7 @@ export default class ClientQuestionsSvc {
 
   /** The case's list and the question the client is on, checked against the one they answered. */
   private static async onQuestion(workspace: ClientWorkspace, caseId: string, questionId: string) {
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     const c = await ClientCaseSvc.load(workspace, caseId);
     const row = await CaseQuestionsRepo.find(caseId);
     if (!row || row.status === "PLANNING" || !row.plan) {
@@ -688,7 +906,7 @@ export default class ClientQuestionsSvc {
         const result = parseTurn(String(reply.response ?? reply.intermediate_response ?? ""), answer, language, context, knownPeople);
         if (!result || (question.detail === "otherSide" && result.answer && introducesSelf(answer, result.answer)) ||
             result.edits.some((e) => e.answersQuestion === undefined && plan.questions.some((q) => q.detail === e.detail && q.status === "OPEN"))) continue;
-        for (const edit of result.edits) mergeParticipantEdit(edit, fields);
+        result.edits = result.edits.map(edit => resolveParticipantEdit(edit, intake.people));
         return result;
       }
     } catch {
@@ -713,7 +931,7 @@ export default class ClientQuestionsSvc {
     let language: PlanLanguage = "en";
     if (forAi.length) {
       const messages = await IntakeChatRepo.listByCase(caseRow.id);
-      language = languageOf(messages.find((m) => m.role === "user")?.content ?? "");
+      language = languageOf(messages.find((m) => m.role === "user")?.content ?? "", workspace.tenantCode);
       const prompt = buildQuestionsPrompt({
         tenantCode: workspace.tenantCode,
         details: forAi,
@@ -739,7 +957,7 @@ export default class ClientQuestionsSvc {
           status: intake.formFields.currentStatus?.map((i) => i.text),
           goals: intake.formFields.clientGoals?.map((i) => i.text),
         })}`].join("\n"),
-        today: ukDay(new Date()),
+        today: siteDay(new Date(), workspace.tenantCode),
         language,
       });
       let parsed: Omit<QuestionPlan, "version"> | null = null;
@@ -757,7 +975,7 @@ export default class ClientQuestionsSvc {
 
     // Outside the UK the AI decides whether the town still needs asking and suggests the places to
     // tap, but the question itself is the app's: always the same plain words, in the story's language.
-    const aiQuestions = written.questions.map((q) => (q.detail === "place" ? { ...q, ...townQuestion(language, q.chips), followUps: {} } : q));
+    const aiQuestions = written.questions.map((q) => (q.detail === "place" ? { ...q, ...townQuestion(language, q.chips, workspace.tenantCode), followUps: {} } : q));
     const questions = capQuestions([...(ukPlace ? [ukPlaceQuestion()] : []), ...aiQuestions]);
     return { version: QUESTION_PLAN_VERSION, questions, dropped: written.dropped, language };
   }

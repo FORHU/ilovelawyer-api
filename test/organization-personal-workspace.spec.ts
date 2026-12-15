@@ -38,6 +38,12 @@ describe("Personal workspace (client-app accounts)", () => {
     expect(second.id).to.equal(first.id);
   });
 
+  it("opens distinct workspaces when two clients with the same display name start together", async () => {
+    const users = await Promise.all([makeUser(createdUserIds), makeUser(createdUserIds)]);
+    const [first, second] = await Promise.all(users.map(id => OrganizationSvc.create(id, "Sam Rivera", undefined, "PH", true)));
+    expect(first!.id).not.to.equal(second!.id);
+  });
+
   it("is never made for a lawyer", async () => {
     const lawyerId = await makeUser(createdUserIds, "LAWYER");
 

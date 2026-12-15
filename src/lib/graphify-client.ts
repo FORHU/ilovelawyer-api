@@ -25,7 +25,7 @@ export interface GraphifyConnections {
  * client may open the case. Graphify being off answers 404 GRAPHIFY_DISABLED; graphify unreachable or
  * failing answers 503 GRAPHIFY_UNAVAILABLE; its own 400/404 pass through.
  */
-async function call<T>(method: "get" | "patch", path: string, options: { params?: Record<string, unknown>; data?: unknown } = {}): Promise<T> {
+async function call<T>(method: "get" | "patch", path: string, options: { params?: Record<string, unknown>; data?: unknown; timeout?: number } = {}): Promise<T> {
   if (!graphifyEnabled()) throw new HttpError("The document graph is not available", 404, "GRAPHIFY_DISABLED");
   try {
     const res = await axios.request<T>({
@@ -34,7 +34,7 @@ async function call<T>(method: "get" | "patch", path: string, options: { params?
       params: options.params,
       data: options.data,
       headers: { Authorization: `Bearer ${GRAPHIFY_API_KEY}` },
-      timeout: TIMEOUT_MS,
+      timeout: options.timeout ?? TIMEOUT_MS,
     });
     return res.data;
   } catch (err) {
@@ -49,8 +49,8 @@ async function call<T>(method: "get" | "patch", path: string, options: { params?
 const enc = encodeURIComponent;
 
 export default class GraphifyClient {
-  static caseGraph(caseId: string, params: { kinds?: string; minConfidence?: number }) {
-    return call<GraphifyGraph>("get", `/cases/${enc(caseId)}/graph`, { params });
+  static caseGraph(caseId: string, params: { kinds?: string; minConfidence?: number }, timeout?: number) {
+    return call<GraphifyGraph>("get", `/cases/${enc(caseId)}/graph`, { params, timeout });
   }
 
   static localGraph(caseId: string, documentId: string, params: { kinds?: string; minConfidence?: number; depth?: number }) {

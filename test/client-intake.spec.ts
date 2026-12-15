@@ -217,6 +217,21 @@ describe("ClientIntakeSvc", () => {
       expect(enqueued).to.equal(true);
     });
 
+    it("queues one more reading when a correction arrives during a running extraction", async () => {
+      const oldFingerprint = await fingerprintOf(intakeSource, "old");
+      stash(AiGenerationLockSvc, ["finishWith"]);
+      (AiGenerationLockSvc as any).finishWith = async () => oldFingerprint;
+      (ClientIntakeRepo as any).find = async () => ({ fingerprint: oldFingerprint });
+      let latest = "old", queued = 0;
+      (IntakeChatRepo as any).listByCase = async () => [{ id: latest, role: "user", content: "Corrected amount", createdAt: new Date() }];
+      (AiGenerationQueue as any).enqueue = () => { queued++; };
+      await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
+      expect(queued).to.equal(0);
+      latest = "correction";
+      await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
+      expect(queued).to.equal(1);
+    });
+
     it("skips once the case's AI budget is used up", async () => {
       (LlmUsageRepo as any).sumCostUsd = async () => 1000;
       let enqueued = false;

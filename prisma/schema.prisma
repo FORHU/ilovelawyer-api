@@ -1108,6 +1108,9 @@ model Case {
   /// Client app only: the client said the case is outside the UK. False with no ukJurisdiction means
   /// nobody has said where it is yet (a case started from the first message).
   outsideUk             Boolean                  @default(false)
+  /// Last change to the location itself. Unrelated case edits must not invalidate a chat correction.
+  clientLocationUpdatedAt DateTime?
+  clientPartiesUpdatedAt  DateTime?
   /// The kinds of problem, as CaseArea codes ("EMPLOYMENT"). Picked in the client app, one or more,
   /// and replaced by Jev's once the case is ready for a lawyer; lawyer matching reads them. Empty on
   /// cases made in the lawyer app.

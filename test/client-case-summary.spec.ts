@@ -8,6 +8,10 @@ import { buildCaseSummaryDocument, caseSummaryFilename, type CaseSummaryInput } 
 import { safeDocumentEntryName, caseBundleFilename } from "../src/utils/client-case-bundle";
 import { renderCaseSummaryToPdf, SUMMARY_FONT_BOLD, SUMMARY_FONT_REGULAR, SUMMARY_LOGO } from "../src/utils/client-case-summary-pdf-renderer";
 import type { CaseIntake, IntakeSource } from "../src/types/client-intake";
+import ClientIntakeRepo from "../src/repositories/client-intake.repository";
+import { sealIntakeField } from "../src/utils/intake-field-crypto";
+import { CASE_QUESTIONS_PLAN } from "../src/repositories/case-questions.repository";
+import { applyFactEdits } from "../src/utils/client-question-turn";
 
 const CHAT: IntakeSource = { kind: "CLIENT", messageId: "m1", documentId: null, documentName: null, page: null };
 const DOC: IntakeSource = { kind: "DOCUMENT", messageId: null, documentId: "d1", documentName: "tenancy.pdf", page: 2 };
@@ -76,6 +80,65 @@ async function textOf(pdf: Buffer): Promise<string> {
 }
 
 describe("Client case summary — contents", () => {
+  it("preserves a later client-sourced term through an older correction, even while its review is pending", () => {
+    const file = intake();
+    file.formFields.roleAndTerms = [{ id: "later", text: "The fee is separate from the £620 deposit.", sources: [{ ...CHAT, messageId: "m3" }] }];
+    const turn = { messageId: "m2", id: "conversation", question: "", why: "", answer: "£520 was withheld", skipped: false,
+      edits: [{ detail: "terms" as const, value: "£520 withheld", replace: { before: "£620", after: "£520" } }] };
+    applyFactEdits(file, [turn], new Map([["m2", 0], ["m3", 1]]));
+    expect(file.formFields.roleAndTerms.map(i => i.text)).to.deep.equal(["£520 withheld", "The fee is separate from the £620 deposit."]);
+  });
+
+  it("drops superseded prose until an extraction reads the accepted correction", async () => {
+    const plan = sealIntakeField(JSON.stringify({ questions: [], turns: [{ messageId: "new", edits: [{ detail: "terms", value: "£520 withheld" }] }] }), CASE_QUESTIONS_PLAN, true);
+    for (const marker of [undefined, "older", "new"]) {
+      const db = { intakeMessage: { findMany: async () => [{ id: "new" }] }, caseClientIntake: { findUnique: async () => ({ data: { ...intake(), summary: marker === "new" ? "£520 withheld" : "£620 withheld", lastCorrectionMessageId: marker },
+        case: { clientQuestions: { plan }, intakeMessages: [] } }) } };
+      const stored = (await ClientIntakeRepo.find("case", db as any))!.data as unknown as CaseIntake;
+      const doc = buildCaseSummaryDocument(input({ intake: stored }));
+      expect(doc.aiSummary?.text ?? null).to.equal(marker === "new" ? "£520 withheld" : null);
+      expect(JSON.stringify(doc)).to.include("£520 withheld").and.not.include("£620 withheld");
+      expect(stored).not.to.have.property("lastCorrectionMessageId");
+    }
+  });
+
+  for (const [opening, middle, latest] of [["£410", "£360", "£385"], ["41만 원", "36만 원", "385,000원"], ["₱410", "₱360", "₱385"]]) {
+    it(`keeps correction history truthful and excludes resolved discrepancies for ${opening}`, () => {
+      const edit = (id: string, before: string, after: string) => ({ id, messageId: id, question: "", why: "", answer: after,
+        skipped: false, value: null, edits: [{ detail: "terms" as const, value: after, replace: { before, after } }] });
+      const chat2 = { ...CHAT, messageId: "m2" }, chat3 = { ...CHAT, messageId: "m3" };
+      const original = `Corrected from ${opening} to ${middle}`;
+      const file = intake({
+        timeline: [{ id: "history", date: null, datePrecision: "UNKNOWN", text: original, sources: [chat2] }],
+        facts: [{ id: "current", text: `${latest}, not ${middle}`, sources: [chat3] }],
+        conflicts: [
+          { id: "resolved", description: `${opening} / ${middle} / ${latest}`, sources: [CHAT, chat2, chat3] },
+          { id: "independent", description: `${opening} / ${latest}`, sources: [DOC, chat3] },
+          { id: "other", description: "Two different dates for the handover", sources: [CHAT, chat3] },
+        ],
+      });
+      const turns = [edit("m2", opening, middle), edit("m3", middle, latest)];
+      applyFactEdits(file, turns, new Map([["m1", 1], ["m2", 2], ["m3", 3]]), `${opening} deposit withheld`);
+      expect(file.timeline[0]?.text).to.equal(original);
+      expect(file.facts[0]?.text).to.equal(`${latest}, not ${middle}`);
+      expect(file.conflicts.map(c => c.id)).to.deep.equal(["independent", "other"]);
+      expect(buildCaseSummaryDocument(input({ title: `${opening} deposit withheld`, intake: file })).title).to.equal("Housing");
+      expect(applyFactEdits(intake(), turns, undefined, "My case title").useCaseAreaForBriefTitle).to.be.undefined;
+    });
+  }
+
+  for (const lang of ["en", "ko"] as const) {
+    it(`exports the current terms and reason with their sources in ${lang}`, async function () {
+      this.timeout(15_000);
+      const file = intake();
+      file.formFields.roleAndTerms = [{ id: "edit1", text: "520 corrected", sources: [CHAT] }];
+      file.formFields.reasonGiven = [{ id: "evidence1", text: "Cleaning invoice", sources: [DOC] }];
+      const pdf = await renderCaseSummaryToPdf(buildCaseSummaryDocument(input({ intake: file, lang, tenantCode: lang === "ko" ? "KR" : "UK" })));
+      const content = await textOf(pdf);
+      expect(content).to.include("520 corrected").and.include("Cleaning invoice").and.include("tenancy.pdf");
+    });
+  }
+
   it("has the case details, the client's words and every intake section, in order", () => {
     const doc = buildCaseSummaryDocument(input());
     expect(doc.kicker).to.equal("Case summary");

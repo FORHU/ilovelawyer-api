@@ -129,10 +129,12 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
     let restoreSession: (() => void)[];
     let sessions: string[];
     let contexts: (string | undefined)[];
+    let clientHistory: (string[] | undefined)[];
 
     beforeEach(() => {
       sessions = [];
       contexts = [];
+      clientHistory = [];
       restoreSession = [stash(IntakeChatSvc as any, ["newSession"]), stash(IntakeChatRepo, ["listByCase"])];
       (IntakeChatSvc as any).newSession = async () => "fresh-session";
       (IntakeChatRepo as any).listByCase = async () => [
@@ -140,10 +142,12 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
         { id: "m00", role: "user", content: "I was fired after raising a grievance." },
         { id: "sys", role: "system", content: "internal note" },
         { id: JOB.jobId, role: "user", content: JOB.userInput },
+        { id: "future", role: "user", content: "A later queued turn" },
       ];
-      (intakeChatWonder as any).streamIntakeChatWonderMessage = async (sessionId: string, _u: string, _c: unknown, documentContext: string | undefined) => {
+      (intakeChatWonder as any).streamIntakeChatWonderMessage = async (sessionId: string, _u: string, _c: unknown, documentContext: string | undefined, ...options: unknown[]) => {
         sessions.push(sessionId);
         contexts.push(documentContext);
+        clientHistory.push(options[5] as string[] | undefined);
         if (sessionId === JOB.sessionId) throw new Error("Unknown session.");
         return { content: "When did they dismiss you?", lawyerMatches: [], caseReady: false };
       };
@@ -158,6 +162,7 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
       expect(contexts[1]).to.include("You: Hi, what happened?\nClient: I was fired after raising a grievance.");
       expect(contexts[1]).not.to.include("internal note");
       expect(contexts[1]).not.to.include(JOB.userInput);
+      expect(clientHistory).to.deep.equal([undefined, ["I was fired after raising a grievance."]]);
       expect(emitted.some(([, event]) => event === "chat:done")).to.equal(true);
       expect(emitted.some(([, event]) => event === "chat:error")).to.equal(false);
     });
@@ -171,6 +176,18 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
       expect(sessions).to.deep.equal([JOB.sessionId]);
       expect(emitted.some(([, event]) => event === "chat:error")).to.equal(true);
     });
+  });
+
+  it("grounds a Jev-off interview in the same missing basics as the Overview", async () => {
+    (ClientCaseSvc as any).lawyerReadiness = async () => ({
+      enabled: false, criteria: [{ key: "place", label: "Unchecked UK region", met: false }],
+    });
+    await IntakeChatSvc.processIntakeGenerationJob(JOB);
+    expect(sentDocumentContext).not.to.include("Unchecked UK region");
+    const [covered, outstanding] = (sentDocumentContext ?? "").split("Still open");
+    expect(covered).to.include("Where in the UK").and.include("The other side");
+    expect(outstanding).to.include("What happened and when").and.include("What you want");
+    expect(outstanding).not.to.include("Where in the UK");
   });
 
   it("still asks Jev once for pre-reply grounding even when intake didn't declare readiness", async () => {
@@ -232,10 +249,10 @@ describe("IntakeChatSvc: the Jev gate on mark_case_ready()", () => {
     };
     await IntakeChatSvc.processIntakeGenerationJob(JOB);
     expect(sentDocumentContext).to.include("Already confirmed");
-    expect(sentDocumentContext).to.include("What you want to get out of it");
+    expect((sentDocumentContext ?? "").split("Still open")[0]).to.include("What you want");
     expect(sentDocumentContext).to.include("Still open");
     expect(sentDocumentContext).to.include("Only claim readiness after the readiness check passes");
-    expect(sentDocumentContext).to.include("What happened, and roughly when");
+    expect((sentDocumentContext ?? "").split("Still open")[1]).to.include("What happened and when");
   });
 
   it("still refreshes the overview every turn, whether or not Jev confirms readiness", async () => {

@@ -1,6 +1,6 @@
 import prisma from "../lib/prisma";
 import { IntakeMessageRole, IntakeMessageReplyStatus, type Prisma } from "@prisma/client";
-import { openIntakeMessage, openIntakeMessages, sealIntakeMessageContent, sealIntakePendingReply } from "../utils/intake-message-content";
+import { openIntakeMessage, openIntakeMessages, sealIntakeMessageContent, sealIntakePendingReply, sealIntakeSuggestions } from "../utils/intake-message-content";
 
 /** Stable 32-bit key for a case id, for the advisory lock below — same idiom as cron-lock.ts's
  * lockKey, duplicated rather than imported since that one hashes a job name, not a case id, and
@@ -65,7 +65,7 @@ export default class IntakeChatRepo {
   /** A slow generation can only append to the transcript it read. Use the streaming composer's
    * case lock. An opening reply links to the client's already saved story. */
   static async appendConversation(tx: Prisma.TransactionClient, caseId: string, userId: string,
-    after: string | null, messageId: string, text: string | undefined, reply: string): Promise<boolean> {
+    after: string | null, messageId: string, text: string | undefined, reply: string, suggestions: string[] = []): Promise<boolean> {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockKeyFor(caseId)})`;
     const last = await tx.intakeMessage.findFirst({ where: { caseId, role: { in: ["user", "assistant"] } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, createdAt: true, replyStatus: true } });
@@ -75,7 +75,7 @@ export default class IntakeChatRepo {
       id: messageId, caseId, userId, role: "user", content: sealIntakeMessageContent(text), createdAt: new Date(at),
     } });
     await tx.intakeMessage.create({ data: { caseId, role: "assistant", parentMessageId: messageId,
-      content: sealIntakeMessageContent(reply), createdAt: new Date(at + 1) } });
+      content: sealIntakeMessageContent(reply), suggestions: sealIntakeSuggestions(suggestions), createdAt: new Date(at + 1) } });
     return true;
   }
 
@@ -193,7 +193,7 @@ export default class IntakeChatRepo {
       });
       if (count !== 1) return null;
       const stored = await tx.intakeMessage.create({
-        data: { caseId, role: "assistant", content: sealIntakeMessageContent(content), documentIds: [], parentMessageId, suggestions },
+        data: { caseId, role: "assistant", content: sealIntakeMessageContent(content), documentIds: [], parentMessageId, suggestions: sealIntakeSuggestions(suggestions) },
       });
       return openIntakeMessage(stored) ?? stored;
     });

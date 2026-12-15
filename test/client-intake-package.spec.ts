@@ -106,6 +106,13 @@ describe("ClientRequestLawyerSvc.intakePackage", () => {
 
   afterEach(() => restore.forEach((r) => r()));
 
+  it("keeps a reclassified witness out of the opposing parties on the exported handoff", async () => {
+    intakeStored.data.people = [{ name: "Acme Ltd", role: "witness", kind: "witness" }];
+    intakeStored.data.formFields = { opponents: [{ name: "Vale Ltd", role: "employer" }] };
+    const pkg = await ClientRequestLawyerSvc.intakePackage(me, REQUEST_ID);
+    expect(pkg.caseDetails.otherParties).to.deep.equal([{ name: "Vale Ltd", role: "employer" }]);
+  });
+
   it("returns the case details, the full intake, the transcript (client/AI only) and the documents with a URL", async () => {
     const pkg = await ClientRequestLawyerSvc.intakePackage(me, REQUEST_ID);
 

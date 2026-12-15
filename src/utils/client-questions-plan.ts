@@ -79,6 +79,12 @@ export function singleUkTown(answer: string): string | undefined {
   return matches.length === 1 ? matches[0]!.town : undefined;
 }
 
+/** Reference geography only. Whether this is the place in dispute depends on the client’s account. */
+export function ukTownGeography(text: string) {
+  const town = singleUkTown(text);
+  return town ? { townNamedInStory: town, regionOfTown: ukPlaceChipOf(town) } : undefined;
+}
+
 /** The UK place chip a typed or spoken answer names, or null when it names none, or more than one
  * ("moved from Glasgow to London"): only a strong signal counts, as the client app's own
  * regionFromDescription. */
@@ -110,6 +116,8 @@ export function plannedFollowUp(question: PlannedQuestion, answer: string, tenan
 export interface QuestionPlan {
   version: 1 | 2;
   turns?: QuestionTurn[];
+  /** Last saved Story or Interview message checked against earlier accepted edits. */
+  reviewedMessageId?: string;
   proposedTown?: string;
   /** A town from the story whose UK region still needs an answer. */
   knownTown?: string;
@@ -194,11 +202,15 @@ export function writesInKorean(text: string): boolean {
   return /[가-힣]/.test(text);
 }
 
-/** The language a case's questions are in: the story's. Korean when it has any Korean in it,
- * English otherwise (the UK, and a KR client who wrote in English). */
-export type PlanLanguage = "en" | "ko";
-export const languageOf = (storyText: string): PlanLanguage => (writesInKorean(storyText) ? "ko" : "en");
-const LANGUAGE_NAME: Record<PlanLanguage, string> = { en: "English", ko: "Korean" };
+export type PlanLanguage = "en" | "ko" | "tl";
+export const LANGUAGE_NAME: Record<PlanLanguage, string> = { en: "English", ko: "Korean", tl: "Filipino (natural Taglish is welcome)" };
+
+/** Use the account's language for generated prompts and deterministic fallbacks. */
+export function languageOf(storyText: string, tenantCode?: TenantCode | null): PlanLanguage {
+  if (writesInKorean(storyText)) return "ko";
+  if (tenantCode === "PH" && /\b(?:ako|akin|aming|ang|aking|hindi|kami|kaso|kailangan|ko|lang|mga|namin|niya|nang|ng|po|puwede|walang)\b/iu.test(storyText)) return "tl";
+  return "en";
+}
 
 const HANGUL = /[가-힣ᄀ-ᇿ㄰-㆏]/;
 /** Japanese kana and Chinese characters: never right in either language's questions. */
@@ -210,7 +222,7 @@ const OTHER_CJK = /[぀-ヿ㐀-䶿一-鿿]/;
  * into before. */
 export function fitsLanguage(text: string, language: PlanLanguage, kind: "text" | "chip" = "text"): boolean {
   if (OTHER_CJK.test(text)) return false;
-  if (language === "en") return !HANGUL.test(text);
+  if (language !== "ko") return !HANGUL.test(text);
   if (HANGUL.test(text)) return true;
   return kind === "chip" && !/[A-Za-z]{2,}/.test(text);
 }
@@ -219,30 +231,37 @@ export function fitsLanguage(text: string, language: PlanLanguage, kind: "text" 
  * language, so every question reads in the story's language and has chips to tap. */
 const DEFAULT_PROMPTS: Record<Exclude<QuestionDetail, "place">, Record<PlanLanguage, QuestionPrompt>> = {
   otherSide: {
+    tl: { question: "Sino ang kabilang panig?", why: "Para malinaw kung sino ang sangkot.", chips: ["Ang employer ko", "Ang landlord ko", "Isang negosyo", "Isang tao"] },
     en: { question: "Who is the problem with?", why: "Your lawyer needs to know who the other side is.", chips: ["My employer", "My landlord", "A business or shop", "A person"] },
     ko: { question: "누구와의 문제인가요?", why: "변호사가 상대방이 누구인지 알아야 해요.", chips: ["고용주(회사)", "집주인", "업체나 가게", "개인"] },
   },
   relationship: {
+    tl: { question: "Ano ang kaugnayan mo sa kanila, at kailan ito nagsimula?", why: "Nakakatulong ito para maunawaan ang usapan ninyo.", chips: ["Empleyado nila ako", "Nangungupahan ako sa kanila", "Customer nila ako"] },
     en: { question: "How are you connected to them, and since when?", why: "It shows what kind of agreement you had.", chips: ["I work for them", "I rent from them", "I'm their customer", "Something else"] },
     ko: { question: "상대방과 어떤 관계이고, 언제부터였나요?", why: "어떤 약속이나 계약이 있었는지 알 수 있어요.", chips: ["그곳에서 일해요", "그곳에서 세 들어 살아요", "그곳의 고객이에요", "그 밖의 관계예요"] },
   },
   terms: {
+    tl: { question: "Ano ang napagkasunduan ninyo?", why: "Para malinaw kung ano ang inaasahan ng bawat panig.", chips: [] },
     en: { question: "What was your role, and how much money is involved?", why: "It shows what you may be owed.", chips: [] },
     ko: { question: "어떤 일을 하셨고, 관련된 금액은 얼마인가요?", why: "받을 수 있는 금액을 파악하는 데 필요해요.", chips: [] },
   },
   reasonGiven: {
+    tl: { question: "Ano ang paliwanag nila, kung mayroon?", why: "Maitatala natin ang mismong sinabi nila.", chips: ["Walang ibinigay na dahilan", "May nakasulat na paliwanag"] },
     en: { question: "Did they give a reason for what they did?", why: "Your lawyer needs their side as they told it.", chips: ["No reason given", "Poor performance", "Cutting costs", "Something I did"] },
     ko: { question: "상대방이 그렇게 한 이유를 말했나요?", why: "변호사가 상대방이 말한 이유를 알아야 해요.", chips: ["이유를 말하지 않았어요", "업무 성과 때문이라고 했어요", "비용 절감 때문이라고 했어요", "제 잘못 때문이라고 했어요"] },
   },
   status: {
+    tl: { question: "Ano na ang nangyari mula noon?", why: "Para malinaw kung saan na umabot ang usapan.", chips: ["Wala pang balita", "Sumagot sila", "May natanggap akong sulat"] },
     en: { question: "Have you heard from them since?", why: "It shows where things stand now.", chips: ["No contact since", "They replied", "I complained in writing", "I've started a claim"] },
     ko: { question: "그 뒤로 상대방에게서 연락이 있었나요?", why: "지금 상황이 어떤지 알 수 있어요.", chips: ["그 뒤로 연락이 없어요", "상대방이 답을 했어요", "서면으로 항의했어요", "이미 신고나 소송을 했어요"] },
   },
   witnesses: {
+    tl: { question: "May ibang nakakita o nakarinig nito?", why: "Maaari nating itala kung sino pa ang may alam.", chips: ["May nakakita", "Kami lang", "Hindi ko alam"] },
     en: { question: "Did anyone else see or hear what happened?", why: "Someone who saw it can back you up.", chips: ["Yes, someone saw it", "No, just us", "I have messages or emails"] },
     ko: { question: "그 일을 보거나 들은 사람이 있나요?", why: "본 사람이 있으면 말씀을 뒷받침할 수 있어요.", chips: ["네, 본 사람이 있어요", "아니요, 둘뿐이었어요", "문자나 이메일이 있어요"] },
   },
   goal: {
+    tl: { question: "Ano ang gusto mong mangyari o paghandaan?", why: "Para malinaw kung anong tulong ang kailangan mo.", chips: ["Makapaghanda ng sagot", "Mabawi ang pera ko", "Malaman ang mga opsyon ko"] },
     en: { question: "What would you like to happen?", why: "It tells your lawyer what to ask for.", chips: ["Get paid what I'm owed", "Get my job or home back", "An apology or a fix", "Know my options"] },
     ko: { question: "어떻게 되기를 원하세요?", why: "변호사가 무엇을 요구할지 알 수 있어요.", chips: ["받을 돈을 받고 싶어요", "일자리나 집을 되찾고 싶어요", "사과나 시정을 원해요", "선택지를 알고 싶어요"] },
   },
@@ -255,6 +274,7 @@ function termsChips(tenantCode: TenantCode, language: PlanLanguage): string[] {
       ? ["월 200만 원 미만", "월 200만~350만 원", "월 350만~500만 원", "월 500만 원 이상"]
       : ["Under ₩2M a month", "₩2M – ₩3.5M a month", "₩3.5M – ₩5M a month", "Over ₩5M a month"];
   }
+  if (tenantCode === "PH" && language === "tl") return ["Mas mababa sa ₱15,000 kada buwan", "₱15,000–25,000 kada buwan", "₱25,000–40,000 kada buwan", "Higit sa ₱40,000 kada buwan"];
   if (tenantCode === "PH") return ["Below ₱15,000 a month", "₱15,000 – 25,000 a month", "₱25,000 – 40,000 a month", "Above ₱40,000 a month"];
   return ["Under £1,500 a month", "£1,500 – £2,500 a month", "£2,500 – £4,000 a month", "Over £4,000 a month"];
 }
@@ -269,7 +289,13 @@ export function defaultPrompt(detail: Exclude<QuestionDetail, "place">, language
  * always the same plain question: only the town or city is asked. Its chips are the AI's (the places
  * the story mentions first), or, when it gave none, the country's largest areas. A tapped chip is
  * saved as the case's town, as typing it would be. */
-export function townQuestion(language: PlanLanguage, aiChips: string[] = []): QuestionPrompt {
+export function townQuestion(language: PlanLanguage, aiChips: string[] = [], tenantCode: TenantCode = "KR"): QuestionPrompt {
+  if (tenantCode === "PH") {
+    const chips = aiChips.length ? aiChips : ["Quezon City", "Manila", "Cebu City", "Davao City"];
+    return language === "tl"
+      ? { question: "Saang lungsod o lugar ito?", why: "Para maitama ang lugar sa salaysay mo.", chips }
+      : { question: "Which city or area is the matter connected to?", why: "This records the relevant place in your case file.", chips };
+  }
   const korean = language === "ko";
   const chips = aiChips.length ? aiChips : korean ? ["서울", "경기도", "부산", "인천"] : ["Seoul", "Gyeonggi-do", "Busan", "Incheon"];
   return korean

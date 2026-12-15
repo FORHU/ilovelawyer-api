@@ -87,7 +87,7 @@ export default class OrganizationSvc {
       if (inPersonal) return OrganizationRepo.activatePersonal(existing!.organizationId, userId, { addMember: false });
       const dormant = await OrganizationRepo.findDormantPersonal(userId, tenantId);
       if (dormant) return OrganizationRepo.activatePersonal(dormant.id, userId, { addMember: true });
-      const slug = await OrganizationSvc.generateUniqueSlug(name);
+      const slug = await OrganizationSvc.generateUniqueSlug(`client-${userId}`);
       return OrganizationRepo.create(userId, name, slug, "SOLO", tenantId, true);
     }
 
