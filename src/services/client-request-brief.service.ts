@@ -111,7 +111,7 @@ export function briefFingerprint(source: BriefSource, latestMessageId: string | 
     c.ukJurisdiction,
     c.jurisdiction,
     c.clientSide,
-    c.parties.map((p) => [p.name, p.designation]),
+    c.parties.map(p => [p.name, p.intakeToolDraft ? null : p.designation]),
     c.documents.map((d) => d.id),
     latestMessageId,
     source.note,
@@ -160,7 +160,7 @@ function buildPrompt(source: BriefSource, caseAreas: string[], conversation: Con
     ...(korean ? [] : [`Part of the UK: ${c.ukJurisdiction ?? "not set"}`]),
     `Town or city: ${c.jurisdiction ?? "not set"}`,
     `The client is: ${c.clientSide === "CLAIMANT" ? "bringing the complaint" : c.clientSide === "RESPONDENT" ? "responding to one" : "not set"}`,
-    `Others involved: ${c.parties.map((p) => `${p.designation}`).join(", ") || "none listed"}`,
+    `Others involved: ${c.parties.filter(p => !p.intakeToolDraft).map(p => p.designation).join(", ") || "none listed"}`,
     `The client's note to the lawyer: ${source.note || "none"}`,
   ].join("\n");
   const chat = conversation.map((m) => `${m.from === "user" ? "Client" : "AI"} (${ukDay(m.at)}): ${m.text}`).join("\n\n");

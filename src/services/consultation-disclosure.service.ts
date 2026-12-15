@@ -107,7 +107,7 @@ export async function consultationPreview(
     },
     select: {
       caseAreas: true,
-      parties: { select: { name: true, designation: true } },
+      parties: { select: { name: true, designation: true, intakeToolDraft: true } },
       documents: {
         where: { status: "ACTIVE", organizationId: workspace.id },
         select: {

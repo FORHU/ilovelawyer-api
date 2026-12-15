@@ -116,8 +116,16 @@ export function hasStoryPlaceholderDetails(caseDetails: { title: string; caseAre
 /** The deterministic part of `people`: the parties the client entered on the case form.
  * CASE_DETAILS-sourced, never asked of the AI — see the contract's note on why: a form field is
  * already client-confirmed, so there's nothing to extract and nothing to get wrong. */
-export function caseDetailsPeople(parties: { name: string; designation: string }[]): { name: string; role: string }[] {
-  return parties.map((p) => ({ name: p.name, role: p.designation }));
+export function caseDetailsPeople(parties: { name: string; designation: string; intakeToolDraft?: boolean | null }[], sourced: IntakePerson[] = []): { name: string; role: string }[] {
+  return parties.filter(p => {
+    if (p.intakeToolDraft) return false;
+    if (p.intakeToolDraft !== null) return true;
+    // Historical rows lack provenance. Keep them unless the same name has one
+    // different, transcript-sourced role and no corroboration for the old role.
+    const named = sourced.filter(person => person.name.toLowerCase() === p.name.toLowerCase());
+    return !named.length || named.some(person => participantKind(person) === participantKind({ role: p.designation })) ||
+      !named.every(person => person.sources.some(s => s.kind === "CLIENT"));
+  }).map((p) => ({ name: p.name, role: p.designation }));
 }
 
 export function participantKind(person: Pick<IntakePerson, "kind" | "role">): NonNullable<IntakePerson["kind"]> {
@@ -320,7 +328,7 @@ ${caseDetailsBlock(input.caseDetails, input.parties, (input.tenantCode ?? "UK") 
 Documents on this case (cite by their handle, e.g. D1):
 ${docList}
 
-Conversation (cite by its handle, e.g. M1):
+Conversation (M1, M2, …). Only the client's messages are evidence. The AI's questions, suggestions and drafts supply context and cannot substantiate a case detail:
 ${chatLines || "(no conversation yet)"}
 
 From the conversation and the documents only — never invent or infer anything not stated — extract:
@@ -542,7 +550,7 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
       const opposing = raw.kind === "opponent" || (raw.kind == null && participantKind({ role }) === "opponent");
       const nameInSource = sources.some((source) => source.kind === "DOCUMENT" ||
         messages.some((m) => m.id === source.messageId && m.text.toLowerCase().includes(name.toLowerCase())));
-      if (opposing && !nameInSource) return null;
+      if (!nameInSource) return null;
       const self = opposing && messages.some((m) => m.role === "user" && introducesSelf(m.text, name));
       const kind = self ? "unknown" : raw.kind;
       const supportedRole = self && participantKind({ role }) === "opponent" ? "unknown" : role;

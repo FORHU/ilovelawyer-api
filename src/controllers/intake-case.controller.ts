@@ -40,7 +40,7 @@ export default class IntakeCaseCtrl {
       res.status(200).json(await ClientCaseSvc.get(workspace, req.params.caseId));
       return;
     }
-    const result = await ClientCaseSvc.update(workspace, userId, req.params.caseId, rest);
+    const result = await ClientCaseSvc.update(workspace, userId, req.params.caseId, rest, { intakeTool: true });
     logger.info("Intake case: chat-wonder update applied", { caseId: req.params.caseId, userId, fields: Object.keys(rest) });
     res.status(200).json(result);
   }

@@ -312,7 +312,7 @@ export default class ClientRequestRepo {
             ukJurisdiction: true,
             jurisdiction: true,
             clientSide: true,
-            parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } },
+            parties: { select: { name: true, designation: true, intakeToolDraft: true }, orderBy: { id: "asc" } },
             documents: { where: { status: "ACTIVE" }, select: { id: true, name: true, ragStatus: true }, orderBy: { createdAt: "asc" } },
           },
         },
@@ -541,7 +541,7 @@ export default class ClientRequestRepo {
       select: {
         caseId: true,
         client: { select: { name: true, username: true } },
-        case: { select: { parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } } } },
+        case: { select: { parties: { where: filedPartyWhere, select: { name: true, designation: true }, orderBy: { id: "asc" } } } },
       },
     });
   }
@@ -563,7 +563,7 @@ export default class ClientRequestRepo {
             ukJurisdiction: true,
             jurisdiction: true,
             clientSide: true,
-            parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } },
+            parties: { where: filedPartyWhere, select: { name: true, designation: true }, orderBy: { id: "asc" } },
             // #193: a document that couldn't be read never reaches the lawyer.
             documents: {
               where: { status: "ACTIVE", ragStatus: { not: "FAILED" }, ...(!includeClientDocuments && { id: { in: [] } }) },
@@ -590,3 +590,4 @@ export default class ClientRequestRepo {
     });
   }
 }
+import { filedPartyWhere } from "../constants/case-party.constants";

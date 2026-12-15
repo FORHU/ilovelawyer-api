@@ -6,6 +6,8 @@ import app from "../src/app";
 import prisma from "../src/lib/prisma";
 import { CHAT_WONDER_API_KEY } from "../src/config";
 import ClientCaseSvc from "../src/services/client-case.service";
+import ClientIntakeSvc from "../src/services/client-intake.service";
+import ClientIntakeRepo from "../src/repositories/client-intake.repository";
 
 async function seedClient(createdUserIds: string[], role: "USER" | "LAWYER" = "USER") {
   const userId = crypto.randomUUID();
@@ -63,6 +65,42 @@ describe("PATCH /api/v1/intake-cases/:caseId", () => {
     expect(res.status).to.equal(200);
     expect(res.body.title).to.equal("Dismissed after whistleblowing disclosure");
     expect(res.body.side).to.equal("CLAIMANT");
+  });
+
+  it("keeps tool-only participant proposals separate from the client's roster and roster edit time", async () => {
+    const userId = await seedClient(createdUserIds);
+    const caseId = await seedCase(userId);
+    await prisma.party.create({ data: { caseId, name: "Manual Ltd", designation: "Opposing party" } });
+    const original = await prisma.case.findUniqueOrThrow({ where: { id: caseId }, select: { clientPartiesUpdatedAt: true } });
+    const patch = (name: string) => request(app).patch(`/api/v1/intake-cases/${caseId}`).set("x-api-key", CHAT_WONDER_API_KEY)
+      .send({ userId, others: [{ name, role: "Opposing party" }] });
+    const schedule = ClientIntakeSvc.scheduleAuto;
+    try {
+      ClientIntakeSvc.scheduleAuto = async () => {};
+      expect((await patch("First draft")).status).to.equal(200);
+      const result = await patch("Revised draft");
+      expect(result.status).to.equal(200);
+      expect(result.body.others.map((p: any) => p.name)).to.deep.equal(["Manual Ltd"]);
+      const rows = await prisma.party.findMany({ where: { caseId }, orderBy: { name: "asc" } });
+      expect(rows.map(p => [p.name, p.intakeToolDraft])).to.deep.equal([["Manual Ltd", false], ["Revised draft", true]]);
+      const current = await prisma.case.findUniqueOrThrow({ where: { id: caseId }, select: { clientPartiesUpdatedAt: true } });
+      expect(current).to.deep.equal(original);
+    } finally { ClientIntakeSvc.scheduleAuto = schedule; }
+  });
+
+  it("allows only the worker that read the previous snapshot to replace it", async () => {
+    const userId = await seedClient(createdUserIds);
+    const caseId = await seedCase(userId);
+    const workspace = await ClientCaseSvc.workspaceFor(userId, "Sam Client");
+    const data = await ClientIntakeSvc.get(workspace, caseId);
+    const initial = { data: { ...data, summary: "Opening" }, fingerprint: "first revision" };
+    expect(await ClientIntakeRepo.saveResult(caseId, initial, null)).to.equal(true);
+    const first = await ClientIntakeRepo.find(caseId);
+    const updated = { data: { ...data, summary: "Client correction" }, fingerprint: "next revision" };
+    expect(await ClientIntakeRepo.saveResult(caseId, updated, first)).to.equal(true);
+    expect(await ClientIntakeRepo.saveResult(caseId, initial, first)).to.equal(false);
+    expect(await ClientIntakeRepo.saveResult(caseId, initial, null)).to.equal(false);
+    expect((await ClientIntakeRepo.find(caseId))!.data).to.include({ summary: "Client correction" });
   });
 
   it("rejects a userId that belongs to a lawyer account, not a client", async () => {

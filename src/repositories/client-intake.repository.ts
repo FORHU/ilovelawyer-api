@@ -1,9 +1,9 @@
 import prisma from "../lib/prisma";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import type { CaseIntake } from "../types/client-intake";
 import { applyFactEdits } from "../utils/client-question-turn";
 import { openPlan } from "./case-questions.repository";
-import { introducesSelf, participantKind, plainIntakeSummary } from "../utils/client-intake-extract";
+import { caseDetailsPeople, introducesSelf, participantKind, plainIntakeSummary } from "../utils/client-intake-extract";
 import { openIntakeMessages } from "../utils/intake-message-content";
 
 /** What ClientIntakeSvc.generateInner reads to build the prompt: the case's own fields, its
@@ -25,15 +25,16 @@ export interface ClientIntakeCaseSource {
   notes: string | null;
   lawyerReadiness: unknown;
   clientQuestions?: { plan: string | null } | null;
-  parties: { name: string; designation: string }[];
+  parties: { name: string; designation: string; intakeToolDraft?: boolean | null }[];
   /** clientNote is sealed: open with openDocumentNote. */
-  documents: { id: string; name: string; ragStatus: string; clientNote: string | null; clientNoteBy?: "AI" | "CLIENT" | null; noteDisposition?: string | null }[];
+  documents: { id: string; name: string; ragStatus: string; clientNote: string | null; clientNoteBy?: "AI" | "CLIENT" | null; noteDisposition?: string | null;
+    file?: { s3Key: string | null; filename: string | null } | null }[];
 }
 
 export default class ClientIntakeRepo {
-  static async findCaseForIntake(caseId: string): Promise<ClientIntakeCaseSource | null> {
+  static async findCaseForIntake(caseId: string, includeFiles = false, organizationId?: string): Promise<ClientIntakeCaseSource | null> {
     return prisma.case.findUnique({
-      where: { id: caseId },
+      where: { id: caseId, organizationId },
       select: {
         id: true,
         caseName: true,
@@ -47,23 +48,39 @@ export default class ClientIntakeRepo {
         notes: true,
         lawyerReadiness: true,
         clientQuestions: { select: { plan: true } },
-        parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } },
-        documents: { where: { status: "ACTIVE" }, select: { id: true, name: true, ragStatus: true, clientNote: true, clientNoteBy: true, noteDisposition: true }, orderBy: { createdAt: "asc" } },
+        parties: { select: { name: true, designation: true, intakeToolDraft: true }, orderBy: { id: "asc" } },
+        documents: { where: { status: "ACTIVE", organizationId }, select: { id: true, name: true, ragStatus: true, clientNote: true, clientNoteBy: true, noteDisposition: true,
+          ...(includeFiles && { file: { select: { s3Key: true, filename: true } } }) }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
       },
     });
   }
 
-  static async find(caseId: string, db: Prisma.TransactionClient = prisma) {
+  static async find(caseId: string, db: Prisma.TransactionClient = prisma, basis?: ClientIntakeCaseSource) {
     const row = await db.caseClientIntake.findUnique({ where: { caseId }, include: { case: { select: {
       caseName: true,
+      parties: { select: { name: true, designation: true, intakeToolDraft: true } },
       clientQuestions: { select: { plan: true } },
       intakeMessages: { where: { role: "user" }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1, select: { id: true, content: true } },
     } } } });
     if (!row) return null;
-    const { case: source, ...stored } = row;
+    const { case: linked, ...stored } = row;
+    const source = basis ?? linked;
     const redactionAliases = new Set<string>();
+    let messageDigests: Record<string, string> | undefined;
     if (stored.data) {
-      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string };
+      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string; messageDigests?: Record<string, string> };
+      messageDigests = data.messageDigests;
+      delete data.messageDigests;
+      if (source?.parties) {
+        const filed = caseDetailsPeople(source.parties, (data.people ?? []).filter(p => p.sources.some(s => s.kind !== "CASE_DETAILS")));
+        data.people = (data.people ?? []).flatMap(person => {
+          if (!person.sources.some(s => s.kind === "CASE_DETAILS") || filed.some(p =>
+            p.name.toLowerCase() === person.name.toLowerCase() && (p.role === person.role || participantKind(p) === participantKind(person)))) return [person];
+          const sources = person.sources.filter(s => s.kind !== "CASE_DETAILS");
+          return sources.length ? [{ ...person, sources }] : [];
+        });
+        for (const p of source.parties) if (p.intakeToolDraft) redactionAliases.add(p.name);
+      }
       const turns = openPlan(source?.clientQuestions?.plan ?? null)?.turns ?? [];
       // A spelling that left the active people list can still occur in old messages or a document.
       for (const turn of turns) for (const edit of turn.edits ?? []) {
@@ -74,7 +91,7 @@ export default class ClientIntakeRepo {
       // had the latest accepted corrections when it wrote that paragraph.
       data.summary = latestCorrection && data.lastCorrectionMessageId !== latestCorrection.messageId ? null : plainIntakeSummary(data.summary);
       delete data.lastCorrectionMessageId;
-      const opening = openIntakeMessages(source?.intakeMessages ?? [])[0]?.content;
+      const opening = openIntakeMessages(linked?.intakeMessages ?? [])[0]?.content;
       // Older extractions can contain the opposite of what the opening story explicitly said.
       // Correct the reading before deriving the lists that the client and lawyer see.
       for (const person of data.people ?? []) {
@@ -88,18 +105,27 @@ export default class ClientIntakeRepo {
         ? await db.intakeMessage.findMany({ where: { caseId, role: "user" }, select: { id: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }) : [];
       applyFactEdits(data, turns, new Map(messages.map((message, index) => [message.id, index])), source?.caseName);
     }
-    return { ...stored, redactionAliases: [...redactionAliases] };
+    return { ...stored, messageDigests, redactionAliases: [...redactionAliases] };
   }
 
-  /** Written once a run produces usable content, or is given up on with `data: null` after a
-   * parse failure that leaves nothing to show — see ClientOverviewRepo.saveResult, same shape. */
-  static async saveResult(caseId: string, data: { data: CaseIntake | null; fingerprint: string; lastCorrectionMessageId?: string }) {
-    const snapshot = data.data && { ...data.data, lastCorrectionMessageId: data.lastCorrectionMessageId };
-    await prisma.caseClientIntake.upsert({
-      where: { caseId },
-      create: { caseId, generatedAt: new Date(), data: snapshot as object | undefined, fingerprint: data.fingerprint },
-      update: { generatedAt: new Date(), data: snapshot as object | undefined, fingerprint: data.fingerprint },
-    });
+  /** A delayed or redelivered run may replace only the snapshot it read. The
+   * unique case ID also arbitrates two workers racing to publish the first file. */
+  static async saveResult(caseId: string, data: { data: CaseIntake; fingerprint: string; lastCorrectionMessageId?: string; messageDigests?: Record<string, string> },
+    expected: { generatedAt: Date | null; fingerprint: string | null } | null) {
+    const generatedAt = new Date(Math.max(Date.now(), (expected?.generatedAt?.getTime() ?? 0) + 1));
+    const snapshot = { ...data.data, generatedAt: generatedAt.toISOString(), lastCorrectionMessageId: data.lastCorrectionMessageId, messageDigests: data.messageDigests };
+    const write = { generatedAt, data: snapshot as object, fingerprint: data.fingerprint };
+    try {
+      await prisma.caseClientIntake.upsert({
+        where: { caseId, generatedAt: expected?.generatedAt ?? null, fingerprint: expected?.fingerprint ?? null },
+        create: { caseId, ...write },
+        update: write,
+      });
+      return true;
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && (err.code === "P2002" || err.code === "P2025")) return false;
+      throw err;
+    }
   }
 
   /** Same daily-cap bookkeeping as ClientOverviewRepo.claimDailyRun, kept separate so the

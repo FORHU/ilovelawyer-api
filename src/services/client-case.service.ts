@@ -396,9 +396,10 @@ export default class ClientCaseSvc {
     input: ClientCaseChanges,
     /** refreshIntake false: the caller is an intake run itself (a story case's suggested details),
      * which saves its own up-to-date result, so a second run would only repeat it. */
-    { refreshIntake = true }: { refreshIntake?: boolean } = {},
+    { refreshIntake = true, intakeTool = false }: { refreshIntake?: boolean; intakeTool?: boolean } = {},
   ) {
     const data = await ClientCaseSvc.prepareChanges(workspace, caseId, input);
+    if (intakeTool && data.parties) data.intakeToolParties = true;
     await CaseSvc.update(caseId, firmScope(workspace.id), userId, data);
     await ClientCaseRepo.clearReadiness(caseId);
     if (refreshIntake) {

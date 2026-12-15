@@ -196,6 +196,27 @@ describe("ClientIntakeSvc", () => {
   });
 
   describe("scheduleAuto()", () => {
+    it("tags the delivery with the generation that acquired the lock", async () => {
+      const at = new Date("2026-12-01T09:00:00Z");
+      (AiGenerationLockSvc as any).begin = async (_id: string, _kind: string, _expected: unknown, onStarted: Function) => onStarted(at);
+      let enqueued: unknown;
+      AiGenerationQueue.enqueue = (job) => { enqueued = job; };
+      await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "chat");
+      expect(enqueued).to.deep.equal({ kind: "clientIntake", caseId: CASE_ID, userId: "user-1", intakeStartedAt: at.toISOString() });
+    });
+
+    it("ignores a delivery from a replaced or completed generation", async () => {
+      const at = new Date("2026-12-01T09:00:00Z");
+      let status = "IN_PROGRESS", calls = 0;
+      (AiGenerationLockSvc as any).getStatus = async () => ({ startedAt: at, status });
+      stash(AiGenerationLockSvc, ["finishWith"]);
+      (AiGenerationLockSvc as any).finishWith = async () => { calls++; };
+      await ClientIntakeSvc.runQueued(CASE_ID, "user-1", new Date(at.getTime() - 1).toISOString());
+      status = "DONE";
+      await ClientIntakeSvc.runQueued(CASE_ID, "user-1", at.toISOString());
+      expect(calls).to.equal(0);
+    });
+
     it("never throws, even when the case can't be found", async () => {
       (ClientIntakeRepo as any).findCaseForIntake = async () => null;
       await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "chat");
