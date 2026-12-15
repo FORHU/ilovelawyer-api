@@ -13,7 +13,7 @@ import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder"
 import { attachmentStatusReply, previousAccountAttachments } from "../utils/conversation-attachments";
 import { readConversationProposal, withoutSuggestedQuestions } from "../utils/client-conversation-turn";
 import type { FactEdit } from "../utils/client-question-turn";
-import { chooseScopedFiling, filedContent, filingPassage, refersToEarlierPassage, reviewedFilingPassage, storedScope } from "../utils/conversation-filing";
+import { chooseScopedFiling, filedContent, filingPassage, refersToEarlierPassage, requestsSeparateCase, reviewedFilingPassage, storedScope } from "../utils/conversation-filing";
 import { assertCaseFilingReviewed, caseFilingReviews } from "./client-filing-audit.service";
 import { intakeFacts, storyTitle } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
@@ -410,9 +410,6 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   });
   const assessment = await assessConversation(scope, state.caseId, context, filingScope.text, proposal, proposal.edits);
   filingScope = reviewedFilingPassage(text, filingScope, assessment?.filing);
-  const filing = chooseScopedFiling(state.caseId, proposal.connection, filingScope);
-  const readAccountHistory = !viewCaseId && filing !== "new" && filing !== "current" &&
-    accountHistory.some(m => !history.some(h => h.id === m.id && h.text === m.text));
   const candidates = [...new Map([...proposal.edits, ...(assessment?.missingEdits ?? [])]
     .map(edit => [JSON.stringify(edit), edit])).values()];
   const earlierSuggestions = new Set((viewCaseId && caseView ? caseView.messages : state.messages)
@@ -420,6 +417,13 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   const factText = withoutSuggestedQuestions(filingScope.text, earlierSuggestions);
   const { accepted, rejected } = await reviewConversationEdits(scope, state.caseId, factText, factText ? candidates : [],
     assessment?.correctionRequested || candidates.some(e => e && typeof e === "object" && ("previous" in e || "replace" in e)) ? known : undefined);
+  // A verified correction to an actual source in this case resolves the writer's
+  // ambiguous "personal" classification. A separate issue still needs a destination.
+  const linkedToCase = !!state.caseId && proposal.connection === "personal" && filingScope.destination === "current" &&
+    assessment?.correctionRequested && !requestsSeparateCase(text) && accepted.some(e => e.previous?.messageId);
+  const filing = chooseScopedFiling(state.caseId, linkedToCase ? "current" : proposal.connection, filingScope);
+  const readAccountHistory = !viewCaseId && filing !== "new" && filing !== "current" &&
+    accountHistory.some(m => !history.some(h => h.id === m.id && h.text === m.text));
   const checked = assessment ? checkedSpeech(proposal, assessment) : null;
   const suggestedQuestions = checked?.suggestions.length ? checked.suggestions :
     assessment?.suggestedQuestion ? [assessment.suggestedQuestion] : [];

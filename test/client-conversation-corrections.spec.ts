@@ -420,6 +420,22 @@ describe("account conversation case corrections", () => {
     expect((await conversationState(scope, id, caseId)).messages.at(-1)?.suggestions).to.deep.equal([safe]);
   });
 
+  it("applies an explicitly sourced correction to the open case when the writer calls the turn personal", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    const original = "I counted 18 tickets at the door.";
+    proposed = { connection: "current", reply: "We can organize the receipts.", edits: [edit("fact", original)] };
+    await sendConversationTurn(scope, id, { id: randomUUID(), text: original });
+    const next = "Correction: I counted 16 tickets at the door.";
+    proposed = { connection: "personal", reply: "Thanks for clarifying.", edits: [edit("fact", next)] };
+    assess = () => ({ reply: "keep", draft: "omit", suggestions: [], correctionRequested: true,
+      filing: { destination: "current", evidence: next, passages: "all", documentIds: [], duration: "turn" } });
+    review = data => ({ accepted: [0], replacements: [{ edit: 0, claim: data.priorClientFacts.findIndex((f: any) => f.quote === original) }] });
+    const sent = await sendConversationTurn(scope, id, { id: randomUUID(), text: next });
+    expect(sent.messages.find(m => m.text === next)?.filingPending).not.to.equal(true);
+    expect((await ClientIntakeSvc.get(scope.workspace, caseId)).facts.map(f => f.text)).to.deep.equal([next]);
+  });
+
   it("checks the actual editable wording when the final reviewer mistakes the introduction for the draft", async () => {
     await openConversation(scope, id);
     const request = "Could you draft a subject for asking the supplier for a copy?";
