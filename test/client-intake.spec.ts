@@ -21,6 +21,7 @@ import CaseAreaSvc from "../src/services/case-area.service";
 import ConsentRepo from "../src/repositories/consent.repository";
 import AiGenerationQueue from "../src/queues/ai-generation.queue";
 
+const findStoredIntake = ClientIntakeRepo.find;
 const stashed: (() => void)[] = [];
 function stash<T extends object>(target: T, keys: string[]) {
   const saved = keys.map((k) => [k, (target as any)[k]] as const);
@@ -122,7 +123,7 @@ describe("ClientIntakeSvc", () => {
       expect(result.status).to.equal("READY");
       expect(result.summary).to.equal("s");
 
-      (ClientIntakeRepo as any).find = async () => ({ data, fingerprint: "a-stale-fingerprint" });
+      (ClientIntakeRepo as any).find = async () => ({ data, fingerprint: "a-stale-fingerprint", summaryDocumentIds: [] });
       result = await ClientIntakeSvc.get(workspace, CASE_ID);
       expect(result.status).to.equal("STALE");
       // Stale content is still shown — never blanked out just because it's out of date.
@@ -133,6 +134,74 @@ describe("ClientIntakeSvc", () => {
       (AiGenerationJobRepo as any).findBySubjectAndKind = async () => ({ status: "FAILED", startedAt: new Date(), heartbeatAt: new Date() });
       const result = await ClientIntakeSvc.get(workspace, CASE_ID);
       expect(result.status).to.equal("FAILED");
+    });
+
+    it("counts the current attachments in the summary before a newly uploaded file has been read", async () => {
+      const fingerprint = await fingerprintOf(intakeSource, null);
+      const source = { kind: "CLIENT", messageId: "opening", documentId: null, documentName: null, page: null };
+      const data = { generatedAt: "2026-12-15T09:00:00Z", summary: "The tenant wants the deposit back. No attachment has been received.",
+        people: [], timeline: [], facts: [], goals: [{ id: "goal", text: "Recover the deposit", sources: [source] }] };
+      (ClientIntakeRepo as any).find = async () => ({ data, fingerprint });
+      (AiGenerationJobRepo as any).findBySubjectAndKind = async () => ({ status: "IN_PROGRESS", startedAt: new Date(), heartbeatAt: new Date() });
+      intakeSource.documents.push({ id: "receipt", name: "Deposit receipt.pdf", ragStatus: "PENDING" });
+      const pending = await ClientIntakeSvc.get(workspace, CASE_ID);
+      expect(pending.status).to.equal("RUNNING");
+      expect(pending.summary).to.include("Recover the deposit").and.include("1 file attached.").and.not.include("No attachment");
+      intakeSource.documents[0].ragStatus = "READY";
+      (AiGenerationJobRepo as any).findBySubjectAndKind = async () => null;
+      const stale = await ClientIntakeSvc.get(workspace, CASE_ID);
+      expect(stale.status).to.equal("STALE");
+      expect(stale.summary).to.equal(pending.summary);
+    });
+
+    it("summarises both accepted corrections immediately, before and after attaching a receipt", async () => {
+      const text = "His name is Mr Whitford, not Mr Whitfield. The deduction was £385, not £350.";
+      const plan = JSON.stringify({ questions: [], turns: [{ id: "conversation", messageId: "edit", answer: text, edits: [
+        { detail: "otherSide", value: "Mr Whitford", evidence: text, people: [{ name: "Mr Whitford", kind: "opponent" }],
+          replace: { before: "Whitfield", after: "Whitford" } },
+        { detail: "terms", value: "The deduction was £385.", evidence: text, replace: { before: "£350", after: "£385" } },
+      ] }] });
+      intakeSource.clientQuestions = { plan };
+      const source = { kind: "CLIENT", messageId: "opening", documentId: null, documentName: null, page: null };
+      const data = { summary: "Mr Whitfield kept £350. No receipt was attached.", timeline: [], facts: [], goals: [],
+        people: [{ id: "landlord", name: "Mr Whitfield", kind: "opponent", role: "landlord", text: "landlord", sources: [source] }] };
+      const db = { caseClientIntake: { findUnique: async () => ({ data: structuredClone(data), fingerprint: "old",
+        case: { clientQuestions: { plan }, intakeMessages: [] } }) }, intakeMessage: { findMany: async () => [{ id: "opening" }, { id: "edit" }] } };
+      ClientIntakeRepo.find = id => findStoredIntake(id, db as any);
+      for (const count of [0, 1]) {
+        if (count) intakeSource.documents.push({ id: "receipt", name: "Receipt.pdf", ragStatus: "PENDING" });
+        const result = await ClientIntakeSvc.get(workspace, CASE_ID);
+        expect(result.formFields.parties.map(p => p.name)).to.deep.equal(["Mr Whitford"]);
+        expect(result.summary).to.include("Mr Whitford").and.include("£385").and.not.include("£350").and.not.include("Whitfield");
+        if (count) expect(result.summary).to.include("1 file attached.").and.not.include("No receipt");
+      }
+    });
+
+    it("reopens a legacy reader-only correction using message chronology even when the terms were saved out of order", async () => {
+      const words = "The agent kept £165, not £150.";
+      const term = (id: string, text: string) => ({ id, text, sources: [{ kind: "CLIENT", messageId: id, documentId: null, documentName: null, page: null }] });
+      const data = { people: [], facts: [], timeline: [], goals: [], formFields: { roleAndTerms: [
+        term("correction", words), term("opening", "The agent kept £150 from the bond"),
+      ] } };
+      const db = { caseClientIntake: { findUnique: async () => ({ data: structuredClone(data), fingerprint: "legacy",
+        case: { clientQuestions: null, intakeMessages: [] } }) }, intakeMessage: { findMany: async () => [{ id: "opening" }, { id: "correction" }] } };
+      ClientIntakeRepo.find = id => findStoredIntake(id, db as any);
+      const file = await ClientIntakeSvc.get(workspace, CASE_ID);
+      expect(file.formFields.roleAndTerms.map(term => term.text)).to.deep.equal(["The agent kept £165 from the bond"]);
+      expect(file.formFields.roleAndTerms[0]!.sources.map(source => source.messageId)).to.deep.equal(["opening", "correction"]);
+      expect(data.formFields.roleAndTerms[0]!.text).to.equal(words);
+    });
+
+    it("retains the case paragraph while its attachments match, including a file still processing, and drops it when the file changes", async () => {
+      const receipt = { id: "receipt", name: "Receipt.pdf", ragStatus: "PENDING" };
+      intakeSource.documents = [receipt];
+      const data = { generatedAt: "2026-12-15T09:00:00Z", summary: "The client disputes a deduction.", people: [], timeline: [], facts: [], goals: [] };
+      (ClientIntakeRepo as any).find = async () => ({ data, fingerprint: "stale", summaryDocumentIds: [receipt.id] });
+      expect((await ClientIntakeSvc.get(workspace, CASE_ID)).summary).to.equal("The client disputes a deduction. 1 file attached.");
+      intakeSource.documents = [{ ...receipt, id: "replacement" }];
+      expect((await ClientIntakeSvc.get(workspace, CASE_ID)).summary).to.equal("1 file attached.");
+      intakeSource.documents = [];
+      expect((await ClientIntakeSvc.get(workspace, CASE_ID)).summary).to.equal("0 files attached.");
     });
   });
 

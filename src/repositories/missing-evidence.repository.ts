@@ -1,6 +1,20 @@
 import { MissingEvidenceSeverity, MissingEvidenceStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { AI_MISSING_EVIDENCE_NOTE, CLIENT_INTAKE_EVIDENCE_NOTE } from "../constants/missing-evidence.constants";
+import { withClientProof, type ProofGap } from "../utils/client-proof-matching";
+import { confirmedDocumentNote } from "./document-note.repository";
+
+async function includeCaseDocuments<T extends ProofGap>(rows: T[]): Promise<T[]> {
+  const caseIds = [...new Set(rows.filter(r => r.notes === CLIENT_INTAKE_EVIDENCE_NOTE).map(r => r.caseId))];
+  if (!caseIds.length) return rows;
+  const documents = await prisma.document.findMany({
+    where: { caseId: { in: caseIds }, status: "ACTIVE" },
+    select: { id: true, caseId: true, name: true, evidenceSuggestionId: true, createdAt: true,
+      documentType: true, clientNote: true, clientNoteBy: true, noteDisposition: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  return withClientProof(rows, documents.map(d => ({ ...d, confirmedNote: confirmedDocumentNote(d)?.note ?? null })));
+}
 
 /** One proof suggested to the client from their story, as createClientIntakeOnce stores it. */
 export interface ClientIntakeEvidenceRow {
@@ -37,19 +51,28 @@ export default class MissingEvidenceRepo {
    * case id; a case with none is left out. */
   static async topOpenForClient(caseIds: string[]): Promise<Map<string, {id:string;label:string}>> {
     if (!caseIds.length) return new Map();
-    const rows = await prisma.caseMissingEvidence.findMany({
-      where: { caseId: { in: caseIds }, status: "OPEN", filledByDocumentId: null, clientDismissedAt: null },
-      select: { id:true, caseId: true, label: true, severity: true, createdAt: true },
-    });
+    const rows = await includeCaseDocuments(await prisma.caseMissingEvidence.findMany({
+      where: { caseId: { in: caseIds }, OR: [
+        { status: "OPEN", clientDismissedAt: null },
+        { notes: CLIENT_INTAKE_EVIDENCE_NOTE },
+        { filledByDocumentId: { not: null } },
+      ] },
+      select: { id: true, caseId: true, label: true, severity: true, createdAt: true, status: true, notes: true,
+        clientDismissedAt: true, filledByDocumentId: true, filledAt: true, filledViaIntake: true },
+    }));
     const bySeverity = { CRITICAL: 0, MODERATE: 1, MINOR: 2 } as const;
     rows.sort((a, b) => bySeverity[a.severity] - bySeverity[b.severity] || b.createdAt.getTime() - a.createdAt.getTime());
     const top = new Map<string, {id:string;label:string}>();
-    for (const row of rows) if (!top.has(row.caseId)) top.set(row.caseId, {id:row.id,label:row.label});
+    for (const row of rows) {
+      if (row.status === "OPEN" && !row.filledByDocumentId && !row.clientDismissedAt && !top.has(row.caseId)) {
+        top.set(row.caseId, { id: row.id, label: row.label });
+      }
+    }
     return top;
   }
 
   static async list(caseId: string) {
-    const rows = await prisma.caseMissingEvidence.findMany({ where: { caseId } });
+    const rows = await includeCaseDocuments(await prisma.caseMissingEvidence.findMany({ where: { caseId } }));
     const byStatus = { OPEN: 0, RESOLVED: 1, DISMISSED: 2 } as const;
     const bySeverity = { CRITICAL: 0, MODERATE: 1, MINOR: 2 } as const;
     return rows.sort(
@@ -71,7 +94,12 @@ export default class MissingEvidenceRepo {
   /** The proofs suggested to the client from their story (CLIENT_INTAKE_EVIDENCE_NOTE), in the
    * order they were suggested. */
   static async listClientIntake(caseId: string) {
-    return prisma.caseMissingEvidence.findMany({ where: { caseId, notes: CLIENT_INTAKE_EVIDENCE_NOTE }, orderBy: { createdAt: "asc" } });
+    // Reserve older explicit upload links even when they point to a different kind of gap.
+    const rows = await prisma.caseMissingEvidence.findMany({
+      where: { caseId, OR: [{ notes: CLIENT_INTAKE_EVIDENCE_NOTE }, { filledByDocumentId: { not: null } }] },
+      orderBy: { createdAt: "asc" },
+    });
+    return (await includeCaseDocuments(rows)).filter(r => r.notes === CLIENT_INTAKE_EVIDENCE_NOTE);
   }
 
   /** Saves a case's suggestions unless it already has some: of two starts at once, the first set is

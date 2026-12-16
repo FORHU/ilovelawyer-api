@@ -14,6 +14,7 @@ import { docsForPrompt, documentHandles, excerptsWithHandles, resolveDocumentRef
 import type { CaseIntake, IntakeEvent, IntakeFormFields, IntakeItem, IntakePerson, IntakeSource, IntakeStoryLine } from "../types/client-intake";
 import { CLIENT_STORY_MAX_LENGTH } from "../constants/client-case.constants";
 import { UK_JURISDICTIONS } from "../types/client-handoff";
+import { currentTerms } from "./intake-money";
 
 export interface IntakeMessageInput {
   id: string;
@@ -278,6 +279,7 @@ export function buildIntakePrompt(input: {
   parties: { name: string; designation: string }[];
   messages: IntakeMessageInput[];
   documents: IntakeDocumentInput[];
+  attachedDocumentCount?: number;
   documentExcerpts: string;
   today: string;
   /** Set while the case still has its story placeholders (hasStoryPlaceholderDetails): the site's
@@ -309,7 +311,7 @@ suggestedTitle and suggestedAreas need no sources.`
   const docList =
     docsForPrompt(input.documents)
       .map((d, i) => `${d.id}: ${d.name}${input.documents[i]?.note ? ` (the client's note: ${input.documents[i]!.note})` : ""}`)
-      .join("\n") || "(none uploaded yet)";
+      .join("\n") || "(none available to cite)";
 
   return `${INTAKE_FILE_TAG} You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. Write the summary and other client-visible descriptions, questions and explanations in the language of the client's account. Preserve names, source quotations, and JSON keys and enum values. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
 
@@ -317,7 +319,7 @@ Today's date is ${input.today}.
 
 ${caseDetailsBlock(input.caseDetails, input.parties, (input.tenantCode ?? "UK") === "UK")}
 
-Documents on this case (cite by their handle, e.g. D1):
+Attached files: ${input.attachedDocumentCount ?? input.documents.length}. Documents available to cite by handle (e.g. D1):
 ${docList}
 
 Conversation (cite by its handle, e.g. M1):
@@ -337,7 +339,7 @@ From the conversation and the documents only — never invent or infer anything 
 - questionsForLawyer: anything the client explicitly asked to have a lawyer answer, or clearly wants a lawyer's view on, including anything that would be legal advice.
 - deadlines: a hearing, deadline or time limit, ONLY when a specific date or clearly stated time is actually given — never computed from a legal rule. Include the date if given (YYYY-MM-DD), else null, and say what was said.
 - relationship: the nature of the relationship between the client and the other side that this claim arises from (e.g. "employee of Acme Logistics since 2021", "tenant of 12 Mill Street", "customer under a 2024 service contract") — only when actually stated, never guessed from the type of case alone.
-- accountDetails: take each distinct statement about the original arrangement, money or subsequent events in the dispute. Exclude requests about using the app, pausing or adding files, and prefaces about checking a source before correcting a fact. In a mixed message, extract the actual case development on its own. Classify money by what happened to it. Use "originalTerms" for the agreement, "actualPayment" for money actually paid or received (including a later partial refund), "amountInDispute" for what was withheld, charged or remains owed, and "offer" for money proposed. Use "laterDevelopment" for other developments, including a statement that a payment has not arrived. Record each stated amount with its meaning, even when several appear in one sentence. The other side's reasons belong in reasonGiven and the client's desired outcome belongs in goals. For each client-sourced item copy their original clause exactly, including any qualification of the offer or its outcome. Do not infer amounts by subtraction. Document-only developments belong in the attributed facts and timeline.
+- accountDetails: take each distinct statement about the original arrangement, money or subsequent events in the dispute. Exclude requests about using the app, pausing or adding files, and prefaces about checking a source before correcting a fact. In a mixed message, extract the actual case development on its own. Classify money by what happened to it. Use "originalTerms" for the agreement, "actualPayment" for money actually paid or received (including a later partial refund), "amountInDispute" for what was withheld, charged or remains owed, and "offer" for money proposed. Use "laterDevelopment" for other developments, including a statement that a payment has not arrived. Record each stated amount with its meaning, even when several appear in one sentence. The other side's reasons belong in reasonGiven and the client's desired outcome belongs in goals. For a corrected amount select the shortest complete clause that states its current meaning. For each client-sourced item copy their original clause exactly, including any qualification of the offer or its outcome. Do not infer amounts by subtraction. Document-only developments belong in the attributed facts and timeline.
 - In accountDetails retain only clauses that still apply after a later correction. A clause naming someone now excluded from the dispute is superseded as an attribution. Never transfer their statement or demand to a newly identified party without a source.
 - reasonGiven: the reason the OTHER side gave for the action being disputed (why they say they dismissed, evicted, refused, terminated, etc.) — the reason as stated, never a reason you infer must be true.
 - missing: open questions a solicitor would need answered that nothing above covers yet (no sources needed). When the client was asked something and said they don't know or aren't sure, never guess the answer: list it here as a question for the lawyer to ask them.
@@ -348,7 +350,7 @@ Put citations in the structured sources arrays. Write the summary in plain text,
 
 ${input.documentExcerpts}
 
-The "summary" must be consistent with every other field you produce here, not written as if the documents list or excerpts above didn't exist. If a document is listed above, the summary must not say no documents were provided — say what they show instead, or that they're still being read if excerpts aren't available yet. If "timeline"/"facts" below cite a document for something, the summary citing or contradicting that same fact must agree with it.
+Write the summary about the case. Describe what a document shows only when an excerpt supports it, consistent with the sourced timeline and facts. The application displays the live attachment count separately. Omit claims about which files have been uploaded, received or processed.
 
 Reply with only this JSON and nothing else, omitting a list entirely (as []) when there's nothing to put in it:
 {"summary": "short, neutral, third person, in the client's language, no legal conclusions", "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sentence": 1, "sources": ["M1"]${(input.tenantCode ?? "UK") === "UK" ? ', "ukJurisdiction": null' : ""}}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "sources": ["M1"]}], "accountDetails": [{"kind":"originalTerms|actualPayment|amountInDispute|offer|laterDevelopment","text":"exact source clause","sources":["M1"]}], "reasonGiven": [{"text": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", "D1 p.2"]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
@@ -608,10 +610,11 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
   }
   const currentStatus = statedStatus.filter((item) => !offers.some((offer) => offer !== item && offer.text.length > item.text.length &&
     offer.text.includes(item.text) && offer.sources.some((s) => s.messageId === item.sources[0]?.messageId)));
-  const roleAndTerms = simpleList("roleAndTerms", "roleAndTerms",
+  const quotedTerms = simpleList("roleAndTerms", "roleAndTerms",
     details?.filter((item) => item.kind === "originalTerms" || item.kind === "actualPayment" || item.kind === "amountInDispute"),
     details ? (source, text) => source.kind === "DOCUMENT" || (quotedByClient(source, text) &&
       !offers.some((offer) => offer.text.includes(text) && offer.sources.some((s) => s.messageId === source.messageId))) : undefined);
+  const roleAndTerms = currentTerms(quotedTerms, new Map(messages.map((m, index) => [m.id, index])));
   const incidentTown = parseIncidentTown(parsed.incidentTown, messages);
 
   const deadlinesAll = arr(parsed.deadlines)

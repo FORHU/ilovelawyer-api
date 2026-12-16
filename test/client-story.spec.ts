@@ -544,6 +544,22 @@ describe("Client story", () => {
       expect(saved[0]!.data.storySoFar.map((l: { text: string }) => l.text)).to.deep.equal(["You were let go on **3 March**."]);
     });
 
+    it("keeps the documents actually read when a receipt arrives while case details are being updated", async () => {
+      const update = ClientCaseSvc.update;
+      ClientCaseSvc.update = async (...args) => {
+        const result = await update(...args);
+        caseRow = { ...caseRow, documents: [{ id: "new-receipt", name: "receipt.pdf", ragStatus: "READY" }] };
+        return result;
+      };
+      stash(ClientIntakeSvc, ["scheduleAuto"]);
+      ClientIntakeSvc.scheduleAuto = async () => {};
+      await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
+      expect(prompts[0]).to.include("Attached files: 0");
+      expect(saved[0]).to.have.property("summaryDocumentIds").that.deep.equals([]);
+      expect(saved[0]!.fingerprint).to.equal(await fingerprintOf({ ...caseRow, documents: [] }, "m1"));
+      expect(saved[0]!.fingerprint).not.to.equal(await fingerprintOf(caseRow, "m1"));
+    });
+
     it("writes the Korean incident town during the story reading, accepts a sourced correction, and preserves a newer manual edit", async () => {
       stash(ClientCaseSvc, ["load", "prepareChanges"]);
       stash(CaseAccess, ["assertCanEdit"]);

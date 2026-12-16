@@ -1,4 +1,5 @@
 import { siteDay } from "../utils/client-site-day";
+import { isGapChoice } from "../utils/intake-reply-choices";
 import crypto from "crypto";
 import type { ClientWorkspace } from "./client-case.service";
 import ClientIntakeRepo, { type ClientIntakeCaseSource } from "../repositories/client-intake.repository";
@@ -22,10 +23,11 @@ import { supersededAccountItems } from "./intake-account-review";
 import { buildIntakePrompt, parseIntakeReply, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, mergeCaseParticipants, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
-import type { CaseIntake, IntakeCompleteness, IntakeFormFields } from "../types/client-intake";
+import type { CaseIntake, IntakeCompleteness, IntakeFormFields, IntakeItem } from "../types/client-intake";
 import logger from "../utils/logger";
 import { openPlan } from "../repositories/case-questions.repository";
 import { applyFactEdits } from "../utils/client-question-turn";
+import { diffDocumentIds } from "../utils/ready-set-fingerprint";
 import { languageOf, ukPlaceChipOf } from "../utils/client-questions-plan";
 import CaseAreaSvc, { type CaseAreaRef } from "./case-area.service";
 
@@ -158,8 +160,8 @@ export default class ClientIntakeSvc {
         if (!source) return;
       }
     }
-    let fingerprint = await fingerprintOf(source, latestMessageId);
-    const ready = source.documents.filter((d) => d.ragStatus === "READY").map((d) => ({ id: d.id, name: d.name }));
+    const documents = source.documents;
+    const ready = documents.filter((d) => d.ragStatus === "READY").map((d) => ({ id: d.id, name: d.name }));
 
     // A case made from a story still has a title cut from it and the "Other" area: this run also
     // suggests real ones (from the site's own areas), applied below.
@@ -194,6 +196,7 @@ export default class ClientIntakeSvc {
           return { ...d, note: tenantCode === "KR" ? confirmedDocumentNote(row)?.note ?? null : openDocumentNote(row?.clientNote) };
         }),
         documentExcerpts,
+        attachedDocumentCount: documents.length,
         today: siteDay(new Date(), tenantCode),
         suggestFrom: suggestion?.areas,
       });
@@ -231,7 +234,6 @@ export default class ClientIntakeSvc {
           const workspace = suggestion?.workspace ?? await ClientCaseSvc.workspaceFor(userId, "");
           if (await ClientIntakeSvc.storePartyCorrections(workspace, userId, caseId, changes)) {
             source = await ClientIntakeRepo.findCaseForIntake(caseId) ?? source;
-            fingerprint = await fingerprintOf(source, latestMessageId);
           }
         }
       }
@@ -263,7 +265,6 @@ export default class ClientIntakeSvc {
       const updated = applied ? await ClientIntakeRepo.findCaseForIntake(caseId) : null;
       if (updated) {
         source = updated;
-        fingerprint = await fingerprintOf(source, latestMessageId);
         caseAreaNames = (await CaseAreaSvc.refsOf(source.caseAreas)).map((a) => a.name);
       }
     }
@@ -288,7 +289,6 @@ export default class ClientIntakeSvc {
           source.ukJurisdiction = row.ukJurisdiction;
           source.outsideUk = row.outsideUk;
           source.lawyerReadiness = null;
-          fingerprint = await fingerprintOf(source, latestMessageId);
         }
       } catch (err) {
         logger.warn("Client intake: could not fill the case location from the story", { err, caseId });
@@ -336,7 +336,9 @@ export default class ClientIntakeSvc {
     };
 
     if (parsed.incidentTown !== undefined) intake.formFields.incidentTown = parsed.incidentTown;
-    await ClientIntakeRepo.saveResult(caseId, { data: intake, fingerprint, lastCorrectionMessageId: corrections.at(-1)?.messageId });
+    // A case-detail update can reload documents that arrived after we built the prompt.
+    const fingerprint = await fingerprintOf({ ...source, documents }, latestMessageId);
+    await ClientIntakeRepo.saveResult(caseId, { data: intake, fingerprint, lastCorrectionMessageId: corrections.at(-1)?.messageId, summaryDocumentIds: documents.map(d => d.id) });
   }
 
   /** What a story case's suggestion needs: the client's workspace (for its site and for the case
@@ -393,20 +395,38 @@ export default class ClientIntakeSvc {
     const { messages, latestMessageId } = await ClientIntakeSvc.conversationOf(source);
     const assessment = completenessOf(source.lawyerReadiness, workspace.tenantCode, [latestMessageId, messages.at(-1)?.id]);
     const currentFp = await fingerprintOf(source, latestMessageId);
-    const stale = !!data && stored?.fingerprint !== currentFp;
+    const documents = source.documents;
+    const changedDocuments = stored?.summaryDocumentIds && diffDocumentIds(stored.summaryDocumentIds, documents.map(d => d.id));
+    const inputsChanged = stored?.fingerprint !== currentFp;
+    // Older snapshots fingerprinted only READY files. A pending upload can leave that fingerprint unchanged.
+    const inventoryChanged = changedDocuments ? !!(changedDocuments.added.length || changedDocuments.removed.length)
+      : !!data && (inputsChanged || documents.some(d => d.ragStatus !== "READY"));
+    const stale = !!data && (inputsChanged || inventoryChanged);
     const lastRunFailed = !liveJob && !!job && (job.status === "FAILED" || job.status === "IN_PROGRESS");
     // A KR case is never capped, so it always has the full day's count left.
     const leftToday = clientAiUnlimited(workspace.tenantCode) ? CLIENT_INTAKE_DAILY_CAP : Math.max(0, CLIENT_INTAKE_DAILY_CAP - ClientIntakeRepo.usedToday(stored));
 
     const status: CaseIntake["status"] = liveJob ? "RUNNING" : data ? (stale ? "STALE" : "READY") : lastRunFailed ? "FAILED" : "EMPTY";
 
-    const withBasics = (file: CaseIntake): CaseIntake => ({ ...file, basics: assessedBasics(caseBasics(source, file, workspace.tenantCode), file.completeness?.criteria) });
+    const currentFile = (file: CaseIntake): CaseIntake => {
+      const basics = assessedBasics(caseBasics(source, file, workspace.tenantCode), file.completeness?.criteria);
+      const superseded = !file.summary && openPlan(source.clientQuestions?.plan ?? null)?.turns?.some(t => t.messageId && t.edits?.length);
+      if (!documents.length && !inventoryChanged && !superseded) return { ...file, basics };
+      const language = file.storyLanguage ?? languageOf(messages.find(m => m.role === "user")?.text ?? source.notes ?? file.summary ?? "", workspace.tenantCode);
+      const paragraph = file.summary && !inventoryChanged ? file.summary : provisionalSummary(file, language);
+      const count = documents.length;
+      const attached = !count && !inventoryChanged ? null
+        : language === "ko" ? `첨부된 파일은 ${count}개입니다.`
+        : language === "tl" ? `May ${count} naka-attach na file.`
+        : `${count} ${count === 1 ? "file" : "files"} attached.`;
+      return { ...file, basics, summary: [paragraph, attached].filter(Boolean).join(" ") || null };
+    };
     if (!data) {
       // No AI run yet, but parties/typeOfAction/venue are the case-creation form's own data, so
       // they're real here too — only witnesses/timeline/clientGoals (AI-extracted) are empty.
       const caseAreaNames = (await CaseAreaSvc.refsOf(source.caseAreas)).map((a) => a.name);
       const people = caseDetailsPeople(source.parties).map((p) => ({ id: "", name: p.name, role: p.role, text: p.role, sources: [] }));
-      return withBasics(applyFactEdits({
+      return currentFile(applyFactEdits({
         generatedAt: null,
         status,
         updates: { allowed: !liveJob, leftToday },
@@ -436,7 +456,7 @@ export default class ClientIntakeSvc {
     }
 
     const people = mergeCaseParticipants(data.people ?? []);
-    return withBasics({
+    return currentFile({
       ...data,
       people,
       // An intake saved before story lines existed has none; the next run adds them.
@@ -560,9 +580,10 @@ export default class ClientIntakeSvc {
     const rows = (await IntakeChatRepo.listByCase(source.id)).filter((m) => m.role === "user" || m.role === "assistant");
     // The client's first message is where they tell what happened (a whole story, on the story-first
     // way in), so it's read in full; later turns are answers and are cut to MAX_MESSAGE_CHARS.
-    const firstId = rows.find((m) => m.role === "user")?.id;
-    const recent = rows.slice(-MAX_MESSAGES);
-    const first = firstId && rows.find((row) => row.id === firstId);
+    const sourceRows = rows.filter(m => m.role !== "user" || !isGapChoice(m.content.trim()));
+    const first = sourceRows.find(m => m.role === "user");
+    const firstId = first?.id;
+    const recent = sourceRows.slice(-MAX_MESSAGES);
     if (first && !recent.some((row) => row.id === first.id)) recent[0] = first;
     const messages = recent.map((m): IntakeMessageInput => ({
       id: m.id,
@@ -573,6 +594,19 @@ export default class ClientIntakeSvc {
     // The assistant's acknowledgement does not change the facts in the opening account.
     return { messages, latestMessageId: rows.filter((message) => message.role === "user").at(-1)?.id ?? null };
   }
+}
+
+/** Compose a short account from the current structured fields while the generated prose is out of date.
+ * Use the client's account and case details; old document-only claims can refer to a file since removed. */
+function provisionalSummary(file: CaseIntake, language: NonNullable<CaseIntake["storyLanguage"]>): string {
+  const fromAccount = (item: IntakeItem) => item.sources.some(s => s.kind === "CLIENT" || s.kind === "CASE_DETAILS");
+  const fields = file.formFields;
+  const opponents = fields.opponents?.filter(fromAccount).map(p => p.name).join(", ");
+  const label = language === "ko" ? "상대방" : language === "tl" ? "Kabilang panig" : "Other side";
+  const statements = [fields.roleAndTerms, fields.relationship, fields.currentStatus, file.goals]
+    .flatMap(items => (items ?? []).filter(fromAccount).map(item => item.text.trim())).filter(Boolean);
+  if (opponents) statements.unshift(`${label}: ${opponents}`);
+  return [...new Set(statements)].slice(0, 4).map(text => /[.!?。！？]$/u.test(text) ? text : text + ".").join(" ");
 }
 
 function nextUtcMidnight(): Date {

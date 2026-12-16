@@ -1,3 +1,4 @@
+import { visibleIntakeReplies } from "../utils/intake-reply-choices";
 import { siteDay } from "../utils/client-site-day";
 import ClientCaseSvc, { type ClientCaseChanges, type ClientWorkspace } from "./client-case.service";
 import CaseAccess from "../utils/case-access";
@@ -15,7 +16,8 @@ import { CLIENT_INTAKE_AI_BUDGET_USD } from "../config";
 import { randomUUID } from "crypto";
 import { reviewPartyRoles } from "./intake-party-review";
 import { caseBasics } from "../utils/client-intake-basics";
-import { answerPrompt, applyFactEdits, END_TURN_REVIEW, FOLLOW_UP_RULES, SUGGESTED_REPLIES, conversationPrompt, parseConversationReview, reviewConversationPrompt, parseTurn, resolveParticipantEdit, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
+import { answerPrompt, applyFactEdits, END_TURN_REVIEW, FOLLOW_UP_RULES, SUGGESTED_REPLIES, conversationPrompt, parseConversationReview, reviewConversationPrompt, parseTurn, resolveCaseEdit, resolveParticipantEdit, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
+import { correctedTermsValue } from "../utils/intake-money";
 import {
   QUESTION_PLAN_VERSION,
   buildQuestionsPrompt,
@@ -91,15 +93,22 @@ export function stateOf(row: Pick<CaseQuestionsRow, "status" | "total" | "plan">
   const current = next ? currentOf(next) : null;
   if (current && history.at(-1)?.clarification && history.at(-1)?.id === current.id) current.chips = [];
   const correctedDetails: Partial<Record<QuestionDetail, string>> = {};
+  const termsValue = (value: string, replace?: FactEdit["replace"]) => correctedTermsValue(value, correctedDetails.terms?.split(" · ") ?? [], replace);
   for (const turn of history) {
     const detail = turn.id.split(".")[0] as QuestionDetail;
-    if (turn.value && detail in correctedDetails) correctedDetails[detail] = turn.value;
+    const terms = detail === "terms" && (turn.value === undefined ? turn.answer : turn.value);
+    const corrected = terms && termsValue(terms);
+    if (corrected) correctedDetails.terms = corrected;
+    else if (turn.value && detail in correctedDetails) correctedDetails[detail] = turn.value;
     for (const edit of turn.edits ?? []) {
       if (edit.detail === "status" && (isIntakeAside(edit.value) || (edit.evidence && isIntakeAside(edit.evidence)))) continue;
-      correctedDetails[edit.detail] = edit.value;
+      correctedDetails[edit.detail] = edit.detail === "terms" ? termsValue(edit.value, edit.replace) ?? edit.value : edit.value;
     }
   }
-  for (const q of questions) if (q.storyAnswer) correctedDetails[q.detail] = q.storyAnswer.value;
+  for (const q of questions) if (q.storyAnswer) {
+    const value = q.storyAnswer.value;
+    correctedDetails[q.detail] = q.detail === "terms" ? termsValue(value) ?? value : value;
+  }
   return {
     status: row.status === "DONE" || !next ? "DONE" : "OPEN",
     total: row.total,
@@ -211,7 +220,7 @@ function useKnownPlace(plan: QuestionPlan, place: PlannedQuestion, row: ClientCa
  */
 async function readConversation(caseId: string) {
   const [thread, row] = await Promise.all([IntakeChatRepo.listByCase(caseId), CaseQuestionsRepo.find(caseId)]);
-  const messages = thread.flatMap((m) => m.role === "user" || m.role === "assistant" ? [{ id: m.id, role: m.role, text: m.content, ...(m.role === "assistant" ? { suggestions: m.suggestions ?? [] } : {}) }] : []);
+  const messages = thread.flatMap((m) => m.role === "user" || m.role === "assistant" ? [{ id: m.id, role: m.role, text: m.content, ...(m.role === "assistant" ? { suggestions: visibleIntakeReplies(m.suggestions ?? []) } : {}) }] : []);
   const plan = row?.plan ?? { version: QUESTION_PLAN_VERSION, questions: [], dropped: [] };
   const state: QuestionsState = { ...stateOf({ plan, total: plan.questions.length, status: "DONE" }), current: null, history: [], messages };
   return { thread, row, plan, messages, state };
@@ -297,7 +306,7 @@ export default class ClientQuestionsSvc {
   }
 
   /** Interpret an incoming source message against the same evidence and corrected file on every intake surface. */
-  private static async interpret(workspace: ClientWorkspace, userId: string, c: ClientCaseRow, earlier: Awaited<ReturnType<typeof IntakeChatRepo.listByCase>>, text: string, opening: boolean, savedDetails?: Map<QuestionDetail, string>) {
+  private static async interpret(workspace: ClientWorkspace, userId: string, c: ClientCaseRow, earlier: Awaited<ReturnType<typeof IntakeChatRepo.listByCase>>, text: string, opening: boolean, savedDetails?: Map<QuestionDetail, string>, savedMessageId?: string) {
     const caseId = c.id;
     const [intake, evidence] = await Promise.all([
       ClientIntakeSvc.get(workspace, caseId),
@@ -369,7 +378,7 @@ export default class ClientQuestionsSvc {
         return true;
       });
       if (offered && !proposal.edits.length && !selfEdit) return null;
-      proposal.edits = includeSpeaker(proposal.edits).map(edit => resolveParticipantEdit(edit, intake.people));
+      proposal.edits = includeSpeaker(proposal.edits).map(edit => resolveCaseEdit(edit, intake, savedMessageId));
       return proposal;
     };
     let result: InterpretedAnswer | null = null;
@@ -536,7 +545,7 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
           for (const edit of t.edits ?? []) savedDetails.set(edit.detail, edit.value);
         }
       }
-      const turn = await ClientQuestionsSvc.interpret(workspace, userId, c, earlier, message.content, false, savedDetails);
+      const turn = await ClientQuestionsSvc.interpret(workspace, userId, c, earlier, message.content, false, savedDetails, message.id);
       if (!turn.result && !turn.edits.length) break;
       // A newer accepted edit on the same subject wins even if its background job
       // runs first. Unrelated edits from this message still belong in the file.
@@ -656,7 +665,8 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
         if (q.followUp?.status === "OPEN") Object.assign(q.followUp, { status: "ANSWERED", answer: entry.quote });
         else q.answer = entry.quote;
         q.status = "ANSWERED";
-        q.storyAnswer = { messageId: source.id, value: entry.quote };
+        const value = q.detail === "terms" ? resolveCaseEdit({ detail: "terms", value: entry.quote }, intake, source.id).value : entry.quote;
+        q.storyAnswer = { messageId: source.id, value };
       }
       plan.accountCheckedAt = intake.generatedAt;
       return true;
@@ -906,7 +916,7 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
         const result = parseTurn(String(reply.response ?? reply.intermediate_response ?? ""), answer, language, context, knownPeople);
         if (!result || (question.detail === "otherSide" && result.answer && introducesSelf(answer, result.answer)) ||
             result.edits.some((e) => e.answersQuestion === undefined && plan.questions.some((q) => q.detail === e.detail && q.status === "OPEN"))) continue;
-        result.edits = result.edits.map(edit => resolveParticipantEdit(edit, intake.people));
+        result.edits = result.edits.map(edit => resolveCaseEdit(edit, intake));
         return result;
       }
     } catch {

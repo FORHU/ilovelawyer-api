@@ -1,0 +1,148 @@
+import type { IntakeItem } from "../types/client-intake";
+
+// Keep the source spelling for literal corrections. Compare won by value because both
+// "2천만 원" and "20,000,000원" are ordinary ways of writing the same amount.
+const DECIMAL = "\\d+(?:,\\d+)*(?:\\.\\d+)?";
+const WON_DIGIT = `(?:${DECIMAL}|[영일이삼사오육칠팔구])`;
+const WON_NUMBER = `(?:(?:(?:${WON_DIGIT}\\s*)?[십백천만억조]\\s*)+${WON_DIGIT}?|${WON_DIGIT})`;
+export const MONEY_LITERAL = new RegExp(`[£$₱€]\\s*${DECIMAL}|₩\\s*${WON_NUMBER}(?:\\s*원)?|(?:(?=\\d)(?<![\\d,.])|(?<![가-힣\\d,.]))${WON_NUMBER}\\s*원`, "gu");
+export function moneyKey(literal: string): string {
+  const compact = literal.replace(/[\s,]/gu, "");
+  if (!compact.startsWith("₩") && !compact.endsWith("원")) {
+    const [whole, fraction] = compact.split(".");
+    const cents = fraction?.replace(/0+$/u, "");
+    return cents ? whole + "." + cents : whole!;
+  }
+  const number = compact.replace(/^₩|원$/gu, "");
+  const digits = "영일이삼사오육칠팔구";
+  const units: Record<string, number> = { 십: 10, 백: 100, 천: 1000, 만: 1e4, 억: 1e8, 조: 1e12 };
+  let total = 0;
+  let group = 0;
+  let coefficient: number | undefined;
+  for (const part of number.match(/\d+(?:\.\d+)?|./gu) ?? []) {
+    const unit = units[part];
+    if (!unit) {
+      coefficient = digits.includes(part) ? digits.indexOf(part) : Number(part);
+      continue;
+    }
+    if (unit < 10000) {
+      group += (coefficient ?? 1) * unit;
+    } else {
+      total += (group + (coefficient ?? (group ? 0 : 1))) * unit;
+      group = 0;
+    }
+    coefficient = undefined;
+  }
+  const won = total + group + (coefficient ?? 0);
+  return Number.isSafeInteger(won) ? `₩${won}` : compact;
+}
+
+type MoneyCorrection = { before: string; after: string; affirmed: string };
+const QUOTATION = /“[^”]*”|"[^"]*"|‘[^’]*’|(?<!\w)'[^'\n]*'(?!\w)/gu;
+
+/** Recognise explicit corrections between adjacent currency literals. Other amounts in
+ * the same account (a total, a partial refund, an offer) do not establish a correction. */
+export function amountCorrection(text: string, replace?: { before: string; after: string }): MoneyCorrection | undefined {
+  for (const sentence of text.split(/(?<=[.!?。！？])\s+|[\r\n]+/u)) {
+    if (/[?？]/u.test(sentence)) continue;
+    const quotes = [...sentence.matchAll(QUOTATION)];
+    const amounts = [...sentence.matchAll(MONEY_LITERAL)];
+    for (let i = 1; i < amounts.length; i++) {
+      const left = amounts[i - 1]!, right = amounts[i]!;
+      if (quotes.some(q => q.index! <= right.index! && q.index! + q[0].length > left.index!)) continue;
+      const prefix = sentence.slice(0, left.index);
+      const between = sentence.slice(left.index! + left[0].length, right.index).trim();
+      const suffix = sentence.slice(right.index! + right[0].length);
+      if (moneyKey(left[0]) === moneyKey(right[0])) continue;
+      if (/^,?\s*(?:not|hindi(?:\s+ang)?)$/iu.test(between) && !/(?:\bnot|\bhindi)\s*$/iu.test(prefix)) {
+        return { before: right[0], after: left[0], affirmed: prefix + left[0] + suffix.replace(/^,(?=\s)/u, "") };
+      }
+      const denied = /(?:\bnot|\bhindi(?:\s+ang)?)\s*$/iu;
+      if (/^(?:이|가)?\s*(?:아니라|아니고)$/u.test(between) || (denied.test(prefix) && /^,?\s*(?:but|kundi)$/iu.test(between))) {
+        return { before: left[0], after: right[0], affirmed: prefix.replace(denied, "") + right[0] + suffix };
+      }
+    }
+  }
+  // The interpreter can also identify a replacement whose two values are in
+  // different clauses. A reviewed pair can supply the direction in any language.
+  if (replace && [replace.before, replace.after].every(value => value.match(MONEY_LITERAL)?.[0] === value)) {
+    const amounts = (text.replace(QUOTATION, "").match(MONEY_LITERAL) ?? []).map(moneyKey);
+    const before = moneyKey(replace.before), after = moneyKey(replace.after);
+    if (before !== after && amounts.includes(before) && amounts.includes(after)) return { ...replace, affirmed: replace.after };
+  }
+}
+
+function termText(affirmed: string): string {
+  // Change the speaker's narrative voice only. A quotation attributed to someone
+  // else must retain its pronouns, even when the narrator also speaks in the first person.
+  let firstPerson = false;
+  const parts = affirmed.trim().split(new RegExp("(" + QUOTATION.source + ")", "u"));
+  const narrative = parts.map((part, index) => {
+    if (index % 2) return part;
+    firstPerson ||= /\b(?:I|my|me|mine|myself)\b/iu.test(part);
+    return part.replace(/\bactually\s+/iu, "")
+      .replace(/\bI(?: am|['’]m)\b/giu, "they are").replace(/\bI was\b/giu, "they were")
+      .replace(/\bI\b/gu, "they").replace(/\bmy\b/giu, "their").replace(/\bme\b/giu, "them")
+      .replace(/\bmine\b/giu, "theirs").replace(/\bmyself\b/giu, "themself");
+  }).join("").replace(/^(?:(?:correction|actually|in fact)\s*[:,]\s*)+/iu, "")
+    .replace(/^(?:it (?:was|is)|the amount (?:was|is))\s+(?=[£$€₩₱\d])/iu, "")
+    .replace(/[.。]$/u, "").trim();
+  const text = firstPerson ? "The speaker reports " + narrative.replace(/^The\b/u, "the") : narrative;
+  return text.length ? text[0]!.toLocaleUpperCase() + text.slice(1) : text;
+}
+
+/** Only reuse context from a unique term with the same amount. If the corrected
+ * clause names what happened, require it to share wording with that term. */
+function projectTermCorrection(correction: MoneyCorrection, prior: string[], alreadyApplied?: Set<string>): { value: string; index: number } {
+  const { before, after } = correction;
+  const affirmed = termText(correction.affirmed);
+  const words = (value: string) => termText(value).replace(MONEY_LITERAL, "").toLowerCase().match(/[\p{L}]{2,}/gu) ?? [];
+  const relevant = words(affirmed).filter(word => !/^(?:the|ang|ay|na|po)$/u.test(word));
+  const matches = prior.flatMap((term, index) => {
+    const literals = term.match(MONEY_LITERAL) ?? [];
+    const amounts = literals.map(moneyKey);
+    if (!amounts.includes(moneyKey(before)) && !alreadyApplied?.has(term)) return [];
+    if (amounts.filter(a => a === moneyKey(before) || a === moneyKey(after)).length !== 1) return [];
+    if ([...term.matchAll(QUOTATION)].some(q => q[0].match(MONEY_LITERAL))) return [];
+    const tokens = words(term);
+    const startsWithAmount = term.trimStart().startsWith(literals[0]!);
+    if (!relevant.every(word => (startsWithAmount && /^(?:he|she|they|it)$/u.test(word)) ||
+      tokens.some(token => word === token || (/^[가-힣]{2,}$/u.test(token) && word.startsWith(token))))) return [];
+    return [index];
+  });
+  if (matches.length !== 1) return { value: affirmed, index: -1 };
+  const index = matches[0]!;
+  return { index, value: termText(prior[index]!.replace(MONEY_LITERAL, amount => moneyKey(amount) === moneyKey(before) ? after : amount)) };
+}
+
+export function correctedTermsValue(text: string, prior: string[], replace?: { before: string; after: string }, alreadyApplied?: Set<string>): string | undefined {
+  const correction = amountCorrection(text, replace);
+  if (!correction) return undefined;
+  const { index, value } = projectTermCorrection(correction, prior, alreadyApplied);
+  const values = prior.slice();
+  if (index < 0) values.push(value);
+  else values[index] = value;
+  return [...new Set(values)].join(" · ");
+}
+
+/** Replay client corrections in source order. Keep the document's own wording and
+ * keep both message citations when an earlier term supplies the description. */
+export function currentTerms(items: IntakeItem[], messageOrder?: Map<string, number>): IntakeItem[] {
+  const result = items.slice();
+  const position = (item: IntakeItem) => Math.max(-1, ...item.sources.map(s => messageOrder?.get(s.messageId ?? "") ?? -1));
+  const byDate = items.filter(item => item.sources.length && item.sources.every(s => s.kind === "CLIENT")).sort((a, b) => position(a) - position(b));
+  for (const item of byDate) {
+    const correction = amountCorrection(item.text);
+    if (!correction) continue;
+    const index = result.indexOf(item);
+    if (index < 0) continue;
+    const earlier = result.filter((other, i) => other !== item && other.sources.length && other.sources.every(s => s.kind === "CLIENT") &&
+      (position(item) >= 0 ? position(other) < position(item) : i < index));
+    const current = projectTermCorrection(correction, earlier.map(term => term.text));
+    const previous = earlier[current.index];
+    const sources = [...(previous?.sources ?? []).filter(s => !item.sources.some(source => s.messageId === source.messageId)), ...item.sources];
+    result[index] = { ...item, text: current.value, sources };
+    if (previous) result.splice(result.indexOf(previous), 1);
+  }
+  return result;
+}
