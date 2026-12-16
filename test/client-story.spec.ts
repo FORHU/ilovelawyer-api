@@ -552,7 +552,7 @@ describe("Client story", () => {
         return result;
       };
       stash(ClientIntakeSvc, ["scheduleAuto"]);
-      ClientIntakeSvc.scheduleAuto = async () => {};
+      ClientIntakeSvc.scheduleAuto = async () => false;
       await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
       expect(prompts[0]).to.include("Attached files: 0");
       expect(saved[0]).to.have.property("summaryDocumentIds").that.deep.equals([]);

@@ -326,7 +326,7 @@ export default class ClientCaseCtrl {
   }
 
   static async intake(req: Request, res: Response) {
-    res.status(200).json(await ClientIntakeSvc.get(clientWorkspaceOf(req), req.params.caseId));
+    res.status(200).json(await ClientIntakeSvc.get(clientWorkspaceOf(req), req.params.caseId, req.user.userId));
   }
 
   /** The client's Case summary PDF, sent as the download itself (ClientCaseSummarySvc). */

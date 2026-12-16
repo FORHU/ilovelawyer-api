@@ -7,6 +7,9 @@ import { introducesSelf, participantKind, plainIntakeSummary } from "../utils/cl
 import { openIntakeMessages } from "../utils/intake-message-content";
 import { amountCorrection } from "../utils/intake-money";
 
+/** Bumped when the case file's shown wording changes: a file saved before reads as out of date and is read again. */
+export const INTAKE_WORDING = 2;
+
 /** What ClientIntakeSvc.generateInner reads to build the prompt: the case's own fields, its
  * parties, and its ACTIVE documents. Caller-scoped by caseId alone — same as
  * ClientOverviewRepo/DocumentRepo.listAllByCase — because by the time a job reaches here,
@@ -64,10 +67,13 @@ export default class ClientIntakeRepo {
     const { case: source, ...stored } = row;
     const redactionAliases = new Set<string>();
     let summaryDocumentIds: string[] | undefined;
+    let wording: number | undefined;
     if (stored.data) {
-      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string; summaryDocumentIds?: string[] };
+      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string; summaryDocumentIds?: string[]; wording?: number };
       summaryDocumentIds = data.summaryDocumentIds;
+      wording = data.wording;
       delete data.summaryDocumentIds;
+      delete data.wording;
       const turns = openPlan(source?.clientQuestions?.plan ?? null)?.turns ?? [];
       // A spelling that left the active people list can still occur in old messages or a document.
       for (const turn of turns) for (const edit of turn.edits ?? []) {
@@ -100,13 +106,13 @@ export default class ClientIntakeRepo {
       applyFactEdits(data, turns, new Map(messages.map((message, index) => [message.id, index])), source?.caseName);
       for (const name of previousNames) if (!data.people.some(p => p.name === name)) redactionAliases.add(name);
     }
-    return { ...stored, summaryDocumentIds, redactionAliases: [...redactionAliases] };
+    return { ...stored, summaryDocumentIds, wording, redactionAliases: [...redactionAliases] };
   }
 
   /** Written once a run produces usable content, or is given up on with `data: null` after a
    * parse failure that leaves nothing to show — see ClientOverviewRepo.saveResult, same shape. */
   static async saveResult(caseId: string, data: { data: CaseIntake | null; fingerprint: string; lastCorrectionMessageId?: string; summaryDocumentIds: string[] }) {
-    const snapshot = data.data && { ...data.data, lastCorrectionMessageId: data.lastCorrectionMessageId, summaryDocumentIds: data.summaryDocumentIds };
+    const snapshot = data.data && { ...data.data, lastCorrectionMessageId: data.lastCorrectionMessageId, summaryDocumentIds: data.summaryDocumentIds, wording: INTAKE_WORDING };
     await prisma.caseClientIntake.upsert({
       where: { caseId },
       create: { caseId, generatedAt: new Date(), data: snapshot as object | undefined, fingerprint: data.fingerprint },

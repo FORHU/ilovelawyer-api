@@ -200,7 +200,8 @@ export function buildCaseSummaryDocument(input: CaseSummaryInput): CaseSummaryDo
   if (input.tenantCode === "UK") details.push({ label: l.partOfUk, value: ukRegion(input, l) });
   if (input.where.trim()) details.push({ label: l.where, value: input.where.trim() });
 
-  const plain = (items: { text: string; sources: IntakeSource[] }[]): SummaryItem[] => items.map((i) => ({ text: i.text, source: sourceLine(i.sources, l) }));
+  // The same wording as the case panel: a client's clause stays behind its source line.
+  const plain = (items: { text: string; display?: string; sources: IntakeSource[] }[]): SummaryItem[] => items.map((i) => ({ text: i.display ?? i.text, source: sourceLine(i.sources, l) }));
 
   // Deadlines first, set apart: the one thing a client or lawyer may have to act on soon.
   const sections: SummarySection[] = [

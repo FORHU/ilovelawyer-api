@@ -176,6 +176,15 @@ describe("Client case summary — contents", () => {
     expect(buildCaseSummaryDocument(input({ intake: intake({ summary: "   " }) })).aiSummary).to.equal(null);
   });
 
+  it("prints each case-file fact in the same wording as the case panel, with its source line", () => {
+    // Retest 2026-12-16: the panel showed "The buyer paid ..." while the PDF printed "I paid ...".
+    const terms = [{ id: "t", text: "I paid Ang Holdings ₱18,000 for a printer.", display: "The client paid Ang Holdings ₱18,000 for a printer.", sources: [CHAT] },
+      { id: "u", text: "Delivery is due next month.", sources: [CHAT] }];
+    const doc = buildCaseSummaryDocument(input({ intake: intake({ formFields: { ...intake().formFields, roleAndTerms: terms } }) }));
+    expect(doc.sections.find((s) => s.title === "Role and terms")!.items.map((i) => i.text))
+      .to.deep.equal(["The client paid Ang Holdings ₱18,000 for a printer.", "Delivery is due next month."]);
+  });
+
   it("leaves out the readiness criteria", () => {
     expect(JSON.stringify(buildCaseSummaryDocument(input()))).to.not.include("Key dates");
   });

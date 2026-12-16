@@ -2,7 +2,7 @@ import { siteDay } from "../utils/client-site-day";
 import { isGapChoice } from "../utils/intake-reply-choices";
 import crypto from "crypto";
 import type { ClientWorkspace } from "./client-case.service";
-import ClientIntakeRepo, { type ClientIntakeCaseSource } from "../repositories/client-intake.repository";
+import ClientIntakeRepo, { INTAKE_WORDING, type ClientIntakeCaseSource } from "../repositories/client-intake.repository";
 import ClientCaseRepo, { type ClientCaseRow } from "../repositories/client-case.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import LlmUsageRepo from "../repositories/llm-usage.repository";
@@ -38,7 +38,7 @@ const MAX_MESSAGE_CHARS = 1500;
 /** "story": a new client's story, or their fix to it (ClientStorySvc), read before any chat.
  * "questions": after the last of the Questions step (ClientQuestionsSvc), once over every answer.
  * "evidence": the evidence step's Done (ClientEvidenceSvc), once over the new proof and its notes. */
-export type IntakeRefreshReason = "chat" | "document" | "case-details" | "manual" | "story" | "questions" | "evidence";
+export type IntakeRefreshReason = "chat" | "document" | "case-details" | "manual" | "story" | "questions" | "evidence" | "wording";
 
 /**
  * The client app's Intake tab (docs/plans/client-side-compressed-meteor.md §3.1): one AI
@@ -94,27 +94,32 @@ export default class ClientIntakeSvc {
    * the case details change. Never throws — a guard that stops it here just means no run starts
    * now; the client can still press Update. Skips entirely when nothing's actually changed
    * (fingerprint match), so an idle case never spends AI budget on a no-op re-run. */
-  static async scheduleAuto(caseId: string, userId: string, reason: IntakeRefreshReason): Promise<void> {
+  /** True when a run was queued. */
+  static async scheduleAuto(caseId: string, userId: string, reason: IntakeRefreshReason): Promise<boolean> {
     try {
       const source = await ClientIntakeRepo.findCaseForIntake(caseId);
-      if (!source) return;
+      if (!source) return false;
       const { latestMessageId } = await ClientIntakeSvc.conversationOf(source);
       const fp = await fingerprintOf(source, latestMessageId);
       const stored = await ClientIntakeRepo.find(caseId);
-      if (stored?.fingerprint === fp) return;
+      // The same test the overview shows: a file the fingerprint can't see (still being read,
+      // or failed to read) leaves it out of date, so it must also start a run.
+      if (stored?.fingerprint === fp && !snapshotState(stored, source.documents, fp).stale) return false;
 
       if (!clientAiUnlimited(source.organization?.tenant.code)) {
         const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
         if (spentUsd >= CLIENT_INTAKE_AI_BUDGET_USD) {
           logger.info("Client intake: automatic run skipped, case AI budget reached", { caseId, reason });
-          return;
+          return false;
         }
       }
-      if (!(await ClientIntakeSvc.claimLock(caseId))) return;
+      if (!(await ClientIntakeSvc.claimLock(caseId))) return false;
 
       await ClientIntakeSvc.enqueue(caseId, userId);
+      return true;
     } catch (err) {
       logger.error("Client intake: failed to schedule automatic run", { err, caseId, reason });
+      return false;
     }
   }
 
@@ -381,7 +386,8 @@ export default class ClientIntakeSvc {
   }
 
   /** The read side (GET .../intake). Never writes, queues or takes a lock. */
-  static async get(workspace: ClientWorkspace, caseId: string): Promise<CaseIntake> {
+  /** `openedBy` is set when the client opens the case, which may start the one re-read an old file needs. */
+  static async get(workspace: ClientWorkspace, caseId: string, openedBy?: string): Promise<CaseIntake> {
     await ClientIntakeSvc.assertOwned(workspace, caseId);
     const [stored, job, source] = await Promise.all([
       ClientIntakeRepo.find(caseId),
@@ -396,17 +402,15 @@ export default class ClientIntakeSvc {
     const assessment = completenessOf(source.lawyerReadiness, workspace.tenantCode, [latestMessageId, messages.at(-1)?.id]);
     const currentFp = await fingerprintOf(source, latestMessageId);
     const documents = source.documents;
-    const changedDocuments = stored?.summaryDocumentIds && diffDocumentIds(stored.summaryDocumentIds, documents.map(d => d.id));
-    const inputsChanged = stored?.fingerprint !== currentFp;
-    // Older snapshots fingerprinted only READY files. A pending upload can leave that fingerprint unchanged.
-    const inventoryChanged = changedDocuments ? !!(changedDocuments.added.length || changedDocuments.removed.length)
-      : !!data && (inputsChanged || documents.some(d => d.ragStatus !== "READY"));
-    const stale = !!data && (inputsChanged || inventoryChanged);
+    const { inventoryChanged, oldWording, stale } = snapshotState(stored, documents, currentFp);
+    // Nothing else may happen on an old case for a long time, so opening it starts the one re-read.
+    // Reported as running so the page follows the run and shows the re-read file when it lands.
+    const rereading = oldWording && !!openedBy && !liveJob && await ClientIntakeSvc.scheduleAuto(caseId, openedBy, "wording");
     const lastRunFailed = !liveJob && !!job && (job.status === "FAILED" || job.status === "IN_PROGRESS");
     // A KR case is never capped, so it always has the full day's count left.
     const leftToday = clientAiUnlimited(workspace.tenantCode) ? CLIENT_INTAKE_DAILY_CAP : Math.max(0, CLIENT_INTAKE_DAILY_CAP - ClientIntakeRepo.usedToday(stored));
 
-    const status: CaseIntake["status"] = liveJob ? "RUNNING" : data ? (stale ? "STALE" : "READY") : lastRunFailed ? "FAILED" : "EMPTY";
+    const status: CaseIntake["status"] = liveJob || rereading ? "RUNNING" : data ? (stale ? "STALE" : "READY") : lastRunFailed ? "FAILED" : "EMPTY";
 
     const currentFile = (file: CaseIntake): CaseIntake => {
       const basics = assessedBasics(caseBasics(source, file, workspace.tenantCode), file.completeness?.criteria);
@@ -625,6 +629,20 @@ function ukDay(at: Date): string {
  * (Case.updatedAt moves on every message) — same idiom as briefFingerprint. Exported for
  * test/client-intake.spec.ts, which needs to compute the real value to test the skip-when-
  * unchanged path precisely rather than approximately. */
+/** Whether a saved overview still matches the case. The fingerprint counts READY files only, so the
+ * files the summary was written with are compared too. Older snapshots didn't record them. */
+function snapshotState(stored: { data?: unknown; fingerprint?: string | null; summaryDocumentIds?: string[]; wording?: number } | null,
+  documents: { id: string; ragStatus: string }[], currentFp: string) {
+  const data = !!stored?.data;
+  const changedDocuments = stored?.summaryDocumentIds && diffDocumentIds(stored.summaryDocumentIds, documents.map(d => d.id));
+  const inputsChanged = stored?.fingerprint !== currentFp;
+  const inventoryChanged = changedDocuments ? !!(changedDocuments.added.length || changedDocuments.removed.length)
+    : data && (inputsChanged || documents.some(d => d.ragStatus !== "READY"));
+  // A file saved before facts were worded for the case file shows the client's raw words until it is read again.
+  const oldWording = data && (stored?.wording ?? 0) < INTAKE_WORDING;
+  return { inventoryChanged, oldWording, stale: data && (inputsChanged || inventoryChanged || oldWording) };
+}
+
 export async function fingerprintOf(source: ClientIntakeCaseSource, latestMessageId: string | null): Promise<string> {
   const notes = source.documents.map(d => source.organization?.tenant.code === "KR" && d.clientNoteBy !== "CLIENT" ? "" : d.clientNote ?? "");
   const basis = JSON.stringify([

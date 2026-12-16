@@ -207,9 +207,28 @@ export const LANGUAGE_NAME: Record<PlanLanguage, string> = { en: "English", ko: 
 
 /** Use the account's language for generated prompts and deterministic fallbacks. */
 export function languageOf(storyText: string, tenantCode?: TenantCode | null): PlanLanguage {
-  if (writesInKorean(storyText)) return "ko";
-  if (tenantCode === "PH" && /\b(?:ako|akin|aming|ang|aking|hindi|kami|kaso|kailangan|ko|lang|mga|namin|niya|nang|ng|po|puwede|walang)\b/iu.test(storyText)) return "tl";
+  // Weighed over the whole account: one Korean place name in an English message isn't Korean.
+  const hangul = storyText.match(/[가-힣]/gu)?.length ?? 0;
+  const latin = storyText.match(/[A-Za-z]/gu)?.length ?? 0;
+  if (hangul && hangul * 3 >= latin) return "ko";
+  if (tenantCode === "PH" && filipinoWords(storyText) >= 2) return "tl";
   return "en";
+}
+
+// Function words that ordinary English doesn't use. A capitalised word inside a sentence is a
+// name ("Ang Holdings"), so only lower-case words and sentence openings count.
+const FILIPINO_WORDS = new Set(("ako akin aking aming amin ang ano ay ba bakit dahil din rin hindi huwag ikaw ito iyan iyon kami kayo " +
+  "kailan kailangan kasi kaso ko lang mga mo muna na naman namin natin nang ng ngayon niya nila nyo pa paano para po pong puwede pwede " +
+  "sa si sila siya tayo wala walang yung gusto saan sino").split(" "));
+function filipinoWords(text: string): number {
+  const found = new Set<string>();
+  for (const sentence of text.split(/(?<=[.!?])\s+/u)) {
+    sentence.split(/[^\p{L}-]+/u).filter(Boolean).forEach((word, index) => {
+      if (index > 0 && /^\p{Lu}/u.test(word)) return;
+      if (FILIPINO_WORDS.has(word.toLowerCase())) found.add(word.toLowerCase());
+    });
+  }
+  return found.size;
 }
 
 const HANGUL = /[가-힣ᄀ-ᇿ㄰-㆏]/;

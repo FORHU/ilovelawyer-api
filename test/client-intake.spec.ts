@@ -12,7 +12,7 @@ import loginToken from "../src/utils/loginToken";
 import ClientIntakeSvc, { fingerprintOf } from "../src/services/client-intake.service";
 import ClientCaseSvc, { type ClientWorkspace } from "../src/services/client-case.service";
 import ClientCaseRepo from "../src/repositories/client-case.repository";
-import ClientIntakeRepo from "../src/repositories/client-intake.repository";
+import ClientIntakeRepo, { INTAKE_WORDING } from "../src/repositories/client-intake.repository";
 import AiGenerationJobRepo from "../src/repositories/ai-generation-job.repository";
 import AiGenerationLockSvc from "../src/services/ai-generation-lock.service";
 import LlmUsageRepo from "../src/repositories/llm-usage.repository";
@@ -118,7 +118,7 @@ describe("ClientIntakeSvc", () => {
       const data = { generatedAt: "2026-10-20T00:00:00.000Z", summary: "s", people: [], timeline: [], facts: [], goals: [], concerns: [], questionsForLawyer: [], deadlines: [], missing: [], conflicts: [], completeness: null };
       const currentFp = await fingerprintOf(intakeSource, null);
 
-      (ClientIntakeRepo as any).find = async () => ({ data, fingerprint: currentFp });
+      (ClientIntakeRepo as any).find = async () => ({ data, fingerprint: currentFp, wording: INTAKE_WORDING });
       let result = await ClientIntakeSvc.get(workspace, CASE_ID);
       expect(result.status).to.equal("READY");
       expect(result.summary).to.equal("s");
@@ -128,6 +128,19 @@ describe("ClientIntakeSvc", () => {
       expect(result.status).to.equal("STALE");
       // Stale content is still shown — never blanked out just because it's out of date.
       expect(result.summary).to.equal("s");
+    });
+
+    it("reads a file saved before facts were worded for the case file as out of date, and opening it starts one re-read", async () => {
+      // #879: an older file shows the client's own words ("I paid a £1,200 deposit") until it is read again.
+      const data = { generatedAt: "2026-10-20T00:00:00.000Z", summary: "s", people: [], timeline: [], facts: [], goals: [], concerns: [], questionsForLawyer: [], deadlines: [], missing: [], conflicts: [], completeness: null };
+      const currentFp = await fingerprintOf(intakeSource, null);
+      let enqueued = 0;
+      (AiGenerationQueue as any).enqueue = () => enqueued++;
+      (ClientIntakeRepo as any).find = async () => ({ data, fingerprint: currentFp, summaryDocumentIds: [] });
+      expect((await ClientIntakeSvc.get(workspace, CASE_ID)).status).to.equal("STALE");
+      expect(enqueued, "an internal read starts nothing").to.equal(0);
+      expect((await ClientIntakeSvc.get(workspace, CASE_ID, "user-1")).status, "the page follows the re-read").to.equal("RUNNING");
+      expect(enqueued).to.equal(1);
     });
 
     it("is FAILED, not EMPTY, when the last run failed", async () => {
@@ -284,6 +297,26 @@ describe("ClientIntakeSvc", () => {
       (ClientIntakeRepo as any).find = async () => ({ fingerprint: "a-stale-fingerprint" });
       await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "chat");
       expect(enqueued).to.equal(true);
+    });
+
+    it("runs when the overview reads as out of date only because a file is still being read or failed to read", async () => {
+      // #878: the fingerprint counts READY files only, but the overview reads as out of date
+      // for any file it hasn't seen. Without a run, it waited for an unrelated change.
+      intakeSource = { ...intakeSource, documents: [{ id: "receipt", name: "receipt.jpg", ragStatus: "FAILED", clientNote: null }] };
+      const currentFp = await fingerprintOf(intakeSource, null);
+      const data = { summary: "The client disputes a deduction.", people: [], timeline: [], facts: [], goals: [] };
+      let enqueued = 0;
+      (AiGenerationQueue as any).enqueue = () => enqueued++;
+      (ClientIntakeRepo as any).find = async () => ({ data, fingerprint: currentFp, summaryDocumentIds: [], wording: INTAKE_WORDING });
+      await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "evidence");
+      expect(enqueued).to.equal(1);
+      expect((await ClientIntakeSvc.get(workspace, CASE_ID)).status).to.equal("STALE");
+
+      // Once a run has included the file, nothing is left to do: no loop on a file that never reads.
+      (ClientIntakeRepo as any).find = async () => ({ data, fingerprint: currentFp, summaryDocumentIds: ["receipt"], wording: INTAKE_WORDING });
+      await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "chat");
+      expect(enqueued).to.equal(1);
+      expect((await ClientIntakeSvc.get(workspace, CASE_ID)).status).to.equal("READY");
     });
 
     it("queues one more reading when a correction arrives during a running extraction", async () => {

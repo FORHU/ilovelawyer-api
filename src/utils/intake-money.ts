@@ -37,7 +37,36 @@ export function moneyKey(literal: string): string {
   return Number.isSafeInteger(won) ? `₩${won}` : compact;
 }
 
-type MoneyCorrection = { before: string; after: string; affirmed: string };
+/** How every case fact shown to the client is worded, wherever it is written. */
+export const CASE_FACT_WORDING = "a short third-person case fact in the client's language that reads on its own as a complete sentence, not their words as typed: no first person, no conversational phrasing, no retracted figure. Keep names and amounts exactly as written";
+
+/** A reworded fact for showing must say what the client's clause says. It keeps the clause's amounts
+ * (a retracted figure may go) and states none the context doesn't, and it keeps a negation and the
+ * direction of a payment. Corrections also find and replace amounts, so they must survive. This
+ * catches the common slips; it cannot check meaning, so the clause stays the cited source. */
+export function rewordingOf(display: unknown, clause: string, context = clause): string | undefined {
+  if (typeof display !== "string") return undefined;
+  const text = display.trim();
+  if (!text || text.length > 300) return undefined;
+  const amounts = (value: string) => (value.match(MONEY_LITERAL) ?? []).map(moneyKey);
+  const shown = new Set(amounts(text));
+  const sourced = new Set(amounts(`${clause}\n${context}`));
+  if ([...shown].some(amount => !sourced.has(amount))) return undefined;
+  // A correction ("£240, not £210") is checked as what it affirms; its "not" retracts a figure.
+  const affirmed = amountCorrection(clause)?.affirmed ?? clause;
+  if (amounts(affirmed).some(amount => !shown.has(amount))) return undefined;
+  if (NEGATION.test(affirmed) !== NEGATION.test(text)) return undefined;
+  const paid = PAID.test(affirmed), received = RECEIVED.test(affirmed);
+  if (paid !== received && (paid ? RECEIVED.test(text) && !PAID.test(text) : PAID.test(text) && !RECEIVED.test(text))) return undefined;
+  return text;
+}
+
+// English, Korean and Filipino. Words for "no", "not", "never" and "not yet".
+const NEGATION = /\b(?:not|never|no|none|nothing|neither|nor|without|hindi|wala|walang|huwag)\b|n['’]t\b|않|안\s|못|없|아니|미지급|미납/iu;
+const PAID = /\b(?:pa(?:id|y|ys|ying)|sent|transferred|deposited|nagbayad|binayaran|nababayaran|magbabayad|bayad)\b|지급|냈|납부|송금/iu;
+const RECEIVED = /\b(?:receiv\w*|got|refunded|natanggap|tinanggap|ibinalik)\b|받았|받은|돌려받|환불받|입금받/iu;
+
+type MoneyCorrection ={ before: string; after: string; affirmed: string };
 const QUOTATION = /“[^”]*”|"[^"]*"|‘[^’]*’|(?<!\w)'[^'\n]*'(?!\w)/gu;
 
 /** Recognise explicit corrections between adjacent currency literals. Other amounts in
@@ -128,6 +157,24 @@ export function correctedTermsValue(text: string, prior: string[], replace?: { b
 /** Replay client corrections in source order. Keep the document's own wording and
  * keep both message citations when an earlier term supplies the description. */
 export function currentTerms(items: IntakeItem[], messageOrder?: Map<string, number>): IntakeItem[] {
+  // One message can correct several amounts, one sentence each. Each is replayed on its own and
+  // the pieces are joined again after, keeping the item's own wording for the whole message.
+  const pieces = new Map<IntakeItem, IntakeItem[]>();
+  for (const item of items) {
+    const sentences = item.text.split(/(?<=[.!?。！？])\s+/u);
+    if (!item.sources.every(s => s.kind === "CLIENT") || sentences.filter(sentence => amountCorrection(sentence)).length < 2) continue;
+    pieces.set(item, sentences.map((text, i) => ({ id: `${item.id}:${i}`, text, sources: item.sources })));
+  }
+  if (pieces.size) {
+    const replayed = currentTerms(items.flatMap(item => pieces.get(item) ?? [item]), messageOrder);
+    return replayed.flatMap(term => {
+      const whole = [...pieces.keys()].find(item => term.id.startsWith(`${item.id}:`));
+      if (!whole) return [term];
+      const own = replayed.filter(other => other.id.startsWith(`${whole.id}:`));
+      if (own[0] !== term) return [];
+      return [{ ...whole, text: own.map(t => t.text.replace(/[.。]?$/u, ".")).join(" "), sources: [...new Map(own.flatMap(t => t.sources).map(s => [JSON.stringify(s), s])).values()] }];
+    });
+  }
   const result = items.slice();
   const position = (item: IntakeItem) => Math.max(-1, ...item.sources.map(s => messageOrder?.get(s.messageId ?? "") ?? -1));
   const byDate = items.filter(item => item.sources.length && item.sources.every(s => s.kind === "CLIENT")).sort((a, b) => position(a) - position(b));
