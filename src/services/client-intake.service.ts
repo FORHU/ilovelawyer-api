@@ -23,7 +23,7 @@ import { assertCaseFilingReviewed } from "./client-filing-audit.service";
 import { reviewPartyRoles } from "./intake-party-review";
 import { supersededAccountItems } from "./intake-account-review";
 import { retainSourcedIntake } from "../utils/client-intake-retention";
-import { withoutSuggestedQuestions } from "../utils/client-conversation-turn";
+import { withoutSuggestedReplies } from "../utils/client-conversation-turn";
 import { buildIntakePrompt, parseIntakeReply, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, mergeCaseParticipants, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
@@ -622,7 +622,7 @@ export default class ClientIntakeSvc {
         for (const suggestion of row.suggestions ?? []) offered.add(suggestion);
         return [row];
       }
-      const content = withoutSuggestedQuestions(row.content, offered);
+      const content = withoutSuggestedReplies(row.content, offered);
       // Keep the original conversation and digests intact. Only client-authored passages can substantiate extracted facts.
       return content ? [{ ...row, content }] : [];
     });

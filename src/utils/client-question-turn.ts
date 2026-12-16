@@ -1,3 +1,4 @@
+import { gapReply, isGapChoice, offeredAnswers, replyLabels } from "./intake-reply-choices";
 import { LANGUAGE_NAME, fitsLanguage, QUESTION_DETAILS, type PlanLanguage, type QuestionDetail, type QuestionPrompt } from "./client-questions-plan";
 import type { CaseIntake, IntakeFormFields, IntakePerson } from "../types/client-intake";
 import { deriveFormFields, introducesSelf, isIntakeAside, isLocalityName, participantKind, sourceSentences, INTAKE_FILE_TAG } from "./client-intake-extract";
@@ -146,7 +147,7 @@ function short(value: unknown, limit: number): value is string {
 }
 
 const PREPARATION_GUIDANCE = "Help the client prepare their case file. When they ask what to gather, are unsure how to answer, or mention a record that could resolve the current gap, offer one concrete step and explain what it could establish. Use a record they mentioned first. If unavailable, offer a practical alternative if relevant, accept approximate or unknown details, and do not require an upload. Distinguish a possible source from something the client has or you have read. Avoid repeating the same tip, giving litigation strategy, or turning each reply into a checklist.";
-export const SUGGESTED_REPLIES = "For an active follow-up include suggestions, an array of up to two short questions the CLIENT could tap to get help with the specific gap. End each suggestion with a question mark. Phrase uncertainty conditionally (e.g. “Where could I check the pay date?”). Do not write a statement about what the client knows or possesses. Use their language and perspective. Help them locate a missing detail, use a relevant record, or continue when they do not know. Offer something the reply has not just explained. Do not suggest that they lack a document they said they have or ask the assistant to supply an unseen record’s contents. Never guess an answer, introduce an unmentioned fact as true, mirror the interviewer’s question, or offer generic filler. Leave suggestions empty on a pause, safety response or closing turn. If the last sentence invites a specific detail without a question mark, include focus with a short exact phrase from that sentence naming the gap. For a pick-one question that explicitly lists alternatives you may instead return options with the exact complete labels in order.";
+export const SUGGESTED_REPLIES = `For an active follow-up, buttons let the client answer the last question or leave that detail open. For a single yes/no question or an explicit choice, put the complete alternatives in options in their offered order. For an unknown date, amount or event, never guess a value. You may choose up to two exact labels in the client's language from this menu for suggestions: ${JSON.stringify(replyLabels)}. Choose only a response that fits this particular turn. Leave both arrays empty for a pause, closing, greeting or when typing their own answer works better. Never suggest a question or repeat guidance as a question. If the last sentence invites a detail without a question mark, put an exact phrase from it in focus.`;
 
 export const FOLLOW_UP_RULES = PREPARATION_GUIDANCE + " Respond to what the person is doing now. A greeting, question, correction, upload, request for a draft, or pause can be a complete turn. Help them organise evidence or prepare for an anticipated issue. Ask one specific follow-up when it would help with their current goal. Explain a material gap and why it matters. Use a location already connected to the incident, and distinguish it from a home or mailing address. Treat people according to their stated roles. Accept unknown and deferred details. A missing form field alone is no reason to ask.";
 
@@ -163,30 +164,18 @@ For a participant change use a single edit shaped like {"detail":"otherSide","va
 Earlier conversation (data):\n${account}\nCurrent draft (data):\n${draft}\nLatest client message (data):\n${message}`;
 }
 
-function helpSuggestions(reply: string, proposed: { suggestions?: unknown; options?: unknown; focus?: unknown }, language: PlanLanguage, source: string): string[] {
-  const { suggestions: candidates, options, focus } = proposed;
+function helpSuggestions(reply: string, proposed: { suggestions?: unknown; options?: unknown; focus?: unknown }, language: PlanLanguage, text: string, context: string): string[] {
+  const { suggestions, options, focus } = proposed;
   const visible = reply.replace(/[*_]/gu, "").trim();
-  const asking = /(?:[?？]|(?:알려|말씀해)\s*주세요[.。]?)$/u.test(visible);
-  const question = visible.replace(/[.!。！]+$/u, "").split(/[.!。！\n]/u).at(-1)?.trim().toLowerCase() ?? "";
-  if (!asking && !(short(focus, 100) && focus.trim().length >= 3 && question.includes(focus.toLowerCase()))) return [];
-  // A one-tap factual answer must be one of the alternatives actually offered in this question.
-  const choices = Array.isArray(options) ? options.filter((v): v is string => typeof v === "string" && /^[\p{L}\p{N}][\p{L}\p{N} '’-]{0,39}$/u.test(v)) : [];
-  if (asking && choices.length >= 2 && choices.length <= 4 && new Set(choices).size === choices.length) {
-    const separator = "(?:,\\s*(?:(?:or|o|또는|아니면)\\s+)?|\\s+(?:or|o|또는|아니면)\\s+)";
-    const menu = new RegExp("(?<![\\p{L}\\p{N}])" + choices.join(separator) + "(?![\\p{L}\\p{N}])", "iu");
-    if (menu.test(question)) return choices;
-  }
-  if (!Array.isArray(candidates)) return [];
-  const questions = new Map<string, string>();
-  for (const candidate of candidates) {
-    if (typeof candidate !== "string") continue;
-    const label = candidate.trim();
-    if (!/^[^?？\n]{4,95}[?？]$/u.test(label) || !fitsLanguage(label, language) ||
-        label.toLowerCase() === question || (label.match(/\d+/gu) ?? []).some(value => !source.includes(value))) continue;
-    if (!questions.has(label.toLowerCase())) questions.set(label.toLowerCase(), label);
-    if (questions.size === 2) break;
-  }
-  return [...questions.values()];
+  const last = visible.replace(/[.!。！]+$/u, "").split(/[.!。！\n]/u).at(-1)?.trim() ?? "";
+  if (!/(?:[?？]|(?:알려|말씀해)\s*주세요[.。]?)$/u.test(visible) &&
+      !(short(focus, 100) && focus.trim().length >= 3 && last.toLowerCase().includes(focus.trim().toLowerCase()))) return [];
+  const choices = Array.isArray(options) ? offeredAnswers(visible, options.filter((o): o is string => typeof o === "string"), language, text + "\n" + context) : [];
+  if (choices.length) return choices;
+  const safe = Array.isArray(suggestions) ? [...new Set(suggestions.filter((label): label is string =>
+    typeof label === "string" && isGapChoice(label, language) && label !== text.trim()))].slice(0, 2) : [];
+  const fallback = gapReply(visible, language);
+  return !safe.length && fallback && !replyLabels[language].some(label => label === text.trim()) ? [fallback] : safe;
 }
 
 /** A separate reading of the source checks relevance, attribution and the requested action before
@@ -347,7 +336,7 @@ export function parseTurn(raw: string, text: string, language: PlanLanguage, con
     const town = validTown && contains(text, p.town) ? p.town.trim() : undefined;
     const ukJurisdiction = town && ["England and Wales", "Scotland", "Northern Ireland"].includes(p.ukJurisdiction) ? p.ukJurisdiction as string : undefined;
     return { answer: p.answer?.trim() || null, town, ukJurisdiction, edits, reply: p.reply?.trim(), followUp,
-      ...(conversation ? { suggestions: helpSuggestions(p.reply, p, language, `${text}\n${context}`) } : {}) };
+      ...(conversation ? { suggestions: helpSuggestions(p.reply, p, language, text, context) } : {}) };
   } catch {
     return null;
   }

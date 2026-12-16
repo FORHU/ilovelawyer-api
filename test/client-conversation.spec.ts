@@ -1,8 +1,18 @@
 import { expect } from "chai";
-import { readConversationProposal, chooseFiling } from "../src/utils/client-conversation-turn";
+import { readConversationProposal, chooseFiling, withoutSuggestedReplies } from "../src/utils/client-conversation-turn";
 import { filingPassage, filedContent, chooseScopedFiling, reviewedFilingPassage, refersToEarlierPassage } from "../src/utils/conversation-filing";
 
 describe("account conversation filing", () => {
+  it("keeps actual answers and extra client wording while excluding earlier suggested questions and actions from evidence", () => {
+    const old = "Where could I check the date?";
+    const action = "Group the inspection photos by room";
+    const offered = new Set([old, action, "Yes", "by email"]);
+    expect(withoutSuggestedReplies(old + " The letter arrived on Monday.", offered)).to.equal("The letter arrived on Monday.");
+    expect(withoutSuggestedReplies(action + " The photo was taken on Friday.", offered)).to.equal("The photo was taken on Friday.");
+    expect(withoutSuggestedReplies("by email", offered)).to.equal("by email");
+    expect(withoutSuggestedReplies("Yes", offered)).to.equal("Yes");
+  });
+
   function reviewed(text: string, evidence: string, passages: "all" | string[] = "all") {
     return reviewedFilingPassage(text, filingPassage(text, []), { destination: "new", evidence, passages, documentIds: [], duration: "turn" });
   }

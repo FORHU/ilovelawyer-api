@@ -231,7 +231,7 @@ export async function independentConversationAnswer(scope: Scope, caseId: string
     'that answer the cited request in the client’s language, and that are accurate using the supplied sources or ordinary writing guidance. ' +
     'Check any document-specific claim against a matching supplied passage, preserving attribution. A filename alone does not confirm contents. ' +
     'Neither the proposed reply nor its suggestions are evidence. If the client explicitly requests drafting help, a neutral suggestion for ' +
-    'wording is allowed. Approve only questions in proposedSuggestions that the client could send following the selected sentences alone. ' +
+    'wording is allowed. Approve only replies in proposedSuggestions that answer an offered choice or request useful work on the selected sentences alone. Reject questions and assumed facts. ' +
     'The question must serve that separate request and remain grounded after the rejected edits and unselected sentences are removed. ' +
     'Reject questions that assume a disputed role, amount, record or case change, commit the client to an action, or push matching. ' +
     'Do not invent new prose or select a request to correct the file as a separate request. Return only ' +

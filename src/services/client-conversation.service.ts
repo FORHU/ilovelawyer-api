@@ -11,7 +11,7 @@ import { openIntakeMessage, sealIntakeMessageContent, sealIntakeSuggestions } fr
 import { openIntakeField, sealIntakeField } from "../utils/intake-field-crypto";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
 import { attachmentStatusReply, previousAccountAttachments } from "../utils/conversation-attachments";
-import { readConversationProposal, withoutSuggestedQuestions } from "../utils/client-conversation-turn";
+import { readConversationProposal, withoutSuggestedReplies } from "../utils/client-conversation-turn";
 import type { FactEdit } from "../utils/client-question-turn";
 import { chooseScopedFiling, filedContent, filingPassage, refersToEarlierPassage, requestsSeparateCase, reviewedFilingPassage, storedScope } from "../utils/conversation-filing";
 import { assertCaseFilingReviewed, caseFilingReviews } from "./client-filing-audit.service";
@@ -20,7 +20,8 @@ import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { defaultCaseLanguage } from "../utils/case-analysis-language";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { conversationEvidence } from "./intake-case-map.service";
-import { appliedReceipt, assessConversation, checkedSpeech, rewriteConversationAnswer, unavailableAnswer } from "./client-conversation-answer.service";
+import { visibleIntakeReplies, replyLabels } from "../utils/intake-reply-choices";
+import { conversationLanguage, appliedReceipt, assessConversation, checkedSpeech, rewriteConversationAnswer, unavailableAnswer } from "./client-conversation-answer.service";
 import {
   fileConversationEdits,
   independentConversationAnswer,
@@ -83,7 +84,7 @@ function turnMessages(turn: ClientConversationTurn) {
   ];
 }
 
-export async function conversationState(scope: Scope, id: string, viewCaseId?: string) {
+export async function conversationState(scope: Scope, id: string, viewCaseId?: string, includeHistoricalChoices = false) {
   const row = await ownConversation(scope, id);
   const caseId = row.caseId;
   if (viewCaseId && caseId !== viewCaseId) throw missing();
@@ -133,7 +134,7 @@ export async function conversationState(scope: Scope, id: string, viewCaseId?: s
     filingReview: review,
     updatedAt: row.updatedAt,
     revision: row.revision,
-    messages,
+    messages: includeHistoricalChoices ? messages : messages.map(m => ({ ...m, suggestions: visibleIntakeReplies(m.suggestions) })),
     documents: docs,
   };
 }
@@ -268,7 +269,7 @@ type LegacyTurn = {
 };
 
 export async function sendConversationTurn(scope: Scope, id: string, input: TurnInput, viewCaseId?: string, legacy?: LegacyTurn) {
-  const state = await conversationState(scope, id);
+  const state = await conversationState(scope, id, undefined, true);
   if (viewCaseId && state.caseId !== viewCaseId) throw missing();
   const text = redact(scope, input.text?.trim() ?? "");
   const docIds = [...new Set(input.documentIds ?? [])];
@@ -323,7 +324,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   // Replies to this turn may stay in the account. A reply filed in a case can only have read
   // case-visible history and attachments. Unattached account uploads are never implicit evidence.
   const available = ownedDocuments.filter(d => d.caseId === state.caseId && d.caseId !== null || docIds.includes(d.id));
-  const caseView = state.caseId ? await conversationState(scope, id, state.caseId) : null;
+  const caseView = state.caseId ? await conversationState(scope, id, state.caseId, true) : null;
   const history = (caseView?.messages ?? candidateHistory).filter(m => m.id !== input.id && (m.text || m.documentIds.length)).slice(-80)
     .map(m => ({ id: m.id, role: m.role, text: m.text, draft: m.draft, documentIds: m.documentIds }));
   const known = state.caseId ? intakeFacts(await ClientIntakeSvc.get(scope.workspace, state.caseId)) : undefined;
@@ -359,12 +360,12 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
     };
   }
   async function answerFromContext(readHistory: boolean, edits: FactEdit[], feedback?: string, requestedDraft = false,
-    allowAccountFiles = true, suggestedQuestions: string[] = []) {
+    allowAccountFiles = true, suggestedReplies: string[] = []) {
     const uploads = allowAccountFiles ? referenced : [];
     const local = attachmentStatusReply(uploads, text, scope.workspace.tenantCode, context.language);
     if (uploads.length > 1 && local) return { ...local, incompleteDraft: requestedDraft };
     const approved = await rewriteConversationAnswer(scope, state.caseId, allowAccountFiles ? await accountAnswerContext(readHistory) : context,
-      edits, uploads.length ? undefined : feedback, requestedDraft, suggestedQuestions);
+      edits, uploads.length ? undefined : feedback, requestedDraft, suggestedReplies);
     return approved ?? (local && { ...local, incompleteDraft: requestedDraft });
   }
   if (prior) {
@@ -399,7 +400,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   }
   async function propose(retry = false) {
     const payload = retry ? { ...context, responseFormat: "Return a single JSON object with reply, connection, edits, suggestions, draft and relatedTurnIds. Everything must be inside the object." } : context;
-    const raw = await callChatWonderRest("[intake conversation] " + JSON.stringify(payload), await getChatWonderSessionId(),
+    const raw = await callChatWonderRest("[intake conversation] " + JSON.stringify({ ...payload, replyMenu: replyLabels[conversationLanguage(scope, context)] }), await getChatWonderSessionId(),
       undefined, scope.workspace.tenantCode, { audience: "clients", replyLanguage: input.language,
         usage: { feature: "clientIntakeConversation", userId: scope.userId, caseId: state.caseId } });
     return readConversationProposal(String(raw.response ?? raw.intermediate_response ?? ""));
@@ -414,7 +415,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
     .map(edit => [JSON.stringify(edit), edit])).values()];
   const earlierSuggestions = new Set((viewCaseId && caseView ? caseView.messages : state.messages)
     .filter(m => m.role === "assistant").flatMap(m => m.suggestions));
-  const factText = withoutSuggestedQuestions(filingScope.text, earlierSuggestions);
+  const factText = withoutSuggestedReplies(filingScope.text, earlierSuggestions);
   const { accepted, rejected } = await reviewConversationEdits(scope, state.caseId, factText, factText ? candidates : [],
     assessment?.correctionRequested || candidates.some(e => e && typeof e === "object" && ("previous" in e || "replace" in e)) ? known : undefined);
   // A verified correction to an actual source in this case resolves the writer's
@@ -425,8 +426,8 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   const readAccountHistory = !viewCaseId && filing !== "new" && filing !== "current" &&
     accountHistory.some(m => !history.some(h => h.id === m.id && h.text === m.text));
   const checked = assessment ? checkedSpeech(proposal, assessment) : null;
-  const suggestedQuestions = checked?.suggestions.length ? checked.suggestions :
-    assessment?.suggestedQuestion ? [assessment.suggestedQuestion] : [];
+  const suggestedReplies = checked?.suggestions.length ? checked.suggestions :
+    assessment?.suggestedReply ? [assessment.suggestedReply] : [];
   const corrections = sealConversationEdits(accepted);
   let answerUnavailable = false;
   let replyNeedsRetry = false;
@@ -440,19 +441,19 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
       accepted,
       evidence,
       context.availableDocuments,
-      suggestedQuestions,
+      suggestedReplies,
       input.language,
     ) : null;
     const revised = answer && checked ? { ...answer, draft: checked.draft } :
-      await answerFromContext(readAccountHistory, accepted, assessment?.feedback, assessment?.draft === "rewrite", true, suggestedQuestions);
+      await answerFromContext(readAccountHistory, accepted, assessment?.feedback, assessment?.draft === "rewrite", true, suggestedReplies);
     draftNeedsRetry = revised ? "incompleteDraft" in revised && !!revised.incompleteDraft : assessment?.draft === "rewrite";
     answerUnavailable = !revised;
     replyNeedsRetry = answerUnavailable || draftNeedsRetry;
     Object.assign(proposal, revised ?? unavailableAnswer(scope, context));
   } else if (checked) {
-    if (!checked.suggestions.length && suggestedQuestions.length) {
+    if (!checked.suggestions.length && suggestedReplies.length) {
       // The reviewer can propose new wording. A separate reader must approve it against the delivered answer.
-      const candidate = { ...checked, suggestions: suggestedQuestions };
+      const candidate = { ...checked, suggestions: suggestedReplies };
       const check = await assessConversation(scope, state.caseId, context, "", candidate, accepted, true);
       if (check?.reply === "keep") checked.suggestions = checkedSpeech(candidate, check).suggestions;
     }
@@ -568,7 +569,8 @@ async function turnResult(scope: Scope, id: string, turnId: string, viewCaseId?:
   if (!viewCaseId) return { ...state, accountMessages: [] };
   const accountTurn = await prisma.clientConversationTurn.findFirst({ where: { id: turnId, conversationId: id } });
   const filed = new Set(state.messages.map(m => m.id));
-  const accountMessages = accountTurn ? turnMessages(accountTurn).filter(m => !filed.has(m.id)) : [];
+  const accountMessages = accountTurn ? turnMessages(accountTurn).filter(m => !filed.has(m.id))
+    .map(m => ({ ...m, suggestions: visibleIntakeReplies(m.suggestions) })) : [];
   return { ...state, accountMessages };
 }
 
