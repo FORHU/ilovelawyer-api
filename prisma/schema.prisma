@@ -201,6 +201,7 @@ model User {
   deadlineConfirmations       ProceduralDeadlineConfirmation[]
   caseBriefExports            CaseBriefExport[]
   caseViews                   CaseView[]
+  caseMapVisits               CaseMapVisit[]
   clientRequests              ClientRequest[]                  @relation("ClientRequestClient")
   // Requests a client sent to this lawyer by name, from the marketplace (ClientRequest.requestedLawyerId).
   requestedClientRequests     ClientRequest[]                  @relation("ClientRequestRequestedLawyer")
@@ -1170,6 +1171,7 @@ model Case {
   theoryDiffs                 TheoryDiff[]
   briefExports                CaseBriefExport[]
   views                       CaseView[]
+  mapVisits                   CaseMapVisit[]
   terminalWorkspaces          TerminalWorkspace[]
   terminalWorkspaceSelections TerminalWorkspaceSelection[]
   annotations                 Annotation[]
@@ -2417,6 +2419,21 @@ model CaseView {
   caseId       String
   userId       String
   lastOpenedAt DateTime @default(now())
+
+  case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([caseId, userId])
+  @@index([userId])
+}
+
+/// The client's last visit to a case's map (the client app's Graph tab), so items added since show as
+/// New. Separate from CaseView, which is written whenever a case opens and orders the case list: using it
+/// would clear New before the map draws. Written only by POST /api/client/cases/:caseId/map/visit.
+model CaseMapVisit {
+  caseId    String
+  userId    String
+  visitedAt DateTime @default(now())
 
   case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
