@@ -1,10 +1,11 @@
 import prisma from "../lib/prisma";
 import type { Prisma } from "@prisma/client";
 import type { CaseIntake } from "../types/client-intake";
-import { applyFactEdits } from "../utils/client-question-turn";
+import { applyFactEdits, participantNameReplacement } from "../utils/client-question-turn";
 import { openPlan } from "./case-questions.repository";
 import { introducesSelf, participantKind, plainIntakeSummary } from "../utils/client-intake-extract";
 import { openIntakeMessages } from "../utils/intake-message-content";
+import { amountCorrection } from "../utils/intake-money";
 
 /** What ClientIntakeSvc.generateInner reads to build the prompt: the case's own fields, its
  * parties, and its ACTIVE documents. Caller-scoped by caseId alone — same as
@@ -62,12 +63,19 @@ export default class ClientIntakeRepo {
     if (!row) return null;
     const { case: source, ...stored } = row;
     const redactionAliases = new Set<string>();
+    let summaryDocumentIds: string[] | undefined;
     if (stored.data) {
-      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string };
+      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string; summaryDocumentIds?: string[] };
+      summaryDocumentIds = data.summaryDocumentIds;
+      delete data.summaryDocumentIds;
       const turns = openPlan(source?.clientQuestions?.plan ?? null)?.turns ?? [];
       // A spelling that left the active people list can still occur in old messages or a document.
       for (const turn of turns) for (const edit of turn.edits ?? []) {
-        if (edit.replace && edit.people?.some(p => p.name === edit.replace!.after)) redactionAliases.add(edit.replace.before);
+        const rename = participantNameReplacement(edit, data.people ?? []);
+        if (rename && edit.replace) {
+          redactionAliases.add(edit.replace.before);
+          redactionAliases.add(rename.before);
+        }
       }
       const latestCorrection = turns.filter(t => t.messageId && t.edits?.length).at(-1);
       // A free-text paragraph has no per-claim source. Only show it if the reader
@@ -84,17 +92,21 @@ export default class ClientIntakeRepo {
           if (participantKind({ role: person.role }) === "opponent") person.role = person.text = "unknown";
         }
       }
-      const messages = turns.some(turn => turn.messageId && turn.edits?.length)
+      const hasCorrection = turns.some(turn => turn.messageId && turn.edits?.length) ||
+        data.formFields?.roleAndTerms?.some(item => item.sources.some(source => source.kind === "CLIENT") && amountCorrection(item.text));
+      const messages = hasCorrection
         ? await db.intakeMessage.findMany({ where: { caseId, role: "user" }, select: { id: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }) : [];
+      const previousNames = (data.people ?? []).map(p => p.name);
       applyFactEdits(data, turns, new Map(messages.map((message, index) => [message.id, index])), source?.caseName);
+      for (const name of previousNames) if (!data.people.some(p => p.name === name)) redactionAliases.add(name);
     }
-    return { ...stored, redactionAliases: [...redactionAliases] };
+    return { ...stored, summaryDocumentIds, redactionAliases: [...redactionAliases] };
   }
 
   /** Written once a run produces usable content, or is given up on with `data: null` after a
    * parse failure that leaves nothing to show — see ClientOverviewRepo.saveResult, same shape. */
-  static async saveResult(caseId: string, data: { data: CaseIntake | null; fingerprint: string; lastCorrectionMessageId?: string }) {
-    const snapshot = data.data && { ...data.data, lastCorrectionMessageId: data.lastCorrectionMessageId };
+  static async saveResult(caseId: string, data: { data: CaseIntake | null; fingerprint: string; lastCorrectionMessageId?: string; summaryDocumentIds: string[] }) {
+    const snapshot = data.data && { ...data.data, lastCorrectionMessageId: data.lastCorrectionMessageId, summaryDocumentIds: data.summaryDocumentIds };
     await prisma.caseClientIntake.upsert({
       where: { caseId },
       create: { caseId, generatedAt: new Date(), data: snapshot as object | undefined, fingerprint: data.fingerprint },

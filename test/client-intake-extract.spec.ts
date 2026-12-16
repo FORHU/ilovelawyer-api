@@ -10,7 +10,7 @@ import { describe, it } from "mocha";
 import { parseIntakeReply, buildIntakePrompt, caseDetailsBlock, caseDetailsPeople, deriveFormFields, mergeCaseParticipants, readinessBlock, type IntakeMessageInput } from "../src/utils/client-intake-extract";
 import type { CaseDoc } from "../src/utils/case-document-handles";
 import type { CaseIntake } from "../src/types/client-intake";
-import { applyFactEdits, type QuestionTurn } from "../src/utils/client-question-turn";
+import { applyFactEdits, parseTurn, type QuestionTurn } from "../src/utils/client-question-turn";
 
 describe("a representative and the parties to the dispute", () => {
   it("only revises a case-form role from a correction that names the participant in the client's own account", async () => {
@@ -79,6 +79,110 @@ function reply(obj: unknown): string {
 
 describe("Client intake extraction", () => {
   describe("parseIntakeReply", () => {
+    it("shows the current amount from a correction in the case file while preserving the client's words", () => {
+      const words = "he actually kept £385, not £350.";
+      const terms = "£350 kept from the deposit";
+      const account = [{ ...messages[0]!, text: terms }, { ...messages[0]!, id: "change", text: words }];
+      const prior = parseIntakeReply(reply({ accountDetails: [{ kind: "amountInDispute", text: terms, sources: ["M1"] }] }), [], account)!;
+      const intake = { ...prior, formFields: deriveFormFields({ ...prior, typeOfAction: [], venue: null }) } as CaseIntake;
+      const parsed = parseTurn(reply({ reply: "What was the reason?", edits: [{ detail: "terms", value: words, evidence: words }] }),
+        words, "en", terms, "", true)!;
+      const turn: QuestionTurn = { id: "conversation", question: "", why: "", answer: words, skipped: false, messageId: "change", edits: parsed.edits };
+      const field = applyFactEdits(intake, [turn]).formFields.roleAndTerms;
+      expect(field.map(i => i.text)).to.deep.equal(["£385 kept from the deposit"]);
+      expect(field[0]!.sources.some(s => s.messageId === "change")).to.equal(true);
+      expect(turn.answer).to.equal(words);
+      expect(turn.edits?.[0]?.evidence).to.equal(words);
+      // A plan already saved by the previous reader must produce the same row on reopen.
+      turn.edits = [{ detail: "terms", value: words, evidence: words }];
+      expect(applyFactEdits(intake, [turn]).formFields.roleAndTerms.map(i => i.text)).to.deep.equal(["£385 kept from the deposit"]);
+    });
+
+    it("projects the affirmed amount when a background reading quotes the entire correction", () => {
+      const cases = [
+        { earlier: "£350 kept from the deposit", words: "he actually kept £385, not £350.", expected: "£385 kept from the deposit" },
+        { earlier: "보증금 35만 원 공제", words: "35만 원이 아니라 38만 원을 공제했어요.", expected: "보증금 38만 원 공제" },
+        { earlier: "₱800 na kaltas", words: "₱900, hindi ₱800.", expected: "₱900 na kaltas" },
+      ];
+      for (const { earlier, words, expected } of cases) {
+        const account = [{ ...messages[0]!, text: earlier }, { ...messages[0]!, id: "change", text: words }];
+        const parsed = parseIntakeReply(reply({ accountDetails: [
+          { kind: "amountInDispute", text: earlier, sources: ["M1"] },
+          { kind: "amountInDispute", text: words, sources: ["M2"] },
+        ] }), [], account)!;
+        expect(parsed.roleAndTerms.map(item => item.text), words).to.deep.equal([expected]);
+        expect(parsed.roleAndTerms[0]!.sources.some(source => source.messageId === "change")).to.equal(true);
+        expect(account[1]!.text).to.equal(words);
+      }
+    });
+
+    it("keeps an independent amount, its qualifications and the document's original reading", () => {
+      const original = "£350 kept from the deposit";
+      const payment = "£350 paid to the mover";
+      const words = "he actually kept £385, not £350.";
+      const account = [{ ...messages[0]!, text: original + ". " + payment }, { ...messages[0]!, id: "change", text: words }];
+      const parsed = parseIntakeReply(reply({ accountDetails: [
+        { kind: "amountInDispute", text: words, sources: ["M2"] },
+        { kind: "amountInDispute", text: original, sources: ["M1"] },
+        { kind: "actualPayment", text: payment, sources: ["M1"] },
+        { kind: "amountInDispute", text: "£350 charged for cleaning", sources: ["D1"] },
+      ] }), docs, account)!;
+      expect(parsed.roleAndTerms.map(i => i.text)).to.deep.equal(["£385 kept from the deposit", payment, "£350 charged for cleaning"]);
+      expect(parsed.roleAndTerms[0]!.sources.map(s => s.messageId)).to.deep.equal(["msg-1", "change"]);
+      const different = "The mover actually paid £325, not £350, as compensation.";
+      const other = parseIntakeReply(reply({ accountDetails: [
+        { kind: "actualPayment", text: payment, sources: ["M1"] },
+        { kind: "actualPayment", text: different, sources: ["M2"] },
+      ] }), [], [account[0]!, { ...account[1]!, text: different }])!;
+      expect(other.roleAndTerms.map(i => i.text)).to.deep.equal([payment, "The mover paid £325 as compensation"]);
+
+      for (const terms of [[original, payment], [original]]) {
+        const old = parseIntakeReply(reply({ roleAndTerms: terms.map(text => ({ text, sources: ["M1"] })),
+          facts: [original, payment].map(text => ({ text, sources: ["M1"] })) }), [], account)!;
+        const file = { ...old, formFields: deriveFormFields({ ...old, typeOfAction: [], venue: null }) } as CaseIntake;
+        const change: QuestionTurn = { id: "conversation", question: "", why: "", answer: words, skipped: false, messageId: "change",
+          edits: [{ detail: "terms", value: words, evidence: words, replace: { before: "£350", after: "£385" } }] };
+        for (let visit = 0; visit < 2; visit++) {
+          applyFactEdits(file, [change]);
+          expect(file.facts.map(item => item.text)).to.deep.equal(["£385 kept from the deposit", payment]);
+          expect(file.facts[1]!.sources.map(s => s.messageId)).to.deep.equal(["msg-1"]);
+        }
+      }
+    });
+
+    it("uses a reviewed literal replacement when the correction is expressed across clauses", () => {
+      const prior = "₱2,550 fee";
+      const words = "₱2,550 ang una kong nasabi. Pagtingin ko sa kontrata, ₱2,775 pala.";
+      const account = [{ ...messages[0]!, text: prior }];
+      const parsed = parseIntakeReply(reply({ roleAndTerms: [{ text: prior, sources: ["M1"] }] }), [], account)!;
+      const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) } as CaseIntake;
+      const turn: QuestionTurn = { id: "conversation", question: "", why: "", answer: words, skipped: false, messageId: "change",
+        edits: [{ detail: "terms", value: words, evidence: words, replace: { before: "₱2,550", after: "₱2,775" } }] };
+      expect(applyFactEdits(intake, [turn]).formFields.roleAndTerms.map(i => i.text)).to.deep.equal(["₱2,775 fee"]);
+      expect(turn.answer).to.equal(words);
+    });
+
+    it("renders a correction with no prior label, preserving grammar, attribution and a separate amount", () => {
+      for (const [words, expected] of [
+        ["he actually kept £385, not £350.", "He kept £385"],
+        ["I am owed £1,650.50, not £1,560.", "The speaker reports they are owed £1,650.50"],
+        ["I have paid £165, not £150, after Jo said “I need proof”.", "The speaker reports they have paid £165 after Jo said “I need proof”"],
+        ["Jo said “I paid £200, not £150.”", "Jo said “I paid £200, not £150.”"],
+      ]) {
+        const account = [{ ...messages[0]!, text: words! }];
+        const parsed = parseIntakeReply(reply({ accountDetails: [{ kind: "amountInDispute", text: words, sources: ["M1"] }] }), [], account)!;
+        expect(parsed.roleAndTerms.map(i => i.text)).to.deep.equal([expected]);
+        expect(account[0]!.text).to.equal(words);
+      }
+      const opening = "£385 kept from wages";
+      const correction = "he actually kept £385, not £350.";
+      const account = [{ ...messages[0]!, text: opening }, { ...messages[0]!, id: "later", text: correction }];
+      const parsed = parseIntakeReply(reply({ accountDetails: [
+        { kind: "actualPayment", text: opening, sources: ["M1"] },
+        { kind: "amountInDispute", text: correction, sources: ["M2"] },
+      ] }), [], account)!;
+      expect(parsed.roleAndTerms.map(i => i.text)).to.deep.equal([opening, "He kept £385"]);
+    });
     it("renders the summary as plain prose and preserves a road name or document reference that is a case fact", () => {
       const raw = "The road (M1) was closed (M1, M3). 접수 번호는 **KR8421**입니다(D1 p.1, D2 p.1).";
       expect(parseIntakeReply(reply({ summary: raw }), docs, messages)?.summary).to.equal("The road (M1) was closed. 접수 번호는 KR8421입니다.");
@@ -259,6 +363,49 @@ describe("Client intake extraction", () => {
       expect(intake.missing[0]).to.include({ question: "What period did the £1,020 cover?", why: "Clarify the £1,020 amount." });
       expect(intake.formFields.roleAndTerms.map((i) => [i.text, i.sources[0]?.messageId])).to.deep.equal([["£1,120 on the receipt", null], ["£1,020 withheld from a £1,450 deposit", "correction-1"]]);
     });
+
+    it("shows one current party when a client corrects the surname in the stored full name", () => {
+      const story = "Mr Whitfield and River Ltd kept £350.";
+      const correction = "His surname is Whitford, not Whitfield. The amount was £385.";
+      const raw = parseIntakeReply(reply({
+        people: [{ name: "Mr Whitfield", kind: "opponent", sources: ["M1", "D1"] },
+          { name: "River Ltd", kind: "opponent", sources: ["M1"] }],
+        facts: [{ text: story, sources: ["M1"] }],
+      }), docs, [{ ...messages[0]!, text: story }])!;
+      const file: CaseIntake = { ...raw, generatedAt: null, status: "STALE", updates: { allowed: true, leftToday: 1 }, completeness: null,
+        formFields: deriveFormFields({ ...raw, typeOfAction: [], venue: null }) };
+      const turn: QuestionTurn = { id: "turn", messageId: "correction", question: "", why: "", skipped: false, answer: correction, edits: [
+        { detail: "otherSide", value: "Mr Whitford", people: [{ name: "Mr Whitford", kind: "opponent" }], evidence: correction, replace: { before: "Whitfield", after: "Whitford" } },
+        { detail: "terms", value: "£385 kept", evidence: correction, replace: { before: "£350", after: "£385" } },
+      ] };
+      applyFactEdits(file, [turn]);
+      expect(file.formFields.parties.map(p => p.name)).to.deep.equal(["River Ltd", "Mr Whitford"]);
+      expect(file.formFields.opponents?.map(p => p.name)).to.deep.equal(["River Ltd", "Mr Whitford"]);
+      expect(file.facts[0]?.text).to.equal("Mr Whitford and River Ltd kept £385.");
+      expect(file.conflicts.map(c => [c.description, c.sources.map(s => s.kind)])).to.deep.equal([
+        ["Mr Whitfield (document). Mr Whitford (client).", ["DOCUMENT", "CLIENT"]],
+      ]);
+      const once = structuredClone(file);
+      expect(applyFactEdits(file, [turn])).to.deep.equal(once);
+    });
+
+    it("keeps the rest of a participant's name when the client supplies only its corrected surname", () => {
+      const story = "Alex Field and Jo Fielding kept the payment.";
+      const correction = "The surname is Ford, not Field.";
+      const raw = parseIntakeReply(reply({ people: ["Alex Field", "Jo Fielding"].map(name => ({ name, kind: "opponent", sources: ["M1"] })),
+        facts: [{ text: story, sources: ["M1"] }] }), docs, [{ ...messages[0]!, text: story }])!;
+      const file: CaseIntake = { ...raw, generatedAt: null, status: "STALE", updates: { allowed: true, leftToday: 1 }, completeness: null,
+        formFields: deriveFormFields({ ...raw, typeOfAction: [], venue: null }) };
+      const turn: QuestionTurn = { id: "turn", messageId: "correction", question: "", why: "", skipped: false, answer: correction, edits: [
+        { detail: "otherSide", value: "Ford", people: [{ name: "Ford", kind: "opponent" }], evidence: correction, replace: { before: "Field", after: "Ford" } },
+      ] };
+      applyFactEdits(file, [turn]);
+      expect(file.formFields.parties.map(p => p.name)).to.deep.equal(["Jo Fielding", "Alex Ford"]);
+      expect(file.facts[0]?.text).to.equal("Alex Ford and Jo Fielding kept the payment.");
+      const once = structuredClone(file);
+      expect(applyFactEdits(file, [turn])).to.deep.equal(once);
+    });
+
     it("merges items with identical text into one, keeping every cited source", () => {
       const parsed = parseIntakeReply(
         reply({

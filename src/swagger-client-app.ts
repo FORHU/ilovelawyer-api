@@ -1032,7 +1032,7 @@ export const clientAppPaths: Paths = {
                     detail: { type: "string", nullable: true },
                     severity: { type: "string", enum: ["CRITICAL", "MODERATE", "MINOR"] },
                     suggestedSource: { type: "string", nullable: true },
-                    filledByDocumentId: { type: "string", nullable: true, description: "Set once a document has been uploaded for this gap via missingEvidenceId" },
+                    filledByDocumentId: { type: "string", nullable: true, description: "The document attached to this gap. For a client intake suggestion, a filename, uploader-supplied document type, or client-confirmed caption can also identify the matching case document." },
                     filledAt: { type: "string", format: "date-time", nullable: true },
                   },
                 },

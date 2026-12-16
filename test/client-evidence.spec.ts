@@ -19,7 +19,7 @@ import { CLIENT_INTAKE_EVIDENCE_NOTE } from "../src/constants/missing-evidence.c
 import { MAX_SUGGESTIONS, NOTE_MAX_CHARS, NOTE_TARGET_CHARS, buildEvidencePrompt, buildNotePrompt, generalSuggestions, parseEvidenceReply, parseNoteReply, readNoteReply } from "../src/utils/client-evidence-plan";
 import ConsentSvc from "../src/services/consent.service";
 import * as noteDecisions from "../src/services/client-note-review.service";
-import DocumentNoteRepo from "../src/repositories/document-note.repository";
+import DocumentNoteRepo, { sealDocumentNote } from "../src/repositories/document-note.repository";
 import DocumentSvc from "../src/services/document.service";
 import ClientRequestRepo from "../src/repositories/client-request.repository";
 import ClientIntakeSvc, { fingerprintOf } from "../src/services/client-intake.service";
@@ -135,6 +135,115 @@ describe("Client evidence", () => {
         ["c", "DISMISSED", "files", null],
       ]);
       expect(state).to.deep.include({ added: 1, open: 1 });
+    });
+  });
+
+  describe("independently attached proof", () => {
+    const titles = ["Deposit payment receipt", "Tenancy agreement", "Cleaning invoice", "Move-out photos", "Landlord messages"];
+    const gaps = (labels: string[]) => labels.map((label, i) => ({
+      ...row(), id: `suggestion-${i}`, label, status: "OPEN", severity: "MODERATE", createdAt: new Date(i),
+      filledAt: null, filledViaIntake: false,
+    }));
+    let suggestions = gaps(titles);
+    let files: { id: string; name: string; caseId: string; evidenceSuggestionId: string | null; createdAt: Date }[];
+    const attach = (name: string, evidenceSuggestionId: string | null = null) => {
+      const file = { id: `doc-${files.length}`, name, evidenceSuggestionId, caseId: CASE_ID, createdAt: new Date(files.length) };
+      files.push(file);
+      return file.id;
+    };
+    beforeEach(() => {
+      suggestions = gaps(titles);
+      files = [];
+      stash(ClientCaseSvc, ["load"]);
+      stash(prisma.caseMissingEvidence, ["findMany"]);
+      stash(prisma.document, ["findMany"]);
+      (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, documents: files });
+      (prisma.caseMissingEvidence as any).findMany = async () => suggestions;
+      (prisma.document as any).findMany = async () => files;
+    });
+
+    it("counts the story's deposit receipt once in the evidence banner and the overview, and reopens it after removal", async () => {
+      attach("receipt.pdf");
+      attach("electricity-payment-receipt.pdf");
+      attach("email-requesting-deposit-receipt.pdf");
+      expect(await ClientEvidenceSvc.read(UK, CASE_ID)).to.deep.include({ open: 5, added: 0 });
+      const documentId = attach("Leeds-tenancy-deposit-receipt-2026.pdf");
+      const banner = await ClientEvidenceSvc.start(UK, "user-1", CASE_ID);
+      const overview = await ClientEvidenceSvc.read(UK, CASE_ID);
+      expect(banner).to.deep.include({ open: 4, added: 1 });
+      expect(overview).to.deep.equal(banner);
+      expect(banner.suggestions[0]).to.deep.include({ state: "ADDED", documentId });
+      files = files.filter(f => f.id !== documentId);
+      expect(await ClientEvidenceSvc.read(UK, CASE_ID)).to.deep.include({ open: 5, added: 0 });
+    });
+
+    it("recognizes the proof's subject in localized labels and filenames", async () => {
+      for (const [label, name] of [
+        ["Proof of deposit payment", "tenancy-deposit-receipt.pdf"],
+        ["Deposit receipt", "Proof of deposit payment.pdf"],
+        ["Resibo ng deposito", "resibo-deposito-2026.jpg"],
+        ["보증금 납부 영수증", "보증금_영수증.pdf"],
+        ["Tenancy agreement", "Leeds tenancy agreement.pdf"],
+      ]) {
+        suggestions = gaps([label, "Cleaning invoice"]);
+        files = [];
+        const documentId = attach(name);
+        const state = await ClientEvidenceSvc.read(UK, CASE_ID);
+        expect(state!.suggestions[0], label).to.deep.include({ state: "ADDED", documentId });
+        expect(state!.open).to.equal(1);
+      }
+    });
+
+    it("leaves ambiguous files unassigned and gives the client's explicit choice priority", async () => {
+      suggestions = gaps(["Deposit receipt", "Holding deposit receipt", "Bank transfer"]);
+      attach("holding-deposit-receipt.pdf");
+      attach("tenancy-deposit-receipt.pdf", "suggestion-2");
+      const state = await ClientEvidenceSvc.read(UK, CASE_ID);
+      expect(state!.suggestions.map(s => s.documentId)).to.deep.equal([null, null, "doc-1"]);
+    });
+
+    it("does not assign generic receipt filenames to an unspecified payment or reuse a receipt claimed by another gap", async () => {
+      suggestions = gaps(["Proof of payment", "Deposit receipt", "Other proof"]);
+      attach("receipt.pdf");
+      const documentId = attach("deposit-receipt.pdf");
+      Object.assign(suggestions[2], { notes: null, filledByDocumentId: documentId });
+      const state = await ClientEvidenceSvc.read(UK, CASE_ID);
+      expect(state!.suggestions.map(s => s.documentId)).to.deep.equal([null, null]);
+    });
+
+    it("identifies an opaque scan from the uploader's document type or a client-confirmed document note", async () => {
+      for (const metadata of [
+        { documentType: "Deposit receipt" },
+        { clientNote: sealDocumentNote("This is my deposit receipt."), clientNoteBy: "CLIENT" },
+        { clientNote: sealDocumentNote("A photo of my deposit receipt. It shows the amount I paid."), clientNoteBy: "CLIENT" },
+        { clientNote: sealDocumentNote("My deposit receipt."), clientNoteBy: "CLIENT", noteDisposition: "ACCEPTED" },
+        { clientNote: sealDocumentNote("보증금 영수증입니다."), clientNoteBy: "CLIENT", noteDisposition: "EDITED" },
+      ]) {
+        files = [];
+        const documentId = attach("IMG_4821.jpg");
+        Object.assign(files[0], metadata);
+        const state = await ClientEvidenceSvc.read(UK, CASE_ID);
+        expect(state!.suggestions[0]).to.deep.include({ state: "ADDED", documentId });
+        expect(state!.open).to.equal(4);
+      }
+    });
+
+    it("ignores incidental mentions, unreviewed or declined notes, and conflicting document identities", async () => {
+      for (const metadata of [
+        { clientNote: "I asked my landlord for a deposit receipt.", clientNoteBy: "CLIENT" },
+        { clientNote: "This is not my deposit receipt.", clientNoteBy: "CLIENT" },
+        { clientNote: "Deposit receipt?", clientNoteBy: "CLIENT" },
+        { clientNote: "For the deposit receipt.", clientNoteBy: "CLIENT" },
+        { clientNote: "Deposit receipt.", clientNoteBy: "AI" },
+        { clientNote: "Deposit receipt.", clientNoteBy: "CLIENT", noteDisposition: "DECLINED" },
+        { category: "Deposit receipt" },
+        { documentType: "Cleaning invoice", clientNote: "My deposit receipt.", clientNoteBy: "CLIENT" },
+      ]) {
+        files = [];
+        attach("IMG_4821.jpg");
+        Object.assign(files[0], metadata);
+        expect(await ClientEvidenceSvc.read(UK, CASE_ID)).to.deep.include({ open: 5, added: 0 });
+      }
     });
   });
 

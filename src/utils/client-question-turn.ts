@@ -1,7 +1,9 @@
+import { distinctReplies, gapReply, isGapChoice, offeredAnswers, replyLabels, statedAlternatives } from "./intake-reply-choices";
 import { LANGUAGE_NAME, fitsLanguage, QUESTION_DETAILS, type PlanLanguage, type QuestionDetail, type QuestionPrompt } from "./client-questions-plan";
 import type { CaseIntake, IntakeFormFields, IntakePerson } from "../types/client-intake";
 import { deriveFormFields, introducesSelf, isIntakeAside, isLocalityName, participantKind, INTAKE_FILE_TAG } from "./client-intake-extract";
 import { createHash } from "crypto";
+import { correctedTermsValue, currentTerms, MONEY_LITERAL, moneyKey } from "./intake-money";
 
 export interface FactEdit {
   detail: QuestionDetail;
@@ -15,11 +17,47 @@ export interface FactEdit {
   replace?: { before: string; after: string };
 }
 
+/** An accepted edit can carry a literal quotation as its proposed display value.
+ * Keep that quotation in the evidence and transcript. Only the current terms go in the field. */
+function resolveTermsEdit(edit: FactEdit, terms: IntakeFormFields["roleAndTerms"], messageId?: string): FactEdit {
+  if (edit.detail !== "terms") return edit;
+  const prior = currentTerms(terms ?? []).filter(item => item.sources.length && item.sources.every(s => s.kind === "CLIENT"));
+  const alreadyApplied = new Set(prior.filter(item => messageId && item.sources.some(s => s.messageId === messageId)).map(item => item.text));
+  const replace = !edit.evidence || edit.evidence.includes(edit.value) ? edit.replace : undefined;
+  const value = correctedTermsValue(edit.value, prior.map(item => item.text), replace, alreadyApplied);
+  return value ? { ...edit, value } : edit;
+}
+
+export function resolveCaseEdit(edit: FactEdit, intake: CaseIntake, messageId?: string): FactEdit {
+  return edit.detail === "terms" ? resolveTermsEdit(edit, intake.formFields.roleAndTerms, messageId) : resolveParticipantEdit(edit, intake.people);
+}
+
 function editId(messageId: string, detail: QuestionDetail): string {
   return createHash("sha256").update(`${messageId}:${detail}`).digest("hex").slice(0, 16);
 }
 
 type Participant = Pick<IntakePerson, "name" | "role" | "kind">;
+
+/** An accepted literal may correct one part of the name supplied in the participant edit. */
+export function participantNameReplacement(edit: FactEdit, participants: Participant[]): FactEdit["replace"] {
+  const quoted = edit.replace;
+  if (!quoted || (edit.detail !== "otherSide" && edit.detail !== "witnesses")) return;
+  const kind = edit.detail === "otherSide" ? "opponent" : "witness";
+  const renamed = edit.people?.filter(p => p.kind === kind && mentionsLiteral(p.name, quoted.after));
+  if (renamed?.length !== 1) return;
+  let after = renamed[0]!.name;
+  if (after.toLowerCase() === quoted.after.toLowerCase()) {
+    // Only expand a quoted surname when it identifies one person. On replay that
+    // person can already have the corrected name. Prefer an exact participant name.
+    const matching = (literal: string) => {
+      const names = [...new Set(participants.map(p => p.name).filter(name => mentionsLiteral(name, literal)))];
+      return names.find(name => name.toLowerCase() === literal.toLowerCase()) ?? (names.length === 1 ? names[0] : undefined);
+    };
+    const prior = matching(quoted.before);
+    after = prior ? prior.replace(participantNamePattern(quoted.before), () => quoted.after) : matching(after) ?? after;
+  }
+  return { before: after.replace(participantNamePattern(quoted.after), () => quoted.before), after };
+}
 
 /** Role changes are deltas. An addition preserves other members. A replacement must
  * reclassify the former member as well. Older saved edits sometimes only named the
@@ -31,12 +69,31 @@ export function resolveParticipantEdit(edit: FactEdit, participants: Participant
   const changes = new Map(edit.people.map(p => [p.name.toLowerCase(), p]));
   let replace = edit.replace;
   if (replace) {
+    // The quoted correction may be just a surname within the stored participant's full name.
+    // Expand it only when the proposed name reproduces exactly one corresponding name.
+    const quoted = replace;
+    const fullName = participantNameReplacement(edit, participants);
+    if (fullName) {
+      const former = participants.find(p => p.name.toLowerCase() === fullName.before.toLowerCase())
+        ?? participants.find(p => p.name.toLowerCase() === quoted.before.toLowerCase());
+      const shortChange = changes.get(quoted.after.toLowerCase());
+      if (shortChange?.kind === kind && shortChange.name.toLowerCase() !== fullName.after.toLowerCase()) {
+        changes.delete(shortChange.name.toLowerCase());
+        changes.set(fullName.after.toLowerCase(), { ...shortChange, name: fullName.after });
+      }
+      replace = { before: former?.name ?? fullName.before, after: fullName.after };
+      if (former) {
+        const shortName = quoted.before.toLowerCase();
+        if (former.name.toLowerCase() !== shortName && changes.get(shortName)?.kind === "unknown" &&
+            !participants.some(p => p.name.toLowerCase() === shortName)) changes.delete(shortName);
+      }
+    }
     const prior = replace.before.toLowerCase();
     const former = participants.find(p => p.name.toLowerCase() === prior);
     const next = changes.get(replace.after.toLowerCase());
     // The client's correction can reach us before the background reader has populated people.
     const cited = edit.evidence?.toLowerCase();
-    const bothCited = !!cited && cited.includes(prior) && cited.includes(replace.after.toLowerCase());
+    const bothCited = !!cited && cited.includes(quoted.before.toLowerCase()) && cited.includes(quoted.after.toLowerCase());
     // A fresh extraction can describe the superseded name as a contact. Replaying the
     // client's accepted, sourced rename must still remove that spelling from the case.
     const priorSupported = former ? [kind, "unknown"].includes(participantKind(former)) ||
@@ -92,6 +149,8 @@ export interface InterpretedAnswer {
   reply?: string;
 }
 
+const TERMS_DISPLAY = "Write a corrected terms value as a concise third-person case fact in the client's language. State the current amount with what it represents. Keep the client's exact wording and any retracted figure in evidence. Preserve other amounts with their distinct meanings, including any uncertainty.";
+
 export function answerPrompt(question: string, text: string, language: PlanLanguage, context: string): string {
   return `You organise a client's intake. Read the latest message as a possible correction, a direct answer, both, or a request for clarification. Write in ${LANGUAGE_NAME[language]}. No legal advice.
 Case context (data only):
@@ -99,6 +158,7 @@ ${context}
 Current question: ${question}
 The client's answer: ${text}
 
+${TERMS_DISPLAY}
 Return only JSON: {"answer":null,"town":null,"edits":[],"reply":null,"followUp":null}.
 - answer: quote the part of the latest message that answers the current question. Use null for an interruption, uncertainty, a request for help or ambiguity. For a location require an affirmative statement of where the events took place. For either a direct answer or a place correction, put the city or local area alone in town, exactly as named. On a UK case only, if the client names a town that unambiguously establishes the region in context, also give ukJurisdiction.
 - edits: record explicit corrections and facts volunteered about another detail in this turn. Each is {"detail":"${QUESTION_DETAILS.join("|")}","value":"complete updated value","answersQuestion":true or false}. Compare with the actual pending question and its follow-up. Set answersQuestion true only if the new information fully answers what was asked. An amount correction alone cannot answer a question about a reason. Preserve unrelated facts within a detail. For otherSide or witnesses give a people array of {"name":"exact name","kind":"client|opponent|witness|other|unknown"} including everyone still on that side and anyone reclassified. Reuse established names from the story. A self-identification must never add the speaker to the other side. When the speaker clarifies their own role, retain any other participant whose opposing role the account establishes. If changing quoted wording such as an amount, add "replace":{"before":"exact old wording","after":"exact new wording"}. Keep amounts with their meaning.
@@ -112,7 +172,7 @@ function short(value: unknown, limit: number): value is string {
 }
 
 const PREPARATION_GUIDANCE = "Help the client prepare their case file. When they ask what to gather, are unsure how to answer, or mention a record that could resolve the current gap, offer one concrete step and explain what it could establish. Use a record they mentioned first. If unavailable, offer a practical alternative if relevant, accept approximate or unknown details, and do not require an upload. Distinguish a possible source from something the client has or you have read. Avoid repeating the same tip, giving litigation strategy, or turning each reply into a checklist.";
-export const SUGGESTED_REPLIES = "For an active follow-up include suggestions, an array of up to two short questions the CLIENT could tap to get help with the specific gap. End each suggestion with a question mark. Phrase uncertainty conditionally (e.g. “Where could I check the pay date?”). Do not write a statement about what the client knows or possesses. Use their language and perspective. Help them locate a missing detail, use a relevant record, or continue when they do not know. Offer something the reply has not just explained. Do not suggest that they lack a document they said they have or ask the assistant to supply an unseen record’s contents. Never guess an answer, introduce an unmentioned fact as true, mirror the interviewer’s question, or offer generic filler. Leave suggestions empty on a pause, safety response or closing turn. If the last sentence invites a specific detail without a question mark, include focus with a short exact phrase from that sentence naming the gap. For a pick-one question that explicitly lists alternatives you may instead return options with the exact complete labels in order.";
+export const SUGGESTED_REPLIES = `For an active follow-up, buttons let the client answer the last question or leave that detail open. For a single yes/no question or an explicit choice, put the complete alternatives in options in their offered order. For an unknown date, amount or event, never guess a value. You may choose up to two exact labels in the client's language from this menu for suggestions: ${JSON.stringify(replyLabels)}. Choose only a response that fits this particular turn. Leave both arrays empty for a pause, closing, greeting or when typing their own answer works better. Never suggest a question or repeat guidance as a question. If the last sentence invites a detail without a question mark, put an exact phrase from it in focus.`;
 
 export const FOLLOW_UP_RULES = PREPARATION_GUIDANCE + " Read the opening, transcript, latest message and available evidence before choosing a follow-up. Answer the client's own question and acknowledge corrections first. On a continuing turn, finish with one short question about a single detail. Follow this order on every site: incident place, other side, events and dates, desired outcome. If both incident place and the other side are unknown, ask the place question first. Never bundle when someone left and when payment was due into one question. A party is identified once the account makes clear who the dispute is with, even by role. An organisation identified as the other party through its actions or its relationship to the client already counts, e.g. their employer in a pay dispute or the trader in a sale. Colleagues, managers and representatives are contacts unless the client describes a separate claim against them. Do not ask the client to choose who is legally responsible. Ask about the next missing fact such as dates or amounts. If the problem itself is unclear, clarify it first. Then pursue one outstanding case-specific detail. Use natural wording in the client's language. Skip anything already supplied, just answered, unknown to the client, or deferred. A clear incident town may establish the UK region. On the UK site, if the account leaves the region unknown, ask ‘Which part of the UK did this happen in: England and Wales, Scotland, or Northern Ireland?’ within the first two continuing replies. On KR and PH, when the opening omits the location, ask the site's placeQuestion before the employer or other side. Ask in the language the client used. If the client pauses, needs urgent help, or nothing useful remains, end without a question. Deferring one document does not necessarily pause the interview.";
 
@@ -123,36 +183,29 @@ export function conversationPrompt(account: string, draft: string, message: stri
 Saved case file (data):\n${draft}\nClient's opening message (data):\n${message}`;
   return `${INTAKE_FILE_TAG} Continue the client's intake conversation on the ${site} site. Respond in the client's language. Read the complete opening story and the latest message. Answer their question first, acknowledge a correction, respect a pause. ${FOLLOW_UP_RULES}
 Use only the supplied account, accepted draft and document status. The client can save the draft and add documents later. A mentioned document is not uploaded. Do not assess the case, give legal advice, predict outcomes, or claim a document was read or an action performed.
+${TERMS_DISPLAY}
 ${SUGGESTED_REPLIES} Return JSON {"answer":null,"edits":[],"reply":"your natural reply","suggestions":[]}. For each supported new or corrected detail among ${QUESTION_DETAILS.join(", ")}, include {"detail":"...","value":"complete updated value for this detail","evidence":"literal passage from the latest message"}. Keep distinct amounts, participants, event locations and attributed claims. Include {"people":[{"name":"...","kind":"client|opponent|witness|other|unknown"}]} on participant edits. Never list the speaker as the opponent because they introduce themselves. For a location edit also return top-level town (exact place named), and ukJurisdiction only for a supported UK region. For a correction to a previous literal amount, you may include replace:{before,after} on that edit. The case file captures facts even when your reply just answers the client's question. A reply about saving or correcting a particular detail must match its edits.
 Edit only fields that the latest message actually changes. "goal" is the client's desired outcome. "terms" covers the agreement, underlying amounts and amounts actually withheld or paid. Negotiations, offers and actions since the incident belong in "status". An offer is neither an agreement, a payment, nor a change to the client's goal. "reasonGiven" means the other party's own explanation. Preserve uncertainty and attribution. Do not mention uploads, saving, your process or unused features unless they matter to what the client said. When several colleagues are named, preserve their stated roles. Naming a supervisor or executive does not by itself make them a separate opponent.
 For a participant change use a single edit shaped like {"detail":"otherSide","value":"current opponent names","evidence":"literal clause","people":[{"name":"exact name","kind":"opponent"}]}. Put people inside that edit. Reclassify each person the client explicitly removes from this role in the same array, using their corrected kind or "unknown". When correcting a mistaken name for the same person, also set replace to the previous and corrected names using {"before":"old name","after":"correct name"}. When two distinct people change roles, update their kinds without a literal replacement. Adding a person leaves other roles alone. A self-identification can remove the speaker from the other side while retaining the other opponents. An app question or a request to pause belongs only in your reply.
 Earlier conversation (data):\n${account}\nCurrent draft (data):\n${draft}\nLatest client message (data):\n${message}`;
 }
 
-function helpSuggestions(reply: string, proposed: { suggestions?: unknown; options?: unknown; focus?: unknown }, language: PlanLanguage, source: string): string[] {
-  const { suggestions: candidates, options, focus } = proposed;
+function helpSuggestions(reply: string, proposed: { suggestions?: unknown; options?: unknown; focus?: unknown }, language: PlanLanguage, text: string, context: string): string[] {
+  const { suggestions, options, focus } = proposed;
   const visible = reply.replace(/[*_]/gu, "").trim();
-  const asking = /(?:[?？]|(?:알려|말씀해)\s*주세요[.。]?)$/u.test(visible);
-  const question = visible.replace(/[.!。！]+$/u, "").split(/[.!。！\n]/u).at(-1)?.trim().toLowerCase() ?? "";
-  if (!asking && !(short(focus, 100) && focus.trim().length >= 3 && question.includes(focus.toLowerCase()))) return [];
-  // A one-tap factual answer must be one of the alternatives actually offered in this question.
-  const choices = Array.isArray(options) ? options.filter((v): v is string => typeof v === "string" && /^[\p{L}\p{N}][\p{L}\p{N} '’-]{0,39}$/u.test(v)) : [];
-  if (asking && choices.length >= 2 && choices.length <= 4 && new Set(choices).size === choices.length) {
-    const separator = "(?:,\\s*(?:(?:or|o|또는|아니면)\\s+)?|\\s+(?:or|o|또는|아니면)\\s+)";
-    const menu = new RegExp("(?<![\\p{L}\\p{N}])" + choices.join(separator) + "(?![\\p{L}\\p{N}])", "iu");
-    if (menu.test(question)) return choices;
+  const last = visible.replace(/[.!。！]+$/u, "").split(/[.!。！\n]/u).at(-1)?.trim() ?? "";
+  if (!/(?:[?？]|(?:알려|말씀해)\s*주세요[.。]?)$/u.test(visible) &&
+      !(short(focus, 100) && focus.trim().length >= 3 && last.toLowerCase().includes(focus.trim().toLowerCase()))) return [];
+  const choices = Array.isArray(options) ? offeredAnswers(visible, options.filter((o): o is string => typeof o === "string"), language, text + "\n" + context) : [];
+  if (choices.length) return choices;
+  if (!Array.isArray(options) || !options.length) {
+    const stated = statedAlternatives(visible, language, text + "\n" + context);
+    if (stated.length) return stated;
   }
-  if (!Array.isArray(candidates)) return [];
-  const questions = new Map<string, string>();
-  for (const candidate of candidates) {
-    if (typeof candidate !== "string") continue;
-    const label = candidate.trim();
-    if (!/^[^?？\n]{4,95}[?？]$/u.test(label) || !fitsLanguage(label, language) ||
-        label.toLowerCase() === question || (label.match(/\d+/gu) ?? []).some(value => !source.includes(value))) continue;
-    if (!questions.has(label.toLowerCase())) questions.set(label.toLowerCase(), label);
-    if (questions.size === 2) break;
-  }
-  return [...questions.values()];
+  const safe = Array.isArray(suggestions) ? distinctReplies(suggestions.filter((label): label is string =>
+    typeof label === "string" && isGapChoice(label, language) && label !== text.trim()), language).slice(0, 2) : [];
+  const fallback = gapReply(visible, language);
+  return !safe.length && fallback && !replyLabels[language].some(label => label === text.trim()) ? [fallback] : safe;
 }
 
 /** A separate reading of the source checks relevance, attribution and the requested action before
@@ -162,6 +215,7 @@ export function reviewConversationPrompt(account: string, draft: string, message
 Review any suggested replies for the same case and language. ${SUGGESTED_REPLIES} Include them in any corrected response.\nCurrent case and outstanding details (data): ${draft}\nOpening message (data): ${JSON.stringify(message)}
 Proposed reply and suggestions (data): ${JSON.stringify({reply: proposed.reply, suggestions: proposed.suggestions})}`;
   return `${INTAKE_FILE_TAG} Check this proposed case-file update against the source, independently. Return JSON {"accepted":true} if it accurately handles the message and stays within intake. Reject unsolicited legal or negotiation instructions. Otherwise return {"accepted":false,"reason":"one specific mistake","corrected":{"answer":null,"reply":"the corrected client-facing reply","edits":[]}}. Include all supported edits in corrected, with the same detail, value and literal evidence format as the proposal. Keep a correct edit or reply when only another part needs fixing.
+${TERMS_DISPLAY}
 Require each edit to be supported by the client's words and to change the field it is filed under. Allowed edit fields are ${QUESTION_DETAILS.join(", ")}. On every turn an acknowledgement of a fact the client has just stated is grounded directly in those words. No field edit is required to mention it; a claim that the system changed a field does require a matching edit. Only evaluate edits about the latest message; never reject a reply because a previous turn still awaits extraction. An anticipated claim must remain anticipated; an allegation stays attributed. The background reader maintains follow-up needs and timelines separately. Preserve earlier facts that still apply. Exclude unchanged facts from edits. Offers and recent developments belong under status. The other side's wishes, offers or payments do not establish the client's goal. Check roles, incident location, the meaning of each amount, uncertainty, and mentioned versus uploaded documents. Check that the reply addresses the client's request, only claims changes supported by the edits or the existing draft, and does not repeat an answered question. If the only purpose of a question is to have the client confirm an already supported fact or amount, remove the question. ${FOLLOW_UP_RULES} An acknowledgement alone needs correcting if a genuine gap remains. Never treat assistant statements as evidence.
 Review any suggested replies. ${SUGGESTED_REPLIES} Include them in a corrected response.\nEvaluate the proposed edits and resultingFile. A status edit appears in the file's facts list by design, as well as under status in the sidebar. The app applies literal replacements to prior client-sourced facts. Earlier conversation and documentary accounts retain what was originally said. The message "not received" establishes nonpayment only. The client may have accepted, refused or left an offer unanswered. Accept appropriate uncertainty. Do not require edits to unrelated fields or verbatim wording.
 The opponents array is the active list. A spelling correction identifies the same person. A genuinely unknown participant remains in the people list. A corrected name may appear in the original transcript or in attributed documentary evidence. Check the active names in resultingFile for consistency. An unknown entry in the proposed people delta is a removal instruction when paired with a literal name replacement. The existing draft may still be empty while the background reader runs. Judge the changes introduced by this proposal. Do not reject it because unrelated information has not been extracted yet. The reply should address both a factual correction and any direct question or request to pause.
@@ -185,38 +239,6 @@ export function parseConversationReview(raw: string, needsEndReason = false): tr
   return { feedback: "Check the cited evidence, the chosen field and whether the message actually changes the draft." };
 }
 
-// Keep the source spelling for literal corrections. Compare won by value because both
-// "2천만 원" and "20,000,000원" are ordinary ways of writing the same amount.
-const DECIMAL = "\\d[\\d,]*(?:\\.\\d+)?";
-const WON_DIGIT = `(?:${DECIMAL}|[영일이삼사오육칠팔구])`;
-const WON_NUMBER = `(?:(?:(?:${WON_DIGIT}\\s*)?[십백천만억조]\\s*)+${WON_DIGIT}?|${WON_DIGIT})`;
-const MONEY_LITERAL = new RegExp(`[£$₱€]\\s*${DECIMAL}|₩\\s*${WON_NUMBER}(?:\\s*원)?|(?:(?=\\d)(?<![\\d,.])|(?<![가-힣\\d,.]))${WON_NUMBER}\\s*원`, "gu");
-function moneyKey(literal: string): string {
-  const compact = literal.replace(/[\s,]/gu, "");
-  if (!compact.startsWith("₩") && !compact.endsWith("원")) return compact;
-  const number = compact.replace(/^₩|원$/gu, "");
-  const digits = "영일이삼사오육칠팔구";
-  const units: Record<string, number> = { 십: 10, 백: 100, 천: 1000, 만: 1e4, 억: 1e8, 조: 1e12 };
-  let total = 0;
-  let group = 0;
-  let coefficient: number | undefined;
-  for (const part of number.match(/\d+(?:\.\d+)?|./gu) ?? []) {
-    const unit = units[part];
-    if (!unit) {
-      coefficient = digits.includes(part) ? digits.indexOf(part) : Number(part);
-      continue;
-    }
-    if (unit < 10000) {
-      group += (coefficient ?? 1) * unit;
-    } else {
-      total += (group + (coefficient ?? (group ? 0 : 1))) * unit;
-      group = 0;
-    }
-    coefficient = undefined;
-  }
-  const won = total + group + (coefficient ?? 0);
-  return Number.isSafeInteger(won) ? `₩${won}` : compact;
-}
 
 /** A reply may quote names or wording in another script from the client's own account. */
 function conversationalLanguage(reply: string, language: PlanLanguage, text: string, context: string): boolean {
@@ -275,6 +297,7 @@ export function parseTurn(raw: string, text: string, language: PlanLanguage, con
         const sourcedAmounts = new Set(amountsIn(`${context}\n${text}`));
         if (amountsIn(e.value).some((amount) => !sourcedAmounts.has(amount))) return null;
       }
+      if (conversation && isGapChoice(e.evidence.trim())) continue;
       if (e.detail === "status" && (isIntakeAside(e.value) || (typeof e.evidence === "string" && isIntakeAside(e.evidence)))) continue;
       const edit: FactEdit = { detail: e.detail, value: e.value.trim(), ...(typeof e.evidence === "string" && { evidence: e.evidence }), ...(e.answersQuestion !== undefined && { answersQuestion: e.answersQuestion }) };
       if (e.detail === "otherSide" || e.detail === "witnesses") {
@@ -316,7 +339,7 @@ export function parseTurn(raw: string, text: string, language: PlanLanguage, con
     const town = validTown && contains(text, p.town) ? p.town.trim() : undefined;
     const ukJurisdiction = town && ["England and Wales", "Scotland", "Northern Ireland"].includes(p.ukJurisdiction) ? p.ukJurisdiction as string : undefined;
     return { answer: p.answer?.trim() || null, town, ukJurisdiction, edits, reply: p.reply?.trim(), followUp,
-      ...(conversation ? { suggestions: helpSuggestions(p.reply, p, language, `${text}\n${context}`) } : {}) };
+      ...(conversation ? { suggestions: helpSuggestions(p.reply, p, language, text, context) } : {}) };
   } catch {
     return null;
   }
@@ -328,6 +351,13 @@ function mentionsLiteral(text: string, literal: string): boolean {
   if (!literal) return false;
   const escaped = literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "iu").test(text);
+}
+
+function participantNamePattern(name: string): RegExp {
+  const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Korean names may carry a grammatical particle. Match a whole name in other scripts.
+  const end = /[가-힣]$/u.test(name) ? "(?=(?:이|가|은|는|을|를|과|와|의|에게|한테|으로|로|님)?(?:[^\\p{L}\\p{N}]|$))" : "(?![\\p{L}\\p{N}])";
+  return new RegExp("(?<![\\p{L}\\p{N}])" + literal + end, "giu");
 }
 
 /** Current client-confirmed readings, with each correction linked to the actual client message.
@@ -358,24 +388,38 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
       item.sources.some(s => s.kind === "CLIENT" && s.messageId && (messageOrder?.get(s.messageId) ?? -1) > position);
     for (const saved of turn.edits ?? []) {
       if (saved.detail === "status" && (isIntakeAside(saved.value) || (saved.evidence && isIntakeAside(saved.evidence)))) continue;
-      const edit = resolveParticipantEdit(saved, intake.people);
+      const edit: FactEdit = saved.detail === "terms"
+        ? resolveTermsEdit(saved, (fields.roleAndTerms ?? []).filter(i => !fromLaterMessage(i)), turn.messageId)
+        : resolveParticipantEdit(saved, intake.people);
       const item = { id: editId(turn.messageId, edit.detail), text: edit.value, sources: [source] };
       if (edit.replace) {
         const { before, after } = edit.replace;
         const expression = before.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const literal = new RegExp(`${/^\d/.test(before) ? "(?<!\\d)" : ""}${expression}${/\d$/.test(before) ? "(?!\\d|[.,]\\d)" : ""}`, "g");
         const rename = edit.people?.some(p => p.name === after);
-        // Korean names may carry a grammatical particle. Latin names must match a
-        // whole name. Preserve passages already comparing the old and new identities.
-        const nameEnd = /[가-힣]$/u.test(before) ? "(?=(?:이|가|은|는|을|를|과|와|의|에게|한테|으로|로|님)?(?:[^\\p{L}\\p{N}]|$))" : "(?![\\p{L}\\p{N}])";
-        const namePattern = rename ? new RegExp("(?<![\\p{L}\\p{N}])" + expression + nameEnd, "giu") : null;
+        const namePattern = rename ? participantNamePattern(before) : null;
+        const lists = [intake.facts, intake.timeline, fields.timeline, intake.storySoFar, intake.goals, fields.clientGoals,
+          fields.roleAndTerms, fields.relationship, fields.reasonGiven, fields.currentStatus];
+        const moneyEdit = edit.detail === "terms" && before.match(MONEY_LITERAL)?.[0] === before;
+        // Look across the case file: a separate fee can be present only in facts or events.
+        // Include the already-corrected item so reopening cannot apply its edit to another fee.
+        const readings = new Set<string>();
+        if (moneyEdit) for (const list of lists) for (const old of list ?? []) {
+          if (fromLaterMessage(old) || !old.sources.length || !old.sources.every(s => s.kind === "CLIENT")) continue;
+          if (mentionsLiteral(old.text, before) || (old.sources.some(s => s.messageId === source.messageId) && mentionsLiteral(old.text, after))) {
+            readings.add(old.text.toLowerCase());
+          }
+        }
+        const otherUseOfAmount = moneyEdit && (readings.size > 1 || mentionsLiteral(edit.value, before));
         const corrected = (text: string) => {
           if (namePattern ? text.includes(after) : mentionsLiteral(text, after)) return text;
-          return text.replace(namePattern ?? literal, () => after);
+          const updated = text.replace(namePattern ?? literal, () => after);
+          // When the old amount still applies to a separate charge, a numeric match
+          // alone cannot transfer that correction to another dated event or payment.
+          return otherUseOfAmount && !edit.value.toLowerCase().includes(updated.toLowerCase()) ? text : updated;
         };
         // Only replace an earlier client account. A document keeps the wording it supplied.
-        for (const list of [intake.facts, intake.timeline, fields.timeline, intake.storySoFar, intake.goals, fields.clientGoals, fields.roleAndTerms,
-          fields.relationship, fields.reasonGiven, fields.currentStatus]) {
+        for (const list of lists) {
           for (const old of list ?? []) {
             if (!fromLaterMessage(old) && !describesCorrection(old.text, old.sources) && old.text !== corrected(old.text) && old.sources.length && old.sources.every((s) => s.kind === "CLIENT")) {
               old.text = corrected(old.text);
@@ -392,12 +436,15 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
         const existing = intake.people.filter((p) => p.name.toLowerCase() === change.name.toLowerCase());
         if (!existing.length) intake.people.push({ ...item, name: change.name, kind: change.kind, role: change.kind, text: change.kind, id: `${item.id}-${change.name}` });
         for (const person of existing) {
+          if (fromLaterMessage(person)) continue;
           const previousKind = participantKind(person);
-          if (previousKind !== change.kind) {
+          const renamedTo = change.kind === "unknown" && edit.replace?.before.toLowerCase() === person.name.toLowerCase() ? edit.replace.after : null;
+          if (previousKind !== change.kind || renamedTo) {
             const documents = person.sources.filter((s) => s.kind === "DOCUMENT");
-            if (previousKind !== "unknown" && documents.length) {
+            if ((previousKind !== "unknown" || renamedTo) && documents.length) {
               const id = `${item.id}-${person.id}`;
-              if (!intake.conflicts.some((c) => c.id === id)) intake.conflicts.push({ id, description: `${person.name}: ${person.role} (document). ${change.kind} (client).`, sources: [...documents.map((s) => ({ ...s })), source] });
+              const description = renamedTo ? `${person.name} (document). ${renamedTo} (client).` : `${person.name}: ${person.role} (document). ${change.kind} (client).`;
+              if (!intake.conflicts.some((c) => c.id === id)) intake.conflicts.push({ id, description, sources: [...documents.map((s) => ({ ...s })), source] });
             }
             person.role = change.kind;
             person.text = change.kind;
@@ -409,7 +456,7 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
       if (edit.replace && edit.people?.some(p => p.name === edit.replace!.after)) {
         const former = edit.replace.before.toLowerCase();
         intake.people = intake.people.filter(p => p.name.toLowerCase() !== former ||
-          participantKind(p) !== "unknown" || p.sources.some(s => s.kind === "DOCUMENT") || fromLaterMessage(p));
+          participantKind(p) !== "unknown" || fromLaterMessage(p));
       }
       const key = fieldOf[edit.detail];
       if (key) {
@@ -432,7 +479,7 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
   if (intake.facts) intake.facts = intake.facts.filter(keepCaseFact);
   const rebuilt: IntakeFormFields = deriveFormFields({
     people: intake.people ?? [], timeline: fields.timeline ?? [], goals: fields.clientGoals ?? [], typeOfAction: fields.typeOfAction ?? [],
-    venue: fields.venue, relationship: fields.relationship ?? [], roleAndTerms: fields.roleAndTerms ?? [], reasonGiven: fields.reasonGiven ?? [],
+    venue: fields.venue, relationship: fields.relationship ?? [], roleAndTerms: currentTerms(fields.roleAndTerms ?? [], messageOrder), reasonGiven: fields.reasonGiven ?? [],
     currentStatus: fields.currentStatus,
   });
   intake.formFields = { ...fields, ...rebuilt };
