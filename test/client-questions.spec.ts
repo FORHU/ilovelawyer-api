@@ -274,6 +274,37 @@ describe("Client questions", () => {
       expect(result.people.map(p => p.name)).to.deep.equal(["Mina Vale"]);
     });
 
+    it("drops every earlier spelling after a chain of renames, even when a fresh extraction cites a later correction for it", () => {
+      // #878: Hartley -> Hartwell -> Hartwood -> Hartfield. The fresh reading lists the first spelling and
+      // cites the later corrections that mention it. A correction only reintroduces someone it gives a role.
+      const messages = [
+        { id: "story", role: "user" as const, text: "My landlord Mr Hartley kept £300 of my £1,200 deposit.", at: new Date(1) },
+        { id: "c1", role: "user" as const, text: "Sorry, his name is Mr Hartwell, not Mr Hartley.", at: new Date(2) },
+        { id: "c2", role: "user" as const, text: "Actually it's Mr Hartwood, not Mr Hartwell.", at: new Date(3) },
+        { id: "c3", role: "user" as const, text: "My mistake, it's Mr Hartfield, not Mr Hartwood.", at: new Date(4) },
+      ];
+      const rename = (messageId: string, before: string, after: string) => ({ id: messageId, messageId, answer: "", question: "", why: "", skipped: false,
+        edits: [{ detail: "otherSide" as const, value: `Mr ${after}`, evidence: messages.find(m => m.id === messageId)!.text, replace: { before, after },
+          people: [{ name: `Mr ${after}`, kind: "opponent" as const }, { name: `Mr ${before}`, kind: "unknown" as const }] }] });
+      const turns = [rename("c1", "Hartley", "Hartwell"), rename("c2", "Hartwell", "Hartwood"), rename("c3", "Hartwood", "Hartfield")];
+      const order = new Map(messages.map((m, i) => [m.id, i]));
+      for (const old of [{ role: "unknown", kind: "unknown", sources: ["M1", "M3"] }, { role: "landlord", kind: "opponent", sources: ["M1", "M4"] }]) {
+        const people = [{ name: "Mr Hartfield", role: "landlord", kind: "opponent", sources: ["M1", "M4"] }, { name: "Mr Hartley", ...old }];
+        const parsed = parseIntakeReply(JSON.stringify({ people }), [], messages)!;
+        const file = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) };
+        const result = applyFactEdits(file as any, turns, order);
+        expect(result.people.map(p => p.name)).to.deep.equal(["Mr Hartfield"]);
+        expect(result.formFields.parties.map(p => p.name)).to.deep.equal(["Mr Hartfield"]);
+      }
+      // A later message that gives the old name a role of its own still brings that person back.
+      const back = { id: "back", role: "user" as const, text: "Mr Hartley is the letting agent, he is also on the other side.", at: new Date(5) };
+      const people = [{ name: "Mr Hartfield", role: "landlord", kind: "opponent", sources: ["M1"] }, { name: "Mr Hartley", role: "letting agent", kind: "opponent", sources: ["M5"] }];
+      const parsed = parseIntakeReply(JSON.stringify({ people }), [], [...messages, back])!;
+      const file = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) };
+      const result = applyFactEdits(file as any, turns, new Map([...messages, back].map((m, i) => [m.id, i])));
+      expect(result.people.map(p => p.name)).to.have.members(["Mr Hartfield", "Mr Hartley"]);
+    });
+
     for (const [oldName, newName, evidence] of [
       ["Oak Ltd", "Elm Ltd", "My employer is Elm Ltd, not Oak Ltd."],
       ["문해솔", "김도윤", "집주인 이름은 문해솔이 아니라 김도윤이에요."],

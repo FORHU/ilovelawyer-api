@@ -380,12 +380,22 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
   if (caseTitle && replacements.some(change => mentionsLiteral(caseTitle, change.before))) {
     intake.useCaseAreaForBriefTitle = true;
   }
+  // A later correction names earlier spellings only to retire them. It brings someone back
+  // only when one of its accepted edits gives that person a role.
+  const rolesGiven = new Map<string, Set<string>>();
+  for (const turn of turns) if (turn.messageId && turn.edits?.length) {
+    const named = rolesGiven.get(turn.messageId) ?? new Set<string>();
+    for (const edit of turn.edits) for (const p of edit.people ?? []) if (p.kind !== "unknown") named.add(p.name.toLowerCase());
+    rolesGiven.set(turn.messageId, named);
+  }
   for (const turn of turns) {
     if (!turn.messageId) continue;
     const source = { kind: "CLIENT" as const, messageId: turn.messageId, documentId: null, documentName: null, page: null };
     const position = messageOrder?.get(turn.messageId);
     const fromLaterMessage = (item: { sources: typeof intake.facts[number]["sources"] }) => position !== undefined &&
       item.sources.some(s => s.kind === "CLIENT" && s.messageId && (messageOrder?.get(s.messageId) ?? -1) > position);
+    const namedLater = (person: IntakePerson) => position !== undefined && person.sources.some(s => s.kind === "CLIENT" && s.messageId &&
+      (messageOrder?.get(s.messageId) ?? -1) > position && (rolesGiven.get(s.messageId)?.has(person.name.toLowerCase()) ?? true));
     for (const saved of turn.edits ?? []) {
       if (saved.detail === "status" && (isIntakeAside(saved.value) || (saved.evidence && isIntakeAside(saved.evidence)))) continue;
       const edit: FactEdit = saved.detail === "terms"
@@ -436,7 +446,7 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
         const existing = intake.people.filter((p) => p.name.toLowerCase() === change.name.toLowerCase());
         if (!existing.length) intake.people.push({ ...item, name: change.name, kind: change.kind, role: change.kind, text: change.kind, id: `${item.id}-${change.name}` });
         for (const person of existing) {
-          if (fromLaterMessage(person)) continue;
+          if (namedLater(person)) continue;
           const previousKind = participantKind(person);
           const renamedTo = change.kind === "unknown" && edit.replace?.before.toLowerCase() === person.name.toLowerCase() ? edit.replace.after : null;
           if (previousKind !== change.kind || renamedTo) {
@@ -456,7 +466,7 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
       if (edit.replace && edit.people?.some(p => p.name === edit.replace!.after)) {
         const former = edit.replace.before.toLowerCase();
         intake.people = intake.people.filter(p => p.name.toLowerCase() !== former ||
-          participantKind(p) !== "unknown" || fromLaterMessage(p));
+          participantKind(p) !== "unknown" || namedLater(p));
       }
       const key = fieldOf[edit.detail];
       if (key) {

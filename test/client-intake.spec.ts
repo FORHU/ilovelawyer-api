@@ -286,6 +286,26 @@ describe("ClientIntakeSvc", () => {
       expect(enqueued).to.equal(true);
     });
 
+    it("runs when the overview reads as out of date only because a file is still being read or failed to read", async () => {
+      // #878: the fingerprint counts READY files only, but the overview reads as out of date
+      // for any file it hasn't seen. Without a run, it waited for an unrelated change.
+      intakeSource = { ...intakeSource, documents: [{ id: "receipt", name: "receipt.jpg", ragStatus: "FAILED", clientNote: null }] };
+      const currentFp = await fingerprintOf(intakeSource, null);
+      const data = { summary: "The client disputes a deduction.", people: [], timeline: [], facts: [], goals: [] };
+      let enqueued = 0;
+      (AiGenerationQueue as any).enqueue = () => enqueued++;
+      (ClientIntakeRepo as any).find = async () => ({ data, fingerprint: currentFp, summaryDocumentIds: [] });
+      await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "evidence");
+      expect(enqueued).to.equal(1);
+      expect((await ClientIntakeSvc.get(workspace, CASE_ID)).status).to.equal("STALE");
+
+      // Once a run has included the file, nothing is left to do: no loop on a file that never reads.
+      (ClientIntakeRepo as any).find = async () => ({ data, fingerprint: currentFp, summaryDocumentIds: ["receipt"] });
+      await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "chat");
+      expect(enqueued).to.equal(1);
+      expect((await ClientIntakeSvc.get(workspace, CASE_ID)).status).to.equal("READY");
+    });
+
     it("queues one more reading when a correction arrives during a running extraction", async () => {
       const oldFingerprint = await fingerprintOf(intakeSource, "old");
       stash(AiGenerationLockSvc, ["finishWith"]);

@@ -101,7 +101,9 @@ export default class ClientIntakeSvc {
       const { latestMessageId } = await ClientIntakeSvc.conversationOf(source);
       const fp = await fingerprintOf(source, latestMessageId);
       const stored = await ClientIntakeRepo.find(caseId);
-      if (stored?.fingerprint === fp) return;
+      // The same test the overview shows: a file the fingerprint can't see (still being read,
+      // or failed to read) leaves it out of date, so it must also start a run.
+      if (stored?.fingerprint === fp && !snapshotState(stored, source.documents, fp).stale) return;
 
       if (!clientAiUnlimited(source.organization?.tenant.code)) {
         const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
@@ -396,12 +398,7 @@ export default class ClientIntakeSvc {
     const assessment = completenessOf(source.lawyerReadiness, workspace.tenantCode, [latestMessageId, messages.at(-1)?.id]);
     const currentFp = await fingerprintOf(source, latestMessageId);
     const documents = source.documents;
-    const changedDocuments = stored?.summaryDocumentIds && diffDocumentIds(stored.summaryDocumentIds, documents.map(d => d.id));
-    const inputsChanged = stored?.fingerprint !== currentFp;
-    // Older snapshots fingerprinted only READY files. A pending upload can leave that fingerprint unchanged.
-    const inventoryChanged = changedDocuments ? !!(changedDocuments.added.length || changedDocuments.removed.length)
-      : !!data && (inputsChanged || documents.some(d => d.ragStatus !== "READY"));
-    const stale = !!data && (inputsChanged || inventoryChanged);
+    const { inventoryChanged, stale } = snapshotState(stored, documents, currentFp);
     const lastRunFailed = !liveJob && !!job && (job.status === "FAILED" || job.status === "IN_PROGRESS");
     // A KR case is never capped, so it always has the full day's count left.
     const leftToday = clientAiUnlimited(workspace.tenantCode) ? CLIENT_INTAKE_DAILY_CAP : Math.max(0, CLIENT_INTAKE_DAILY_CAP - ClientIntakeRepo.usedToday(stored));
@@ -625,6 +622,18 @@ function ukDay(at: Date): string {
  * (Case.updatedAt moves on every credit spent) — same idiom as briefFingerprint. Exported for
  * test/client-intake.spec.ts, which needs to compute the real value to test the skip-when-
  * unchanged path precisely rather than approximately. */
+/** Whether a saved overview still matches the case. The fingerprint counts READY files only, so the
+ * files the summary was written with are compared too. Older snapshots didn't record them. */
+function snapshotState(stored: { data?: unknown; fingerprint?: string | null; summaryDocumentIds?: string[] } | null,
+  documents: { id: string; ragStatus: string }[], currentFp: string) {
+  const data = !!stored?.data;
+  const changedDocuments = stored?.summaryDocumentIds && diffDocumentIds(stored.summaryDocumentIds, documents.map(d => d.id));
+  const inputsChanged = stored?.fingerprint !== currentFp;
+  const inventoryChanged = changedDocuments ? !!(changedDocuments.added.length || changedDocuments.removed.length)
+    : data && (inputsChanged || documents.some(d => d.ragStatus !== "READY"));
+  return { inventoryChanged, stale: data && (inputsChanged || inventoryChanged) };
+}
+
 export async function fingerprintOf(source: ClientIntakeCaseSource, latestMessageId: string | null): Promise<string> {
   const notes = source.documents.map(d => source.organization?.tenant.code === "KR" && d.clientNoteBy !== "CLIENT" ? "" : d.clientNote ?? "");
   const basis = JSON.stringify([
