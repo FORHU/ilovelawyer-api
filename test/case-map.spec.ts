@@ -57,6 +57,15 @@ describe("case map", () => {
     expect(["in6", "in7", "in8", "past", "today"].map((id) => statusOf(map, `date:${id}`))).to.deep.equal(["need", "need", "none", "none", "need"]);
   });
 
+  it("counts days to a date in the client's own time zone", () => {
+    // 07:00 on Sunday 20 December in Manila, still the 19th in UTC: the 27th is 7 days away there, 8 in UTC.
+    const early = new Date("2026-12-19T23:00:00.000Z");
+    const dates = [day("week", "2026-12-27")];
+    expect(statusOf(buildCaseMap(input({ dates }), early, "Asia/Manila"), "date:week")).to.equal("need");
+    expect(statusOf(buildCaseMap(input({ dates }), early), "date:week")).to.equal("none");
+    expect(statusOf(buildCaseMap(input({ dates }), early, "Not/AZone"), "date:week")).to.equal("none");
+  });
+
   it("new needs a previous visit", () => {
     const fresh = doc("a", { uploadedAt: at("2026-12-16") });
     expect(statusOf(buildCaseMap(input({ documents: [fresh] }), NOW), "doc:a")).to.equal("none");

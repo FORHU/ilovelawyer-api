@@ -68,10 +68,22 @@ export function quoteOf(text: string | null | undefined): string | null {
   return `${(space > 0 ? room.slice(0, space) : room).replace(/[\s,;:]+$/, "")}…`;
 }
 
-/** Whole days from today to a YYYY-MM-DD date, both read as UTC days. */
-function daysUntil(day: string, now: Date): number {
-  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  return Math.round((Date.parse(`${day}T00:00:00.000Z`) - today) / DAY_MS);
+/** True for a time zone this server knows (an IANA name such as "Asia/Manila"). */
+export function isTimeZone(value: unknown): value is string {
+  if (typeof value !== "string" || !value || value.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat("en-CA", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whole days from today, in `timeZone`, to a YYYY-MM-DD date. An unknown zone counts in UTC. */
+function daysUntil(day: string, now: Date, timeZone: string): number {
+  const zone = isTimeZone(timeZone) ? timeZone : "UTC";
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  return Math.round((Date.parse(`${day}T00:00:00.000Z`) - Date.parse(`${today}T00:00:00.000Z`)) / DAY_MS);
 }
 
 function strongest(...statuses: (CaseMapStatus | false)[]): CaseMapStatus {
@@ -79,7 +91,8 @@ function strongest(...statuses: (CaseMapStatus | false)[]): CaseMapStatus {
   return STATUS_RANK.find((s) => present.includes(s)) ?? "none";
 }
 
-export function buildCaseMap(input: CaseMapInput, now: Date): Omit<CaseMap, "previousVisitAt"> {
+/** `timeZone` is the client's own, so "7 days away" matches the countdown on their card. */
+export function buildCaseMap(input: CaseMapInput, now: Date, timeZone = "UTC"): Omit<CaseMap, "previousVisitAt"> {
   const after = (a: Date | null, b: Date | null) => !!a && !!b && a.getTime() > b.getTime();
   const freshness = (addedAt: Date | null): (CaseMapStatus | false)[] => [
     after(addedAt, input.lastVisitAt) && "new",
@@ -119,7 +132,7 @@ export function buildCaseMap(input: CaseMapInput, now: Date): Omit<CaseMap, "pre
   const dates: CaseMapItem[] = input.dates
     .filter((d) => d.datePrecision === "DAY" && !!d.date)
     .map((d) => {
-      const left = daysUntil(d.date!, now);
+      const left = daysUntil(d.date!, now, timeZone);
       return {
         id: `date:${d.id}`,
         kind: "date",

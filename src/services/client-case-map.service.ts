@@ -95,7 +95,8 @@ export const caseMapReads = {
 
 /** The client app's case map. A plain read: no AI, no consent check, the same workspace check as the graph. */
 export default class ClientCaseMapSvc {
-  static async caseMap(workspace: ClientWorkspace, userId: string, caseId: string, now = new Date()): Promise<CaseMap> {
+  /** `timeZone` is the client's (the app sends it); an unknown one counts days in UTC. */
+  static async caseMap(workspace: ClientWorkspace, userId: string, caseId: string, now = new Date(), timeZone = "UTC"): Promise<CaseMap> {
     const row = await caseMapReads.loadCase(workspace, caseId);
     const [documents, missing, dates, graph, lawyerOpenedAt, lastVisitAt] = await Promise.all([
       caseMapReads.documents(workspace, caseId, row.documents),
@@ -105,7 +106,7 @@ export default class ClientCaseMapSvc {
       caseMapReads.lawyerOpenedAt(caseId, userId),
       caseMapReads.lastVisit(caseId, userId),
     ]);
-    const map = buildCaseMap({ documents, missing, dates, graph, lastVisitAt, lawyerOpenedAt }, now);
+    const map = buildCaseMap({ documents, missing, dates, graph, lastVisitAt, lawyerOpenedAt }, now, timeZone);
     return { ...map, previousVisitAt: lastVisitAt?.toISOString() ?? null };
   }
 
