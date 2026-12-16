@@ -6,6 +6,7 @@ import HttpError from "../utils/http-error";
 import { nativeClientTenant } from "../utils/native-client";
 import AuthRepo from "../repositories/auth.repository";
 import {
+  cancelSignupSchema,
   forgotPasswordSchema,
   googleLinkSchema,
   googleLoginSchema,
@@ -86,9 +87,10 @@ router.post("/logout", asyncHandler(async (req, res) => {
 
 /* Account steps for the app's sign-up, verify-email, forgot/reset-password and forced
  * password-update screens. Same rules as the web routes in auth.route.ts, except that the market
- * comes from X-Client-Tenant (a native request has no Origin to read it from), and nothing here
- * leaves a session behind: where the shared service signs the account in, that web session is
- * deleted at once, and the app asks the client to sign in through /login. */
+ * comes from X-Client-Tenant (a native request has no Origin to read it from). Verifying the email
+ * signs in, as on the web, with a native session bound to that market. The password steps leave no
+ * session behind: where the shared service signs the account in, that web session is deleted at
+ * once, and the app asks the client to sign in through /login. */
 
 function body<T>(schema: { validate(value: unknown): { value: T; error?: unknown } }, input: unknown): T {
   const { value, error } = schema.validate(input ?? {});
@@ -110,13 +112,25 @@ router.post("/send-otp", mailLimit, asyncHandler(async (req, res) => {
   return res.json(await AuthSvc.sendOtp(email));
 }));
 
-router.post("/verify-otp", loginLimit, asyncHandler(async (req, res) => {
+/** "Use a different email" on the code step: frees the address an abandoned sign-up left behind.
+ * Only an unverified, pending account is ever deleted, and the answer is the same either way. */
+router.post("/cancel-signup", mailLimit, asyncHandler(async (req, res) => {
   nativeClientTenant(req);
-  const v = body<{ email: string; code: string; caseInviteToken?: string }>(verifyOtpSchema, req.body);
+  const { email } = body<{ email: string }>(cancelSignupSchema, req.body);
+  return res.json(await AuthSvc.cancelSignup(email));
+}));
+
+/** The code from the sign-up email: verifies the address and signs in, like the web's verify-otp.
+ * `remember` (default true, as on the web) keeps the session on the device. */
+router.post("/verify-otp", loginLimit, asyncHandler(async (req, res) => {
+  const tenantCode = nativeClientTenant(req);
+  const { remember: rawRemember, ...rest } = (req.body ?? {}) as Record<string, unknown>;
+  if (rawRemember !== undefined && typeof rawRemember !== "boolean") throw new HttpError("Check the information and try again.", 400);
+  const v = body<{ email: string; code: string; caseInviteToken?: string }>(verifyOtpSchema, rest);
   if (v.caseInviteToken !== undefined) throw new HttpError("Check the information and try again.", 400);
-  const { refreshToken } = await AuthSvc.verifyOtp(v.email, v.code);
-  await AuthRepo.deleteByRefreshToken(refreshToken);
-  return res.json({ verified: true });
+  const remember = rawRemember ?? true;
+  const session = await AuthSvc.verifyOtp(v.email, v.code, undefined, tenantCode, remember);
+  return res.json(nativeSession(session, tenantCode, remember));
 }));
 
 router.post("/forgot-password", mailLimit, asyncHandler(async (req, res) => {

@@ -1,6 +1,7 @@
-/** The native app's account steps (/auth/native/signup, send-otp, verify-otp, forgot-password,
- * reset-password, update-required-password): the market comes from X-Client-Tenant, and no
- * session is left behind. AuthSvc and the session delete are stubbed. */
+/** The native app's account steps (/auth/native/signup, send-otp, cancel-signup, verify-otp,
+ * forgot-password, reset-password, update-required-password): the market comes from
+ * X-Client-Tenant. Verifying the email signs in with a native session; the password steps leave no
+ * session behind. AuthSvc and the session delete are stubbed. */
 import { strict as assert } from "node:assert";
 import express from "express";
 import { afterEach, beforeEach, describe, it } from "mocha";
@@ -16,7 +17,7 @@ app.use(express.json(), requestContextMiddleware);
 app.use("/api/auth", auth);
 app.use(errorHandler);
 const native = (tenant: string) => ({ "X-Client-App": "user", "X-Client-Tenant": tenant });
-const keys = ["signup", "sendOtp", "verifyOtp", "forgotPassword", "validateResetToken", "resetPassword", "updateRequiredPassword"] as const;
+const keys = ["signup", "sendOtp", "cancelSignup", "verifyOtp", "forgotPassword", "validateResetToken", "resetPassword", "updateRequiredPassword"] as const;
 
 describe("native account routes", () => {
   const real = Object.fromEntries(keys.map((k) => [k, (AuthSvc as any)[k]]));
@@ -30,7 +31,9 @@ describe("native account routes", () => {
     for (const k of keys) {
       (AuthSvc as any)[k] = async (...args: unknown[]) => {
         calls.push([k, args]);
-        return k === "validateResetToken" ? true : { refreshToken: `web-${k}`, accessToken: "a", message: "ok" };
+        if (k === "validateResetToken") return true;
+        if (k === "verifyOtp") return { user: { id: "u1" }, refreshToken: "native-refresh", accessToken: "native-access" };
+        return { refreshToken: `web-${k}`, accessToken: "a", message: "ok" };
       };
     }
     (AuthRepo as any).deleteByRefreshToken = async (token: string) => {
@@ -52,19 +55,43 @@ describe("native account routes", () => {
     assert.deepEqual(calls, [["signup", ["kim.1", "kim@example.com", "Fixture-Pass-123!", "Kim", "KR", true, true]]]);
   });
 
-  it("verifies the email, password reset and forced update without leaving a session or a cookie", async () => {
+  it("verifies the email and signs in with a native session on the app's market", async () => {
     const verified = await request(app).post("/api/auth/native/verify-otp").set(native("PH")).send({ email: "a@example.com", code: "123456" }).expect(200);
-    assert.deepEqual(verified.body, { verified: true });
+    assert.deepEqual(verified.body, {
+      user: { id: "u1", role: "USER" },
+      tenantCode: "PH",
+      remember: true,
+      accessToken: "native-access",
+      refreshToken: "native-refresh",
+    });
     assert.equal(verified.headers["set-cookie"], undefined);
+    assert.deepEqual(calls, [["verifyOtp", ["a@example.com", "123456", undefined, "PH", true]]]);
+    const kept = await request(app)
+      .post("/api/auth/native/verify-otp")
+      .set(native("KR"))
+      .send({ email: "a@example.com", code: "123456", remember: false })
+      .expect(200);
+    assert.equal(kept.body.remember, false);
+    assert.deepEqual(calls[1], ["verifyOtp", ["a@example.com", "123456", undefined, "KR", false]]);
+    assert.deepEqual(deleted, []);
+  });
+
+  it("changes a password by reset or forced update without leaving a session or a cookie", async () => {
     const reset = await request(app).post("/api/auth/native/reset-password").set(native("UK")).send({ token: "t", password: "Fixture-Pass-123!" }).expect(200);
     assert.equal(reset.body.accessToken, undefined);
+    assert.equal(reset.headers["set-cookie"], undefined);
     await request(app)
       .post("/api/auth/native/update-required-password")
       .set(native("UK"))
       .send({ email: "a@example.com", currentPassword: "old", newPassword: "Fixture-Pass-123!", remember: false })
       .expect(200);
-    assert.deepEqual(deleted, ["web-verifyOtp", "web-resetPassword", "web-updateRequiredPassword"]);
+    assert.deepEqual(deleted, ["web-resetPassword", "web-updateRequiredPassword"]);
     assert.deepEqual(calls.find(([k]) => k === "updateRequiredPassword")![1], ["a@example.com", "old", "Fixture-Pass-123!", false, "UK"]);
+  });
+
+  it("cancels an abandoned sign-up so the address can be used again", async () => {
+    await request(app).post("/api/auth/native/cancel-signup").set(native("UK")).send({ email: "a@example.com" }).expect(200);
+    assert.deepEqual(calls, [["cancelSignup", ["a@example.com"]]]);
   });
 
   it("sends codes and reset emails, and checks a reset token", async () => {
@@ -84,6 +111,8 @@ describe("native account routes", () => {
       .set(native("UK"))
       .send({ email: "a@example.com", code: "123456", caseInviteToken: "1b4e28ba-2fa1-11d2-883f-0016d3cca427" })
       .expect(400);
+    await request(app).post("/api/auth/native/verify-otp").set(native("UK")).send({ email: "a@example.com", code: "123456", remember: "yes" }).expect(400);
+    await request(app).post("/api/auth/native/cancel-signup").set(native("UK")).send({ email: "not-an-email" }).expect(400);
     assert.deepEqual(calls, []);
   });
 });

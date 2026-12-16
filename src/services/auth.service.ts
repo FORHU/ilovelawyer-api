@@ -480,16 +480,25 @@ export default class AuthSvc {
     return result;
   }
 
-  static async verifyOtp(email: string, code: string, caseInviteToken?: string) {
+  /** `nativeTenant` is the Android/iOS app's market (/auth/native/verify-otp): the account must be a
+   * client on that market, and the session is a native one bound to it, kept only when `remember`
+   * — the same rules as a native password login. */
+  static async verifyOtp(email: string, code: string, caseInviteToken?: string, nativeTenant?: TenantCode, remember = true) {
     return AuthSvc.auditSignIn(
       "email_verification",
       email,
-      () => AuthSvc.verifyOtpAndSignIn(email, code, caseInviteToken),
+      () => AuthSvc.verifyOtpAndSignIn(email, code, caseInviteToken, nativeTenant, remember),
       (result) => result.user?.id,
     );
   }
 
-  private static async verifyOtpAndSignIn(email: string, code: string, caseInviteToken?: string) {
+  private static async verifyOtpAndSignIn(
+    email: string,
+    code: string,
+    caseInviteToken: string | undefined,
+    nativeTenant: TenantCode | undefined,
+    remember: boolean,
+  ) {
     const user = await AuthRepo.findByEmail(email);
     if (!user) {
       throw new HttpError("Invalid or expired code", 400);
@@ -513,6 +522,8 @@ export default class AuthSvc {
       throw new HttpError("Invalid or expired code", 400);
     }
 
+    // Before the email is marked verified: a code typed into the wrong market's app verifies nothing.
+    if (nativeTenant) await AuthSvc.assertNativeClient(user, nativeTenant);
     AuthSvc.assertClientApp(user);
     await AuthRepo.markEmailVerified(user.id);
     await SecurityAuditSvc.record({ action: "auth.email_verified", actorId: user.id });
@@ -520,10 +531,10 @@ export default class AuthSvc {
     const caseLawyerInvite = await AuthSvc.redeemCaseInvite(user, caseInviteToken);
     await AuthRepo.updateLastLogin(user.id);
 
-    // No "remember" preference exists at signup time — default true, matching
+    // No "remember" preference exists at signup time — the web defaults to true, matching
     // loginWithGoogle's default for the same reason (a fresh account, not a
-    // returning-user login).
-    const { accessToken, refreshToken } = loginToken(user.id, true);
+    // returning-user login). The native app sends its own.
+    const { accessToken, refreshToken } = loginToken(user.id, remember, nativeTenant);
     const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
     await AuthRepo.createSession(user.id, refreshToken, expiresAt);
     await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: user.id, payload: { method: "email_otp" } });
