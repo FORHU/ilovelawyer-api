@@ -326,7 +326,7 @@ describe("Client questions", () => {
       const text = "They offered £200. Can I add the payslip tomorrow?";
       const correction = "Correction: £520 was withheld. Please pause here.";
       const outputs = [
-        JSON.stringify({ reply: "I’ve noted the wages Vale Ltd held back in Bristol. When was the pay due?", suggestions: ["Could my wage statement show the pay date?", "Last Tuesday", "Could my wage statement show the pay date?"] }),
+        JSON.stringify({ reply: "I’ve noted the wages Vale Ltd held back in Bristol. When was the pay due?", suggestions: ["I need to check the date", "Last Tuesday", "I need to check the date"] }),
         JSON.stringify({ accepted: true }),
         response("Yes, you can add it later.", [{ detail: "goal", value: "Recover unpaid wages and accept £200.", evidence: "They offered £200." }]),
         JSON.stringify({ accepted: false, reason: "The offer is a status update. The client never said they accepted it or changed their goal." }),
@@ -378,7 +378,7 @@ describe("Client questions", () => {
       expect(prompts[0]).to.include("opening message").and.include(story).and.include('"opponents":["Vale Ltd"]').and.include("Recover unpaid wages");
       expect(prompts[0]).to.include('"townNamedInStory":"Bristol"').and.not.include('"outstandingBasics"');
       expect(prompts[0]).to.include("Wage statement reference W21").and.include("VERSION_OF").and.not.include("SHARES_ENTITY");
-      expect(first.messages?.at(-1)?.suggestions).to.deep.equal(["Could my wage statement show the pay date?"]);
+      expect(first.messages?.at(-1)?.suggestions).to.deep.equal(["I need to check the date"]);
       const cursor = first.messages!.at(-1)!.id;
       const mixed = await send(cursor, text);
       expect(mixed.correctedDetails).to.deep.equal({ status: "Vale Ltd offered £200." });
@@ -395,11 +395,43 @@ describe("Client questions", () => {
       expect(rows).to.have.length(6);
     });
 
+    it("offers a reply to the outstanding detail without starting a second interview", () => {
+      const sample = (reply: string, labels: string[], language: "en" | "ko" | "tl") =>
+        parseTurn(JSON.stringify({ reply, suggestions: labels }), "", language, "", "", true, true)?.suggestions;
+      expect(sample("What date and time does that message show?", ["Where could I check the date if the chat view does not show it?",
+        "6 November 2026", "I need to check the date"], "en")).to.deep.equal(["I need to check the date"]);
+      expect(sample("정확한 날짜가 언제였나요?", ["어디서 확인하나요?", "날짜를 확인해 볼게요"], "ko")).to.deep.equal(["날짜를 확인해 볼게요"]);
+      expect(sample("Kailan mo ito natanggap?", ["Saan ko makikita ang petsa", "Titingnan ko muna ang petsa"], "tl"))
+        .to.deep.equal(["Titingnan ko muna ang petsa"]);
+    });
+
     it("offers verbatim choices and drops unoffered answers and guessed amounts", () => {
       const read = (options: string[]) => parseTurn(JSON.stringify({ reply: "Did they contact you by email or by phone?", options,
         suggestions: ["Was the deduction £399?", "Where could I check the date?"] }), "My landlord contacted me.", "en", "", "", true, true)?.suggestions;
       expect(read(["email", "by phone"])).to.deep.equal(["email", "by phone"]);
-      expect(read(["post", "by phone"])).to.deep.equal(["Where could I check the date?"]);
+      expect(read(["post", "by phone"])).to.deep.equal([]);
+    });
+
+    it("uses alternatives in the question when the provider sends none and removes redundant deferrals", () => {
+      const read = (reply: string, suggestions: string[]) =>
+        parseTurn(JSON.stringify({ reply, options: [], suggestions }), "", "en", "", "", true, true)?.suggestions;
+      expect(read("Did they contact you by email or by phone?", [])).to.deep.equal(["by email", "by phone"]);
+      expect(read("Did you send it by post or by courier?", ["I need to check first"])).to.deep.equal(["by post", "by courier"]);
+      expect(read("What date does the message show?", ["I need to check first", "I need to check the date"]))
+        .to.deep.equal(["I need to check the date"]);
+    });
+
+    it("offers binary answers only to a single yes/no question and never supplies a made-up numeric menu", () => {
+      const read = (reply: string, options: string[], source = "", language: "en" | "ko" | "tl" = "en") =>
+        parseTurn(JSON.stringify({ reply, options }), source, language, "", "", true, true)?.suggestions;
+      expect(read("Has any money been returned?", ["Yes", "No"])).to.deep.equal(["Yes", "No"]);
+      expect(read("What date was it?", ["Yes", "No"])).to.deep.equal(["I need to check the date"]);
+      expect(read("May natanggap ka na bang bayad?", ["Oo", "Hindi"], "Wala pa.", "tl")).to.deep.equal(["Oo", "Hindi"]);
+      expect(read("보증금을 돌려받았나요?", ["네", "아니요"], "계약이 끝났어요.", "ko")).to.deep.equal(["네", "아니요"]);
+      expect(read("Was it 6 November or 9 November?", ["6 November", "9 November"], "I have a receipt.")).to.deep.equal([]);
+      expect(read("Was it 6 November or 9 November?", ["6 November", "9 November"], "One says 6 November, the other 9 November."))
+        .to.deep.equal(["6 November", "9 November"]);
+      expect(read("How did email, phone affect the agreement?", ["email", "phone"])).to.deep.equal([]);
     });
 
     it("rejects an invented amount even when the model supplies a quote from the message", () => {

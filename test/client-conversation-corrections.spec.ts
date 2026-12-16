@@ -346,9 +346,50 @@ describe("account conversation case corrections", () => {
     expect(snapshot.facts.map(f => f.text)).to.include(correction);
   });
 
-  it("retains a checked client question across a draft rewrite that proposed no quick replies", async () => {
+  it("returns answer choices for the date gap and hides old question buttons when reopened", async () => {
     await openConversation(scope, id);
-    const safe = "Could you make the inspection photo request shorter?";
+    const bad = "Where could I check the date if the chat view does not show it?";
+    const answer = "I need to check the date";
+    proposed = { connection: "general", reply: "What date and time does that message show?", suggestions: [bad, "6 November", answer] };
+    const inputId = randomUUID();
+    const sent = await sendConversationTurn(scope, id, { id: inputId, text: "Help me check the date of a message." });
+    expect(sent.messages.at(-1)?.suggestions).to.deep.equal([answer]);
+    await prisma.clientConversationTurn.update({ where: { id: inputId }, data: { suggestions: [bad, answer] } });
+    expect((await conversationState(scope, id)).messages.at(-1)?.suggestions).to.deep.equal([answer]);
+  });
+
+  it("lets the client defer an open factual question even if the reviewer offered no usable replies", async () => {
+    await openConversation(scope, id);
+    assess = () => ({ reply: "keep", draft: "omit", suggestions: [] });
+    proposed = { connection: "general", reply: "What date and time does the latest message show?", suggestions: [] };
+    const turn = (text: string) => sendConversationTurn(scope, id, { id: randomUUID(), text });
+    expect((await turn("I have the chat open.")).messages.at(-1)?.suggestions).to.deep.equal(["I need to check the date"]);
+    proposed = { connection: "general", reply: "We can leave the date open.", suggestions: [] };
+    revised = { reply: "We can leave the date open.", suggestions: [] };
+    const deferred = (await turn("I need to check the date")).messages.at(-1);
+    expect(deferred?.text).to.equal("We can leave the date open.");
+    expect(deferred?.suggestions).to.deep.equal([]);
+    proposed = { connection: "general", reply: "How can I help?", suggestions: [] };
+    revised = { reply: "How can I help?", suggestions: [] };
+    expect((await turn("Hi")).messages.at(-1)?.suggestions).to.deep.equal([]);
+  });
+
+  it("offers a task-specific preparation action after practical help and excludes it from a factual follow-up", async () => {
+    await openConversation(scope, id);
+    const label = "Group the inspection photos by room";
+    proposed = { connection: "general", reply: "A photo log can group the inspection photos by room.", suggestions: [label, "Group the 900 photos", "Where should I start"] };
+    const turn = (text: string) => sendConversationTurn(scope, id, { id: randomUUID(), text });
+    expect((await turn("Help me organize my inspection photos.")).messages.at(-1)?.suggestions).to.deep.equal([label]);
+    proposed = { connection: "general", reply: "What date was the inspection?", suggestions: [label, "Shorten the draft"] };
+    revised = { reply: "What date was the inspection?", suggestions: [label, "Shorten the draft"] };
+    const followUp = (await turn("I have the inspection record open.")).messages.at(-1);
+    expect(followUp?.text).to.equal("What date was the inspection?");
+    expect(followUp?.suggestions).to.deep.equal(["I need to check the date"]);
+  });
+
+  it("retains a checked draft action across a draft rewrite that proposed no quick replies", async () => {
+    await openConversation(scope, id);
+    const safe = "Shorten the draft";
     const assertions = ["I sent the request.", "I can organise your inspection records.", "Could you find me a lawyer?",
       "Could you include the £900 penalty?"];
     proposed = { connection: "general", reply: "I have sent your message.", suggestions: [safe, ...assertions.slice(0, 3)] };
@@ -361,27 +402,27 @@ describe("account conversation case corrections", () => {
     expect((await conversationState(scope, id)).messages.at(-1)?.suggestions).to.deep.equal([safe]);
   });
 
-  it("checks a rewritten client question against the delivered answer when the proposed quick replies speak for the client", async () => {
-    const safe = "Could you make the inspection request shorter?";
+  it("checks a replacement action against the delivered answer when the proposed quick replies speak for the client", async () => {
+    const safe = "Show me an example";
     proposed = { connection: "general", reply: "Ask for the inspection record.", suggestions: ["I can organise your account.", "I'll gather my evidence."] };
     const requests: any[] = [];
     assess = data => {
       requests.push(data);
       return { missingEdits: [], reply: "keep", draft: "omit", correctionRequested: false,
-        suggestions: data.reviewTurn.suggestions.map((_: string, i: number) => i), suggestedQuestion: safe };
+        suggestions: data.reviewTurn.suggestions.map((_: string, i: number) => i), suggestedReply: safe };
     };
     await openConversation(scope, id);
     const result = await sendConversationTurn(scope, id, { id: randomUUID(), text: "How could I ask for the inspection record?" });
     expect(result.messages.at(-1)?.suggestions).to.deep.equal([safe]);
     expect(requests.some(r => r.final && r.reviewTurn.reply === "Ask for the inspection record." && r.reviewTurn.suggestions.includes(safe))).to.equal(true);
-    assess = data => ({ reply: "keep", draft: "omit", suggestions: [], suggestedQuestion: data.final ? safe : "Could you add Tess as the inspector?" });
+    assess = data => ({ reply: "keep", draft: "omit", suggestions: [], suggestedReply: data.final ? safe : "Could you add Tess as the inspector?" });
     const next = await sendConversationTurn(scope, id, { id: randomUUID(), text: "How could I explain the inspection request?" });
     expect(next.messages.at(-1)?.suggestions).to.deep.equal([]);
   });
 
-  it("answers a submitted quick reply without treating the offered question as a client-verified fact", async () => {
+  it("answers a submitted quick reply without treating the offered action as a client-verified fact", async () => {
     const caseId = await makeCase(); await openConversation(scope, id, caseId);
-    const question = "Which inspection photos could I compare?";
+    const question = "Compare the two accounts";
     proposed = { connection: "current", reply: "You can set out each account separately.", suggestions: [question] };
     const first = await sendConversationTurn(scope, id, { id: randomUUID(), text: "How do I compare the inspection accounts?" }, caseId);
     expect(first.messages.at(-1)?.suggestions).to.deep.equal([question]);
@@ -402,10 +443,10 @@ describe("account conversation case corrections", () => {
     expect((await conversationState(scope, id, caseId)).messages.map(m => m.text)).to.include(question);
   });
 
-  it("keeps only questions independently approved against the extracted answer after a proposed edit is rejected", async () => {
+  it("keeps only replies independently approved against the extracted answer after a proposed edit is rejected", async () => {
     const caseId = await makeCase(); await openConversation(scope, id, caseId);
     const request = "How do I organize the inspection photos?";
-    const safe = "Could you show me an example photo log?";
+    const safe = "Show me an example";
     const unsafe = "Could you add Tess as the handover witness?";
     proposed = { connection: "current", reply: "Use one row per photograph. Tess witnessed the handover.",
       suggestions: [unsafe, safe], edits: [edit("fact", "Tess witnessed the handover.")] };

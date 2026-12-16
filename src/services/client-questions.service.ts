@@ -1,3 +1,4 @@
+import { visibleIntakeReplies } from "../utils/intake-reply-choices";
 import { siteDay } from "../utils/client-site-day";
 import prisma from "../lib/prisma";
 import ClientCaseSvc, { type ClientCaseChanges, type ClientWorkspace } from "./client-case.service";
@@ -220,7 +221,7 @@ function useKnownPlace(plan: QuestionPlan, place: PlannedQuestion, row: ClientCa
  */
 async function readConversation(caseId: string) {
   const [thread, row] = await Promise.all([IntakeChatRepo.listByCase(caseId), CaseQuestionsRepo.find(caseId)]);
-  const messages = thread.flatMap((m) => m.role === "user" || m.role === "assistant" ? [{ id: m.id, role: m.role, text: m.content, ...(m.role === "assistant" ? { suggestions: m.suggestions ?? [] } : {}) }] : []);
+  const messages = thread.flatMap((m) => m.role === "user" || m.role === "assistant" ? [{ id: m.id, role: m.role, text: m.content, ...(m.role === "assistant" ? { suggestions: visibleIntakeReplies(m.suggestions ?? []) } : {}) }] : []);
   const plan = row?.plan ?? { version: QUESTION_PLAN_VERSION, questions: [], dropped: [] };
   const state: QuestionsState = { ...stateOf({ plan, total: plan.questions.length, status: "DONE" }), current: null, history: [], messages };
   return { thread, row, plan, messages, state };

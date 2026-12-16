@@ -1,3 +1,4 @@
+import { visibleIntakeReplies } from "../utils/intake-reply-choices";
 import { createHash, randomUUID } from "crypto";
 import prisma from "../lib/prisma";
 import { CLIENT_INTAKE_AI_BUDGET_USD } from "../config";
@@ -37,7 +38,7 @@ export default class LegacyConversationSvc {
     const [old, messages] = await Promise.all([
       ClientQuestionsSvc.read(workspace, caseId),
       result?.messages ?? IntakeChatRepo.listByCase(caseId).then(rows => rows.filter(m => m.role !== "system" && (m.content || m.documentIds.length))
-        .map(m => ({ id: m.id, role: m.role, text: m.content, suggestions: m.suggestions }))),
+        .map(m => ({ id: m.id, role: m.role, text: m.content, suggestions: visibleIntakeReplies(m.suggestions) }))),
     ]);
     return { total: 0, answered: 0, skipped: 0, history: [], ...old, status: "DONE" as const, current: null,
       messages, accountMessages: result?.accountMessages ?? [], ...(result && { conversationId: result.id }) };

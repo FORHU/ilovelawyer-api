@@ -1,3 +1,4 @@
+import { visibleIntakeReplies } from "../utils/intake-reply-choices";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
 import { openConversation, sendConversationTurn } from "./client-conversation.service";
@@ -83,7 +84,7 @@ export default class IntakeChatSvc {
           // for a case; resolve names there rather than duplicating that join on every message read.
           documentIds: m.role === "user" ? m.documentIds : [],
           // #158: tappable reply suggestions for THIS question — never on the user's own turn.
-          suggestions: m.role === "assistant" ? m.suggestions : [],
+          suggestions: m.role === "assistant" ? visibleIntakeReplies(m.suggestions) : [],
           audioUrl: audioKey ? getProxyFileUrl(audioKey, { disposition: "inline" }) : null,
           createdAt: m.createdAt,
         };

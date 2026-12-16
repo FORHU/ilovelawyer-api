@@ -1,4 +1,5 @@
 import Joi from "joi";
+import { isConversationControl } from "./intake-reply-choices";
 import HttpError from "./http-error";
 
 const connections = ["general", "private", "unclear", "personal", "current", "separate"] as const;
@@ -22,12 +23,18 @@ export interface ConversationProposal {
   edits: unknown[];
 }
 
-/** A suggested question can be typed or submitted from the composer. Its exact text
- * supplies no evidence, but any additional words authored by the client still can. */
-export function withoutSuggestedQuestions(text: string, earlierSuggestions: ReadonlySet<string>): string {
-  if (!earlierSuggestions.size) return text;
+export function withoutSuggestedReplies(text: string, earlierSuggestions: ReadonlySet<string>): string {
+  // Concrete answer choices can carry the client's answer. Only offered controls and historical
+  // help questions are excluded. A client can append their own evidence in the same message.
+  const controls = [...earlierSuggestions].filter(label => isConversationControl(label) || /[?？]$/u.test(label))
+    .sort((a, b) => b.length - a.length);
+  if (!controls.length) return text;
   const sentences = text.split(/(?<=[.!?。！？])(?=\s)|(?<=[\r\n])/u);
-  return sentences.filter(sentence => !/[?？]$/u.test(sentence.trimEnd()) || !earlierSuggestions.has(sentence.trim())).join("").trim();
+  return sentences.map(sentence => {
+    const start = sentence.trimStart();
+    const label = controls.find(value => start.startsWith(value) && /^(?:$|[\s.!。！])/u.test(start.slice(value.length)));
+    return label ? start.slice(label.length).replace(/^[.!。！](?=\s|$)/u, "") : sentence;
+  }).join("").trim();
 }
 
 const proposal = Joi.object({
