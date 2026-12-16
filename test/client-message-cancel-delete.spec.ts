@@ -1,5 +1,5 @@
-/** Stopping an answer, deleting a message, and the refund rules for a client's chat (#568). A turn
- * that ends FAILED or CANCELLED gives its credit back exactly once; deleting never refunds. No live
+/** Stopping an answer and deleting a message in a client's chat (#568). A turn ends FAILED or
+ * CANCELLED exactly once. The chat takes no credits, so nothing is refunded. No live
  * Postgres: prisma.$transaction runs against a small in-memory table so IntakeChatRepo's own
  * conditional writes are what's tested; everything else is monkeypatched on its CommonJS module
  * object, same idiom as test/intake-chat.service.spec.ts. */
@@ -44,11 +44,9 @@ type Row = {
   replyAudioKey: string | null;
 };
 
-/** The intake chat's rows and the case's credits, behind a fake prisma.$transaction that applies
+/** The intake chat's rows, behind a fake prisma.$transaction that applies
  * where-clauses the way Postgres would for the handful of shapes IntakeChatRepo uses. */
 let rows: Row[];
-let credits: number;
-let caseTenant: string;
 let emitted: [string, string, any][];
 
 function matches(row: Row, where: any): boolean {
@@ -78,15 +76,6 @@ const tx = {
       return { count: before - rows.length };
     },
   },
-  case: {
-    // A KR case's turn cost nothing, so the refund skips it (#291).
-    updateMany: async ({ where, data }: any) => {
-      expect(where).to.deep.equal({ id: CASE_ID, NOT: { organization: { is: { tenant: { is: { code: "KR" } } } } } });
-      if (caseTenant === "KR") return { count: 0 };
-      credits += data.clientCredits.increment;
-      return { count: 1 };
-    },
-  },
 };
 
 function userTurn(id: string, replyStatus: Row["replyStatus"], extra: Partial<Row> = {}): Row {
@@ -102,11 +91,9 @@ const replyStateOf = async (id: string) => {
   return r ? { id: r.id, caseId: r.caseId, role: r.role, userId: "u1", replyStatus: r.replyStatus, pendingReplyContent: null } : null;
 };
 
-describe("Client chat: Stop, delete and refunds (#568)", () => {
+describe("Client chat: Stop and delete (#568)", () => {
   beforeEach(() => {
     rows = [];
-    credits = 10;
-    caseTenant = "UK";
     emitted = [];
     stash(prisma as any, ["$transaction"]);
     (prisma as any).$transaction = async (fn: (t: typeof tx) => unknown) => fn(tx);
@@ -119,27 +106,17 @@ describe("Client chat: Stop, delete and refunds (#568)", () => {
   });
 
   describe("IntakeChatRepo.endPendingTurn", () => {
-    it("ends a PENDING turn and refunds its credit", async () => {
+    it("ends a PENDING turn", async () => {
       rows = [userTurn("m1", "PENDING")];
       expect(await IntakeChatRepo.endPendingTurn("m1", CASE_ID, "FAILED")).to.equal(true);
       expect(rows[0].replyStatus).to.equal("FAILED");
-      expect(credits).to.equal(11);
-    });
-
-    it("ends a KR case's PENDING turn without adding a credit (#291)", async () => {
-      caseTenant = "KR";
-      rows = [userTurn("m1", "PENDING")];
-      expect(await IntakeChatRepo.endPendingTurn("m1", CASE_ID, "CANCELLED")).to.equal(true);
-      expect(rows[0].replyStatus).to.equal("CANCELLED");
-      expect(credits).to.equal(10);
     });
 
     for (const status of ["DONE", "FAILED", "CANCELLED"] as const) {
-      it(`leaves a ${status} turn alone and refunds nothing`, async () => {
+      it(`leaves a ${status} turn alone`, async () => {
         rows = [userTurn("m1", status)];
         expect(await IntakeChatRepo.endPendingTurn("m1", CASE_ID, "CANCELLED")).to.equal(false);
         expect(rows[0].replyStatus).to.equal(status);
-        expect(credits).to.equal(10);
       });
     }
 
@@ -185,28 +162,25 @@ describe("Client chat: Stop, delete and refunds (#568)", () => {
       (IntakeChatRepo as any).createMessage = async () => ({ id: "partial-1" });
     });
 
-    it("cancels mid-answer: replyStatus CANCELLED and the credit back", async () => {
+    it("cancels mid-answer: replyStatus CANCELLED", async () => {
       rows = [userTurn("m1", "PENDING")];
       const res = await IntakeChatSvc.cancelIntakeGeneration(workspace, "u1", CASE_ID, "m1");
       expect(res.replyStatus).to.equal("CANCELLED");
-      expect(credits).to.equal(11);
       expect(emitted.some(([, event]) => event === "chat:cancelled")).to.equal(true);
     });
 
-    it("refunds once on a double Stop", async () => {
+    it("ends the turn once on a double Stop", async () => {
       rows = [userTurn("m1", "PENDING")];
       await IntakeChatSvc.cancelIntakeGeneration(workspace, "u1", CASE_ID, "m1");
       const second = await IntakeChatSvc.cancelIntakeGeneration(workspace, "u1", CASE_ID, "m1");
       expect(second).to.deep.equal({ messageId: "m1", replyStatus: "CANCELLED" });
-      expect(credits).to.equal(11);
       expect(emitted.filter(([, event]) => event === "chat:cancelled")).to.have.length(1);
     });
 
-    it("refunds nothing for an answer that already finished", async () => {
+    it("leaves an answer that already finished alone", async () => {
       rows = [userTurn("m1", "DONE")];
       const res = await IntakeChatSvc.cancelIntakeGeneration(workspace, "u1", CASE_ID, "m1");
       expect(res.replyStatus).to.equal("DONE");
-      expect(credits).to.equal(10);
     });
 
     it("404s for an answer's id or a message from another case", async () => {
@@ -228,7 +202,7 @@ describe("Client chat: Stop, delete and refunds (#568)", () => {
       streamCalls = 0;
       streamContexts = [];
       onStream = async () => ({ content: "You could raise a grievance.", lawyerMatches: [], caseReady: false });
-      stash(ConsentSvc, ["isAllowed"]);
+      stash(ConsentSvc, ["isAllowed", "mayRunAi"]);
       stash(DocumentRepo, ["listAllByCase"]);
       stash(CaseRepo, ["findOrganizationId"]);
       stash(ClientCaseRepo, ["findById"]);
@@ -238,6 +212,7 @@ describe("Client chat: Stop, delete and refunds (#568)", () => {
       stash(IntakeChatRepo, ["findReplyState", "findAssistantReplyByParent", "listByCase", "findStalePending"]);
       stash(intakeChatWonder as any, ["streamIntakeChatWonderMessage"]);
       (ConsentSvc as any).isAllowed = async () => true;
+      (ConsentSvc as any).mayRunAi = async () => true;
       (DocumentRepo as any).listAllByCase = async () => [];
       (CaseRepo as any).findOrganizationId = async () => null;
       (ClientCaseRepo as any).findById = async () => null;
@@ -255,33 +230,31 @@ describe("Client chat: Stop, delete and refunds (#568)", () => {
       };
     });
 
-    it("refunds an answer the AI fails to give", async () => {
+    it("fails an answer the AI can't give", async () => {
       rows = [userTurn("m1", "PENDING")];
       onStream = async () => {
         throw new Error("Chat Wonder unavailable");
       };
       await IntakeChatSvc.processIntakeGenerationJob(JOB).catch(() => undefined);
       expect(rows[0].replyStatus).to.equal("FAILED");
-      expect(credits).to.equal(11);
       expect(emitted.some(([, event]) => event === "chat:error")).to.equal(true);
     });
 
-    it("refunds a turn whose AI-processing consent was withdrawn", async () => {
+    it("fails a turn whose AI-processing consent was withdrawn", async () => {
       rows = [userTurn("m1", "PENDING")];
       (ConsentSvc as any).isAllowed = async () => false;
+      (ConsentSvc as any).mayRunAi = async () => false;
       await IntakeChatSvc.processIntakeGenerationJob(JOB);
       expect(rows[0].replyStatus).to.equal("FAILED");
-      expect(credits).to.equal(11);
       expect(streamCalls).to.equal(0);
     });
 
-    it("the sweep fails and refunds a stuck turn once, and says so once", async () => {
+    it("the sweep fails a stuck turn once, and says so once", async () => {
       rows = [userTurn("m1", "PENDING")];
       await sweepStalePendingIntakeChats();
-      // A late failure from the worker, after the sweep, refunds nothing more.
+      // A late failure from the worker, after the sweep, changes nothing more.
       expect(await IntakeChatRepo.endPendingTurn("m1", CASE_ID, "FAILED")).to.equal(false);
       expect(rows[0].replyStatus).to.equal("FAILED");
-      expect(credits).to.equal(11);
       expect(emitted.filter(([, event]) => event === "chat:error")).to.have.length(1);
     });
 
@@ -292,16 +265,14 @@ describe("Client chat: Stop, delete and refunds (#568)", () => {
         return [{ id: "m1", caseId: CASE_ID, userId: "u1" }];
       };
       await sweepStalePendingIntakeChats();
-      expect(credits).to.equal(10);
       expect(emitted).to.have.length(0);
     });
 
-    it("never answers a redelivered turn that already failed (and was refunded)", async () => {
+    it("never answers a redelivered turn that already failed", async () => {
       rows = [userTurn("m1", "FAILED")];
       await IntakeChatSvc.processIntakeGenerationJob(JOB);
       expect(streamCalls).to.equal(0);
       expect(rows).to.have.length(1);
-      expect(credits).to.equal(10);
     });
 
     it("drops a late answer to a turn the sweep failed while it was being written", async () => {
@@ -313,16 +284,14 @@ describe("Client chat: Stop, delete and refunds (#568)", () => {
       await IntakeChatSvc.processIntakeGenerationJob(JOB);
       expect(rows.filter((r) => r.role === "assistant")).to.have.length(0);
       expect(rows[0].replyStatus).to.equal("FAILED");
-      expect(credits).to.equal(11);
       expect(emitted.some(([, event]) => event === "chat:done")).to.equal(false);
     });
 
-    it("saves a normal answer without refunding", async () => {
+    it("saves a normal answer", async () => {
       rows = [userTurn("m1", "PENDING")];
       await IntakeChatSvc.processIntakeGenerationJob(JOB);
       expect(rows[0].replyStatus).to.equal("DONE");
       expect(rows.filter((r) => r.role === "assistant")).to.have.length(1);
-      expect(credits).to.equal(10);
       expect(emitted.some(([, event]) => event === "chat:done")).to.equal(true);
     });
 
@@ -386,12 +355,11 @@ describe("Client chat: Stop, delete and refunds (#568)", () => {
       (s3 as any).deleteFromS3 = async (key: string) => void removedAudio.push(key);
     });
 
-    it("deletes the client's message with its answer, and the AI's session with them, without a refund", async () => {
+    it("deletes the client's message with its answer, and the AI's session with them", async () => {
       rows = [userTurn("m1", "DONE"), aiTurn("a1", "m1"), userTurn("m2", "DONE")];
       await IntakeChatSvc.deleteMessage(workspace, CASE_ID, "m1");
       expect(rows.map((r) => r.id)).to.deep.equal(["m2"]);
       expect(droppedSessions).to.deep.equal([`chatwonder:session:intake:${CASE_ID}`]);
-      expect(credits).to.equal(10);
     });
 
     it("deletes just an answer when that's what was picked", async () => {

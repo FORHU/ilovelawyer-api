@@ -99,7 +99,7 @@ function plausibleDeadline(value: unknown, now: Date): string | null {
 type BriefSource = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findForBrief>>>;
 
 /** What the brief is written from, without the parts that only change bookkeeping (Case.updatedAt
- * moves on every credit spent), so an unchanged case is never re-written. `intakeFingerprint` is
+ * moves on every message), so an unchanged case is never re-written. `intakeFingerprint` is
  * ClientIntakeSvc's own fingerprint for this case (CaseClientIntake.fingerprint) — folded in so a
  * brief also refreshes once the intake it quotes under `intake` has moved on, not only when the
  * case/chat basis above changes. Omitted (undefined) for a case with no intake run yet. */

@@ -35,11 +35,9 @@ import {
   exportClientCaseSummarySchema,
   presignClientDocumentSchema,
   presignVoiceMessageSchema,
-  quoteClientTopUpSchema,
   sendClientMessageSchema,
   sendVoiceMessageSchema,
   startClientStorySchema,
-  topUpClientCaseSchema,
   updateClientCaseSchema,
 } from "../validation/client-case.validation";
 
@@ -393,24 +391,16 @@ export default class ClientCaseCtrl {
     res.status(200).json(await ClientCaseSvc.missingEvidence(clientWorkspaceOf(req), req.user.userId, req.params.caseId));
   }
 
-  static async pricing(req: Request, res: Response) {
-    res.status(200).json(await ClientBillingSvc.pricing(req.user.userId));
-  }
-
   /** The old POST /payments/case and /payments/case/quote. Cases are free now (ADR 0019); a client
    * app still open from before gets a clear answer instead of a 404. */
   static async casePaymentGone(_req: Request, _res: Response) {
     throw new HttpError("Cases are free now. Refresh the page to create your case.", 410, "CASES_ARE_FREE");
   }
 
-  static async quoteTopUp(req: Request, res: Response) {
-    const { packId, promoCode } = validate(quoteClientTopUpSchema, req.body);
-    res.status(200).json(await ClientBillingSvc.quoteTopUp(req.user.userId, packId, promoCode));
-  }
-
-  static async topUp(req: Request, res: Response) {
-    const input = validate(topUpClientCaseSchema, req.body);
-    res.status(201).json(await ClientCaseSvc.topUp(clientWorkspaceOf(req), req.user.userId, req.params.caseId, { ...input, origin: req.headers.origin }));
+  /** The old POST /payments/top-up/quote and /cases/:caseId/top-ups. Chat credits aren't sold any
+   * more; a client app still open from before gets a clear answer instead of a 404. */
+  static async topUpGone(_req: Request, _res: Response) {
+    throw new HttpError("Chat credits are no longer sold. Refresh the page.", 410, "TOP_UPS_WITHDRAWN");
   }
 
   /** Where a payment stands; checks a pending Stripe payment with Stripe first. */

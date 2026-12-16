@@ -4,7 +4,7 @@ import QuotationPaymentRepo from "../repositories/quotation-payment.repository";
 import WalletRepo from "../repositories/wallet.repository";
 import QuotationRefundSvc from "./quotation-refund.service";
 import PayoutSettingsSvc from "./payout-settings.service";
-import ClientPricingSvc from "./client-pricing.service";
+import { clientTenantId } from "./client-tenant";
 import NotificationSvc from "./notification.service";
 import ClientRequestNotifySvc from "./client-request-notify.service";
 import SecurityAuditSvc from "./security-audit.service";
@@ -261,7 +261,7 @@ export default class LawyerExitSvc {
   private static async afterSettled(exit: LawyerExit, opts: { byBank?: boolean } = {}) {
     const request = await prisma.clientRequest.findUnique({ where: { id: exit.requestId }, select: { closedAt: true } });
     const from = request?.closedAt ?? exit.createdAt;
-    const terms = await PayoutSettingsSvc.forTenant(await ClientPricingSvc.tenantIdForClient(exit.clientId));
+    const terms = await PayoutSettingsSvc.forTenant(await clientTenantId(exit.clientId));
     const walletIds = await WalletRepo.startHold(exit.requestId, new Date(from.getTime() + terms.earningsHoldDays * DAY_MS));
     for (const walletId of walletIds) await WalletSvc.changedById(walletId);
     if (!exit.paymentId) return;

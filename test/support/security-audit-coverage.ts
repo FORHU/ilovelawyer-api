@@ -34,6 +34,11 @@ const INTEGRATION_DRAFT: Exempt = { exempt: "Creates a disconnected connector re
 export const RETIRED_SECURITY_AUDIT_ACTIONS: readonly SecurityAuditAction[] = [
   // "Copy to my workspace" (POST /client-requests/:id/copy) is retired: seeding replaced it.
   "client_request.copied",
+  // Client credit top-up packs, promo codes and new-case credits are retired: clients have no credits.
+  "admin.settings.client_price_created",
+  "admin.settings.client_price_changed",
+  "admin.settings.client_promo_created",
+  "admin.settings.client_promo_changed",
 ];
 
 export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditAction[] | Exempt> = {
@@ -169,10 +174,6 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "DELETE /admin/settings/tenants/:code/payment-plans/:planId": ["admin.settings.payment_plan_deactivated"],
   "PUT /admin/settings/tenants/:code/payment-plans/currency": ["admin.settings.payment_plan_currency_changed"],
   "POST /admin/tenants/:code/approve-pending": ["admin.user.approved"],
-  "PATCH /admin/settings/tenants/:code/client-pricing/case": ["admin.settings.client_price_changed"],
-  "POST /admin/settings/tenants/:code/client-pricing/packs": ["admin.settings.client_price_created"],
-  "PATCH /admin/settings/client-pricing/packs/:id": ["admin.settings.client_price_changed"],
-  "POST /admin/settings/client-pricing/packs/:id/default": ["admin.settings.client_price_changed"],
   "PATCH /admin/settings/tenants/:code/lawyer-pricing/intro-fee": ["admin.settings.lawyer_price_changed"],
   "PATCH /admin/settings/tenants/:code/payout-settings": ["admin.settings.payout_settings_changed"],
   "POST /admin/quotation-payments/:id/refund": ["admin.quotation_payment.refunded"],
@@ -180,8 +181,6 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /admin/lawyer-exits/:id/decide": ["admin.lawyer_exit.decided", "admin.quotation_payment.refunded"],
   "POST /admin/settings/tenants/:code/lawyer-pricing/packs": ["admin.settings.lawyer_price_created"],
   "PATCH /admin/settings/lawyer-pricing/packs/:id": ["admin.settings.lawyer_price_changed"],
-  "POST /admin/settings/tenants/:code/client-promos": ["admin.settings.client_promo_created"],
-  "PATCH /admin/settings/client-promos/:id": ["admin.settings.client_promo_changed"],
   "GET /admin/audit-log/export": ["export.audit_log"],
   "POST /law/:lawId/citations/expand": AI_RUN,
   "POST /my-cases/": CASE_FEED,

@@ -68,7 +68,7 @@ async function tenantIdOf(code: TenantCode): Promise<string> {
 
 /**
  * What lawyers pay in the UK client-to-lawyer hand-off, edited by admins per tenant (#598), the same
- * way as the client app's prices (ClientPricingSvc, ADR 0017): the introduction fee charged when a
+ * way as the client app's prices once were (ADR 0017): the introduction fee charged when a
  * client confirms a lawyer (#513), and the AI top-up packs (#516). PaymentPlan rows LAWYER_INTRO_FEE
  * (one per tenant) and LAWYER_AI_TOP_UP, in GBP like every quote.
  *

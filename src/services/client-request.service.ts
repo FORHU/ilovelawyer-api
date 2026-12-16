@@ -21,7 +21,7 @@ import QuotationPaymentRepo from "../repositories/quotation-payment.repository";
 import LawyerExitRepo from "../repositories/lawyer-exit.repository";
 import WalletRepo from "../repositories/wallet.repository";
 import PayoutSettingsSvc from "./payout-settings.service";
-import ClientPricingSvc from "./client-pricing.service";
+import { clientTenantId } from "./client-tenant";
 import WalletSvc from "./wallet.service";
 import { quotationDto } from "./quotation.dto";
 import NotificationSvc from "./notification.service";
@@ -529,7 +529,7 @@ export default class ClientRequestSvc {
     }
     const now = new Date();
     // The lawyer's earning starts its hold now, as when they close it themselves.
-    const terms = await PayoutSettingsSvc.forTenant(await ClientPricingSvc.tenantIdForClient(clientId));
+    const terms = await PayoutSettingsSvc.forTenant(await clientTenantId(clientId));
     if (!(await ClientRequestRepo.close(id, "CLIENT", now, { holdUntil: new Date(now.getTime() + terms.earningsHoldDays * DAY_MS) })).closed) {
       const current = await ClientRequestSvc.load(clientId, id);
       throw new HttpError("This engagement can't be ended now.", 409, "INVALID_REQUEST_STATUS", { status: current.status });

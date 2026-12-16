@@ -28,8 +28,8 @@ export interface AccountTopUpCheckout {
  * StripeWebhookSvc dispatch can route each event to the right service. */
 export const ACCOUNT_TOPUP_METADATA_KIND = "ACCOUNT_TOPUP";
 
-/** An abandoned checkout expires (and the top-up fails) after this. Mirrors
- * client-payment-provider.ts's CHECKOUT_LIFETIME_SECONDS. */
+/** An abandoned checkout expires (and the top-up fails) after this. Stripe's minimum is 30 minutes
+ * from when it receives the request, so this leaves a margin for the request's own travel time. */
 const CHECKOUT_LIFETIME_SECONDS = 35 * 60;
 
 function retrieveSession(externalId: string, tenant: StripeTenant): Promise<Stripe.Checkout.Session> {

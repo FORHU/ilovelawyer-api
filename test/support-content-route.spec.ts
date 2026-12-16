@@ -122,7 +122,7 @@ describe("Support Chat content", () => {
   it("serves the seed content on a fresh database, to clients and to visitors", async () => {
     const signedIn = (await api.clientContent().expect(200)).body;
     expect(signedIn.version).to.be.a("number");
-    expect(signedIn.menu.map((c: any) => c.title)).to.include.members(["Getting started", "Credits & payments", "My lawyer request", "Account & sign-in", "Report an issue"]);
+    expect(signedIn.menu.map((c: any) => c.title)).to.include.members(["Getting started", "Payments & refunds", "My lawyer request", "Account & sign-in", "Report an issue"]);
     expect(signedIn.settings.assistantName).to.be.a("string");
     expect(signedIn.actions.map((a: any) => a.key)).to.include("DELETE_MY_ACCOUNT");
     expect(signedIn.actions.find((a: any) => a.key === "DELETE_MY_ACCOUNT").safetyCopy).to.have.length(3);
@@ -162,7 +162,7 @@ describe("Support Chat content", () => {
   it("lists the action catalog for the editor", async () => {
     const { body } = await request(app).get("/api/admin/support/actions").set(asAdmin).expect(200);
     expect(body.map((a: any) => a.key)).to.have.members([...SUPPORT_ACTION_KEYS]);
-    expect(body.find((a: any) => a.key === "SHOW_CREDITS")).to.deep.include({ audience: "IN", readsAccount: true });
+    expect(body.find((a: any) => a.key === "SHOW_LAWYER_REQUESTS")).to.deep.include({ audience: "IN", readsAccount: true });
   });
 
   it("never shows clients a draft edit before Publish, and audits the save", async () => {

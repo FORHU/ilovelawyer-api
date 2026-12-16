@@ -216,7 +216,7 @@ function useKnownPlace(plan: QuestionPlan, place: PlannedQuestion, row: ClientCa
  * needs, asked one at a time. The list is written once. Free-text replies can answer the current
  * question, correct the client's account, or request clarification.
  *
- * No chat credit is spent: the call counts toward the case's AI usage like the intake reading.
+ * The call counts toward the case's AI usage like the intake reading.
  */
 async function readConversation(caseId: string) {
   const [thread, row] = await Promise.all([IntakeChatRepo.listByCase(caseId), CaseQuestionsRepo.find(caseId)]);
@@ -518,7 +518,7 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
 
   /** A Story edit or a completed Interview turn already has its own transcript entry.
    * If the file has accepted edits, interpret the later message before reapplying them.
-   * Use the same review as Questions without appending another reply or charging chat credits. */
+   * Use the same review as Questions without appending another reply. */
   static async reviewSavedMessages(caseId: string, userId: string, through: string, savedPlan: QuestionPlan): Promise<boolean> {
     const firstEdit = savedPlan.turns?.find(turn => turn.messageId && turn.edits?.length)?.messageId;
     if (!firstEdit || firstEdit === through || savedPlan.reviewedMessageId === through) return false;

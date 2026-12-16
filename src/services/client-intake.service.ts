@@ -622,7 +622,7 @@ function ukDay(at: Date): string {
 }
 
 /** What the intake is built from, besides bookkeeping fields that change on their own
- * (Case.updatedAt moves on every credit spent) — same idiom as briefFingerprint. Exported for
+ * (Case.updatedAt moves on every message) — same idiom as briefFingerprint. Exported for
  * test/client-intake.spec.ts, which needs to compute the real value to test the skip-when-
  * unchanged path precisely rather than approximately. */
 export async function fingerprintOf(source: ClientIntakeCaseSource, latestMessageId: string | null): Promise<string> {

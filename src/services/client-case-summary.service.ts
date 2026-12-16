@@ -18,7 +18,7 @@ const s3FileSource: ExportFileSource = { open: getObjectStream };
  * The client's "Download case summary" (ilovelawyer-client#137): GET /api/client/cases/:caseId/export.
  *
  * Built at download time from the stored intake — ClientIntakeSvc.get is a plain read, so this never
- * starts an AI run and never spends credits. Sent straight back rather than stored: unlike the
+ * starts an AI run. Sent straight back rather than stored: unlike the
  * lawyer's Case Brief (CaseBriefExportSvc) there is no preview or history to serve it again, and a
  * stored copy would be one more file of the client's to find and delete with their account.
  *
