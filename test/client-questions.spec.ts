@@ -412,6 +412,15 @@ describe("Client questions", () => {
       expect(read(["post", "by phone"])).to.deep.equal([]);
     });
 
+    it("uses alternatives in the question when the provider sends none and removes redundant deferrals", () => {
+      const read = (reply: string, suggestions: string[]) =>
+        parseTurn(JSON.stringify({ reply, options: [], suggestions }), "", "en", "", "", true, true)?.suggestions;
+      expect(read("Did they contact you by email or by phone?", [])).to.deep.equal(["by email", "by phone"]);
+      expect(read("Did you send it by post or by courier?", ["I need to check first"])).to.deep.equal(["by post", "by courier"]);
+      expect(read("What date does the message show?", ["I need to check first", "I need to check the date"]))
+        .to.deep.equal(["I need to check the date"]);
+    });
+
     it("offers binary answers only to a single yes/no question and never supplies a made-up numeric menu", () => {
       const read = (reply: string, options: string[], source = "", language: "en" | "ko" | "tl" = "en") =>
         parseTurn(JSON.stringify({ reply, options }), source, language, "", "", true, true)?.suggestions;

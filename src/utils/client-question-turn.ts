@@ -1,4 +1,4 @@
-import { gapReply, isGapChoice, offeredAnswers, replyLabels } from "./intake-reply-choices";
+import { distinctReplies, gapReply, isGapChoice, offeredAnswers, replyLabels, statedAlternatives } from "./intake-reply-choices";
 import { LANGUAGE_NAME, fitsLanguage, QUESTION_DETAILS, type PlanLanguage, type QuestionDetail, type QuestionPrompt } from "./client-questions-plan";
 import type { CaseIntake, IntakeFormFields, IntakePerson } from "../types/client-intake";
 import { deriveFormFields, introducesSelf, isIntakeAside, isLocalityName, participantKind, sourceSentences, INTAKE_FILE_TAG } from "./client-intake-extract";
@@ -172,8 +172,12 @@ function helpSuggestions(reply: string, proposed: { suggestions?: unknown; optio
       !(short(focus, 100) && focus.trim().length >= 3 && last.toLowerCase().includes(focus.trim().toLowerCase()))) return [];
   const choices = Array.isArray(options) ? offeredAnswers(visible, options.filter((o): o is string => typeof o === "string"), language, text + "\n" + context) : [];
   if (choices.length) return choices;
-  const safe = Array.isArray(suggestions) ? [...new Set(suggestions.filter((label): label is string =>
-    typeof label === "string" && isGapChoice(label, language) && label !== text.trim()))].slice(0, 2) : [];
+  if (!Array.isArray(options) || !options.length) {
+    const stated = statedAlternatives(visible, language, text + "\n" + context);
+    if (stated.length) return stated;
+  }
+  const safe = Array.isArray(suggestions) ? distinctReplies(suggestions.filter((label): label is string =>
+    typeof label === "string" && isGapChoice(label, language) && label !== text.trim()), language).slice(0, 2) : [];
   const fallback = gapReply(visible, language);
   return !safe.length && fallback && !replyLabels[language].some(label => label === text.trim()) ? [fallback] : safe;
 }

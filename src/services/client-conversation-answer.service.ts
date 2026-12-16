@@ -4,7 +4,7 @@ import type { ClientWorkspace } from "./client-case.service";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
 import { INTAKE_FILE_TAG } from "../utils/client-intake-extract";
 import { parseConversationJson, type ConversationProposal } from "../utils/client-conversation-turn";
-import { canSuggestReply, gapReply, isConversationControl, offeredAnswers, replyLabels } from "../utils/intake-reply-choices";
+import { canSuggestReply, distinctReplies, gapReply, isConversationControl, offeredAnswers, replyLabels, statedAlternatives } from "../utils/intake-reply-choices";
 import { languageOf } from "../utils/client-questions-plan";
 import type { FactEdit } from "../utils/client-question-turn";
 
@@ -32,7 +32,8 @@ interface TurnReview {
   draft: "keep" | "omit" | "rewrite";
   suggestions: number[];
   suggestedReply?: string;
-  gapReply?: string;
+  fallbackReplies: string[];
+  language: ReturnType<typeof conversationLanguage>;
   correctionRequested: boolean;
   filing?: ConversationFilingReview;
   safeParagraphs: number[];
@@ -68,8 +69,12 @@ function approvedReplyChoices(context: AnswerContext, scope: Scope, spoken: Spok
   const language = conversationLanguage(scope, context);
   const sources = [context.latest.text, ...context.history.filter(m => m.role === "user").map(m => m.text), context.evidence].join("\n");
   const candidates = replacement ? [...spoken.suggestions, replacement] : spoken.suggestions;
-  return new Set([...offeredAnswers(spoken.reply, spoken.suggestions, language, sources), ...candidates.filter(label =>
+  const stated = statedAlternatives(spoken.reply, language, sources);
+  const gap = gapReply(spoken.reply, language);
+  const choices = new Set([...offeredAnswers(spoken.reply, spoken.suggestions, language, sources), ...candidates.filter(label =>
     label !== context.latest.text.trim() && canSuggestReply(label, language, spoken.reply, sources))]);
+  const fallbackReplies = stated.length ? stated : gap ? [gap] : [];
+  return { choices, language, fallbackReplies };
 }
 
 function jsonResponse(raw: { response?: unknown; intermediate_response?: unknown }) {
@@ -178,14 +183,14 @@ export async function assessConversation(scope: Scope, caseId: string | null, co
     const draftQuote = excerpt ?? standalone;
     const feedback = Array.isArray(decision.feedback) ? decision.feedback.filter((s: unknown) => typeof s === "string").join("\n") : decision.feedback;
     const replacement = typeof decision.suggestedReply === "string" ? decision.suggestedReply.trim() : undefined;
-    const choices = approvedReplyChoices(context, scope, spoken, replacement);
+    const { choices, language, fallbackReplies } = approvedReplyChoices(context, scope, spoken, replacement);
     return { reply: decision.reply === "keep" ? "keep" : "rewrite",
       draft: draftQuote ? "keep" : decision.draft === "keep" || decision.draft === "rewrite" ? decision.draft : "omit",
       draftQuote,
       missingEdits: Array.isArray(decision.missingEdits) ? decision.missingEdits.filter((e: unknown) => e && typeof e === "object").slice(0,32) : [],
       correctionRequested: decision.correctionRequested === true, suggestions: indicesWithin(decision.suggestions, spoken.suggestions.length)
         .filter(i => choices.has(spoken.suggestions[i])),
-      gapReply: decision.reply === "keep" && !isConversationControl(context.latest.text.trim()) ? gapReply(spoken.reply, conversationLanguage(scope, context)) : undefined,
+      language, fallbackReplies: decision.reply === "keep" && !isConversationControl(context.latest.text.trim()) ? fallbackReplies : [],
       suggestedReply: !final && replacement && choices.has(replacement) ? replacement : undefined,
       safeParagraphs: indicesWithin(decision.safeParagraphs, paragraphs(spoken.reply).length),
       feedback: typeof feedback === "string" ? feedback.slice(0,1200) : undefined,
@@ -196,8 +201,8 @@ export async function assessConversation(scope: Scope, caseId: string | null, co
 export function checkedSpeech(spoken: Spoken, review: TurnReview): Spoken {
   const allowed = new Set(review.suggestions);
   const draft = review.draft === "keep" ? review.draftQuote ?? spoken.draft : null;
-  const suggestions = [...new Set(spoken.suggestions.filter((_, i) => allowed.has(i)))].slice(0, 4);
-  if (!suggestions.length && review.gapReply) suggestions.push(review.gapReply);
+  const suggestions = distinctReplies(spoken.suggestions.filter((_, i) => allowed.has(i)), review.language).slice(0, 4);
+  if (!suggestions.length) suggestions.push(...review.fallbackReplies);
   return { reply: spoken.reply, draft: draft?.trim() ? draft : null, suggestions };
 }
 

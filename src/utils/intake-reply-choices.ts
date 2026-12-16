@@ -72,6 +72,22 @@ export function gapReply(reply: string, language: PlanLanguage): string | undefi
   if (amounts.test(question)) return gapLabels[language][2];
 }
 
+// A repeated preposition marks both choices in expressions such as “by post or by courier”.
+// Keep the wording the client saw even when the provider omitted its options array.
+export function statedAlternatives(reply: string, language: PlanLanguage, source: string): string[] {
+  const question = lastSentence(reply);
+  const pattern = language === "en" ? /\b(by|via|in|on|at|from|through)\s+([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+){0,2})\s+or\s+(\1\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+){0,2})[?？]$/iu :
+    language === "tl" ? /\b(sa|gamit ang)\s+([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+){0,2})\s+o\s+(\1\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+){0,2})[?？]$/iu : undefined;
+  const match = pattern?.exec(question);
+  if (!match || !groundedNumbers(match[0], source)) return [];
+  return [match[1] + " " + match[2], match[3]];
+}
+
+export function distinctReplies(labels: string[], language: PlanLanguage) {
+  const [checkDate, , checkFirst] = gapLabels[language];
+  return [...new Set(labels)].filter(label => label !== checkFirst || !labels.includes(checkDate));
+}
+
 export function offeredAnswers(reply: string, candidates: readonly string[], language: PlanLanguage, source: string): string[] {
   const last = lastSentence(reply);
   if (!/[?？]$/u.test(last)) return [];
