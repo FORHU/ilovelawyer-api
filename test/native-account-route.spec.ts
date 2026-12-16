@@ -1,14 +1,13 @@
 /** The native app's account steps (/auth/native/signup, send-otp, cancel-signup, verify-otp,
  * forgot-password, reset-password, update-required-password): the market comes from
- * X-Client-Tenant. Verifying the email signs in with a native session; the password steps leave no
- * session behind. AuthSvc and the session delete are stubbed. */
+ * X-Client-Tenant. Verifying the email signs in with a native session; the password steps use the
+ * native service calls, which sign nobody in. AuthSvc is stubbed. */
 import { strict as assert } from "node:assert";
 import express from "express";
 import { afterEach, beforeEach, describe, it } from "mocha";
 import request from "supertest";
 import { requestContextMiddleware } from "../src/lib/request-context";
 import errorHandler from "../src/middleware/error-handler.middleware";
-import AuthRepo from "../src/repositories/auth.repository";
 import auth from "../src/routes/auth.route";
 import AuthSvc from "../src/services/auth.service";
 
@@ -17,17 +16,15 @@ app.use(express.json(), requestContextMiddleware);
 app.use("/api/auth", auth);
 app.use(errorHandler);
 const native = (tenant: string) => ({ "X-Client-App": "user", "X-Client-Tenant": tenant });
-const keys = ["signup", "sendOtp", "cancelSignup", "verifyOtp", "forgotPassword", "validateResetToken", "resetPassword", "updateRequiredPassword"] as const;
+const keys = ["signup", "sendOtp", "cancelSignup", "verifyOtp", "forgotPassword", "validateResetToken", "resetPassword", "updateRequiredPassword",
+  "resetPasswordNative", "updateRequiredPasswordNative"] as const;
 
 describe("native account routes", () => {
   const real = Object.fromEntries(keys.map((k) => [k, (AuthSvc as any)[k]]));
-  const realDelete = AuthRepo.deleteByRefreshToken;
   let calls: [string, unknown[]][];
-  let deleted: string[];
 
   beforeEach(() => {
     calls = [];
-    deleted = [];
     for (const k of keys) {
       (AuthSvc as any)[k] = async (...args: unknown[]) => {
         calls.push([k, args]);
@@ -36,14 +33,10 @@ describe("native account routes", () => {
         return { refreshToken: `web-${k}`, accessToken: "a", message: "ok" };
       };
     }
-    (AuthRepo as any).deleteByRefreshToken = async (token: string) => {
-      deleted.push(token);
-    };
   });
 
   afterEach(() => {
     for (const k of keys) (AuthSvc as any)[k] = real[k];
-    (AuthRepo as any).deleteByRefreshToken = realDelete;
   });
 
   it("creates the account on the app's market, with the KR 18+ choice", async () => {
@@ -73,10 +66,9 @@ describe("native account routes", () => {
       .expect(200);
     assert.equal(kept.body.remember, false);
     assert.deepEqual(calls[1], ["verifyOtp", ["a@example.com", "123456", undefined, "KR", false]]);
-    assert.deepEqual(deleted, []);
   });
 
-  it("changes a password by reset or forced update without leaving a session or a cookie", async () => {
+  it("changes a password by reset or forced update through the native calls, with no tokens or cookie", async () => {
     const reset = await request(app).post("/api/auth/native/reset-password").set(native("UK")).send({ token: "t", password: "Fixture-Pass-123!" }).expect(200);
     assert.equal(reset.body.accessToken, undefined);
     assert.equal(reset.headers["set-cookie"], undefined);
@@ -85,8 +77,10 @@ describe("native account routes", () => {
       .set(native("UK"))
       .send({ email: "a@example.com", currentPassword: "old", newPassword: "Fixture-Pass-123!", remember: false })
       .expect(200);
-    assert.deepEqual(deleted, ["web-resetPassword", "web-updateRequiredPassword"]);
-    assert.deepEqual(calls.find(([k]) => k === "updateRequiredPassword")![1], ["a@example.com", "old", "Fixture-Pass-123!", false, "UK"]);
+    assert.deepEqual(calls, [
+      ["resetPasswordNative", ["t", "Fixture-Pass-123!", "UK"]],
+      ["updateRequiredPasswordNative", ["a@example.com", "old", "Fixture-Pass-123!", "UK"]],
+    ]);
   });
 
   it("cancels an abandoned sign-up so the address can be used again", async () => {

@@ -4,7 +4,6 @@ import AuthSvc from "../services/auth.service";
 import asyncHandler from "../utils/async-handler";
 import HttpError from "../utils/http-error";
 import { nativeClientTenant } from "../utils/native-client";
-import AuthRepo from "../repositories/auth.repository";
 import {
   cancelSignupSchema,
   forgotPasswordSchema,
@@ -88,9 +87,9 @@ router.post("/logout", asyncHandler(async (req, res) => {
 /* Account steps for the app's sign-up, verify-email, forgot/reset-password and forced
  * password-update screens. Same rules as the web routes in auth.route.ts, except that the market
  * comes from X-Client-Tenant (a native request has no Origin to read it from). Verifying the email
- * signs in, as on the web, with a native session bound to that market. The password steps leave no
- * session behind: where the shared service signs the account in, that web session is deleted at
- * once, and the app asks the client to sign in through /login. */
+ * signs in, as on the web, with a native session bound to that market. The password steps check
+ * the account's market as /login does and sign nobody in (no session, no sign-in audit): the app
+ * asks the client to sign in through /login. */
 
 function body<T>(schema: { validate(value: unknown): { value: T; error?: unknown } }, input: unknown): T {
   const { value, error } = schema.validate(input ?? {});
@@ -147,18 +146,16 @@ router.get("/reset-password/validate", asyncHandler(async (req, res) => {
 }));
 
 router.post("/reset-password", loginLimit, asyncHandler(async (req, res) => {
-  nativeClientTenant(req);
+  const tenantCode = nativeClientTenant(req);
   const v = body<{ token: string; password: string }>(resetPasswordSchema, req.body);
-  const { refreshToken } = await AuthSvc.resetPassword(v.token, v.password);
-  await AuthRepo.deleteByRefreshToken(refreshToken);
+  await AuthSvc.resetPasswordNative(v.token, v.password, tenantCode);
   return res.json({ message: "Password changed. Sign in with your new password." });
 }));
 
 router.post("/update-required-password", loginLimit, asyncHandler(async (req, res) => {
   const tenantCode = nativeClientTenant(req);
   const v = body<{ email: string; currentPassword: string; newPassword: string }>(updateRequiredPasswordSchema, req.body);
-  const { refreshToken } = await AuthSvc.updateRequiredPassword(v.email, v.currentPassword, v.newPassword, false, tenantCode);
-  await AuthRepo.deleteByRefreshToken(refreshToken);
+  await AuthSvc.updateRequiredPasswordNative(v.email, v.currentPassword, v.newPassword, tenantCode);
   return res.json({ message: "Password changed. Sign in with your new password." });
 }));
 

@@ -294,15 +294,20 @@ export default class AuthSvc {
     run: () => Promise<T>,
     signedInUserId: (result: T) => string | null | undefined,
   ): Promise<T> {
-    let result: T;
+    const result = await AuthSvc.auditFailedSignIn(method, attemptedEmail, run);
+    await SecurityAuditSvc.record({ action: "auth.login", actorId: signedInUserId(result) ?? null, payload: { method } });
+    return result;
+  }
+
+  /** The FAILURE half of auditSignIn alone, for the native password steps: they check a password
+   * or reset token like a sign-in does, but a success signs nobody in, so it writes no SUCCESS row. */
+  private static async auditFailedSignIn<T>(method: string, attemptedEmail: string | undefined, run: () => Promise<T>): Promise<T> {
     try {
-      result = await run();
+      return await run();
     } catch (err) {
       await SecurityAuditSvc.recordFailure({ action: "auth.login", actorId: null, attemptedEmail, payload: { method } }, err);
       throw err;
     }
-    await SecurityAuditSvc.record({ action: "auth.login", actorId: signedInUserId(result) ?? null, payload: { method } });
-    return result;
   }
 
   static async login(
@@ -346,7 +351,7 @@ export default class AuthSvc {
     }
 
     if (!user.isEmailVerified) {
-      throw new HttpError("Email not verified", 403);
+      throw new HttpError("Email not verified", 403, "EMAIL_NOT_VERIFIED");
     }
 
     // Legacy accounts created under the old, weaker password policy — one-time gate, cleared
@@ -404,12 +409,50 @@ export default class AuthSvc {
     );
   }
 
+  /** The native app's forced password update: the same checks, with the app's market checked by
+   * assertNativeClient (as at /auth/native/login, so a password changed here can sign in there).
+   * It signs nobody in: no session, no last-login, no sign-in audit, and a scheduled deletion
+   * stays scheduled until the client signs in through /auth/native/login. */
+  static async updateRequiredPasswordNative(email: string, currentPassword: string, newPassword: string, nativeTenant: TenantCode) {
+    await AuthSvc.auditFailedSignIn("password_update", email, () =>
+      AuthSvc.changeRequiredPassword(email, currentPassword, newPassword, (user) => AuthSvc.assertNativeClient(user, nativeTenant)),
+    );
+  }
+
   private static async applyRequiredPasswordUpdate(
     email: string,
     currentPassword: string,
     newPassword: string,
     remember: boolean,
     requestTenantCode: TenantCode | null,
+  ) {
+    const user = await AuthSvc.changeRequiredPassword(email, currentPassword, newPassword, (u) =>
+      AuthSvc.assertTenantAccess(u.id, requestTenantCode),
+    );
+    const deletionCancelled = await AuthSvc.restoreIfScheduled(user);
+
+    const { accessToken, refreshToken } = loginToken(user.id, remember);
+
+    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
+    await AuthRepo.createSession(user.id, refreshToken, expiresAt);
+    await AuthRepo.updateLastLogin(user.id);
+    await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: user.id, payload: { method: "password_required_update" } });
+
+    return {
+      user: await AuthRepo.findById(user.id),
+      accessToken,
+      refreshToken,
+      deletionCancelled,
+    };
+  }
+
+  /** Checks the current password and replaces it, clearing the mustChangePassword gate. `assertSite`
+   * is the caller's market check (web or native), run after the role check and before any change. */
+  private static async changeRequiredPassword(
+    email: string,
+    currentPassword: string,
+    newPassword: string,
+    assertSite: (user: { id: string; role: Role }) => Promise<void>,
   ) {
     const user = await AuthRepo.findByEmail(email);
     if (!user || !user.password || isGoogleSsoAccount(user)) {
@@ -426,27 +469,13 @@ export default class AuthSvc {
     }
 
     AuthSvc.assertClientApp(user);
-    await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
+    await assertSite(user);
 
     const hashedPassword = await bcrypt.hash(newPassword, BCRYPT_SALT_ROUNDS);
     await AuthRepo.updatePasswordAndClearMustChange(user.id, hashedPassword);
     await SecurityAuditSvc.record({ action: "auth.password_changed", actorId: user.id, payload: { reason: "required_update" } });
-    const deletionCancelled = await AuthSvc.restoreIfScheduled(user);
-
-    const { accessToken, refreshToken } = loginToken(user.id, remember);
-
-    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
-    await AuthRepo.createSession(user.id, refreshToken, expiresAt);
-    await AuthRepo.updateLastLogin(user.id);
     await AuditSvc.record({ action: AuditAction.PasswordChanged, actorId: user.id, payload: { via: "required_update" } });
-    await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: user.id, payload: { method: "password_required_update" } });
-
-    return {
-      user: await AuthRepo.findById(user.id),
-      accessToken,
-      refreshToken,
-      deletionCancelled,
-    };
+    return user;
   }
 
   static async sendOtp(email: string) {
@@ -888,7 +917,7 @@ export default class AuthSvc {
     }
 
     if (!user.isEmailVerified) {
-      throw new HttpError("Email not verified", 403);
+      throw new HttpError("Email not verified", 403, "EMAIL_NOT_VERIFIED");
     }
 
     // Same gate and status as login() — the client routes to its "set a new password" step.
@@ -993,7 +1022,37 @@ export default class AuthSvc {
     );
   }
 
+  /** The native app's password reset: the same token and checks, plus the app's market
+   * (assertNativeClient, as at /auth/native/login), all before the token is spent. It signs nobody
+   * in: no session, no sign-in audit, and a scheduled deletion stays scheduled until the client
+   * signs in through /auth/native/login. */
+  static async resetPasswordNative(token: string, password: string, nativeTenant: TenantCode) {
+    await AuthSvc.auditFailedSignIn("password_reset", undefined, () =>
+      AuthSvc.spendResetToken(token, password, (owner) => AuthSvc.assertNativeClient(owner, nativeTenant)),
+    );
+  }
+
   private static async resetPasswordAndSignIn(token: string, password: string, remember: boolean) {
+    const userId = await AuthSvc.spendResetToken(token, password, async () => {});
+    // Resetting the password signs the user in (below), so it restores a scheduled account too.
+    const resetUser = await AuthRepo.findById(userId);
+    const deletionCancelled = await AuthSvc.restoreIfScheduled(resetUser);
+
+    const { accessToken, refreshToken } = loginToken(userId, remember);
+    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
+    await AuthRepo.createSession(userId, refreshToken, expiresAt);
+    await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: userId, payload: { method: "password_reset" } });
+
+    return { accessToken, refreshToken, deletionCancelled, userId };
+  }
+
+  /** Sets the new password from a reset token and ends every session. `assertSite` is the native
+   * market check (a no-op on the web). */
+  private static async spendResetToken(
+    token: string,
+    password: string,
+    assertSite: (owner: { id: string; role: Role }) => Promise<void>,
+  ): Promise<string> {
     // Refused before the token is spent: a reset opened in the other app must leave the password,
     // the token and every session untouched, so the same link still works from the right app.
     const owner = await AuthRepo.findUserByResetToken(token);
@@ -1001,6 +1060,7 @@ export default class AuthSvc {
       throw new HttpError("Invalid or expired reset token", 400);
     }
     AuthSvc.assertClientApp(owner);
+    await assertSite(owner);
 
     const hashedPassword = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
     const userId = await AuthRepo.consumeResetToken(token, hashedPassword);
@@ -1010,17 +1070,8 @@ export default class AuthSvc {
 
     await AuthRepo.deleteSessionsByUserId(userId);
     await SecurityAuditSvc.record({ action: "auth.password_reset", actorId: userId });
-    // Resetting the password signs the user in (below), so it restores a scheduled account too.
-    const resetUser = await AuthRepo.findById(userId);
-    const deletionCancelled = await AuthSvc.restoreIfScheduled(resetUser);
-
-    const { accessToken, refreshToken } = loginToken(userId, remember);
-    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
-    await AuthRepo.createSession(userId, refreshToken, expiresAt);
     await AuditSvc.record({ action: AuditAction.PasswordChanged, actorId: userId, payload: { via: "reset_link" } });
-    await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: userId, payload: { method: "password_reset" } });
-
-    return { accessToken, refreshToken, deletionCancelled, userId };
+    return userId;
   }
 
   /** Consumes the one-time login link sent in the account approval email (AdminSvc.transition) or
