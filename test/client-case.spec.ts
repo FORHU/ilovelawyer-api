@@ -873,6 +873,8 @@ describe("Client app cases", () => {
       "POST /cases/:caseId/evidence-suggestions",
       "PATCH /cases/:caseId/evidence-suggestions/:suggestionId",
       "POST /cases/:caseId/evidence/done",
+      "GET /cases/:caseId/map",
+      "POST /cases/:caseId/map/visit",
       "GET /cases/:caseId/documents/graph",
       "GET /cases/:caseId/documents/:documentId/local-graph",
       "GET /cases/:caseId/documents/:documentId/connections",
