@@ -28,7 +28,10 @@ export interface IntakeSource {
 
 export interface IntakeItem {
   id: string;
+  /** For a client-sourced account item, the client's exact clause: corrections and citations match on it. */
   text: string;
+  /** The same fact as a short third-person sentence, for showing. Absent on older files: show text. */
+  display?: string;
   sources: IntakeSource[];
 }
 

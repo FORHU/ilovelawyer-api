@@ -1,9 +1,9 @@
 import { distinctReplies, gapReply, isGapChoice, offeredAnswers, replyLabels, statedAlternatives } from "./intake-reply-choices";
 import { LANGUAGE_NAME, fitsLanguage, QUESTION_DETAILS, type PlanLanguage, type QuestionDetail, type QuestionPrompt } from "./client-questions-plan";
-import type { CaseIntake, IntakeFormFields, IntakePerson } from "../types/client-intake";
+import type { CaseIntake, IntakeFormFields, IntakeItem, IntakePerson } from "../types/client-intake";
 import { deriveFormFields, introducesSelf, isIntakeAside, isLocalityName, participantKind, INTAKE_FILE_TAG } from "./client-intake-extract";
 import { createHash } from "crypto";
-import { correctedTermsValue, currentTerms, MONEY_LITERAL, moneyKey } from "./intake-money";
+import { CASE_FACT_WORDING, correctedTermsValue, currentTerms, MONEY_LITERAL, moneyKey, rewordingOf } from "./intake-money";
 
 export interface FactEdit {
   detail: QuestionDetail;
@@ -141,6 +141,8 @@ export interface QuestionTurn {
 
 export interface InterpretedAnswer {
   answer: string | null;
+  /** The answer as a case fact, when the reader gave one with no unsourced amount. */
+  value?: string;
   town?: string;
   ukJurisdiction?: string;
   followUp?: QuestionPrompt;
@@ -149,7 +151,7 @@ export interface InterpretedAnswer {
   reply?: string;
 }
 
-const TERMS_DISPLAY = "Write a corrected terms value as a concise third-person case fact in the client's language. State the current amount with what it represents. Keep the client's exact wording and any retracted figure in evidence. Preserve other amounts with their distinct meanings, including any uncertainty.";
+const TERMS_DISPLAY = `Write every relationship, terms, reasonGiven, status and goal value as ${CASE_FACT_WORDING}. For terms, state the current amount with what it represents. Keep the client's exact wording and any retracted figure in evidence. Preserve other amounts with their distinct meanings, including any uncertainty. Names and places stay as plain names.`;
 
 export function answerPrompt(question: string, text: string, language: PlanLanguage, context: string): string {
   return `You organise a client's intake. Read the latest message as a possible correction, a direct answer, both, or a request for clarification. Write in ${LANGUAGE_NAME[language]}. No legal advice.
@@ -159,8 +161,9 @@ Current question: ${question}
 The client's answer: ${text}
 
 ${TERMS_DISPLAY}
-Return only JSON: {"answer":null,"town":null,"edits":[],"reply":null,"followUp":null}.
+Return only JSON: {"answer":null,"value":null,"town":null,"edits":[],"reply":null,"followUp":null}.
 - answer: quote the part of the latest message that answers the current question. Use null for an interruption, uncertainty, a request for help or ambiguity. For a location require an affirmative statement of where the events took place. For either a direct answer or a place correction, put the city or local area alone in town, exactly as named. On a UK case only, if the client names a town that unambiguously establishes the region in context, also give ukJurisdiction.
+- value: when answer is set, the answered detail for the case file, written as ${CASE_FACT_WORDING}. Null for a place or a name.
 - edits: record explicit corrections and facts volunteered about another detail in this turn. Each is {"detail":"${QUESTION_DETAILS.join("|")}","value":"complete updated value","answersQuestion":true or false}. Compare with the actual pending question and its follow-up. Set answersQuestion true only if the new information fully answers what was asked. An amount correction alone cannot answer a question about a reason. Preserve unrelated facts within a detail. For otherSide or witnesses give a people array of {"name":"exact name","kind":"client|opponent|witness|other|unknown"} including everyone still on that side and anyone reclassified. Reuse established names from the story. A self-identification must never add the speaker to the other side. When the speaker clarifies their own role, retain any other participant whose opposing role the account establishes. If changing quoted wording such as an amount, add "replace":{"before":"exact old wording","after":"exact new wording"}. Keep amounts with their meaning.
 - For every answersQuestion:true include "evidence", a verbatim quote from the latest client message supporting the completed detail. An assistant's question or a possible answer offered in a chip is never evidence.
 - reply: acknowledge the specific change briefly. If a detail or correction is unclear, ask one focused clarifying question and leave its value alone. For a correction-only turn the current question remains open unless the correction itself fully answered it.
@@ -338,7 +341,9 @@ export function parseTurn(raw: string, text: string, language: PlanLanguage, con
     const validTown = isLocalityName(p.town) || (!conversation && short(p.town, 100) && /^[\p{L}\p{M}\d .'’()-]+$/u.test(p.town));
     const town = validTown && contains(text, p.town) ? p.town.trim() : undefined;
     const ukJurisdiction = town && ["England and Wales", "Scotland", "Northern Ireland"].includes(p.ukJurisdiction) ? p.ukJurisdiction as string : undefined;
-    return { answer: p.answer?.trim() || null, town, ukJurisdiction, edits, reply: p.reply?.trim(), followUp,
+    // Checked against the question's context too: an answer can confirm an amount the story gave.
+    const value = p.answer ? rewordingOf(p.value, `${context}\n${text}`) : undefined;
+    return { answer: p.answer?.trim() || null, ...(value && fitsLanguage(value, language) && { value }), town, ukJurisdiction, edits, reply: p.reply?.trim(), followUp,
       ...(conversation ? { suggestions: helpSuggestions(p.reply, p, language, text, context) } : {}) };
   } catch {
     return null;
@@ -380,6 +385,11 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
   if (caseTitle && replacements.some(change => mentionsLiteral(caseTitle, change.before))) {
     intake.useCaseAreaForBriefTitle = true;
   }
+  // What the reading itself cited, before replaying corrections adds their messages to the items they change.
+  const citedByReading = new Map<object, Set<string>>();
+  for (const list of [fields.roleAndTerms, fields.relationship, fields.clientGoals, fields.reasonGiven, fields.currentStatus]) {
+    for (const i of list ?? []) citedByReading.set(i, new Set(i.sources.flatMap(s => s.kind === "CLIENT" && s.messageId ? [s.messageId] : [])));
+  }
   // A later correction names earlier spellings only to retire them. It brings someone back
   // only when one of its accepted edits gives that person a role.
   const rolesGiven = new Map<string, Set<string>>();
@@ -401,7 +411,7 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
       const edit: FactEdit = saved.detail === "terms"
         ? resolveTermsEdit(saved, (fields.roleAndTerms ?? []).filter(i => !fromLaterMessage(i)), turn.messageId)
         : resolveParticipantEdit(saved, intake.people);
-      const item = { id: editId(turn.messageId, edit.detail), text: edit.value, sources: [source] };
+      const item: IntakeItem = { id: editId(turn.messageId, edit.detail), text: edit.value, sources: [source] };
       if (edit.replace) {
         const { before, after } = edit.replace;
         const expression = before.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -433,6 +443,7 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
           for (const old of list ?? []) {
             if (!fromLaterMessage(old) && !describesCorrection(old.text, old.sources) && old.text !== corrected(old.text) && old.sources.length && old.sources.every((s) => s.kind === "CLIENT")) {
               old.text = corrected(old.text);
+              if ("display" in old && old.display) old.display = corrected(old.display);
               old.sources = [...old.sources.filter((s) => s.messageId !== source.messageId), source];
             }
           }
@@ -473,8 +484,16 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
         // A document can disagree with the client. Keep its independently sourced account.
         const prior = fields[key] ?? [];
         const documents = prior.filter(i => i.sources.some(s => s.kind === "DOCUMENT"));
-        const newer = prior.filter(i => fromLaterMessage(i) && !documents.includes(i));
-        fields[key] = [...documents, ...(edit.value ? [item] : []), ...newer];
+        // A reading that cites the correction itself was written with it: its items are as
+        // current as the edit, and worded for the case file. Otherwise the edit stands in.
+        const read = prior.filter(i => !documents.includes(i) && !!citedByReading.get(i)?.has(turn.messageId!));
+        const newer = prior.filter(i => fromLaterMessage(i) && !documents.includes(i) && !read.includes(i));
+        const current = read.length ? read : edit.value ? [item] : [];
+        const seen = new Set<string>();
+        fields[key] = [...documents, ...current, ...newer].filter(i => {
+          const wording = (i.display ?? i.text).trim().toLowerCase();
+          return !seen.has(wording) && !!seen.add(wording);
+        });
         if (key === "clientGoals") intake.goals = fields.clientGoals;
       }
       if (edit.detail === "place") fields.venue = edit.value || null;

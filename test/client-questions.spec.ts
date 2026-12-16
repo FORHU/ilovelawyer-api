@@ -274,6 +274,62 @@ describe("Client questions", () => {
       expect(result.people.map(p => p.name)).to.deep.equal(["Mina Vale"]);
     });
 
+    describe("case-file wording (#879)", () => {
+      const story = "I paid a £1,200 deposit. He kept £300 for cleaning and a scuffed wall. The flat was clean and the scuff was there when I moved in.";
+      const correction = "he actually kept £340, not £300.";
+      const messages = [
+        { id: "story", role: "user" as const, text: story, at: new Date(1) },
+        { id: "fix", role: "user" as const, text: correction, at: new Date(2) },
+      ];
+
+      it("shows a third-person fact while keeping the client's exact clause for citations and corrections", () => {
+        const parsed = parseIntakeReply(JSON.stringify({
+          accountDetails: [
+            { kind: "actualPayment", text: "I paid a £1,200 deposit.", display: "The client paid a £1,200 deposit.", sources: ["M1"] },
+            { kind: "laterDevelopment", text: "the scuff was there when I moved in", display: "The client says the scuff was there when they moved in.", sources: ["M1"] },
+            // An amount nobody stated is never shown: the exact clause is shown instead.
+            { kind: "amountInDispute", text: "He kept £300 for cleaning and a scuffed wall.", display: "The landlord kept £3,000.", sources: ["M1"] },
+          ],
+          reasonGiven: [{ text: "cleaning and a scuffed wall", display: "The landlord cited cleaning and a scuffed wall.", sources: ["M1"] }],
+        }), [], messages)!;
+        expect(parsed.roleAndTerms.map(i => [i.text, i.display])).to.deep.equal([
+          ["I paid a £1,200 deposit.", "The client paid a £1,200 deposit."],
+          ["He kept £300 for cleaning and a scuffed wall.", undefined],
+        ]);
+        expect(parsed.currentStatus.map(i => i.display)).to.deep.equal(["The client says the scuff was there when they moved in."]);
+        expect(parsed.reasonGiven[0]!.display).to.equal("The landlord cited cleaning and a scuffed wall.");
+      });
+
+      it("corrects the shown wording with the clause, and keeps a reading's own wording for a correction it already read", () => {
+        const kept = { kind: "amountInDispute", text: "He kept £300 for cleaning and a scuffed wall.", display: "The landlord kept £300 for cleaning and a scuffed wall.", sources: ["M1"] };
+        const edit = { detail: "terms" as const, value: "he actually kept £340", evidence: correction, replace: { before: "£300", after: "£340" } };
+        const turns = [{ id: "fix", messageId: "fix", answer: correction, skipped: false, question: "", why: "", edits: [edit] }];
+        const order = new Map(messages.map((m, i) => [m.id, i]));
+        const fileOf = (accountDetails: unknown[], reasonGiven: unknown[] = []) => {
+          const parsed = parseIntakeReply(JSON.stringify({ accountDetails, reasonGiven }), [], messages)!;
+          return { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) };
+        };
+        // A stale reading: the edit stands in, and the old amount is replaced in the shown wording too.
+        const stale = applyFactEdits(fileOf([kept]) as any, turns, order);
+        expect(JSON.stringify(stale.formFields.roleAndTerms)).to.not.include("£300");
+        // A reading written with the correction already has the worded fact: it is shown as it is, once.
+        const reason = { text: "cleaning and a scuffed wall", display: "The landlord cited cleaning and a scuffed wall.", sources: ["M1", "M2"] };
+        const read = applyFactEdits(fileOf([{ kind: "amountInDispute", text: "he actually kept £340, not £300", display: "The landlord kept £340 of the deposit.", sources: ["M2"] }],
+          [reason, { ...reason, text: "for cleaning and a scuffed wall" }]) as any,
+          [{ ...turns[0]!, edits: [edit, { detail: "reasonGiven" as const, value: "cleaning and a scuffed wall", evidence: correction }] }], order);
+        expect(read.formFields.roleAndTerms.map(i => i.display ?? i.text)).to.deep.equal(["The landlord kept £340 of the deposit."]);
+        expect(read.formFields.reasonGiven.map(i => i.display ?? i.text)).to.deep.equal(["The landlord cited cleaning and a scuffed wall."]);
+      });
+
+      it("records an interview answer as a case fact, never one with an amount the client didn't give", () => {
+        const reply = (value: string) => JSON.stringify({ answer: "The receipt doesn't name a scheme, so I can't tell.", value, edits: [], reply: null });
+        const text = "The receipt doesn't name a scheme, so I can't tell.";
+        expect(parseTurn(reply("The client does not know which deposit scheme was used."), text, "en", "")?.value)
+          .to.equal("The client does not know which deposit scheme was used.");
+        expect(parseTurn(reply("The deposit of £900 was not protected."), text, "en", "")?.value).to.equal(undefined);
+      });
+    });
+
     it("drops every earlier spelling after a chain of renames, even when a fresh extraction cites a later correction for it", () => {
       // #878: Hartley -> Hartwell -> Hartwood -> Hartfield. The fresh reading lists the first spelling and
       // cites the later corrections that mention it. A correction only reintroduces someone it gives a role.

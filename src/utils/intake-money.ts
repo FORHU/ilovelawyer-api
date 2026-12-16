@@ -37,7 +37,20 @@ export function moneyKey(literal: string): string {
   return Number.isSafeInteger(won) ? `₩${won}` : compact;
 }
 
-type MoneyCorrection = { before: string; after: string; affirmed: string };
+/** How every case fact shown to the client is worded, wherever it is written. */
+export const CASE_FACT_WORDING = "a short third-person case fact in the client's language that reads on its own as a complete sentence, not their words as typed: no first person, no conversational phrasing, no retracted figure. Keep names and amounts exactly as written";
+
+/** A reworded fact must not introduce an amount its source doesn't state. Amounts are
+ * also what corrections find and replace, so they have to survive the rewording. */
+export function rewordingOf(display: unknown, source: string, limit = 300): string | undefined {
+  if (typeof display !== "string") return undefined;
+  const text = display.trim();
+  if (!text || text.length > limit) return undefined;
+  const sourced = new Set((source.match(MONEY_LITERAL) ?? []).map(moneyKey));
+  return (text.match(MONEY_LITERAL) ?? []).every(amount => sourced.has(moneyKey(amount))) ? text : undefined;
+}
+
+type MoneyCorrection ={ before: string; after: string; affirmed: string };
 const QUOTATION = /“[^”]*”|"[^"]*"|‘[^’]*’|(?<!\w)'[^'\n]*'(?!\w)/gu;
 
 /** Recognise explicit corrections between adjacent currency literals. Other amounts in

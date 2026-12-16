@@ -17,7 +17,7 @@ import { randomUUID } from "crypto";
 import { reviewPartyRoles } from "./intake-party-review";
 import { caseBasics } from "../utils/client-intake-basics";
 import { answerPrompt, applyFactEdits, END_TURN_REVIEW, FOLLOW_UP_RULES, SUGGESTED_REPLIES, conversationPrompt, parseConversationReview, reviewConversationPrompt, parseTurn, resolveCaseEdit, resolveParticipantEdit, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
-import { correctedTermsValue } from "../utils/intake-money";
+import { CASE_FACT_WORDING, correctedTermsValue, rewordingOf } from "../utils/intake-money";
 import {
   QUESTION_PLAN_VERSION,
   buildQuestionsPrompt,
@@ -649,7 +649,7 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
     const thread = await IntakeChatRepo.listByCase(caseId);
     const messages = thread.filter((m) => m.role === "user" && m.content.trim());
     if (!messages.length) return false;
-    const input = `The client updated their account. Which pending questions are fully answered by their own words? Use their most recent account, including corrections. For each completed question copy its id and a verbatim quote from one client message. Leave partial, ambiguous or superseded answers out. The assistant's questions provide context only. Return only {"covered":[{"id":"...","quote":"..."}]} or {"covered":[]}.\nPending questions: ${JSON.stringify(pending.map(currentOf))}\nConversation oldest first:\n${conversationLines(thread)}`;
+    const input = `The client updated their account. Which pending questions are fully answered by their own words? Use their most recent account, including corrections. For each completed question copy its id and a verbatim quote from one client message, and give value: the answer written as ${CASE_FACT_WORDING}. Leave partial, ambiguous or superseded answers out. The assistant's questions provide context only. Return only {"covered":[{"id":"...","quote":"...","value":"..."}]} or {"covered":[]}.\nPending questions: ${JSON.stringify(pending.map(currentOf))}\nConversation oldest first:\n${conversationLines(thread)}`;
     try {
       const reply = await callChatWonderRest(input, await getChatWonderSessionId(), undefined, workspace.tenantCode,
         { audience: "clients", usage: { feature: "clientQuestionsCheck", userId, caseId } });
@@ -665,7 +665,8 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
         if (q.followUp?.status === "OPEN") Object.assign(q.followUp, { status: "ANSWERED", answer: entry.quote });
         else q.answer = entry.quote;
         q.status = "ANSWERED";
-        const value = q.detail === "terms" ? resolveCaseEdit({ detail: "terms", value: entry.quote }, intake, source.id).value : entry.quote;
+        const worded = ["otherSide", "witnesses", "place"].includes(q.detail) ? undefined : rewordingOf(entry.value, entry.quote);
+        const value = worded ?? (q.detail === "terms" ? resolveCaseEdit({ detail: "terms", value: entry.quote }, intake, source.id).value : entry.quote);
         q.storyAnswer = { messageId: source.id, value };
       }
       plan.accountCheckedAt = intake.generatedAt;
@@ -737,7 +738,9 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
       }
     }
     const place: Pick<ClientCaseChanges, "ukJurisdiction" | "outsideUk" | "where"> = {};
-    let value = result.answer;
+    // The case file shows the answer as a fact; the client's own words stay in the chat and in answer.
+    let value = question.detail === "place" || question.detail === "otherSide" || question.detail === "witnesses" || chip
+      ? result.answer : result.value ?? result.answer;
     let follow = value && !onFollowUp ? (chip ? plannedFollowUp(question, chip, workspace.tenantCode).followUp : result.followUp) : undefined;
     if (value && question.detail === "place") {
       if (onFollowUp || workspace.tenantCode !== "UK") {
