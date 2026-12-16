@@ -161,30 +161,22 @@ export default class IntakeChatRepo {
     return row ? openIntakeMessage(row) : row;
   }
 
-  /** Ends a turn that never got its full answer (Stop, or a failure) and gives the client back the
-   * credit it cost — PENDING -> CANCELLED/FAILED and the refund in ONE transaction, the status
-   * flip conditional on the turn still being PENDING. Whoever ends the turn first (Stop, the
-   * worker, the stale sweep) wins; everyone after gets false and refunds nothing, so a turn is
-   * refunded at most once. A KR case's turn cost nothing (ClientBillingSvc.chargesChatCredits), so
-   * nothing goes back. */
+  /** Ends a turn that never got its full answer (Stop, or a failure): PENDING -> CANCELLED/FAILED,
+   * conditional on the turn still being PENDING. Whoever ends the turn first (Stop, the worker, the
+   * stale sweep) wins; everyone after gets false. */
   static async endPendingTurn(messageId: string, caseId: string, status: "FAILED" | "CANCELLED"): Promise<boolean> {
     return prisma.$transaction(async (tx) => {
       const { count } = await tx.intakeMessage.updateMany({
         where: { id: messageId, caseId, role: "user", replyStatus: "PENDING" },
         data: { replyStatus: status, pendingReplyContent: null },
       });
-      if (count !== 1) return false;
-      await tx.case.updateMany({
-        where: { id: caseId, NOT: { organization: { is: { tenant: { is: { code: "KR" } } } } } },
-        data: { clientCredits: { increment: 1 } },
-      });
-      return true;
+      return count === 1;
     });
   }
 
   /** Saves the answer and marks its turn DONE in one transaction — only while the turn is still
-   * PENDING. Null when the turn was already stopped or failed (and refunded): that answer is
-   * dropped, so a late worker never delivers an answer the client got their credit back for. */
+   * PENDING. Null when the turn was already stopped or failed: that answer is dropped, so a late
+   * worker never delivers an answer to a turn that already ended. */
   static async completeTurn(parentMessageId: string, caseId: string, content: string, suggestions: string[] = []) {
     return prisma.$transaction(async (tx) => {
       const { count } = await tx.intakeMessage.updateMany({

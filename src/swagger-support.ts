@@ -200,7 +200,6 @@ export const supportSchemas: Schemas = {
         },
       },
       hasPassword: { type: "boolean", description: "False for a Google account: DELETE /users/me and the export take no password" },
-      creditsRemaining: { type: "integer", description: "Chat Credits across the client's active cases, which deletion loses without a refund" },
     },
   },
   SupportActionResult: {
@@ -220,7 +219,6 @@ export const supportSchemas: Schemas = {
                 kind: { type: "string", enum: ["CASE", "TOP_UP"] },
                 status: { type: "string", enum: ["PENDING", "SUCCEEDED", "FAILED"] },
                 amount: { type: "object", properties: { amountMinor: { type: "integer" }, currency: { type: "string" } } },
-                credits: { type: "integer" },
                 caseId: { type: "string", nullable: true },
                 caseTitle: { type: "string", nullable: true },
                 createdAt: { type: "string", format: "date-time" },
@@ -229,11 +227,6 @@ export const supportSchemas: Schemas = {
             },
           },
         },
-      },
-      {
-        type: "object",
-        title: "SHOW_CREDITS",
-        properties: { cases: { type: "array", items: { type: "object", properties: { caseId: { type: "string" }, title: { type: "string" }, credits: { type: "integer" } } } } },
       },
       {
         type: "object",
@@ -539,7 +532,7 @@ export const supportPaths: Paths = {
       security,
       ...built("ilovelawyer-api#640"),
       responses: {
-        200: { description: "Blocking requests, whether a password is needed, and credits that would be lost", content: json(ref("SupportDeletionCheck")) },
+        200: { description: "Blocking requests, and whether a password is needed", content: json(ref("SupportDeletionCheck")) },
         401: err("No session"),
         403: err("Not a client account (CLIENT_ACCOUNT_ONLY)"),
       },
@@ -550,10 +543,10 @@ export const supportPaths: Paths = {
       tags: [TAG],
       summary: "Run a Support Action for the signed-in client",
       description:
-        "CHECK_PAYMENT, SHOW_CREDITS, SHOW_LAWYER_REQUESTS and SEND_PASSWORD_RESET. The result's shape is fixed per key (SupportActionResult). CHECK_PAYMENT re-checks a PENDING Stripe payment with Stripe and settles it if it has moved on. EXPORT_MY_DATA, DELETE_MY_ACCOUNT and OPEN_TICKET are client-direct: 400 ACTION_NOT_DISPATCHABLE. Call POST /users/me/export, DELETE /users/me (after the deletion check) and POST /client/support/ticket/messages. Any other key is 404 UNKNOWN_ACTION.",
+        "CHECK_PAYMENT, SHOW_LAWYER_REQUESTS and SEND_PASSWORD_RESET. The result's shape is fixed per key (SupportActionResult). CHECK_PAYMENT re-checks a PENDING Stripe payment with Stripe and settles it if it has moved on. EXPORT_MY_DATA, DELETE_MY_ACCOUNT and OPEN_TICKET are client-direct: 400 ACTION_NOT_DISPATCHABLE. Call POST /users/me/export, DELETE /users/me (after the deletion check) and POST /client/support/ticket/messages. Any other key is 404 UNKNOWN_ACTION.",
       security,
       ...built("ilovelawyer-api#640"),
-      parameters: [{ name: "key", in: "path", required: true, schema: { type: "string", enum: ["CHECK_PAYMENT", "SHOW_CREDITS", "SHOW_LAWYER_REQUESTS", "SEND_PASSWORD_RESET"] } }],
+      parameters: [{ name: "key", in: "path", required: true, schema: { type: "string", enum: ["CHECK_PAYMENT", "SHOW_LAWYER_REQUESTS", "SEND_PASSWORD_RESET"] } }],
       responses: {
         200: { description: "The action's result", content: json(ref("SupportActionResult")) },
         400: err("ACTION_NOT_DISPATCHABLE"),

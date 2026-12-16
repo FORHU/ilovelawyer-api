@@ -118,7 +118,7 @@ export default class IntakeChatSvc {
     };
   }
 
-  /** Enqueues a turn on the intake pipeline's own queue. Credit spend/refund and attachment
+  /** Enqueues a turn on the intake pipeline's own queue. Attachment
    * ownership checks stay in ClientCaseSvc.sendMessage (the caller) — this only owns the
    * generation job itself, same split of responsibility ChatSvc.enqueueChatGeneration had.
    *
@@ -193,8 +193,8 @@ export default class IntakeChatSvc {
       throw new HttpError("Message not found", 404);
     }
 
-    // Refunds the turn's credit along with the flip, once — a second Stop, or a Stop that lost to
-    // the worker's own DONE/FAILED, gets false here and refunds nothing.
+    // Ends the turn once — a second Stop, or a Stop that lost to the worker's own DONE/FAILED,
+    // gets false here and changes nothing.
     const cancelled = await IntakeChatRepo.endPendingTurn(messageId, caseId, "CANCELLED");
     if (!cancelled) {
       const current = await IntakeChatRepo.findReplyState(messageId);
@@ -224,8 +224,7 @@ export default class IntakeChatSvc {
 
   /** Deletes a message from the case's chat — a user turn together with the answer to it, or just
    * an answer. Refused (409) while any answer in the case is still being written (Stop it first):
-   * the running job holds the old session, which still remembers what's being deleted. Never
-   * refunds: the credit paid for an answer the client got. The case's Chat Wonder session is
+   * the running job holds the old session, which still remembers what's being deleted. The case's Chat Wonder session is
    * dropped so the AI forgets what was deleted: the next turn starts a new session and is handed
    * the chat as it now stands. The deleted turn's recordings are removed from S3 as well. */
   static async deleteMessage(workspace: ClientWorkspace, caseId: string, messageId: string): Promise<void> {
@@ -583,7 +582,7 @@ export default class IntakeChatSvc {
     if (existing) return existing;
 
     // Saved only if the turn is still PENDING: one the client stopped, or the stale sweep failed,
-    // has had its credit back, so its answer is dropped rather than delivered.
+    // has ended, so its answer is dropped rather than delivered.
     const assistantMessage = await IntakeChatRepo.completeTurn(p.parentMessageId, p.caseId, p.fullResponse.trim(), p.suggestions);
     if (!assistantMessage) {
       logger.info("Intake chat generation: turn ended before its answer was saved, dropping reply", { jobId: p.parentMessageId, caseId: p.caseId });

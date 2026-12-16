@@ -213,7 +213,7 @@ export async function sweepStalePendingIntakeChats(): Promise<void> {
 
   for (const message of stale) {
     try {
-      // Refunds the turn's credit with the flip; false when the turn ended in the meantime (a
+      // Ends the turn once; false when the turn ended in the meantime (a
       // Stop, or the worker finishing) — then it isn't this sweep's to fail or announce.
       const failed = await IntakeChatRepo.endPendingTurn(message.id, message.caseId, "FAILED");
       if (failed && message.userId) {

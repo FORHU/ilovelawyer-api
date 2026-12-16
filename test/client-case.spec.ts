@@ -9,8 +9,6 @@ import type { Request } from "express";
 import prisma from "../src/lib/prisma";
 import ClientCaseSvc, { type ClientWorkspace } from "../src/services/client-case.service";
 import ClientCaseRepo from "../src/repositories/client-case.repository";
-import ClientPaymentRepo from "../src/repositories/client-payment.repository";
-import ClientBillingSvc from "../src/services/client-billing.service";
 import OrganizationMemberRepo from "../src/repositories/organization-member.repository";
 import AuthRepo from "../src/repositories/auth.repository";
 import OrganizationSvc from "../src/services/organization.service";
@@ -66,7 +64,6 @@ function caseRow(overrides: Record<string, unknown> = {}) {
     parties: [{ id: "p1", name: "Acme Ltd", designation: "Opposing party" }],
     documents: [{ id: "d1", name: "Contract.pdf", ragStatus: "READY", createdAt: new Date("2026-10-20") }],
     consultations: [{ id: "cons-1" }],
-    clientCredits: 50,
     createdAt: new Date("2026-10-20"),
     updatedAt: new Date("2026-10-21"),
     ...overrides,
@@ -180,21 +177,16 @@ describe("Client app cases", () => {
     let calls: Record<string, unknown[]>;
     let live: { id: string; status: string } | null;
     let caseDocs: { id: string; name: string; ragStatus: string }[];
-    let creditsSpent: number;
 
     beforeEach(() => {
       live = null;
       caseDocs = [];
-      creditsSpent = 0;
       const fns = [
         stash(ClientCaseRepo, ["findById", "findAnyById", "list", "clearReadiness"]),
         stash(CaseSvc, ["create", "update", "archive", "unarchive", "delete"]),
         stash(ClientRequestSvc, ["withdraw", "withdrawBeforeCaseDeleted"]),
         stash(ClientRequestNotifySvc, ["tellCaseDeleted"]),
         stash(IntakeChatSvc, ["listMessages", "enqueueIntakeGeneration"]),
-        // Credits are test/client-billing.spec.ts's; here a new case starts with 50.
-        stash(ClientPaymentRepo, ["spendCredit", "addCredits"]),
-        stash(ClientBillingSvc, ["pricing"]),
         stash(DocumentSvc, ["create"]),
         stash(DocumentRepo, ["findManyForCase"]),
         stash(ClientRequestRepo, ["findEngagedLawyerForCase", "findLiveForCase"]),
@@ -202,16 +194,10 @@ describe("Client app cases", () => {
         stash(CaseAreaRepo, ["list"]),
       ];
       (CaseAreaRepo as any).list = async () => CASE_AREAS;
-      (ClientBillingSvc as any).pricing = async () => ({ case: { credits: 50 }, topUpPacks: [], defaultPackId: null });
-      (ClientPaymentRepo as any).spendCredit = async () => {
-        creditsSpent++;
-        return true;
-      };
       (DocumentRepo as any).findManyForCase = async (...args: unknown[]) => {
         calls.findManyForCase = args;
         return caseDocs.filter((d) => (args[0] as string[]).includes(d.id));
       };
-      (ClientPaymentRepo as any).addCredits = async () => 50;
       (DocumentSvc as any).create = async () => ({ id: "d2", name: "Payslip.pdf", ragStatus: "PENDING", createdAt: new Date("2026-10-22") });
       (ClientRequestRepo as any).findEngagedLawyerForCase = async () => null;
       (ClientRequestRepo as any).findLiveForCase = async () => live;
@@ -269,12 +255,12 @@ describe("Client app cases", () => {
           jurisdiction: "Leeds",
           clientSide: "CLAIMANT",
           parties: [{ name: "Acme Ltd", designation: "Opposing party" }],
-          // Free: no payment, and the case is written with the tenant's new-case credits.
-          clientCredits: 50,
+          // Free: no payment and no credits.
         },
       ]);
       expect(calls.enqueue).to.equal(undefined);
-      expect(dto).to.include({ id: "case-1", title: "Dismissed without notice", area: "EMPLOYMENT", where: "Leeds", credits: 50 });
+      expect(dto).to.include({ id: "case-1", title: "Dismissed without notice", area: "EMPLOYMENT", where: "Leeds" });
+      expect(dto).to.not.have.property("credits");
       expect(dto.areas).to.deep.equal([{ code: "EMPLOYMENT", name: "Employment" }]);
       expect(dto.others).to.deep.equal([{ id: "p1", name: "Acme Ltd", role: "Opposing party" }]);
       expect(dto.documents).to.deep.equal([
@@ -383,36 +369,9 @@ describe("Client app cases", () => {
       expect(calls.findManyForCase).to.equal(undefined);
     });
 
-    describe("KR has no chat credit limit (#291)", () => {
-      const kr: ClientWorkspace = { ...workspace, tenantCode: "KR" };
-
-      it("sends a message without spending a credit, even with none left", async () => {
-        (ClientPaymentRepo as any).spendCredit = async () => false;
-        await ClientCaseSvc.sendMessage(kr, "u1", "case-1", "What are my rights?");
-        expect(calls.enqueue).to.deep.equal([kr, "u1", "case-1", "What are my rights?", undefined]);
-      });
-
-      it("sends a voice message without spending a credit", async () => {
-        (ClientPaymentRepo as any).spendCredit = async () => false;
-        await ClientCaseSvc.sendVoiceMessage(kr, "u1", "case-1", "voice-messages/case-1/a.webm");
-        expect(calls.enqueue).to.not.equal(undefined);
-      });
-
-      it("refunds nothing when the message can't be queued", async () => {
-        let refunded = 0;
-        (ClientPaymentRepo as any).addCredits = async () => ++refunded;
-        (IntakeChatSvc as any).enqueueIntakeGeneration = async () => {
-          throw new Error("queue down");
-        };
-        await ClientCaseSvc.sendMessage(kr, "u1", "case-1", "Hi").catch(() => {});
-        expect(creditsSpent).to.equal(0);
-        expect(refunded).to.equal(0);
-      });
-
-      it("still refuses a UK message with no credits left", async () => {
-        (ClientPaymentRepo as any).spendCredit = async () => false;
-        expect(await errorOf(ClientCaseSvc.sendMessage(workspace, "u1", "case-1", "Hi"))).to.deep.include({ status: 402, code: "OUT_OF_CREDITS" });
-      });
+    it("asks the AI on every site without any credit check", async () => {
+      await ClientCaseSvc.sendMessage({ ...workspace, tenantCode: "KR" }, "u1", "case-1", "What are my rights?");
+      expect(calls.enqueue).to.not.equal(undefined);
     });
 
     describe("sending documents with a message", () => {
@@ -421,10 +380,9 @@ describe("Client app cases", () => {
         await ClientCaseSvc.sendMessage(workspace, "u1", "case-1", "Read this", ["d1"]);
         expect(calls.findManyForCase).to.deep.equal([["d1"], "case-1", firmScope("org-personal")]);
         expect(calls.enqueue).to.deep.equal([workspace, "u1", "case-1", "Read this", ["d1"]]);
-        expect(creditsSpent).to.equal(1);
       });
 
-      it("refuses a document still being read, by name, and keeps the credit", async () => {
+      it("refuses a document still being read, by name", async () => {
         caseDocs = [
           { id: "d1", name: "Contract.pdf", ragStatus: "READY" },
           { id: "d2", name: "Payslip.pdf", ragStatus: "PENDING" },
@@ -435,7 +393,6 @@ describe("Client app cases", () => {
         expect(err.message).to.equal("Still reading Payslip.pdf. Send again once it's ready.");
         expect(err.details).to.deep.equal({ documents: [{ id: "d2", name: "Payslip.pdf", status: "PENDING" }] });
         expect(calls.enqueue).to.equal(undefined);
-        expect(creditsSpent).to.equal(0);
       });
 
       it("names every document not ready, and says when one couldn't be read", async () => {
@@ -448,11 +405,10 @@ describe("Client app cases", () => {
         expect(err.message).to.equal("Still reading A.pdf and B.pdf. Send again once they're ready. We couldn't read C.pdf. Upload it again to use it.");
       });
 
-      it("404s a document that isn't on this case, without spending a credit", async () => {
+      it("404s a document that isn't on this case", async () => {
         caseDocs = [{ id: "d1", name: "Contract.pdf", ragStatus: "READY" }];
         expect(await errorOf(ClientCaseSvc.sendMessage(workspace, "u1", "case-1", "Read this", ["d1", "other-case-doc"]))).to.deep.include({ status: 404 });
         expect(calls.enqueue).to.equal(undefined);
-        expect(creditsSpent).to.equal(0);
       });
 
       it("takes a repeated id once", async () => {
@@ -833,7 +789,6 @@ describe("Client app cases", () => {
 
   it("serves exactly these routes", () => {
     expect(listRoutes(clientRoute).map((r) => `${r.method} ${r.path}`)).to.deep.equal([
-      "GET /pricing",
       "GET /support/content",
       "GET /support/actions/deletion-check",
       "POST /support/actions/:key",

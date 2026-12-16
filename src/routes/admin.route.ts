@@ -8,7 +8,6 @@ import LlmUsageCtrl from "../controllers/llm-usage.controller";
 import PersonaRoutingOverrideCtrl from "../controllers/persona-routing-override.controller";
 import ClientBillingAdminCtrl from "../controllers/client-billing-admin.controller";
 import ClientRequestAdminCtrl from "../controllers/client-request-admin.controller";
-import ClientPricingAdminCtrl from "../controllers/client-pricing-admin.controller";
 import LawyerPricingAdminCtrl from "../controllers/lawyer-pricing-admin.controller";
 import PayoutAdminCtrl from "../controllers/payout-admin.controller";
 import PracticeAreaAdminCtrl from "../controllers/practice-area-admin.controller";
@@ -91,14 +90,6 @@ router.patch("/settings/tenants/:code/payment-plans/:planId", asyncHandler(Admin
 router.delete("/settings/tenants/:code/payment-plans/:planId", asyncHandler(AdminCtrl.deactivatePaymentPlan));
 router.post("/tenants/:code/approve-pending", asyncHandler(AdminCtrl.approvePending));
 
-// The client app's per-tenant prices and promo codes (ClientPricingSvc).
-router.get("/settings/client-pricing", asyncHandler(ClientPricingAdminCtrl.get));
-router.patch("/settings/tenants/:code/client-pricing/case", asyncHandler(ClientPricingAdminCtrl.updateCase));
-router.post("/settings/tenants/:code/client-pricing/packs", asyncHandler(ClientPricingAdminCtrl.createPack));
-router.patch("/settings/client-pricing/packs/:id", asyncHandler(ClientPricingAdminCtrl.updatePack));
-router.post("/settings/client-pricing/packs/:id/default", asyncHandler(ClientPricingAdminCtrl.setDefaultPack));
-router.post("/settings/tenants/:code/client-promos", asyncHandler(ClientPricingAdminCtrl.createPromo));
-router.patch("/settings/client-promos/:id", asyncHandler(ClientPricingAdminCtrl.updatePromo));
 // What lawyers pay per tenant: the introduction fee and the AI top-up packs (LawyerPricingSvc, #598).
 router.get("/settings/lawyer-pricing", asyncHandler(LawyerPricingAdminCtrl.get));
 router.patch("/settings/tenants/:code/lawyer-pricing/intro-fee", asyncHandler(LawyerPricingAdminCtrl.updateIntroFee));

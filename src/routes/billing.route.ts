@@ -1,7 +1,7 @@
 import express from "express";
 import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
-import ClientPricingSvc from "../services/client-pricing.service";
+import { clientTenantId } from "../services/client-tenant";
 import OrganizationChargeSvc from "../services/organization-charge.service";
 
 // Billing reads that belong to no one organization (#516). A firm's own billing is under
@@ -15,7 +15,7 @@ router.use(validSession);
 router.get(
   "/top-up-packs",
   asyncHandler(async (req, res) => {
-    const tenantId = await ClientPricingSvc.tenantIdForClient(req.user.userId);
+    const tenantId = await clientTenantId(req.user.userId);
     res.status(200).json(await OrganizationChargeSvc.topUpPacks(tenantId));
   }),
 );

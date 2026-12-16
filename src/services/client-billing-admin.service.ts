@@ -30,7 +30,7 @@ function sumRefunds(payment: AdminClientPaymentRow, status: "PENDING" | "SUCCEED
  * and chat credit top-ups clients pay, not the lawyer's per-case fee (ilovelawyer-api#520). Read
  * endpoints mirror the admin LLM usage ones. Refunds go through Stripe, by the payment's stored
  * provider, and are audited (admin.client_payment.refunded). A refund gives back money only: the
- * case and its credits stay, so an admin who wants them gone does that separately.
+ * case stays, so an admin who wants it gone does that separately.
  */
 export default class ClientBillingAdminSvc {
   static async list(filter: ClientBillingFilter, page: number, pageSize: number) {
@@ -82,7 +82,7 @@ export default class ClientBillingAdminSvc {
     };
   }
 
-  /** One client: who they are, their totals, their cases' credits, and a page of their payments. */
+  /** One client: who they are, their totals, their cases, and a page of their payments. */
   static async client(userId: string, page: number, pageSize: number) {
     const user = await ClientBillingAdminRepo.findClient(userId);
     if (!user) throw new HttpError("User not found", 404);
@@ -96,7 +96,7 @@ export default class ClientBillingAdminSvc {
       user,
       totals: summary.totals,
       counts: summary.counts,
-      cases: cases.map((c) => ({ id: c.id, title: c.caseName, credits: c.clientCredits, createdAt: c.createdAt })),
+      cases: cases.map((c) => ({ id: c.id, title: c.caseName, createdAt: c.createdAt })),
       payments,
     };
   }

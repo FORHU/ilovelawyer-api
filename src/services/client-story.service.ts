@@ -34,7 +34,7 @@ export interface StoryStarted {
  * which replays the story as earlier conversation (IntakeChatSvc.earlierConversationBlock), so the
  * AI carries on from it instead of asking again.
  *
- * Neither call spends a chat credit: no chat answer is generated. The extraction counts against
+ * No chat answer is generated. The extraction counts against
  * the case's AI budget like every intake run, never against the daily Update cap.
  */
 export default class ClientStorySvc {

@@ -33,7 +33,7 @@ export { evidenceStateOf as stateOf, type EvidenceState, type EvidenceSuggestion
  * lawyer analysis never replaces them, the lawyer sees what the client was asked for, and an upload
  * that carries one's id marks it filled (ClientCaseSvc.addDocument).
  *
- * No chat credit is spent: the call counts toward the case's AI usage like the intake reading.
+ * The call counts toward the case's AI usage like the intake reading.
  */
 export default class ClientEvidenceSvc {
   /** The old flat-folder move (PATCH documents/category), kept for the mobile app: puts the

@@ -10,7 +10,7 @@ import logger from "../utils/logger";
 
 /** The actions POST /client/support/actions/:key runs. The rest are client-direct (the client calls
  * the endpoint that already does it): export and delete on /users/me, a ticket on /client/support/ticket. */
-export const CLIENT_DISPATCHABLE_ACTIONS = ["CHECK_PAYMENT", "SHOW_CREDITS", "SHOW_LAWYER_REQUESTS", "SEND_PASSWORD_RESET"] as const;
+export const CLIENT_DISPATCHABLE_ACTIONS = ["CHECK_PAYMENT", "SHOW_LAWYER_REQUESTS", "SEND_PASSWORD_RESET"] as const;
 export type ClientDispatchableAction = (typeof CLIENT_DISPATCHABLE_ACTIONS)[number];
 
 /** The actions POST /support/actions/:key runs for someone who isn't signed in. */
@@ -50,8 +50,6 @@ export default class SupportActionSvc {
     switch (key) {
       case "CHECK_PAYMENT":
         return SupportActionSvc.checkPayment(input.userId);
-      case "SHOW_CREDITS":
-        return SupportActionSvc.showCredits(input.workspaceId);
       case "SHOW_LAWYER_REQUESTS":
         return SupportActionSvc.showLawyerRequests(input.userId);
       case "SEND_PASSWORD_RESET":
@@ -79,19 +77,12 @@ export default class SupportActionSvc {
         kind: row.kind,
         status: row.status,
         amount: money(row.amountMinor, row.currency),
-        credits: row.credits,
         caseId: row.caseId,
         caseTitle: row.case?.caseName ?? null,
         createdAt: row.createdAt,
         failureReason: row.failureReason,
       })),
     };
-  }
-
-  /** Chat credits left on each active case. */
-  static async showCredits(workspaceId: string) {
-    const cases = await SupportActionRepo.creditsByCase(workspaceId);
-    return { cases: cases.map((c) => ({ caseId: c.id, title: c.caseName, credits: c.clientCredits })) };
   }
 
   /** The client's latest lawyer requests, with the status as the app shows it and when it lapses. */
@@ -123,18 +114,10 @@ export default class SupportActionSvc {
   }
 
   /** The step before the chat deletes the account: what blocks it, whether a password is needed (not for
-   * a Google account), and the credits that would be lost. */
-  static async deletionCheck(userId: string, workspaceId: string) {
-    const [blocking, account, cases] = await Promise.all([
-      DeletionBlockSvc.openLawyerRequests(userId),
-      SupportActionRepo.emailOf(userId),
-      SupportActionRepo.creditsByCase(workspaceId),
-    ]);
-    return {
-      blocking,
-      hasPassword: !!account?.password && !isGoogleSsoAccount(account),
-      creditsRemaining: cases.reduce((sum, c) => sum + c.clientCredits, 0),
-    };
+   * a Google account). */
+  static async deletionCheck(userId: string) {
+    const [blocking, account] = await Promise.all([DeletionBlockSvc.openLawyerRequests(userId), SupportActionRepo.emailOf(userId)]);
+    return { blocking, hasPassword: !!account?.password && !isGoogleSsoAccount(account) };
   }
 
   /**

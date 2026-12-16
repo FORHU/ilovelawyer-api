@@ -191,7 +191,6 @@ function toDto(row: ClientCaseRow, label: (codes: string[]) => CaseAreaRef[], te
     side: row.clientSide,
     others: row.parties.map((p) => ({ id: p.id, name: p.name, role: p.designation })),
     documents: row.documents.map(d => toDocumentDto(d, tenantCode)),
-    credits: row.clientCredits,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -269,8 +268,7 @@ function unchecked(ukJurisdiction: string | null, site: string, unavailable = fa
  * in their personal workspace on the client tenant, with one Consultation that the chat runs in,
  * so the AI, document extraction and access rules are the same ones lawyers use. This is a thin,
  * client-shaped layer over CaseSvc, ChatSvc and DocumentSvc. Its own rules: only your own cases,
- * a case is free and starts with the tenant's chat credits, and each message to the AI takes one
- * (ClientBillingSvc), with top-ups for more.
+ * and a case and its AI chat are free (no credits; the chat rate limit bounds it).
  */
 export default class ClientCaseSvc {
   /** The workspace every client request runs in, made the first time it's needed, in the account's
@@ -355,12 +353,10 @@ export default class ClientCaseSvc {
     return { gaps, suggestion: picked };
   }
 
-  /** Cases are free: a new one starts with the chat credits an admin set for the client's tenant
-   * (the B2C_CASE row, ClientPricingSvc), written with the case itself. */
+  /** Cases are free, and so is the AI chat in them: no credits, only the chat rate limit. */
   static async create(workspace: ClientWorkspace, userId: string, input: NewClientCase) {
     // The site's own list: a KR case takes KR's areas.
     const caseAreas = await CaseAreaSvc.forCase(input.areas, [], workspace.tenantCode);
-    const { credits } = (await ClientBillingSvc.pricing(userId)).case;
     const region = (workspace.tenantCode === "UK" ? regionOf(input) : undefined) ?? { ukJurisdiction: null, outsideUk: false };
     const language = defaultCaseLanguage(workspace.tenantCode);
     const created = await CaseSvc.create(firmScope(workspace.id), userId, workspace.role, {
@@ -374,7 +370,6 @@ export default class ClientCaseSvc {
       parties: (input.others ?? []).map((o) => ({ name: o.name, designation: o.role })),
       ...(input.notes ? { notes: input.notes } : {}),
       ...(language ? { language } : {}),
-      clientCredits: credits,
     });
     // No Consultation pre-created here anymore — the intake pipeline has no thread/session
     // concept of its own (IntakeMessage keys straight to Case.id), so there is nothing for one to
@@ -536,13 +531,11 @@ export default class ClientCaseSvc {
     return IntakeChatSvc.listMessages(workspace, userId, caseId);
   }
 
-  /** Asks the AI, for one chat credit. The answer is generated in the background, on the intake
+  /** Asks the AI. The answer is generated in the background, on the intake
    * pipeline's own queue (IntakeChatGenerationQueue — not ChatGenerationQueue/
    * ClientChatGenerationQueue, nothing shared with the lawyer side), shows up in listMessages, and
-   * is announced to the client by the chat:done / chat:error socket events. The credit comes back
-   * once if the message couldn't be queued, or if its answer ends FAILED or CANCELLED (stopped) —
-   * see IntakeChatRepo.endPendingTurn. `documentIds` are the case's documents sent with it, each
-   * READY (checked before the credit is spent, so a refused send costs nothing). */
+   * is announced to the client by the chat:done / chat:error socket events. `documentIds` are the
+   * case's documents sent with it, each READY. */
   static async sendMessage(workspace: ClientWorkspace, userId: string, caseId: string, text: string, documentIds: string[] = []) {
     // The intake persona is the UK's: never let it answer a client of a site that has none yet.
     assertClientIntakeOpen(workspace.tenantCode);
@@ -551,26 +544,18 @@ export default class ClientCaseSvc {
     await ClientCaseSvc.load(workspace, caseId);
     const ids = [...new Set(documentIds)];
     if (ids.length) await ClientCaseSvc.assertAttachable(workspace, caseId, ids);
-    const charged = ClientBillingSvc.chargesChatCredits(workspace.tenantCode);
-    if (charged) await ClientBillingSvc.spendCredit(caseId);
-    try {
-      return await IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, text, ids.length ? ids : undefined);
-    } catch (err) {
-      if (charged) await ClientBillingSvc.refundCredit(caseId);
-      throw err;
-    }
+    return IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, text, ids.length ? ids : undefined);
   }
 
   /** The Stop button: ends an answer that's still being written, keeps what was written so far as
-   * the reply, and gives the message's credit back (once — a second Stop refunds nothing). An
-   * answer that already finished or failed comes back with its current replyStatus. */
+   * the reply (once — a second Stop changes nothing). An answer that already finished or failed comes back with its current replyStatus. */
   static async cancelMessage(workspace: ClientWorkspace, userId: string, caseId: string, messageId: string) {
     await ClientCaseSvc.load(workspace, caseId);
     return IntakeChatSvc.cancelIntakeGeneration(workspace, userId, caseId, messageId);
   }
 
   /** Deletes a message from the case's chat (a question together with its answer, or just an
-   * answer). No credit back; 409 TURN_IN_PROGRESS while its answer is still being written. */
+   * answer). 409 TURN_IN_PROGRESS while its answer is still being written. */
   static async deleteMessage(workspace: ClientWorkspace, caseId: string, messageId: string) {
     await ClientCaseSvc.load(workspace, caseId);
     await IntakeChatSvc.deleteMessage(workspace, caseId, messageId);
@@ -650,11 +635,6 @@ export default class ClientCaseSvc {
     return result;
   }
 
-  static async topUp(workspace: ClientWorkspace, userId: string, caseId: string, input: { packId: string; promoCode?: string; testOutcome?: "decline"; origin?: string }) {
-    await ClientCaseSvc.load(workspace, caseId);
-    return ClientBillingSvc.topUp(userId, caseId, input);
-  }
-
   /** Step one of an upload: a URL the browser PUTs the file to, straight to S3. */
   static async presignDocument(workspace: ClientWorkspace, userId: string, caseId: string, file: { filename: string; contentType: string; fileSize?: number }) {
     await ClientCaseSvc.load(workspace, caseId);
@@ -671,20 +651,13 @@ export default class ClientCaseSvc {
     return { uploadUrl, key };
   }
 
-  /** Step two: the recording is already in S3 (presignVoiceMessage's key) — same credit/queue path
-   * as sendMessage, except the intake worker transcribes this turn before generating a reply (see
+  /** Step two: the recording is already in S3 (presignVoiceMessage's key) — same queue path as
+   * sendMessage, except the intake worker transcribes this turn before generating a reply (see
    * IntakeChatSvc.enqueueIntakeGeneration's audioKey param). */
   static async sendVoiceMessage(workspace: ClientWorkspace, userId: string, caseId: string, audioKey: string) {
     assertClientIntakeOpen(workspace.tenantCode);
     await ClientCaseSvc.load(workspace, caseId);
-    const charged = ClientBillingSvc.chargesChatCredits(workspace.tenantCode);
-    if (charged) await ClientBillingSvc.spendCredit(caseId);
-    try {
-      return await IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, "[Voice message — transcribing…]", undefined, audioKey);
-    } catch (err) {
-      if (charged) await ClientBillingSvc.refundCredit(caseId);
-      throw err;
-    }
+    return IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, "[Voice message — transcribing…]", undefined, audioKey);
   }
 
   /** Step two: records the uploaded file on the case. Extraction starts from here, and the AI uses

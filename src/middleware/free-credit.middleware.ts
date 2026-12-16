@@ -10,9 +10,8 @@ import { ACCESS_TOKEN_SECRET } from "../config";
  * payment. Everything else that is not a read is new work. */
 const ALWAYS_OPEN = /^\/api(?:\/v1)?\/(?:auth|users\/me|consents)(?:\/|$)/;
 
-/** The client app counts chat credits per case (ClientBillingSvc), which take the place of the
- * account-wide free credit there. Without this a client who had used it up couldn't even make a
- * case or top one up. */
+/** The account-wide free credit is the lawyer's: the client app's AI is free and bounded by its own
+ * rate limits, so a client is never stopped by it. */
 const CLIENT_APP = /^\/api(?:\/v1)?\/client(?:\/|$)/;
 
 /** A lawyer topping up their own account's AI allowance (AccountTopUpBillingSvc) — must keep

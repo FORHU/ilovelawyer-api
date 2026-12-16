@@ -9,7 +9,6 @@ import quotationsRemoved from "../middleware/quotations-removed.middleware";
 import requireClientAccount from "../middleware/require-client-account.middleware";
 import requireConsent from "../middleware/require-consent.middleware";
 import { requireClientIntake, requireClientAi, requireClientRequests } from "../middleware/require-client-site-feature.middleware";
-import { clientAiUnlimited } from "../constants/client-sites.constants";
 import clientTimeline from "./client-timeline.route";
 import ClientCaseCtrl from "../controllers/client-case.controller";
 import ClientUploadCtrl from "../controllers/client-upload.controller";
@@ -47,7 +46,7 @@ const gmailLimiter = rateLimit({
 
 const emailImportConsent = requireConsent("EMAIL_IMPORT");
 
-// Each story makes a case and starts an AI reading of it (no chat credit is spent), so a client can
+// Each story makes a case and starts an AI reading of it so a client can
 // only tell so many in a short time.
 const storyLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
@@ -89,14 +88,12 @@ const gmailSuggestLimiter = rateLimit({
   message: { message: "You've asked the AI for email suggestions a lot just now. Try again in a few minutes, or search yourself." },
 });
 
-// A KR client's chat takes no credits (clientAiUnlimited), so this is what bounds it: messages to
-// the AI per account, text and voice together. Other sites are bounded by their credits instead.
-// Must run after requireClientAccount, which sets the workspace it reads.
-export const krChatLimiter = rateLimit({
+// A client's chat takes no credits on any site, so this is what bounds it: messages to the AI per
+// account, text and voice together.
+export const chatLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   max: 30,
   keyGenerator: (req) => req.user.userId,
-  skip: (req) => !clientAiUnlimited(clientWorkspaceOf(req).tenantCode),
   message: { message: "You've sent a lot of messages just now. Wait a few minutes and try again.", code: "CHAT_RATE_LIMITED" },
 });
 
@@ -107,7 +104,6 @@ const router = express.Router();
 router.use(validSession, asyncHandler(requireClientAccount));
 router.use("/support", (req, _res, next) => supportTenant.run(clientWorkspaceOf(req).tenantCode, next));
 
-router.get("/pricing", asyncHandler(ClientCaseCtrl.pricing));
 
 // The Support Chat's published content for a signed-in client (SupportContentSvc).
 router.get("/support/content", asyncHandler(SupportContentCtrl.forClient));
@@ -127,8 +123,8 @@ router.get("/support/ticket", asyncHandler(SupportTicketCtrl.getThread));
 router.post("/support/ticket/messages", ticketMessageLimiter, asyncHandler(SupportTicketCtrl.postMessage));
 router.post("/support/ticket/read", asyncHandler(SupportTicketCtrl.markRead));
 router.post("/support/outcomes", asyncHandler(SupportTicketCtrl.recordOutcomes));
-router.post("/payments/top-up/quote", asyncHandler(ClientCaseCtrl.quoteTopUp));
-// Removed with pay per case: 410 for a client app still open from before.
+// Removed with pay per case and with credit top-ups: 410 for a client app still open from before.
+router.post("/payments/top-up/quote", asyncHandler(ClientCaseCtrl.topUpGone));
 router.post("/payments/case/quote", asyncHandler(ClientCaseCtrl.casePaymentGone));
 router.post("/payments/case", asyncHandler(ClientCaseCtrl.casePaymentGone));
 router.get("/payments/:paymentId", asyncHandler(ClientCaseCtrl.paymentStatus));
@@ -203,13 +199,13 @@ router.delete("/cases/:caseId", asyncHandler(ClientCaseCtrl.remove));
 router.post("/cases/:caseId/archive", asyncHandler(ClientCaseCtrl.archive));
 router.post("/cases/:caseId/unarchive", asyncHandler(ClientCaseCtrl.unarchive));
 router.get("/cases/:caseId/messages", asyncHandler(ClientCaseCtrl.listMessages));
-router.post("/cases/:caseId/messages", requireClientIntake, krChatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendMessage));
-// Stop an answer (its credit comes back) and delete a message (#568). Neither asks the AI anything,
+router.post("/cases/:caseId/messages", requireClientIntake, chatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendMessage));
+// Stop an answer and delete a message (#568). Neither asks the AI anything,
 // so neither needs AI-processing consent.
 router.post("/cases/:caseId/messages/:messageId/cancel", asyncHandler(ClientCaseCtrl.cancelMessage));
 router.delete("/cases/:caseId/messages/:messageId", asyncHandler(ClientCaseCtrl.deleteMessage));
 router.post("/cases/:caseId/voice-messages/presign", requireClientIntake, asyncHandler(ClientCaseCtrl.presignVoiceMessage));
-router.post("/cases/:caseId/voice-messages", requireClientIntake, krChatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendVoiceMessage));
+router.post("/cases/:caseId/voice-messages", requireClientIntake, chatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendVoiceMessage));
 router.post("/cases/:caseId/documents/presign", asyncHandler(ClientCaseCtrl.presignDocument));
 router.post("/cases/:caseId/documents", asyncHandler(ClientCaseCtrl.addDocument));
 // The Documents tab's row actions (#574). Retry reads the file again like an upload does, so like
@@ -246,7 +242,7 @@ router.post("/cases/:caseId/intake/refresh", requireClientIntake, requireConsent
 // "Download case summary" (ilovelawyer-client#137): the stored intake as a PDF. A plain read — no AI,
 // no credits, so no AI consent — but each one renders a PDF, so a client gets a bounded number.
 router.get("/cases/:caseId/export", caseSummaryLimiter, asyncHandler(ClientCaseCtrl.exportSummary));
-router.post("/cases/:caseId/top-ups", asyncHandler(ClientCaseCtrl.topUp));
+router.post("/cases/:caseId/top-ups", asyncHandler(ClientCaseCtrl.topUpGone));
 // A GET, but it asks Jev about the case, so it needs AI-processing consent like the chat does.
 router.get("/cases/:caseId/lawyer-readiness", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.lawyerReadiness));
 // #159: the case's open evidence gaps, plus CW's pick of which to ask for next — a GET, but it

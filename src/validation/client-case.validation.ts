@@ -99,23 +99,6 @@ export const updateClientCaseSchema = Joi.object({
   .min(1)
   .oxor("areas", "area");
 
-// Asks the dummy payment provider to decline, to test the app's failure screen. A real provider
-// ignores it.
-const testOutcome = Joi.string().valid("decline").optional();
-
-const promoCode = Joi.string().trim().allow("").max(40).optional();
-
-export const quoteClientTopUpSchema = Joi.object({
-  packId: Joi.string().required(),
-  promoCode,
-});
-
-export const topUpClientCaseSchema = Joi.object({
-  packId: Joi.string().required(),
-  promoCode,
-  testOutcome,
-});
-
 export const sendClientMessageSchema = Joi.object({
   text: Joi.string().trim().min(1).max(CLIENT_MESSAGE_MAX_LENGTH).required(),
   // The case's documents to send with it. Repeats are folded in ClientCaseSvc.sendMessage.

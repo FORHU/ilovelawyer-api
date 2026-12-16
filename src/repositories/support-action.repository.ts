@@ -38,16 +38,7 @@ export default class SupportActionRepo {
       where: { userId, createdAt: { gte: since } },
       orderBy: { createdAt: "desc" },
       take,
-      select: { id: true, kind: true, status: true, amountMinor: true, currency: true, credits: true, caseId: true, failureReason: true, createdAt: true, externalId: true, case: { select: { caseName: true } } },
-    });
-  }
-
-  /** Chat credits left on each of the client's active cases. */
-  static async creditsByCase(workspaceId: string) {
-    return prisma.case.findMany({
-      where: { organizationId: workspaceId, status: "ACTIVE" },
-      orderBy: { updatedAt: "desc" },
-      select: { id: true, caseName: true, clientCredits: true },
+      select: { id: true, kind: true, status: true, amountMinor: true, currency: true, caseId: true, failureReason: true, createdAt: true, externalId: true, case: { select: { caseName: true } } },
     });
   }
 

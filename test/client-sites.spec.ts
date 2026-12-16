@@ -13,7 +13,6 @@ import AuthSvc from "../src/services/auth.service";
 import AuthRepo from "../src/repositories/auth.repository";
 import ClientCaseSvc from "../src/services/client-case.service";
 import { requireClientIntake, requireClientAi, requireClientRequests } from "../src/middleware/require-client-site-feature.middleware";
-import { CLIENT_CURRENCIES } from "../src/constants/client-pricing.constants";
 import { runWithRequestContext } from "../src/lib/request-context";
 import type { ClientApp } from "../src/utils/client-app";
 import { REFRESH_TOKEN_SECRET, USER_APP_URL, CLIENT_URL } from "../src/config";
@@ -147,10 +146,6 @@ describe("Client app sites", () => {
 
     it("opens the three site-specific intake personas", () => {
       for (const site of ["UK", "KR", "PH"]) expect(run(requireClientIntake, site)).to.equal("open");
-    });
-
-    it("lets an admin price a KR site in whole won", () => {
-      expect(CLIENT_CURRENCIES.KRW).to.deep.equal({ exponent: 0, minMinor: 1_000, maxMinor: 1_500_000 });
     });
   });
 

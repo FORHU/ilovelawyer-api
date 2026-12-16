@@ -59,9 +59,9 @@ describe("Support Chat actions", () => {
     workspaceId = (await ClientCaseSvc.workspaceFor(clientId, "Act Client")).id;
     googleWorkspaceId = (await ClientCaseSvc.workspaceFor(googleId, "Act Google")).id;
 
-    caseA = (await prisma.case.create({ data: { userId: clientId, organizationId: workspaceId, caseName: `Case A ${mark}`, clientCredits: 4 } })).id;
-    caseB = (await prisma.case.create({ data: { userId: clientId, organizationId: workspaceId, caseName: `Case B ${mark}`, clientCredits: 7 } })).id;
-    await prisma.case.create({ data: { userId: clientId, organizationId: workspaceId, caseName: `Archived ${mark}`, clientCredits: 50, status: "ARCHIVED" } });
+    caseA = (await prisma.case.create({ data: { userId: clientId, organizationId: workspaceId, caseName: `Case A ${mark}` } })).id;
+    caseB = (await prisma.case.create({ data: { userId: clientId, organizationId: workspaceId, caseName: `Case B ${mark}` } })).id;
+    await prisma.case.create({ data: { userId: clientId, organizationId: workspaceId, caseName: `Archived ${mark}`, status: "ARCHIVED" } });
 
     const pay = (data: object) => prisma.clientPayment.create({ data: { userId: clientId, provider: "STRIPE", amountMinor: 1000, currency: "GBP", credits: 20, kind: "TOP_UP", status: "SUCCEEDED", caseId: caseA, ...data } as any });
     await pay({ createdAt: new Date(Date.now() - 40 * DAY_MS) });
@@ -106,24 +106,21 @@ describe("Support Chat actions", () => {
 
   describe("signed in", () => {
     it("is for client accounts only", async () => {
-      await run("SHOW_CREDITS", asLawyer).expect(403);
-      await request(app).post("/api/client/support/actions/SHOW_CREDITS").send({}).expect(401);
+      await run("SHOW_LAWYER_REQUESTS", asLawyer).expect(403);
+      await request(app).post("/api/client/support/actions/SHOW_LAWYER_REQUESTS").send({}).expect(401);
       await request(app).get("/api/client/support/actions/deletion-check").set(asLawyer).expect(403);
       await request(app).get("/api/client/support/actions/deletion-check").expect(401);
     });
 
-    it("SHOW_CREDITS: credits on each active case, not the archived one", async () => {
-      const { body } = await run("SHOW_CREDITS").expect(200);
-      expect(body.cases).to.have.length(2);
-      expect(body.cases.find((c: any) => c.caseId === caseA)).to.deep.equal({ caseId: caseA, title: `Case A ${mark}`, credits: 4 });
-      expect(body.cases.find((c: any) => c.caseId === caseB)).to.deep.equal({ caseId: caseB, title: `Case B ${mark}`, credits: 7 });
+    it("no longer runs SHOW_CREDITS: clients have no credits", async () => {
+      expect((await run("SHOW_CREDITS").expect(404)).body.code).to.equal("UNKNOWN_ACTION");
     });
 
     it("CHECK_PAYMENT: re-checks a pending payment with Stripe and reports where it stands", async () => {
       const { body } = await run("CHECK_PAYMENT").expect(200);
       expect(stripeChecks).to.deep.equal([pendingPaymentId]);
       const checked = body.payments.find((p: any) => p.paymentId === pendingPaymentId);
-      expect(checked).to.deep.include({ kind: "TOP_UP", status: "SUCCEEDED", credits: 20, caseId: caseA, caseTitle: `Case A ${mark}`, failureReason: null });
+      expect(checked).to.deep.include({ kind: "TOP_UP", status: "SUCCEEDED", caseId: caseA, caseTitle: `Case A ${mark}`, failureReason: null });
       expect(checked.amount).to.deep.equal({ amountMinor: 1000, currency: "GBP" });
     });
 
@@ -185,7 +182,7 @@ describe("Support Chat actions", () => {
       expect((await run("REFUND_EVERYTHING").expect(404)).body.code).to.equal("UNKNOWN_ACTION");
     });
 
-    it("deletion-check: lists blocking requests with what to do, whether a password is needed, and the credits lost", async () => {
+    it("deletion-check: lists blocking requests with what to do, and whether a password is needed", async () => {
       const routed = await prisma.clientRequest.create({ data: { caseId: caseA, clientId, consentVersion: "test", consentAcceptedAt: new Date(), status: "ROUTED" } });
       const engaged = await prisma.clientRequest.create({ data: { caseId: caseB, clientId, consentVersion: "test", consentAcceptedAt: new Date(), status: "ENGAGED" } });
       await prisma.clientRequest.create({ data: { caseId: caseB, clientId, consentVersion: "test", consentAcceptedAt: new Date(), status: "WITHDRAWN" } });
@@ -195,12 +192,12 @@ describe("Support Chat actions", () => {
         [engaged.id, "END"],
       ]);
       expect(body.hasPassword).to.equal(true);
-      expect(body.creditsRemaining).to.equal(11);
+      expect(body).to.not.have.property("creditsRemaining");
     });
 
     it("deletion-check: nothing blocks, and a Google account needs no password", async () => {
       const { body } = await request(app).get("/api/client/support/actions/deletion-check").set(asGoogle).expect(200);
-      expect(body).to.deep.equal({ blocking: [], hasPassword: false, creditsRemaining: 0 });
+      expect(body).to.deep.equal({ blocking: [], hasPassword: false });
     });
   });
 

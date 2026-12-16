@@ -38,8 +38,8 @@ export function needsUkRegion(tenantCode: string): boolean {
   return tenantCode === "UK";
 }
 
-/** Sites whose clients' AI has no limits: KR clients don't pay for anything, so their chat takes no
- * credits and their Overview and Intake summary have no per-case AI budget or daily cap (#291). */
+/** Sites whose clients' Overview and Intake summary have no per-case AI budget or daily cap (#291).
+ * No site's chat takes credits; the chat rate limit (client.route.ts chatLimiter) bounds it everywhere. */
 export function clientAiUnlimited(tenantCode: string | null | undefined): boolean {
   return tenantCode === "KR";
 }
