@@ -342,7 +342,7 @@ export function parseTurn(raw: string, text: string, language: PlanLanguage, con
     const town = validTown && contains(text, p.town) ? p.town.trim() : undefined;
     const ukJurisdiction = town && ["England and Wales", "Scotland", "Northern Ireland"].includes(p.ukJurisdiction) ? p.ukJurisdiction as string : undefined;
     // Checked against the question's context too: an answer can confirm an amount the story gave.
-    const value = p.answer ? rewordingOf(p.value, `${context}\n${text}`) : undefined;
+    const value = p.answer ? rewordingOf(p.value, p.answer, `${context}\n${text}`) : undefined;
     return { answer: p.answer?.trim() || null, ...(value && fitsLanguage(value, language) && { value }), town, ukJurisdiction, edits, reply: p.reply?.trim(), followUp,
       ...(conversation ? { suggestions: helpSuggestions(p.reply, p, language, text, context) } : {}) };
   } catch {
@@ -441,9 +441,12 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
         // Only replace an earlier client account. A document keeps the wording it supplied.
         for (const list of lists) {
           for (const old of list ?? []) {
-            if (!fromLaterMessage(old) && !describesCorrection(old.text, old.sources) && old.text !== corrected(old.text) && old.sources.length && old.sources.every((s) => s.kind === "CLIENT")) {
+            // The shown wording names people the clause may only call "he", so it is corrected on its own.
+            const display = "display" in old && old.display ? corrected(old.display) : undefined;
+            const changed = old.text !== corrected(old.text) || (display !== undefined && display !== (old as IntakeItem).display);
+            if (!fromLaterMessage(old) && !describesCorrection(old.text, old.sources) && changed && old.sources.length && old.sources.every((s) => s.kind === "CLIENT")) {
               old.text = corrected(old.text);
-              if ("display" in old && old.display) old.display = corrected(old.display);
+              if (display !== undefined) (old as IntakeItem).display = display;
               old.sources = [...old.sources.filter((s) => s.messageId !== source.messageId), source];
             }
           }
@@ -486,9 +489,11 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
         const documents = prior.filter(i => i.sources.some(s => s.kind === "DOCUMENT"));
         // A reading that cites the correction itself was written with it: its items are as
         // current as the edit, and worded for the case file. Otherwise the edit stands in.
-        const read = prior.filter(i => !documents.includes(i) && !!citedByReading.get(i)?.has(turn.messageId!));
-        const newer = prior.filter(i => fromLaterMessage(i) && !documents.includes(i) && !read.includes(i));
-        const current = read.length ? read : edit.value ? [item] : [];
+        // An edit's value stands for the whole field, so a reading that read it stands as a whole too.
+        const read = prior.some(i => !documents.includes(i) && !!citedByReading.get(i)?.has(turn.messageId!));
+        const reading = read ? prior.filter(i => !documents.includes(i)) : [];
+        const newer = read ? [] : prior.filter(i => fromLaterMessage(i) && !documents.includes(i));
+        const current = read ? reading : edit.value ? [item] : [];
         const seen = new Set<string>();
         fields[key] = [...documents, ...current, ...newer].filter(i => {
           const wording = (i.display ?? i.text).trim().toLowerCase();

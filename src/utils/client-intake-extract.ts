@@ -15,6 +15,8 @@ import type { CaseIntake, IntakeEvent, IntakeFormFields, IntakeItem, IntakePerso
 import { CLIENT_STORY_MAX_LENGTH } from "../constants/client-case.constants";
 import { UK_JURISDICTIONS } from "../types/client-handoff";
 import { CASE_FACT_WORDING, currentTerms, rewordingOf } from "./intake-money";
+import { LANGUAGE_NAME, languageOf } from "./client-questions-plan";
+import type { TenantCode } from "../types/tenant-code";
 
 export interface IntakeMessageInput {
   id: string;
@@ -287,6 +289,9 @@ export function buildIntakePrompt(input: {
   suggestFrom?: { code: string; name: string }[];
 }): string {
   const msgs = input.messages.slice(-MAX_MESSAGES);
+  // Named, not left to the model: "the client's language" alone has been read as Spanish.
+  const firstClientText = input.messages.find((m) => m.role === "user")?.text ?? input.caseDetails.notes ?? "";
+  const language = LANGUAGE_NAME[languageOf(firstClientText, input.tenantCode as TenantCode | undefined)];
   const msgHandles = messageHandles(msgs);
   // The client's first message is where they told what happened (a whole story, on the story-first
   // way in), so it's given in full; later ones are cut.
@@ -313,7 +318,7 @@ suggestedTitle and suggestedAreas need no sources.`
       .map((d, i) => `${d.id}: ${d.name}${input.documents[i]?.note ? ` (the client's note: ${input.documents[i]!.note})` : ""}`)
       .join("\n") || "(none available to cite)";
 
-  return `${INTAKE_FILE_TAG} You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. Write the summary and other client-visible descriptions, questions and explanations in the language of the client's account. Preserve names, source quotations, and JSON keys and enum values. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
+  return `${INTAKE_FILE_TAG} You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. The client writes in ${language}. Write the summary and other client-visible descriptions, questions and explanations in that language. Preserve names, source quotations, and JSON keys and enum values. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
 
 Today's date is ${input.today}.
 
@@ -331,7 +336,7 @@ From the conversation and the documents only — never invent or infer anything 
 - Distinguish what has happened from what the client anticipates, who made each allegation, and what they want to prepare for. A threatened claim, hearing or complaint is not filed or scheduled unless the source says so.
 - ${incidentTownInstruction((input.tenantCode ?? "UK") === "UK", true)}
 - Apply the client's latest explicit correction to their own account across all fields, including the summary and storySoFar. A chat correction replaces the earlier detail. Describe the underlying event once with the corrected facts. Editing the case file is not an event in the dispute or an unresolved conflict. Preserve disagreements with independent sources. An assistant question repeating an earlier assumption is not evidence. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
-- people: include every named person, company or organisation from the conversation and documents, even when their role is unclear. All names are needed for redaction. Give each their name as written without an attached grammatical particle, their role in the client's language, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
+- people: include every named person, company or organisation from the conversation and documents, even when their role is unclear. All names are needed for redaction. Give each their name as written without an attached grammatical particle, their role in ${language}, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
 - timeline: dated events, each with a date (YYYY-MM-DD if a full date is given, or null if not), datePrecision ("DAY"/"MONTH"/"YEAR"/"UNKNOWN"), and its source handle(s). Never work out a date yourself — only use one that is actually stated or computable from a stated relative date ("last Tuesday") against today's date.
 - facts: other important factual statements, each with its source handle(s).
 - goals: what the client said they want to happen. Keep the other side's offer or demand in attributed facts, even when it concerns money the client wants to recover.
@@ -339,13 +344,13 @@ From the conversation and the documents only — never invent or infer anything 
 - questionsForLawyer: anything the client explicitly asked to have a lawyer answer, or clearly wants a lawyer's view on, including anything that would be legal advice.
 - deadlines: a hearing, deadline or time limit, ONLY when a specific date or clearly stated time is actually given — never computed from a legal rule. Include the date if given (YYYY-MM-DD), else null, and say what was said.
 - relationship: the nature of the relationship between the client and the other side that this claim arises from (e.g. "employee of Acme Logistics since 2021", "tenant of 12 Mill Street", "customer under a 2024 service contract") — only when actually stated, never guessed from the type of case alone.
-- accountDetails: take each distinct statement about the original arrangement, money or subsequent events in the dispute. Exclude requests about using the app, pausing or adding files, and prefaces about checking a source before correcting a fact. In a mixed message, extract the actual case development on its own. Classify money by what happened to it. Use "originalTerms" for the agreement, "actualPayment" for money actually paid or received (including a later partial refund), "amountInDispute" for what was withheld, charged or remains owed, and "offer" for money proposed. Use "laterDevelopment" for other developments, including a statement that a payment has not arrived. Record each stated amount with its meaning, even when several appear in one sentence. The other side's reasons belong in reasonGiven and the client's desired outcome belongs in goals. For a corrected amount select the shortest complete clause that states its current meaning. For each client-sourced item copy their original clause exactly, including any qualification of the offer or its outcome. Also give each item a "display": the same fact as ${CASE_FACT_WORDING}. For a correction, display states only the corrected fact. Do not infer amounts by subtraction. Document-only developments belong in the attributed facts and timeline.
+- accountDetails: take each distinct statement about the original arrangement, money or subsequent events in the dispute. Exclude requests about using the app, pausing or adding files, and prefaces about checking a source before correcting a fact. In a mixed message, extract the actual case development on its own. Classify money by what happened to it. Use "originalTerms" for the agreement, "actualPayment" for money actually paid or received (including a later partial refund), "amountInDispute" for what was withheld, charged or remains owed, and "offer" for money proposed. Use "laterDevelopment" for other developments, including a statement that a payment has not arrived. Record each stated amount with its meaning, even when several appear in one sentence. The other side's reasons belong in reasonGiven and the client's desired outcome belongs in goals. For a corrected amount select the shortest complete clause that states its current meaning. For each client-sourced item copy their original clause exactly, including any qualification of the offer or its outcome. Also give each item a "display": the same fact as ${CASE_FACT_WORDING.replace("the client's language", language)}. For a correction, display states only the corrected fact. Do not infer amounts by subtraction. Document-only developments belong in the attributed facts and timeline.
 - In accountDetails retain only clauses that still apply after a later correction. A clause naming someone now excluded from the dispute is superseded as an attribution. Never transfer their statement or demand to a newly identified party without a source.
 - reasonGiven: the reason the OTHER side gave for the action being disputed (why they say they dismissed, evicted, refused, terminated, etc.) — the reason as stated, never a reason you infer must be true. Give it once, however many messages repeat it.
 - For relationship, goals and reasonGiven items also give "display" in the same form as accountDetails.
 - missing: open questions a solicitor would need answered that nothing above covers yet (no sources needed). When the client was asked something and said they don't know or aren't sure, never guess the answer: list it here as a question for the lawyer to ask them.
 - conflicts: unresolved disagreements about the case, with one source handle from each side. Omit superseded estimates when the client has already clarified which figure is correct.
-- storySoFar: up to ${STORY_SO_FAR_MAX} short lines that tell the client back the most important things they told us, so they can check we understood. Write each line to the client ("You…", "Your manager…"), in the same language the client wrote in, in plain everyday words with no legal terms. Put the one key detail of each line — a date, an amount, or the key fact — between ** and ** (e.g. "Your manager let you go on **3 March 2026**, effective immediately."), and use no other formatting. Each line has a kind: "DEADLINE" for a date by which something must be done that the client or a document actually stated, "FACT" for anything else. Never add advice, a legal view, or anything the client didn't say.${suggestInstructions}
+- storySoFar: up to ${STORY_SO_FAR_MAX} short lines that tell the client back the most important things they told us, so they can check we understood. Write each line to the client ("You…", "Your manager…"), in ${language}, in plain everyday words with no legal terms. Put the one key detail of each line — a date, an amount, or the key fact — between ** and ** (e.g. "Your manager let you go on **3 March 2026**, effective immediately."), and use no other formatting. Each line has a kind: "DEADLINE" for a date by which something must be done that the client or a document actually stated, "FACT" for anything else. Never add advice, a legal view, or anything the client didn't say.${suggestInstructions}
 
 Put citations in the structured sources arrays. Write the summary in plain text, without Markdown or internal source handles. Every sourced item must cite a real handle (Mn for the conversation, Dn p.N for a document, with the page if known). Do not repeat the known case details above as if you'd found them in the conversation.
 
@@ -354,7 +359,7 @@ ${input.documentExcerpts}
 Write the summary about the case. Describe what a document shows only when an excerpt supports it, consistent with the sourced timeline and facts. The application displays the live attachment count separately. Omit claims about which files have been uploaded, received or processed.
 
 Reply with only this JSON and nothing else, omitting a list entirely (as []) when there's nothing to put in it:
-{"summary": "short, neutral, third person, in the client's language, no legal conclusions", "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sentence": 1, "sources": ["M1"]${(input.tenantCode ?? "UK") === "UK" ? ', "ukJurisdiction": null' : ""}}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "display": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "display": "", "sources": ["M1"]}], "accountDetails": [{"kind":"originalTerms|actualPayment|amountInDispute|offer|laterDevelopment","text":"exact source clause","display":"","sources":["M1"]}], "reasonGiven": [{"text": "", "display": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", "D1 p.2"]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
+{"summary": "short, neutral, third person, in ${language}, no legal conclusions", "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sentence": 1, "sources": ["M1"]${(input.tenantCode ?? "UK") === "UK" ? ', "ukJurisdiction": null' : ""}}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "display": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "display": "", "sources": ["M1"]}], "accountDetails": [{"kind":"originalTerms|actualPayment|amountInDispute|offer|laterDevelopment","text":"exact source clause","display":"","sources":["M1"]}], "reasonGiven": [{"text": "", "display": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", "D1 p.2"]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
 }
 
 interface RawSourced {
@@ -578,7 +583,9 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
         const cited = parseSources(raw, docs, messages);
         const sources = accepts ? cited.filter((source) => accepts(source, text)) : cited;
         if (!sources.length) return null;
-        const display = rewordingOf(raw.display, text);
+        // A clause can be a fragment of its sentence; the sentence still sources its amounts.
+        const sentences = sources.flatMap((source) => sourceSentences(messages.find((m) => m.id === source.messageId)?.text ?? "").filter((x) => x.includes(text)));
+        const display = rewordingOf(raw.display, text, sentences.join("\n"));
         return { id: stableId(kind, text), text, ...(display && display !== text && { display }), sources };
       })
       .filter((x): x is CaseIntake["facts"][number] => x !== null))
@@ -599,6 +606,7 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
   const offers = statedStatus.filter((item) => offerTexts.has(item.text));
   // A quotation cut off at "but" (or the Korean ending -지만) loses the outcome.
   // Complete it only from the same source sentence as the verified quotation.
+  const completed = new Set<IntakeItem>();
   for (const offer of offers) {
     const message = messages.find((m) => m.id === offer.sources[0]?.messageId);
     const sentence = message && sourceSentences(message.text).find((s) => s.includes(offer.text));
@@ -608,10 +616,19 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
     if (tail && (/(?:지만|\bbut|\bpero)[,\s]*$/iu.test(offer.text) || /^[,\s]*(?:하지만|그렇지만|그러나|but\b|pero\b)/iu.test(tail))) {
       offer.text = sentence.slice(start);
       offer.id = stableId("currentStatus", offer.text);
+      completed.add(offer);
     }
   }
-  const currentStatus = statedStatus.filter((item) => !offers.some((offer) => offer !== item && offer.text.length > item.text.length &&
-    offer.text.includes(item.text) && offer.sources.some((s) => s.messageId === item.sources[0]?.messageId)));
+  const foldedInto = (item: IntakeItem) => offers.find((offer) => offer !== item && offer.text.length > item.text.length &&
+    offer.text.includes(item.text) && offer.sources.some((s) => s.messageId === item.sources[0]?.messageId));
+  // A completed quote now includes the outcome, so its wording must too: add the folded item's,
+  // or show the quote itself rather than half the fact.
+  for (const offer of completed) {
+    const outcome = statedStatus.filter((item) => foldedInto(item) === offer).map((item) => item.display);
+    if (offer.display && outcome.length && outcome.every(Boolean)) offer.display = [offer.display, ...outcome].join(" ");
+    else delete offer.display;
+  }
+  const currentStatus = statedStatus.filter((item) => !foldedInto(item));
   const quotedTerms = simpleList("roleAndTerms", "roleAndTerms",
     details?.filter((item) => item.kind === "originalTerms" || item.kind === "actualPayment" || item.kind === "amountInDispute"),
     details ? (source, text) => source.kind === "DOCUMENT" || (quotedByClient(source, text) &&

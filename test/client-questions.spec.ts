@@ -41,7 +41,8 @@ import {
   type QuestionPlan,
 } from "../src/utils/client-questions-plan";
 import { applyFactEdits, parseTurn, resolveParticipantEdit, type FactEdit } from "../src/utils/client-question-turn";
-import { deriveFormFields, parseIntakeReply } from "../src/utils/client-intake-extract";
+import { buildIntakePrompt, deriveFormFields, parseIntakeReply } from "../src/utils/client-intake-extract";
+import { currentTerms, rewordingOf } from "../src/utils/intake-money";
 import LlmUsageRepo from "../src/repositories/llm-usage.repository";
 
 const stashed: (() => void)[] = [];
@@ -318,7 +319,73 @@ describe("Client questions", () => {
           [reason, { ...reason, text: "for cleaning and a scuffed wall" }]) as any,
           [{ ...turns[0]!, edits: [edit, { detail: "reasonGiven" as const, value: "cleaning and a scuffed wall", evidence: correction }] }], order);
         expect(read.formFields.roleAndTerms.map(i => i.display ?? i.text)).to.deep.equal(["The landlord kept £340 of the deposit."]);
+        // Seen live: the rest of the reading's field stays. An edit's value stood for the whole field.
+        const paid = { kind: "actualPayment", text: "I paid a £1,200 deposit.", display: "The client paid a £1,200 deposit.", sources: ["M1"] };
+        const whole = applyFactEdits(fileOf([paid, { kind: "amountInDispute", text: "he actually kept £340, not £300", display: "The landlord kept £340 of the deposit.", sources: ["M2"] }]) as any, turns, order);
+        expect(whole.formFields.roleAndTerms.map(i => i.display ?? i.text)).to.deep.equal(["The client paid a £1,200 deposit.", "The landlord kept £340 of the deposit."]);
         expect(read.formFields.reasonGiven.map(i => i.display ?? i.text)).to.deep.equal(["The landlord cited cleaning and a scuffed wall."]);
+      });
+
+      it("keeps what came of an offer in its shown wording when the quote is completed from the sentence", () => {
+        // Seen live: the outcome item was folded into the completed offer, and its wording was lost.
+        const text = "He offered to return £200 by email but never paid it.";
+        const status = (details: unknown[]) => parseIntakeReply(JSON.stringify({ accountDetails: details }), [],
+          [{ id: "u1", role: "user", text: `My landlord kept £300. ${text}`, at: new Date(1) }])!.currentStatus.map(i => [i.text, i.display]);
+        const offer = { kind: "offer", text: "He offered to return £200 by email", display: "Mr Hartley offered to return £200 by email.", sources: ["M1"] };
+        expect(status([offer, { kind: "laterDevelopment", text: "but never paid it.", display: "Mr Hartley never paid the offered £200.", sources: ["M1"] }]))
+          .to.deep.equal([[text, "Mr Hartley offered to return £200 by email. Mr Hartley never paid the offered £200."]]);
+        // With no wording for the outcome, the completed quote is shown rather than half the fact.
+        expect(status([offer])).to.deep.equal([[text, undefined]]);
+      });
+
+      it("names the client's language for the reading instead of leaving the model to guess", () => {
+        // Seen live: with "the client's language" alone, a small model wrote an English account's facts in Spanish.
+        const prompt = (text: string, tenantCode: string) => buildIntakePrompt({ tenantCode, parties: [], documents: [], documentExcerpts: "", today: "2026-12-16",
+          caseDetails: { title: "Deposit", caseAreas: [], ukJurisdiction: null, where: null, side: null, notes: null },
+          messages: [{ id: "u1", role: "user", text, at: new Date(1) }] });
+        expect(prompt("I paid a £1,200 deposit.", "UK")).to.include("The client writes in English.");
+        expect(prompt("보증금 1,200만 원을 냈어요.", "KR")).to.include("The client writes in Korean.");
+      });
+
+      it("renames someone in the shown wording even when the quoted clause only says \"he\"", () => {
+        // Seen live: "He offered to return £200" was shown as "Mr Hartley offered to return £200" after the rename.
+        const parsed = parseIntakeReply(JSON.stringify({
+          people: [{ name: "Mr Hartley", role: "landlord", kind: "opponent", sources: ["M1"] }],
+          accountDetails: [{ kind: "offer", text: "He offered to return £200 by email but never paid it.", display: "Mr Hartley offered to return £200 by email but never paid it.", sources: ["M1"] }],
+        }), [], [{ id: "story", role: "user", text: "My landlord Mr Hartley kept £300. He offered to return £200 by email but never paid it.", at: new Date(1) },
+          { id: "fix", role: "user", text: "His name is Mr Hartwell, not Mr Hartley.", at: new Date(2) }])!;
+        const file = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) };
+        const edit = { detail: "otherSide" as const, value: "Mr Hartwell", evidence: "His name is Mr Hartwell, not Mr Hartley.", replace: { before: "Mr Hartley", after: "Mr Hartwell" },
+          people: [{ name: "Mr Hartwell", kind: "opponent" as const }, { name: "Mr Hartley", kind: "unknown" as const }] };
+        const result = applyFactEdits(file as any, [{ id: "fix", messageId: "fix", answer: edit.evidence, skipped: false, question: "", why: "", edits: [edit] }], new Map([["story", 0], ["fix", 1]]));
+        expect(result.formFields.currentStatus?.map(i => [i.text, i.display])).to.deep.equal([
+          ["He offered to return £200 by email but never paid it.", "Mr Hartwell offered to return £200 by email but never paid it."]]);
+      });
+
+      it("applies every correction in one message, not only the first (retest 2026-12-16: an old case exported the withdrawn £90)", () => {
+        const at = (id: string, text: string) => ({ id, text, sources: [{ kind: "CLIENT" as const, messageId: id, documentId: null, documentName: null, page: null }] });
+        const terms = currentTerms([at("m1", "The repair estimate was £210."), at("m2", "The hire fee was £90."),
+          at("m3", "The repair estimate was £240, not £210. The hire fee was £75, not £90.")], new Map([["m1", 0], ["m2", 1], ["m3", 2]]));
+        const shown = terms.map(t => t.text).join(" | ");
+        expect(shown).to.include("£240").and.include("£75");
+        expect(shown).to.not.match(/£90|£210/);
+      });
+
+      it("refuses a reworded fact that drops the amount, loses a negation or turns a payment around (retest 2026-12-16)", () => {
+        const probes = [
+          { source: "I paid a £180 deposit.", omitted: "The client paid a deposit.", reversed: "The client received £180.", control: "The client paid a £180 deposit." },
+          { source: "저는 24만 원을 지급하지 않았습니다.", omitted: "의뢰인이 지급하지 않았다.", reversed: "의뢰인이 24만 원을 지급했다.", control: "의뢰인은 24만 원을 지급하지 않았다." },
+          { source: "Hindi ko pa nababayaran ang ₱8,500.", omitted: "Hindi pa nagbabayad ang kliyente.", reversed: "Nagbayad na ang kliyente ng ₱8,500.", control: "Hindi pa nababayaran ng kliyente ang ₱8,500." },
+        ];
+        for (const { source, omitted, reversed, control } of probes) {
+          expect(rewordingOf(control, source), control).to.equal(control);
+          expect(rewordingOf(omitted, source), omitted).to.equal(undefined);
+          expect(rewordingOf(reversed, source), reversed).to.equal(undefined);
+        }
+        // A correction's retracted figure may go, and the sentence around a short clause still sources amounts.
+        expect(rewordingOf("The repair estimate is £240.", "the repair estimate was £240, not £210.")).to.equal("The repair estimate is £240.");
+        expect(rewordingOf("Mr Hartley never paid the offered £200.", "but never paid it.", "He offered to return £200 by email but never paid it."))
+          .to.equal("Mr Hartley never paid the offered £200.");
       });
 
       it("records an interview answer as a case fact, never one with an amount the client didn't give", () => {
@@ -1136,6 +1203,20 @@ describe("Client questions", () => {
       expect(fitsLanguage("2023", "ko", "chip")).to.equal(true);
       expect(languageOf("My manager let me go")).to.equal("en");
       expect(languageOf("팀장님이 그만 나오라고 했어요")).to.equal("ko");
+    });
+
+    it("reads the language of the account as a whole, not from one place name or business name (retest 2026-12-16)", () => {
+      // A Korean place name in English, or a business called "Ang Holdings", doesn't change the language.
+      expect(languageOf("Please answer in English. I work in 인천. My former employer Cedar Tile may dispute a shift.", "KR")).to.equal("en");
+      expect(languageOf("I paid Ang Holdings ₱18,000 for a printer in Pasay. Delivery is due next month.", "PH")).to.equal("en");
+      expect(languageOf("I rent a studio in Suwon. My landlord, Jun Han, says he will only return my deposit later.", "KR")).to.equal("en");
+      expect(languageOf("저는 서린이고 대전 유성구 한들인쇄에서 일합니다. Cedar Tile 문자를 받았어요.", "KR")).to.equal("ko");
+      // Plain Filipino with none of the old marker words, and natural Taglish, are Filipino.
+      expect(languageOf("Nagbabantang magreklamo dahil sa sirang gamit. Paano maghanda?", "PH")).to.equal("tl");
+      expect(languageOf("Magandang araw. Paano magsimula? Magtanong muna tayo.", "PH")).to.equal("tl");
+      expect(languageOf("Ako si Nena Tolosa, may-ari ng sound system sa Marikina. What should I save?", "PH")).to.equal("tl");
+      expect(languageOf("Bumili ako sa Tala Paper sa Iloilo.", "PH")).to.equal("tl");
+      expect(languageOf("Nagbabantang magreklamo dahil sa sirang gamit.", "UK")).to.equal("en");
     });
 
     it("gives each UK part its own largest towns to tap, after the part is chosen", () => {

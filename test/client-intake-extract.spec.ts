@@ -619,7 +619,7 @@ describe("Client intake extraction", () => {
         today: "2026-03-10",
       });
       expect(prompt).to.include('set kind to "witness"');
-      expect(prompt).to.include("in the language of the client's account");
+      expect(prompt).to.include("The client writes in English. Write the summary and other client-visible descriptions, questions and explanations in that language.");
       expect(prompt).not.to.include("plain English");
     });
   });
