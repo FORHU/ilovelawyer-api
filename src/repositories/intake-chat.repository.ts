@@ -1,4 +1,5 @@
 import prisma from "../lib/prisma";
+import { assertCaseFilingReviewed } from "../services/client-filing-audit.service";
 import { IntakeMessageRole, IntakeMessageReplyStatus, type Prisma } from "@prisma/client";
 import { openIntakeMessage, openIntakeMessages, sealIntakeMessageContent, sealIntakePendingReply, sealIntakeSuggestions } from "../utils/intake-message-content";
 
@@ -18,12 +19,16 @@ function lockKeyFor(caseId: string): number {
  * checkpoint, cancellation) as its own, separate code — see intake-field-crypto.ts's doc comment
  * for why duplication here is deliberate, not an oversight. */
 export default class IntakeChatRepo {
-  static async listByCase(caseId: string, db: import("@prisma/client").Prisma.TransactionClient = prisma) {
+  static async listByCase(caseId: string, db: Prisma.TransactionClient = prisma, includeJobStatus = false) {
+    await assertCaseFilingReviewed(caseId, db);
     const rows = await db.intakeMessage.findMany({
       where: { caseId },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
-    return openIntakeMessages(rows);
+    return openIntakeMessages(rows).flatMap(row => {
+      if (row.role !== "user" || !row.replyStatus || row.replyStatus === "DONE") return [row];
+      return includeJobStatus ? [{ ...row, content: "", audioKey: null, documentIds: [], pendingReplyContent: null }] : [];
+    });
   }
 
   static async createMessage(
@@ -79,19 +84,9 @@ export default class IntakeChatRepo {
     return true;
   }
 
-  /** True when this case's most recent intake turn is a user turn still awaiting its reply — the
-   * intake pipeline's own one-turn-at-a-time guard, same reasoning as ChatRepo.hasPendingTurn: one
-   * Chat Wonder session per case, two turns generating concurrently on it would silently orphan
-   * one of them. Not safe against two near-simultaneous callers both passing this check before
-   * either's insert lands — see createUserMessageIfNoPendingTurn below for the atomic version
-   * enqueueIntakeGeneration actually uses. */
+  /** A queued Interview may still be waiting while another entry point adds a filed turn. */
   static async hasPendingTurn(caseId: string): Promise<boolean> {
-    const last = await prisma.intakeMessage.findFirst({
-      where: { caseId },
-      orderBy: { createdAt: "desc" },
-      select: { role: true, replyStatus: true },
-    });
-    return last?.role === "user" && last.replyStatus === "PENDING";
+    return !!await prisma.intakeMessage.findFirst({ where: { caseId, role: "user", replyStatus: "PENDING" }, select: { id: true } });
   }
 
   /** The check-then-insert hasPendingTurn + createMessage would otherwise be, made atomic: a
@@ -109,12 +104,8 @@ export default class IntakeChatRepo {
   ) {
     return prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockKeyFor(caseId)})`;
-      const last = await tx.intakeMessage.findFirst({
-        where: { caseId },
-        orderBy: { createdAt: "desc" },
-        select: { role: true, replyStatus: true },
-      });
-      if (last?.role === "user" && last.replyStatus === "PENDING") return null;
+      const pending = await tx.intakeMessage.findFirst({ where: { caseId, role: "user", replyStatus: "PENDING" }, select: { id: true } });
+      if (pending) return null;
       const stored = await tx.intakeMessage.create({
         data: { caseId, role: "user", content: sealIntakeMessageContent(content), userId, documentIds: documentIds ?? [], replyStatus: "PENDING", audioKey },
       });

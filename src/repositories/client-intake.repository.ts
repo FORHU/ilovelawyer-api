@@ -1,11 +1,13 @@
 import prisma from "../lib/prisma";
-import type { Prisma } from "@prisma/client";
-import type { CaseIntake } from "../types/client-intake";
+import { Prisma } from "@prisma/client";
+import type { CaseIntake, IntakeSource } from "../types/client-intake";
 import { applyFactEdits, participantNameReplacement } from "../utils/client-question-turn";
 import { openPlan } from "./case-questions.repository";
-import { introducesSelf, participantKind, plainIntakeSummary } from "../utils/client-intake-extract";
+import { caseDetailsPeople, introducesSelf, participantKind, plainIntakeSummary } from "../utils/client-intake-extract";
 import { openIntakeMessages } from "../utils/intake-message-content";
-import { amountCorrection } from "../utils/intake-money";
+import { containsSourceQuote, currentDocumentSource, INTAKE_SOURCE_VALIDATION_VERSION, type DocumentRevision } from "../utils/intake-document-provenance";
+import DocumentChunkRepo from "./document-chunk.repository";
+import { createHash } from "crypto";
 
 /** Bumped when the case file's shown wording changes: a file saved before reads as out of date and is read again. */
 export const INTAKE_WORDING = 2;
@@ -29,15 +31,57 @@ export interface ClientIntakeCaseSource {
   notes: string | null;
   lawyerReadiness: unknown;
   clientQuestions?: { plan: string | null } | null;
-  parties: { name: string; designation: string }[];
+  parties: { name: string; designation: string; intakeToolDraft?: boolean | null }[];
   /** clientNote is sealed: open with openDocumentNote. */
-  documents: { id: string; name: string; ragStatus: string; clientNote: string | null; clientNoteBy?: "AI" | "CLIENT" | null; noteDisposition?: string | null }[];
+  documents: { id: string; name: string; ragStatus: string; extractionRevision?: string | null; clientNote: string | null; clientNoteBy?: "AI" | "CLIENT" | null; noteDisposition?: string | null;
+    file?: { s3Key: string | null; filename: string | null } | null }[];
+}
+
+/** Older READY files predate the extractor's revision column. Their stored chunk contents and
+ * coordinates still identify the exact reading without modifying the client's document. */
+export async function withDocumentRevisions<T extends DocumentRevision & { ragStatus: string }>(documents: T[], db: Prisma.TransactionClient = prisma): Promise<T[]> {
+  const legacy = documents.filter(d => d.ragStatus === "READY" && !d.extractionRevision).map(d => d.id);
+  if (!legacy.length) return documents;
+  const revisions = await db.$queryRaw<{ id: string; digest: string }[]>`
+    SELECT "caseDocumentId" AS id, md5(string_agg(md5(jsonb_build_array(id, "chunkIndex", "pageNumber", "chunkText")::text), '' ORDER BY "chunkIndex", id)) AS digest
+    FROM "CaseDocumentChunk" WHERE "caseDocumentId" IN (${Prisma.join(legacy)}) GROUP BY "caseDocumentId"`;
+  const byId = new Map(revisions.map(r => [r.id, "legacy-" + r.digest]));
+  return documents.map(d => ({ ...d, extractionRevision: d.extractionRevision ?? byId.get(d.id) ?? null }));
+}
+
+async function filterChangedClaims(data: CaseIntake, documents: DocumentRevision[], changedMessages: Set<string>, db: Prisma.TransactionClient) {
+  let removed = false;
+  const groups = [data.people, data.timeline, data.facts, data.goals, data.concerns, data.questionsForLawyer, data.deadlines,
+    data.conflicts, data.storySoFar, data.formFields?.parties, data.formFields?.opponents, data.formFields?.witnesses, data.formFields?.timeline,
+    data.formFields?.clientGoals, data.formFields?.relationship, data.formFields?.roleAndTerms, data.formFields?.reasonGiven, data.formFields?.currentStatus];
+  const chunkIds = new Set<string>();
+  for (const group of groups) for (const row of group ?? []) for (const source of row.sources ?? []) {
+    if (currentDocumentSource(source, documents)) source.chunkIds!.forEach(id => chunkIds.add(id));
+  }
+  const chunks = new Map((await DocumentChunkRepo.findTextsByIds([...chunkIds], db)).map(c => [c.id, c]));
+  const keep = (row: { sources: IntakeSource[] }) => {
+    const valid = (row.sources ?? []).every(s => {
+      if (s.kind !== "DOCUMENT") return !s.messageId || !changedMessages.has(s.messageId);
+      if (!currentDocumentSource(s, documents)) return false;
+      const coordinates = s.chunkIds!.map(id => chunks.get(id));
+      return coordinates.every(c => c && c.caseDocumentId === s.documentId && c.pageNumber === s.page) &&
+        containsSourceQuote(coordinates.map(c => c!.chunkText.trim()).join("\n"), s.quote);
+    });
+    if (!valid) removed = true;
+    return valid;
+  };
+  for (const group of groups) {
+    if (group) for (let i = group.length - 1; i >= 0; i--) if (!keep(group[i]!)) group.splice(i, 1);
+  }
+  if (data.formFields?.incidentTown && !keep(data.formFields.incidentTown)) data.formFields.incidentTown = null;
+  if (removed) { data.summary = null; data.missing = []; }
+  return removed;
 }
 
 export default class ClientIntakeRepo {
-  static async findCaseForIntake(caseId: string): Promise<ClientIntakeCaseSource | null> {
-    return prisma.case.findUnique({
-      where: { id: caseId },
+  static async findCaseForIntake(caseId: string, includeFiles = false, organizationId?: string): Promise<ClientIntakeCaseSource | null> {
+    const row = await prisma.case.findUnique({
+      where: { id: caseId, organizationId },
       select: {
         id: true,
         caseName: true,
@@ -51,29 +95,56 @@ export default class ClientIntakeRepo {
         notes: true,
         lawyerReadiness: true,
         clientQuestions: { select: { plan: true } },
-        parties: { select: { name: true, designation: true }, orderBy: { id: "asc" } },
-        documents: { where: { status: "ACTIVE" }, select: { id: true, name: true, ragStatus: true, clientNote: true, clientNoteBy: true, noteDisposition: true }, orderBy: { createdAt: "asc" } },
+        parties: { select: { name: true, designation: true, intakeToolDraft: true }, orderBy: { id: "asc" } },
+        documents: { where: { status: "ACTIVE", organizationId }, select: { id: true, name: true, ragStatus: true, extractionRevision: true, clientNote: true, clientNoteBy: true, noteDisposition: true,
+          ...(includeFiles && { file: { select: { s3Key: true, filename: true } } }) }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
       },
     });
+    return row && { ...row, documents: await withDocumentRevisions(row.documents) };
   }
 
-  static async find(caseId: string, db: Prisma.TransactionClient = prisma) {
+  static async find(caseId: string, db: Prisma.TransactionClient = prisma, basis?: ClientIntakeCaseSource) {
     const row = await db.caseClientIntake.findUnique({ where: { caseId }, include: { case: { select: {
       caseName: true,
+      ...(!basis && { documents: { where: { status: "ACTIVE" as const }, select: { id: true, ragStatus: true, extractionRevision: true } } }),
+      parties: { select: { name: true, designation: true, intakeToolDraft: true } },
       clientQuestions: { select: { plan: true } },
-      intakeMessages: { where: { role: "user" }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1, select: { id: true, content: true } },
+      intakeMessages: { where: { role: "user" }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true, content: true } },
     } } } });
     if (!row) return null;
-    const { case: source, ...stored } = row;
+    const { case: linked, ...stored } = row;
+    const source = basis ?? linked;
     const redactionAliases = new Set<string>();
     let summaryDocumentIds: string[] | undefined;
     let wording: number | undefined;
+    let messageDigests: Record<string, string> | undefined;
     if (stored.data) {
-      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string; summaryDocumentIds?: string[]; wording?: number };
+      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string; messageDigests?: Record<string, string>; summaryDocumentIds?: string[]; wording?: number };
       summaryDocumentIds = data.summaryDocumentIds;
       wording = data.wording;
       delete data.summaryDocumentIds;
       delete data.wording;
+      messageDigests = data.messageDigests;
+      delete data.messageDigests;
+      if (data.sourceValidationVersion !== INTAKE_SOURCE_VALIDATION_VERSION) {
+        return { ...stored, data: null, needsValidation: true, messageDigests, redactionAliases: (data.people ?? []).map(p => p.name) };
+      }
+      const docs = basis?.documents ?? await withDocumentRevisions(linked?.documents ?? [], db);
+      const messages = openIntakeMessages(linked?.intakeMessages ?? []);
+      const currentDigests = new Map(messages.map(m => [m.id, createHash("sha256").update(m.content).digest("hex")]));
+      const changed = new Set(Object.keys(messageDigests ?? {}).filter(id => currentDigests.get(id) !== messageDigests![id]));
+      const needsValidation = await filterChangedClaims(data, docs.filter(d => d.ragStatus === "READY"), changed, db);
+      if (needsValidation) data.status = "STALE";
+      if (source?.parties) {
+        const filed = caseDetailsPeople(source.parties, (data.people ?? []).filter(p => p.sources.some(s => s.kind !== "CASE_DETAILS")));
+        data.people = (data.people ?? []).flatMap(person => {
+          if (!person.sources.some(s => s.kind === "CASE_DETAILS") || filed.some(p =>
+            p.name.toLowerCase() === person.name.toLowerCase() && (p.role === person.role || participantKind(p) === participantKind(person)))) return [person];
+          const sources = person.sources.filter(s => s.kind !== "CASE_DETAILS");
+          return sources.length ? [{ ...person, sources }] : [];
+        });
+        for (const p of source.parties) if (p.intakeToolDraft) redactionAliases.add(p.name);
+      }
       const turns = openPlan(source?.clientQuestions?.plan ?? null)?.turns ?? [];
       // A spelling that left the active people list can still occur in old messages or a document.
       for (const turn of turns) for (const edit of turn.edits ?? []) {
@@ -88,7 +159,7 @@ export default class ClientIntakeRepo {
       // had the latest accepted corrections when it wrote that paragraph.
       data.summary = latestCorrection && data.lastCorrectionMessageId !== latestCorrection.messageId ? null : plainIntakeSummary(data.summary);
       delete data.lastCorrectionMessageId;
-      const opening = openIntakeMessages(source?.intakeMessages ?? [])[0]?.content;
+      const opening = messages[0]?.content;
       // Older extractions can contain the opposite of what the opening story explicitly said.
       // Correct the reading before deriving the lists that the client and lawyer see.
       for (const person of data.people ?? []) {
@@ -98,26 +169,58 @@ export default class ClientIntakeRepo {
           if (participantKind({ role: person.role }) === "opponent") person.role = person.text = "unknown";
         }
       }
-      const hasCorrection = turns.some(turn => turn.messageId && turn.edits?.length) ||
-        data.formFields?.roleAndTerms?.some(item => item.sources.some(source => source.kind === "CLIENT") && amountCorrection(item.text));
-      const messages = hasCorrection
-        ? await db.intakeMessage.findMany({ where: { caseId, role: "user" }, select: { id: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }) : [];
       const previousNames = (data.people ?? []).map(p => p.name);
       applyFactEdits(data, turns, new Map(messages.map((message, index) => [message.id, index])), source?.caseName);
       for (const name of previousNames) if (!data.people.some(p => p.name === name)) redactionAliases.add(name);
     }
-    return { ...stored, summaryDocumentIds, wording, redactionAliases: [...redactionAliases] };
+    return { ...stored, summaryDocumentIds, wording, messageDigests, needsValidation: (stored.data as unknown as CaseIntake | null)?.status === "STALE", redactionAliases: [...redactionAliases] };
   }
 
-  /** Written once a run produces usable content, or is given up on with `data: null` after a
-   * parse failure that leaves nothing to show — see ClientOverviewRepo.saveResult, same shape. */
-  static async saveResult(caseId: string, data: { data: CaseIntake | null; fingerprint: string; lastCorrectionMessageId?: string; summaryDocumentIds: string[] }) {
-    const snapshot = data.data && { ...data.data, lastCorrectionMessageId: data.lastCorrectionMessageId, summaryDocumentIds: data.summaryDocumentIds, wording: INTAKE_WORDING };
-    await prisma.caseClientIntake.upsert({
-      where: { caseId },
-      create: { caseId, generatedAt: new Date(), data: snapshot as object | undefined, fingerprint: data.fingerprint },
-      update: { generatedAt: new Date(), data: snapshot as object | undefined, fingerprint: data.fingerprint },
-    });
+  /** A delayed or redelivered run may replace only the snapshot it read. The
+   * unique case ID also arbitrates two workers racing to publish the first file. */
+  static async saveResult(caseId: string, data: { data: CaseIntake; fingerprint: string; lastCorrectionMessageId?: string; messageDigests?: Record<string, string>; summaryDocumentIds?: string[] },
+    expected: { generatedAt: Date | null; fingerprint: string | null } | null,
+    documents?: ClientIntakeCaseSource["documents"], owner?: Date) {
+    const generatedAt = new Date(Math.max(Date.now(), (expected?.generatedAt?.getTime() ?? 0) + 1));
+    const snapshot = { ...data.data, generatedAt: generatedAt.toISOString(), lastCorrectionMessageId: data.lastCorrectionMessageId, messageDigests: data.messageDigests,
+      summaryDocumentIds: data.summaryDocumentIds, wording: INTAKE_WORDING };
+    const write = { generatedAt, data: snapshot as object, fingerprint: data.fingerprint };
+    try {
+      return await prisma.$transaction(async db => {
+        if (documents) {
+          const active = await db.document.findMany({ where: { caseId, status: "ACTIVE" },
+            select: { id: true, name: true, ragStatus: true, extractionRevision: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+          const live = await withDocumentRevisions(active, db);
+          if (live.length !== documents.length || live.some((d, i) => {
+            const prior = documents[i]!;
+            return d.id !== prior.id || d.name !== prior.name || d.ragStatus !== prior.ragStatus || d.extractionRevision !== prior.extractionRevision;
+          })) return false;
+        }
+        if (data.messageDigests) {
+          const expectedDigests = data.messageDigests;
+          const messages = openIntakeMessages(await db.intakeMessage.findMany({ where: { caseId, role: "user" }, select: { id: true, content: true } }));
+          if (messages.length !== Object.keys(expectedDigests).length ||
+            messages.some(m => createHash("sha256").update(m.content).digest("hex") !== expectedDigests[m.id])) return false;
+        }
+        if (owner && !await db.aiGenerationJob.findFirst({ where: { subjectId: caseId, kind: "clientIntake", status: "IN_PROGRESS", startedAt: owner }, select: { id: true } })) return false;
+        const previous = await db.caseClientIntake.findUnique({ where: { caseId }, select: { data: true, generatedAt: true, fingerprint: true, createdAt: true } });
+        if (previous?.data) {
+          if (previous.generatedAt?.getTime() !== expected?.generatedAt?.getTime() || previous.fingerprint !== expected?.fingerprint) return false;
+          // Some original files never recorded a generation timestamp. Their row creation is the earliest available date.
+          await db.caseClientIntakeRevision.create({ data: { caseId, generatedAt: previous.generatedAt ?? previous.createdAt, fingerprint: previous.fingerprint,
+            data: previous.data as Prisma.InputJsonValue } });
+        }
+        await db.caseClientIntake.upsert({
+          where: { caseId, generatedAt: expected?.generatedAt ?? null, fingerprint: expected?.fingerprint ?? null },
+          create: { caseId, ...write },
+          update: write,
+        });
+        return true;
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2025", "P2034"].includes(err.code)) return false;
+      throw err;
+    }
   }
 
   /** Same daily-cap bookkeeping as ClientOverviewRepo.claimDailyRun, kept separate so the

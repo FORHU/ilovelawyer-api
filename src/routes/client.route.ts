@@ -11,6 +11,7 @@ import requireClientAccount from "../middleware/require-client-account.middlewar
 import requireConsent from "../middleware/require-consent.middleware";
 import { requireClientIntake, requireClientAi, requireClientRequests } from "../middleware/require-client-site-feature.middleware";
 import clientTimeline from "./client-timeline.route";
+import clientConversations from "./client-conversations.route";
 import ClientCaseCtrl from "../controllers/client-case.controller";
 import ClientUploadCtrl from "../controllers/client-upload.controller";
 import ClientRequestCtrl from "../controllers/client-request.controller";
@@ -104,6 +105,7 @@ const router = express.Router();
 
 router.use(validSession, asyncHandler(requireClientAccount));
 router.use(withAppLanguage);
+router.use(clientConversations);
 router.use("/support", (req, _res, next) => supportTenant.run(clientWorkspaceOf(req).tenantCode, next));
 
 

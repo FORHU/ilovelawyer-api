@@ -92,8 +92,9 @@ describe("Client case summary — contents", () => {
   it("drops superseded prose until an extraction reads the accepted correction", async () => {
     const plan = sealIntakeField(JSON.stringify({ questions: [], turns: [{ messageId: "new", edits: [{ detail: "terms", value: "£520 withheld" }] }] }), CASE_QUESTIONS_PLAN, true);
     for (const marker of [undefined, "older", "new"]) {
-      const db = { intakeMessage: { findMany: async () => [{ id: "new" }] }, caseClientIntake: { findUnique: async () => ({ data: { ...intake(), summary: marker === "new" ? "£520 withheld" : "£620 withheld", lastCorrectionMessageId: marker },
-        case: { clientQuestions: { plan }, intakeMessages: [] } }) } };
+      const db = { intakeMessage: { findMany: async () => [{ id: "new" }] }, caseClientIntake: { findUnique: async () => ({ data: { ...intake(), sourceValidationVersion: 1,
+        facts: [], timeline: [], people: [], goals: [], deadlines: [], conflicts: [], summary: marker === "new" ? "£520 withheld" : "£620 withheld", lastCorrectionMessageId: marker },
+        case: { documents: [], clientQuestions: { plan }, intakeMessages: [] } }) } };
       const stored = (await ClientIntakeRepo.find("case", db as any))!.data as unknown as CaseIntake;
       const doc = buildCaseSummaryDocument(input({ intake: stored }));
       expect(doc.aiSummary?.text ?? null).to.equal(marker === "new" ? "£520 withheld" : null);

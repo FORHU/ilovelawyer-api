@@ -90,7 +90,7 @@ export default class CaseShareRepo {
         caseName: true,
         updatedAt: true,
         organizationId: true,
-        parties: { select: { name: true } },
+        parties: { where: filedPartyWhere, select: { name: true } },
         accesses: { where: { userId }, select: { createdAt: true } },
         user: { select: personSelect },
         organization: { select: { createdBy: { select: personSelect } } },
@@ -113,3 +113,4 @@ export default class CaseShareRepo {
     return result.count > 0;
   }
 }
+import { filedPartyWhere } from "../constants/case-party.constants";

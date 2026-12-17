@@ -46,6 +46,7 @@ import { evidenceSyncStatus } from "../utils/evidence-sync-status";
 import { suggestNextEvidence } from "../utils/chatWonder";
 import { supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
 import { defaultCaseLanguage } from "../utils/case-analysis-language";
+import { caseFilingReviews } from "./client-filing-audit.service";
 
 type EngagedLawyer = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>;
 
@@ -296,23 +297,29 @@ export default class ClientCaseSvc {
   static async list(workspace: ClientWorkspace, archived = false) {
     const [rows, label] = await Promise.all([ClientCaseRepo.list(workspace.id, archived ? "ARCHIVED" : "ACTIVE"), CaseAreaSvc.labeller(workspace.tenantCode)]);
     const ids = rows.map((row) => row.id);
-    const [events, questions, missing] = await Promise.all([
+    const [events, questions, missing, reviews] = await Promise.all([
       CaseTimelineRepo.countByCase(ids),
       CaseQuestionsRepo.findMany(ids),
       MissingEvidenceRepo.topOpenForClient(ids),
+      caseFilingReviews(ids),
     ]);
-    return rows.map((row) => ({
-      ...toDto(row, label, workspace.tenantCode),
-      progress: caseProgress({
-        notes: row.notes,
-        areaCount: CaseAreaSvc.clientPicks(row).length,
-        place: row.jurisdiction || row.ukJurisdiction,
-        documentCount: row.documents.length,
-        eventCount: events.get(row.id) ?? 0,
-        questions: questions.get(row.id) ?? null,
-        topMissingEvidence: missing.get(row.id) ?? null,
-      }),
-    }));
+    return rows.map((original) => {
+      const filingReview = reviews.get(original.id);
+      const row = filingReview?.quarantine ? withheldCase(original) : original;
+      return {
+        ...toDto(row, label, workspace.tenantCode),
+        filingReview,
+        progress: caseProgress({
+          notes: row.notes,
+          areaCount: CaseAreaSvc.clientPicks(row).length,
+          place: row.jurisdiction || row.ukJurisdiction,
+          documentCount: row.documents.length,
+          eventCount: events.get(row.id) ?? 0,
+          questions: questions.get(row.id) ?? null,
+          topMissingEvidence: filingReview?.quarantine ? null : missing.get(row.id) ?? null,
+        }),
+      };
+    });
   }
 
   static async get(workspace: ClientWorkspace, caseId: string) {
@@ -391,9 +398,10 @@ export default class ClientCaseSvc {
     input: ClientCaseChanges,
     /** refreshIntake false: the caller is an intake run itself (a story case's suggested details),
      * which saves its own up-to-date result, so a second run would only repeat it. */
-    { refreshIntake = true }: { refreshIntake?: boolean } = {},
+    { refreshIntake = true, intakeTool = false }: { refreshIntake?: boolean; intakeTool?: boolean } = {},
   ) {
     const data = await ClientCaseSvc.prepareChanges(workspace, caseId, input);
+    if (intakeTool && data.parties) data.intakeToolParties = true;
     await CaseSvc.update(caseId, firmScope(workspace.id), userId, data);
     await ClientCaseRepo.clearReadiness(caseId);
     if (refreshIntake) {
@@ -402,14 +410,14 @@ export default class ClientCaseSvc {
     return ClientCaseSvc.get(workspace, caseId);
   }
 
-  static async prepareChanges(workspace: ClientWorkspace, caseId: string, input: ClientCaseChanges): Promise<CaseData> {
-    const row = await ClientCaseSvc.load(workspace, caseId);
+  static async prepareChanges(workspace: ClientWorkspace, caseId: string, input: ClientCaseChanges, db?: Prisma.TransactionClient): Promise<CaseData> {
+    const row = await ClientCaseSvc.load(workspace, caseId, db);
     const picked = CaseAreaSvc.clientPicks(row);
     const caseAreas = input.areas === undefined ? undefined : await CaseAreaSvc.forCase(input.areas, picked, workspace.tenantCode);
     // `outsideUk: false` on its own only clears "outside the UK"; on a case in the UK it changes nothing.
     let region = workspace.tenantCode === "UK" ? regionOf(input) : undefined;
     if (workspace.tenantCode === "UK" && !region && input.outsideUk === false && row.outsideUk) region = { ukJurisdiction: null, outsideUk: false };
-    const live = await ClientRequestRepo.findLiveForCase(caseId);
+    const live = await ClientRequestRepo.findLiveForCase(caseId, db);
     if (live) {
       const held = isHeld(live);
       // A request needs a UK jurisdiction to be matched, so it can't be taken away while one is open.
@@ -547,8 +555,7 @@ export default class ClientCaseSvc {
     return IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, text, ids.length ? ids : undefined);
   }
 
-  /** The Stop button: ends an answer that's still being written, keeps what was written so far as
-   * the reply (once — a second Stop changes nothing). An answer that already finished or failed comes back with its current replyStatus. */
+  /** Stops a pending Interview. Completed turns return their terminal state. */
   static async cancelMessage(workspace: ClientWorkspace, userId: string, caseId: string, messageId: string) {
     await ClientCaseSvc.load(workspace, caseId);
     return IntakeChatSvc.cancelIntakeGeneration(workspace, userId, caseId, messageId);
@@ -657,6 +664,7 @@ export default class ClientCaseSvc {
   static async sendVoiceMessage(workspace: ClientWorkspace, userId: string, caseId: string, audioKey: string) {
     assertClientIntakeOpen(workspace.tenantCode);
     await ClientCaseSvc.load(workspace, caseId);
+    if (!audioKey.startsWith(`voice-messages/${caseId}/`) || audioKey.includes("..")) throw new HttpError("Recording not found", 404);
     return IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, "[Voice message — transcribing…]", undefined, audioKey);
   }
 
@@ -755,9 +763,15 @@ export default class ClientCaseSvc {
 
   /** The client's own case, or 404. Also used by GmailCaseImportSvc to check the case before
    * reading Gmail. */
-  static async load(workspace: ClientWorkspace, caseId: string) {
-    const row = await ClientCaseRepo.findById(caseId, workspace.id);
+  static async load(workspace: ClientWorkspace, caseId: string, db?: Prisma.TransactionClient) {
+    const row = await ClientCaseRepo.findById(caseId, workspace.id, db);
     if (!row) throw new HttpError("Case not found", 404);
-    return row;
+    const review = (await caseFilingReviews([caseId], db)).get(caseId);
+    return review?.quarantine ? withheldCase(row) : row;
   }
+}
+
+function withheldCase(row: ClientCaseRow): ClientCaseRow {
+  return { ...row, caseName: "Filing review required", notes: null, jurisdiction: null, ukJurisdiction: null,
+    clientSide: null, parties: [], documents: [], lawyerReadiness: null };
 }

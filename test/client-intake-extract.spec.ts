@@ -9,6 +9,7 @@ import { describe, it } from "mocha";
 
 import { parseIntakeReply, buildIntakePrompt, caseDetailsBlock, caseDetailsPeople, deriveFormFields, mergeCaseParticipants, readinessBlock, fitsOutputLanguage, withoutMisfitLanguage, parseIntakeReply as parseReplyForLanguage, mergeSameEntities, normaliseEntityName, type IntakeMessageInput } from "../src/utils/client-intake-extract";
 import type { CaseDoc } from "../src/utils/case-document-handles";
+import type { IntakeDocumentInput } from "../src/utils/client-intake-extract";
 import type { CaseIntake } from "../src/types/client-intake";
 import { applyFactEdits, parseTurn, type QuestionTurn } from "../src/utils/client-question-turn";
 
@@ -62,9 +63,11 @@ describe("a representative and the parties to the dispute", () => {
   });
 });
 
-const docs: CaseDoc[] = [
-  { id: "doc-1", name: "Employment contract.pdf" },
-  { id: "doc-2", name: "Dismissal letter.pdf" },
+const docs: IntakeDocumentInput[] = [
+  { id: "doc-1", name: "Employment contract.pdf", extractionRevision: "v1", passages: [{ id: "contract-2", caseDocumentId: "doc-1",
+    handle: "P1", pageNumber: 2, chunkIds: ["contract-2"], text: "Priya is the opposing party. £1,120 on the receipt." }] },
+  { id: "doc-2", name: "Dismissal letter.pdf", extractionRevision: "v1", passages: [{ id: "letter-1", caseDocumentId: "doc-2",
+    handle: "P2", pageNumber: 1, chunkIds: ["letter-1"], text: "Dismissal on 3 March 2026." }] },
 ];
 
 const messages: IntakeMessageInput[] = [
@@ -182,6 +185,18 @@ describe("Client intake extraction", () => {
         { kind: "amountInDispute", text: correction, sources: ["M2"] },
       ] }), [], account)!;
       expect(parsed.roleAndTerms.map(i => i.text)).to.deep.equal([opening, "He kept £385"]);
+    });
+    it("resolves an unpaginated passage without accepting a page claimed by the reader", () => {
+      const initial = docs[0]!;
+      const passage = { ...initial.passages![0]!, pageNumber: null };
+      const documents = [{ ...initial, passages: [passage] }];
+      const cite = { passage: passage.handle, quote: passage.text };
+      const parsed = parseIntakeReply(reply({ facts: [
+        { text: passage.text, sources: [cite] },
+        { text: "The receipt lists a separate fee on page 99.", sources: [{ ...cite, page: 99 }] },
+      ] }), documents, messages);
+      expect(parsed!.facts).to.have.length(1);
+      expect(parsed!.facts[0]!.sources[0]).to.deep.include({ page: null, quote: passage.text, chunkIds: passage.chunkIds });
     });
     it("renders the summary as plain prose and preserves a road name or document reference that is a case fact", () => {
       const raw = "The road (M1) was closed (M1, M3). 접수 번호는 **KR8421**입니다(D1 p.1, D2 p.1).";
@@ -433,7 +448,8 @@ describe("Client intake extraction", () => {
       );
       expect(parsed).to.not.be.null;
       expect(parsed!.facts[0]!.sources).to.deep.equal([{ kind: "CLIENT", messageId: "msg-1", documentId: null, documentName: null, page: null }]);
-      expect(parsed!.timeline[0]!.sources).to.deep.equal([{ kind: "DOCUMENT", messageId: null, documentId: "doc-2", documentName: "Dismissal letter.pdf", page: 1 }]);
+      expect(parsed!.timeline[0]!.sources).to.deep.equal([{ kind: "DOCUMENT", messageId: null, documentId: "doc-2", documentName: "Dismissal letter.pdf", page: 1,
+        extractionRevision: "v1", chunkIds: ["letter-1"], quote: "Dismissal on 3 March 2026." }]);
     });
 
     it("drops a source that cites a handle outside this run's documents or messages", () => {
