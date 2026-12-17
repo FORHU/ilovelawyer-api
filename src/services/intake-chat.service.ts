@@ -389,7 +389,7 @@ export default class IntakeChatSvc {
       const docs = (await DocumentRepo.listAllByCase(caseId)).filter(d => d.status === "ACTIVE");
       scopeDocs = docs.map((d) => ({ id: d.id, name: d.name }));
       const ready = docs.filter((d) => d.ragStatus === "READY").map((d) => ({ id: d.id, name: d.name }));
-      documentExcerptContext = await chatDocumentContext(caseId, ready);
+      documentExcerptContext = await chatDocumentContext(caseId, ready, job.documentIds ?? []);
     } catch (err) {
       logger.warn("Intake chat generation: document excerpt grounding unavailable, continuing without it", { err, caseId });
     }

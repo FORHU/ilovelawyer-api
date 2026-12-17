@@ -3,6 +3,7 @@ import { describe, it, afterEach } from "mocha";
 import DocumentChunkRepo from "../src/repositories/document-chunk.repository";
 import {
   allocatePerDocumentBudget,
+  attachedDocumentText,
   boilerplateKeys,
   buildFactExcerptPack,
   mentionsFact,
@@ -180,5 +181,32 @@ describe("buildFactExcerptPack", () => {
     for (const d of docs) expect(pack.text, `${d.id} missing`).to.include(`[${d.id} p.`);
     // Real content, not a line per document.
     expect(pack.text.length).to.be.greaterThan(21 * 500);
+  });
+});
+
+describe("attachedDocumentText", () => {
+  const original = { ids: DocumentChunkRepo.findIdsByDocument, texts: DocumentChunkRepo.findTextsByIds };
+  afterEach(() => {
+    DocumentChunkRepo.findIdsByDocument = original.ids;
+    DocumentChunkRepo.findTextsByIds = original.texts;
+  });
+
+  // A screenshot dragged from the case map into the chat: on a 50-document case the case-wide pack
+  // left it out, so the assistant said its contents were not available.
+  it("gives each attached document's own text from the start, in reading order, up to its share", async () => {
+    const rows = (doc: string, lines: string[]): ChunkRow[] =>
+      lines.map((chunkText, chunkIndex) => ({ id: `${doc}-${chunkIndex}`, caseDocumentId: doc, chunkText, chunkIndex, pageNumber: null }));
+    const byDoc = new Map([
+      ["shot", rows("shot", ["9:41 Sam (Landlord)", "The deposit stays with me until you pay the cleaning."])],
+      ["ledger", rows("ledger", Array.from({ length: 40 }, (_, i) => `Row ${i} of the rent ledger, paid in full that month.`))],
+    ]);
+    DocumentChunkRepo.findIdsByDocument = (async (docId: string) => byDoc.get(docId)!.map((r) => r.id)) as any;
+    DocumentChunkRepo.findTextsByIds = (async (ids: string[]) => ids.map((id) => [...byDoc.values()].flat().find((r) => r.id === id)!)) as any;
+
+    const text = await attachedDocumentText([{ id: "shot", name: "texts.png" }, { id: "ledger", name: "ledger.pdf" }], 300);
+
+    expect(text.startsWith("[shot]\n9:41 Sam (Landlord)\nThe deposit stays with me")).to.equal(true);
+    expect(text).to.include("[ledger]\nRow 0 of the rent ledger");
+    expect(text.slice(text.indexOf("[ledger]")).length).to.be.at.most(300);
   });
 });

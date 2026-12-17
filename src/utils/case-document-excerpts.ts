@@ -73,6 +73,24 @@ export async function buildFactExcerptPack(ready: ReadyDoc[]): Promise<{ chunkId
   return { chunkIds: chosen.flatMap((p) => p.chunkIds), text, factCount, passages: chosen };
 }
 
+/** The documents' own text in reading order, up to `perDocChars` each, under the same
+ * `[<documentId> p.N]` headers as the pack: for documents the client attached to a chat message,
+ * which the case-wide pack may sample thinly or not at all on a case with many documents. */
+export async function attachedDocumentText(docs: ReadyDoc[], perDocChars: number): Promise<string> {
+  const blocks: string[] = [];
+  for (const doc of docs) {
+    const ids = await DocumentChunkRepo.findIdsByDocument(doc.id);
+    let room = perDocChars;
+    for (const p of toPassages(await DocumentChunkRepo.findTextsByIds(ids))) {
+      if (room <= 0) break;
+      const block = `[${p.caseDocumentId}${p.pageNumber != null ? ` p.${p.pageNumber}` : ""}]\n${p.text}`.slice(0, room);
+      blocks.push(block);
+      room -= block.length;
+    }
+  }
+  return blocks.join("\n\n");
+}
+
 function boilerplateKey(text: string): string {
   return text.toLowerCase().replace(/\d+/g, "#").replace(/\s+/g, " ").trim();
 }
