@@ -48,6 +48,9 @@ export interface ChatGenerationJob {
    * check) at enqueue time — a bad/foreign caseId 404s immediately in the request instead of
    * surfacing only after a round trip through SQS. */
   effectiveCaseId: string | null;
+  /** The UI language the sender had selected when they sent this turn ("en" | "ko" | "tl"), if
+   * their client said. Optional so a job enqueued before this field existed still parses. */
+  uiLanguage?: string;
   /** Stamped by the queue it was enqueued on, for logs. Optional so a job enqueued before this
    * field existed (still in flight across a deploy) still parses. */
   source?: ChatGenerationSource;
