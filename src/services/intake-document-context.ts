@@ -1,8 +1,11 @@
 import GraphifyClient, { graphifyEnabled } from "../lib/graphify-client";
 import { attachedDocumentText, buildFactExcerptPack, wrapExtractedText, type ReadyDoc } from "../utils/case-document-excerpts";
+import type { IntakeDocumentInput } from "../utils/client-intake-extract";
 import { documentHandles, excerptsWithHandles } from "../utils/case-document-handles";
 import logger from "../utils/logger";
 import { GRAPH_LINK_KINDS } from "../utils/graphify-graph";
+import { currentDocumentEdges } from "../utils/intake-document-provenance";
+import { verifiedIntakeMentions } from "./intake-graph-mentions";
 
 const CHAT_EXCERPT_CHARS = 12_000;
 /** The text of the documents attached to a chat message, shared between them, ahead of the excerpts. */
@@ -13,14 +16,14 @@ const INDEX_TIMEOUT_MS = 1_500;
 /** Graphify indexes a case asynchronously. Only pass references to documents still
  * active and READY in the access-checked case. Graph labels are leads to check in
  * the cited documents. They do not establish anyone's role or a fact for the brief. */
-async function documentLinks(caseId: string, ready: ReadyDoc[]): Promise<string> {
+async function documentLinks(caseId: string, ready: IntakeDocumentInput[]): Promise<string> {
   if (!graphifyEnabled()) return "";
   try {
     const graph = await GraphifyClient.caseGraph(caseId, {}, INDEX_TIMEOUT_MS);
     if (graph.attributes.caseId !== caseId) return "";
     const handles = new Map(Array.from(documentHandles(ready), ([handle, doc]) => [doc.id, handle]));
     const links = [];
-    for (const edge of graph.edges) {
+    for (const edge of currentDocumentEdges(graph, caseId, ready)) {
       const from = handles.get(edge.source), to = handles.get(edge.target), kind = edge.attributes.kind;
       if (from && to && typeof kind === "string" && GRAPH_LINK_KINDS.includes(kind)) links.push({ from, to, kind });
       if (links.length === 32) break;
@@ -32,6 +35,26 @@ async function documentLinks(caseId: string, ready: ReadyDoc[]): Promise<string>
     // Excerpts and chat remain available while the optional index is offline.
     return "";
   }
+}
+
+/** The same bounded passages are used both to instruct the reader and to resolve its citations. */
+export async function intakeReaderEvidence(caseId: string, ready: IntakeDocumentInput[]) {
+  const [pack, links, mentions] = await Promise.all([buildFactExcerptPack(ready), documentLinks(caseId, ready), verifiedIntakeMentions(caseId, ready, "")]);
+  const included = [...pack.passages];
+  const extra = mentions.flatMap(m => {
+    if (included.some(p => p.chunkIds.includes(m.chunkId) && p.text.includes(m.quote))) return [];
+    const start = Math.max(0, m.passage.indexOf(m.quote) - 240);
+    const passage = { id: m.chunkId, caseDocumentId: m.documentId, pageNumber: m.page, chunkIds: [m.chunkId], text: m.passage.slice(start, start + 800) };
+    included.push(passage);
+    return [passage];
+  }).slice(0, 8);
+  const passages = [...pack.passages, ...extra].map((p, i) => ({ ...p, handle: `P${i + 1}` }));
+  const documents = ready.map(d => ({ ...d, passages: passages.filter(p => p.caseDocumentId === d.id && d.extractionRevision) }));
+  const lines = documents.flatMap((d, i) => d.passages.map(p =>
+    JSON.stringify({ passage: p.handle, document: `D${i + 1}`, page: p.pageNumber, text: p.text })));
+  const context = wrapExtractedText("Cite a document with its passage handle and a verbatim quote. Preserve who said what, negation, conditions and estimates.",
+    [...lines, ...(links ? [`Document index (possible connections only): ${links}`] : [])].join("\n"));
+  return { documents, context };
 }
 
 export async function intakeDocumentContext(

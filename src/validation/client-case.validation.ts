@@ -110,8 +110,7 @@ export const startClientStorySchema = Joi.object({
     .trim()
     .min(CLIENT_STORY_MIN_LENGTH)
     .max(CLIENT_STORY_MAX_LENGTH)
-    .required()
-    .messages({ "string.min": "Tell us a little more: a sentence or two is enough." }),
+    .required(),
 });
 
 export const correctClientStorySchema = Joi.object({

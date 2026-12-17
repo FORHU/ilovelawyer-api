@@ -3,13 +3,13 @@ import { INTAKE_FILE_TAG, type IntakeMessageInput } from "../utils/client-intake
 
 /** A verbatim clause can be accurately quoted and still be out of date. Only a later
  * client message can withdraw the client's own attribution. Documents keep their account. */
-export async function supersededAccountItems(items: IntakeItem[], messages: IntakeMessageInput[], generate: (prompt: string) => Promise<string>) {
+export async function supersededAccountItems(items: IntakeItem[], messages: IntakeMessageInput[], generate: (prompt: string) => Promise<string>, messageOrder?: Map<string, number>) {
   const accounts = messages.filter(m => m.role === "user");
-  const positions = new Map(accounts.map((m, i) => [m.id, i]));
-  const candidates = items.filter(item => item.sources.length && item.sources.every(s => s.kind === "CLIENT" && accounts.some(m => m.id === s.messageId)));
+  const positions = messageOrder ?? new Map(accounts.map((m, i) => [m.id, i]));
+  const candidates = items.filter(item => item.sources.length && item.sources.every(s => s.kind === "CLIENT" && positions.has(s.messageId!)));
   const later = new Map(candidates.map(item => {
     const index = Math.max(...item.sources.map(s => positions.get(s.messageId!)!));
-    return [item.id, accounts.slice(index + 1)];
+    return [item.id, accounts.filter(m => (positions.get(m.id) ?? -1) > index)];
   }));
   const earlier = candidates.filter(item => later.get(item.id)!.length);
   const superseded = new Set<string>();

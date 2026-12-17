@@ -20,6 +20,7 @@ import IntakeChatRepo from "../src/repositories/intake-chat.repository";
 import CaseAreaSvc from "../src/services/case-area.service";
 import ConsentRepo from "../src/repositories/consent.repository";
 import AiGenerationQueue from "../src/queues/ai-generation.queue";
+import { INTAKE_SOURCE_VALIDATION_VERSION } from "../src/utils/intake-document-provenance";
 
 const findStoredIntake = ClientIntakeRepo.find;
 const stashed: (() => void)[] = [];
@@ -55,6 +56,9 @@ describe("ClientIntakeSvc", () => {
     stash(IntakeChatRepo, ["listByCase"]);
     stash(CaseAreaSvc, ["refsOf"]);
     stash(AiGenerationQueue, ["enqueue"]);
+    // No conversation has filed into these cases, so the filing review finds nothing to hold back.
+    stash(prisma.clientConversation as any, ["findMany"]);
+    (prisma.clientConversation as any).findMany = async () => [];
 
     caseRow = { id: CASE_ID, documents: [] };
     intakeSource = {
@@ -193,11 +197,13 @@ describe("ClientIntakeSvc", () => {
     it("reopens a legacy reader-only correction using message chronology even when the terms were saved out of order", async () => {
       const words = "The agent kept £165, not £150.";
       const term = (id: string, text: string) => ({ id, text, sources: [{ kind: "CLIENT", messageId: id, documentId: null, documentName: null, page: null }] });
-      const data = { people: [], facts: [], timeline: [], goals: [], formFields: { roleAndTerms: [
+      const data = { sourceValidationVersion: INTAKE_SOURCE_VALIDATION_VERSION, people: [], facts: [], timeline: [], goals: [], formFields: { roleAndTerms: [
         term("correction", words), term("opening", "The agent kept £150 from the bond"),
       ] } };
+      // The file reads the message order from the case's own messages.
       const db = { caseClientIntake: { findUnique: async () => ({ data: structuredClone(data), fingerprint: "legacy",
-        case: { clientQuestions: null, intakeMessages: [] } }) }, intakeMessage: { findMany: async () => [{ id: "opening" }, { id: "correction" }] } };
+        case: { clientQuestions: null, documents: [], intakeMessages: [{ id: "opening", content: "The agent kept £150 from the bond." }, { id: "correction", content: words }] } }) },
+        intakeMessage: { findMany: async () => [{ id: "opening" }, { id: "correction" }] } };
       ClientIntakeRepo.find = id => findStoredIntake(id, db as any);
       const file = await ClientIntakeSvc.get(workspace, CASE_ID);
       expect(file.formFields.roleAndTerms.map(term => term.text)).to.deep.equal(["The agent kept £165 from the bond"]);
@@ -278,6 +284,27 @@ describe("ClientIntakeSvc", () => {
   });
 
   describe("scheduleAuto()", () => {
+    it("tags the delivery with the generation that acquired the lock", async () => {
+      const at = new Date("2026-12-01T09:00:00Z");
+      (AiGenerationLockSvc as any).begin = async (_id: string, _kind: string, _expected: unknown, onStarted: Function) => onStarted(at);
+      let enqueued: unknown;
+      AiGenerationQueue.enqueue = (job) => { enqueued = job; };
+      await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "chat");
+      expect(enqueued).to.deep.equal({ kind: "clientIntake", caseId: CASE_ID, userId: "user-1", intakeStartedAt: at.toISOString() });
+    });
+
+    it("ignores a delivery from a replaced or completed generation", async () => {
+      const at = new Date("2026-12-01T09:00:00Z");
+      let status = "IN_PROGRESS", calls = 0;
+      (AiGenerationLockSvc as any).getStatus = async () => ({ startedAt: at, status });
+      stash(AiGenerationLockSvc, ["finishWith"]);
+      (AiGenerationLockSvc as any).finishWith = async () => { calls++; };
+      await ClientIntakeSvc.runQueued(CASE_ID, "user-1", new Date(at.getTime() - 1).toISOString());
+      status = "DONE";
+      await ClientIntakeSvc.runQueued(CASE_ID, "user-1", at.toISOString());
+      expect(calls).to.equal(0);
+    });
+
     it("never throws, even when the case can't be found", async () => {
       (ClientIntakeRepo as any).findCaseForIntake = async () => null;
       await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "chat");

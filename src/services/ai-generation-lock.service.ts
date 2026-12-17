@@ -115,6 +115,7 @@ export default class AiGenerationLockSvc {
    */
   static async begin(
     subjectId: string, kind: AiGenerationKind, expected?: { startedAt: Date; status: string } | null,
+    onStarted?: (startedAt: Date) => void,
   ): Promise<void> {
     const conflict = () => new HttpError(`${kind} generation is already in progress`, 409);
     try {
@@ -123,10 +124,12 @@ export default class AiGenerationLockSvc {
         if (!existing || existing.startedAt.getTime() !== expected.startedAt.getTime() || existing.status !== expected.status ||
             (existing.status === "IN_PROGRESS" && !isJobStale(existing))) throw conflict();
         const row = await AiGenerationJobRepo.markInProgress(subjectId, kind, existing);
+        onStarted?.(row.startedAt);
         this.emit(subjectId, "ai-job:started", kind, row);
         return;
       }
       const row = await AiGenerationJobRepo.create(subjectId, kind);
+      onStarted?.(row.startedAt);
       this.emit(subjectId, "ai-job:started", kind, row);
       return;
     } catch (err) {
@@ -140,6 +143,7 @@ export default class AiGenerationLockSvc {
     }
     try {
       const row = await AiGenerationJobRepo.markInProgress(subjectId, kind, existing);
+      onStarted?.(row.startedAt);
       this.emit(subjectId, "ai-job:started", kind, row);
     } catch (err) {
       if (!wasReplaced(err)) throw err;

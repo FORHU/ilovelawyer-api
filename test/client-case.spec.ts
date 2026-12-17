@@ -78,6 +78,14 @@ const personalMember = {
 };
 
 describe("Client app cases", () => {
+  // No conversation has filed into these cases, so the filing review finds nothing to hold back.
+  let restoreFilingReview: () => void;
+  beforeEach(() => {
+    restoreFilingReview = stash(prisma.clientConversation as any, ["findMany"]);
+    (prisma.clientConversation as any).findMany = async () => [];
+  });
+  afterEach(() => restoreFilingReview());
+
   describe("requireClientAccount", () => {
     let restore: () => void;
     let role: string;
@@ -789,6 +797,16 @@ describe("Client app cases", () => {
 
   it("serves exactly these routes", () => {
     expect(listRoutes(clientRoute).map((r) => `${r.method} ${r.path}`)).to.deep.equal([
+      "GET /cases/:caseId/intake-sources/:messageId",
+      "GET /cases/:caseId/intake-map",
+      "GET /conversations",
+      "POST /conversations",
+      "GET /conversations/:id",
+      "POST /conversations/:id/turns",
+      "POST /conversations/:id/filings",
+      "PATCH /conversations/:id/messages/:messageId/draft",
+      "POST /conversations/:id/uploads/presign",
+      "POST /conversations/:id/uploads/confirm",
       "GET /support/content",
       "GET /support/actions/deletion-check",
       "POST /support/actions/:key",

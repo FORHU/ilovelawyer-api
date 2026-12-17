@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { confirmedDocumentNote } from "../../repositories/document-note.repository";
+import { assertCaseFilingReviewed } from "../../services/client-filing-audit.service";
 import { presentClientEvent } from "../../services/client-timeline.service";
 import { encryptIntakeField, openIntakeField, sealIntakeField } from "../../utils/intake-field-crypto";
 import { caseScope, scopeWhere } from "../../utils/workspace";
@@ -55,6 +56,7 @@ export async function captureApprovedHandoff(
   unreadableIds: string[] = [],
 ) {
   const caseId = source.id;
+  await assertCaseFilingReviewed(caseId, tx);
   const [docs, references, reviewed] = await Promise.all([
     tx.document.findMany({
       where: { caseId, ...scopeWhere(caseScope(source)), status: "ACTIVE", ...(selectedIds && { id: { in: selectedIds } }) },

@@ -70,6 +70,7 @@ export interface QueuedAiGenerationJob {
   tenantCode?: TenantCode;
   sharedOutlookWorkspace?: { organizationId: string | null; tenantCode: TenantCode };
   citationGroundsStartedAt?: string;
+  intakeStartedAt?: string;
   kind: QueuedAiGenerationKind;
   caseId: string;
   userId: string;
@@ -156,7 +157,7 @@ const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Pr
   clientOverview: (job) => ClientOverviewSvc.runQueued(job.caseId, job.userId),
   // The client app's Intake tab: the controller (beginQueued) or one of the automatic triggers
   // (scheduleAuto) already claimed the "clientIntake" lock.
-  clientIntake: (job) => ClientIntakeSvc.runQueued(job.caseId, job.userId, parseAppLanguage(job.language)),
+  clientIntake: (job) => ClientIntakeSvc.runQueued(job.caseId, job.userId, job.intakeStartedAt, parseAppLanguage(job.language)),
 };
 
 // caseRefresh chains three sequential Chat Wonder calls (contradictions scan, case strategy,

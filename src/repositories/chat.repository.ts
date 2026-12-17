@@ -82,7 +82,7 @@ export default class ChatRepo {
   static async findConsultationWithCase(consultationId: string) {
     return prisma.consultation.findUnique({
       where: { id: consultationId },
-      include: { case: { include: { parties: true } } },
+      include: { case: { include: { parties: { where: filedPartyWhere } } } },
     });
   }
 
@@ -648,3 +648,4 @@ export default class ChatRepo {
     });
   }
 }
+import { filedPartyWhere } from "../constants/case-party.constants";

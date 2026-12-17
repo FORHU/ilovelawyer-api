@@ -54,6 +54,9 @@ const intakeSource = {
     documentId: { type: "string", nullable: true },
     documentName: { type: "string", nullable: true },
     page: { type: "integer", nullable: true },
+    quote: { type: "string" },
+    extractionRevision: { type: "string" },
+    chunkIds: { type: "array", items: { type: "string" } },
   },
 };
 const intakeItem = { type: "object", properties: { id: { type: "string" }, text: { type: "string" }, sources: { type: "array", items: intakeSource } } };
@@ -1242,9 +1245,9 @@ export const clientAppPaths: Paths = {
   "/client/cases/story": {
     post: {
       tags: [TAG],
-      summary: "The story-first way in: make a case from the client's story and start reading it",
+      summary: "Send a typed or dictated opening message",
       description:
-        "Creates a case with placeholder details (area OTHER, place not known yet) and keeps the story as its first chat message, with no AI reply. The Intake extraction then reads it in the background: poll GET /client/cases/{caseId}/intake until READY or FAILED. The reading counts toward the case's AI budget, never the daily Update limit.",
+        "The conversation reviews the client's filing instructions and returns a conversationId. An authorized new case includes the approved text and begins its background reading. A greeting, general request or private story can remain in the account. The Idempotency-Key header identifies a retried submission.",
       security,
       requestBody: {
         required: true,
@@ -1256,8 +1259,9 @@ export const clientAppPaths: Paths = {
       },
       responses: {
         202: {
-          description: "The case, the story's message id, and the intake (RUNNING once the reading is queued)",
-          content: json({ type: "object", properties: { case: clientCase, messageId: { type: "string" }, intake: caseIntake } }),
+          description: "The account turn, and the case and intake when filed",
+          content: json({ type: "object", properties: { case: { ...clientCase, nullable: true }, messageId: { type: "string" },
+            intake: { ...caseIntake, nullable: true }, conversationId: { type: "string" }, accountMessages: { type: "array", items: { type: "object" } } } }),
         },
         400: err("Validation error"),
         403: err("CLIENT_AI_NOT_OPEN: the AI isn't available on this site yet; CONSENT_REQUIRED: AI processing or sensitive information isn't agreed to"),

@@ -1,3 +1,4 @@
+import { filedPartyWhere } from "../constants/case-party.constants";
 import { CaseStatus, Prisma } from "@prisma/client";
 import { noteFields } from "./document-note.repository";
 import prisma from "../lib/prisma";
@@ -5,7 +6,7 @@ import prisma from "../lib/prisma";
 /** What the client app shows of a case: its details, the people in it, its documents, and the
  * one consultation its chat runs in. */
 const CLIENT_CASE_INCLUDE = {
-  parties: { orderBy: { id: "asc" } },
+  parties: { where: filedPartyWhere, orderBy: { id: "asc" } },
   documents: {
     where: { status: "ACTIVE" },
     select: { id: true, name: true, category: true, folderId: true, folder: { select: { name: true } }, documentType: true, failureReason: true, evidenceSuggestionId: true, evidenceSource: true, ragStatus: true, fileSize: true, createdAt: true, ...noteFields },
@@ -17,7 +18,7 @@ const CLIENT_CASE_INCLUDE = {
     orderBy: { createdAt: "asc" },
     take: 1,
   },
-} as const;
+} satisfies Prisma.CaseInclude;
 
 export type ClientCaseRow = NonNullable<Awaited<ReturnType<typeof ClientCaseRepo.findById>>>;
 
@@ -31,8 +32,8 @@ export default class ClientCaseRepo {
     });
   }
 
-  static async findById(id: string, organizationId: string) {
-    return prisma.case.findFirst({ where: { id, organizationId, status: "ACTIVE", clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
+  static async findById(id: string, organizationId: string, db: Prisma.TransactionClient = prisma) {
+    return db.case.findFirst({ where: { id, organizationId, status: "ACTIVE", clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
   }
 
   /** Active or archived: for restoring and deleting an archived case. */
