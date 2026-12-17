@@ -733,6 +733,10 @@ function streamChatWonderMessageOnce(
     resolveOnAnswerEnd?: boolean;
     /** Separate script generator locale. Earlier Chat Wonder builds ignore unknown fields. */
     audioOverviewLanguage?: AudioOverviewLanguage;
+    /** Sent as `analysis_language`: the language chat-wonder writes the decision records and the
+     * reasoning explanation in, separately from `reply_language` (which follows the language the
+     * message was written in). Omitted, chat-wonder falls back to reply_language. */
+    analysisLanguage?: string;
     mindMapRequested?: boolean;
     mindMapContext?: string;
     skipLegalVerify?: boolean;
@@ -924,6 +928,7 @@ function streamChatWonderMessageOnce(
             case_document_manifest?: { id: string; name: string; category: string | null }[];
             case_document_texts?: { id: string; name: string; text: string }[];
             reply_language?: string;
+            analysis_language?: string;
             audio_overview_language?: AudioOverviewLanguage;
             jurisdiction?: TenantCode;
             mind_map_requested?: boolean;
@@ -943,6 +948,9 @@ function streamChatWonderMessageOnce(
           }
           if (replyLanguage) {
             payload.reply_language = replyLanguage;
+          }
+          if (opts?.analysisLanguage) {
+            payload.analysis_language = opts.analysisLanguage;
           }
           if (opts?.audioOverviewLanguage) {
             payload.audio_overview_language = opts.audioOverviewLanguage;

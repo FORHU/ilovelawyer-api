@@ -7,6 +7,22 @@ export async function krCaseAnalysisLanguage(caseId: string, tenantCode: TenantC
   if (tenantCode === "KR") return krAnalysisLocale((await CaseRepo.findLanguage(caseId))?.language);
 }
 
+/**
+ * The language the decision records and reasoning explanation are written in — not the chat reply
+ * language, which follows whatever language the user typed. The sender's UI language wins, since
+ * that is the language they are reading the workspace in; failing that a KR case uses its own
+ * language. Undefined leaves chat-wonder on reply_language, i.e. the previous behaviour.
+ */
+export async function resolveAnalysisLanguage(args: {
+  uiLanguage?: string;
+  caseId?: string;
+  tenantCode: TenantCode;
+}): Promise<string | undefined> {
+  if (args.uiLanguage) return args.uiLanguage;
+  if (!args.caseId) return undefined;
+  return krCaseAnalysisLanguage(args.caseId, args.tenantCode).catch(() => undefined);
+}
+
 /** Case.language to stamp on a brand-new case, by the creating workspace's tenant. Only KR needs
  * one: the column's own "en" default is otherwise correct for every other tenant, and krAnalysisLocale
  * would otherwise read that default "en" as an explicit choice of English rather than "unset". */

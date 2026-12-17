@@ -3,6 +3,7 @@ import ChatRepo from "../repositories/chat.repository";
 import ConsentSvc from "./consent.service";
 import { consultationDeletionDueAt } from "../constants/consultation-deletion.constants";
 import AuthRepo from "../repositories/auth.repository";
+import { resolveAnalysisLanguage } from "../utils/case-analysis-language";
 import DocumentRepo from "../repositories/document.repository";
 import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import CaseSvc from "./case.service";
@@ -475,7 +476,7 @@ export default class ChatSvc {
     caseDocumentId?: string,
     caseId?: string,
     documentIds?: string[],
-    { source = "lawyer" }: { source?: ChatGenerationSource } = {},
+    { source = "lawyer", uiLanguage }: { source?: ChatGenerationSource; uiLanguage?: string } = {},
   ): Promise<{ messageId: string; sessionId: string; replyStatus: "PENDING" }> {
     const t0 = Date.now();
     logger.info("Chat: enqueueChatGeneration started", { consultationId });
@@ -548,6 +549,7 @@ export default class ChatSvc {
       documentContext,
       caseDocumentId,
       effectiveCaseId: effectiveCaseId ?? null,
+      ...(uiLanguage ? { uiLanguage } : {}),
       source,
       enqueuedAt: Date.now(),
     });
@@ -922,6 +924,9 @@ export default class ChatSvc {
       ? await AuthRepo.findPreferredLanguage(userId).catch(() => null)
       : undefined;
     const replyLanguage = resolveReplyLanguage(triage, senderPreferredLanguage);
+    // Separate from replyLanguage: decisions and reasoning follow the UI language, not the language
+    // this one message happened to be typed in.
+    const analysisLanguage = await resolveAnalysisLanguage({ uiLanguage: job.uiLanguage, caseId: effectiveCaseId, tenantCode });
     logger.info("Jev chat context injection", {
       feature: "message-triage",
       consultationId,
@@ -1133,6 +1138,7 @@ export default class ChatSvc {
             replyLanguage,
             // Any turn that asks for a map, case or not: chat-wonder builds one only on this flag.
             {
+              analysisLanguage,
               mindMapRequested: wantsMindMap,
               mindMapContext: mindMapContext || undefined,
               caseDamages,
@@ -1677,6 +1683,8 @@ export default class ChatSvc {
     onAnswerComplete?: () => void,
     replyLanguage?: string,
     extras?: {
+      /** Language for the decision records and reasoning explanation — see resolveAnalysisLanguage. */
+      analysisLanguage?: string;
       mindMapRequested: boolean;
       mindMapContext?: string;
       caseDamages?: CaseDamagesChatContext;
@@ -1687,6 +1695,7 @@ export default class ChatSvc {
   ) {
     // Map fields only on a turn that asked for a map; the damages model on any case turn.
     const opts = {
+      ...(extras?.analysisLanguage ? { analysisLanguage: extras.analysisLanguage } : {}),
       ...(extras?.mindMapRequested ? { mindMapRequested: true, mindMapContext: extras.mindMapContext } : {}),
       ...(extras?.caseDamages ? { caseDamages: extras.caseDamages } : {}),
       ...(extras?.onStage ? { onStage: extras.onStage } : {}),

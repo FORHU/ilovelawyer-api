@@ -130,9 +130,9 @@ export default class ChatCtrl {
    */
   static async sendMessage(req: Request, res: Response) {
     const { consultationId } = req.params;
-    const { message, sessionId, documentContext, caseDocumentId, caseId, documentIds } = req.body;
+    const { message, sessionId, documentContext, caseDocumentId, caseId, documentIds, uiLanguage } = req.body;
 
-    const { error } = sendMessageSchema.validate({ message, sessionId, documentContext, caseDocumentId, caseId, documentIds });
+    const { error } = sendMessageSchema.validate({ message, sessionId, documentContext, caseDocumentId, caseId, documentIds, uiLanguage });
     if (error) {
       throw new HttpError(error.message, 400);
     }
@@ -148,6 +148,7 @@ export default class ChatCtrl {
       caseDocumentId,
       caseId,
       documentIds,
+      { uiLanguage },
     );
 
     return res.status(202).json(result);

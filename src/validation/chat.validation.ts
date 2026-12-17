@@ -26,6 +26,9 @@ export const sendMessageSchema = Joi.object({
   caseDocumentId: Joi.string().optional(),
   caseId: Joi.string().guid().optional(),
   documentIds: Joi.array().items(Joi.string()).optional(),
+  // The language the sender's UI is set to. Decides what language the post-answer analysis
+  // (decision records, reasoning) is written in — see resolveAnalysisLanguage.
+  uiLanguage: Joi.string().valid("en", "ko", "tl").optional(),
 }).custom((value, helpers) => {
   // A file-only send (no typed text) is only valid when it's carrying at least one
   // attachment — otherwise there's nothing for the AI to respond to.
