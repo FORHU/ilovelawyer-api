@@ -189,6 +189,27 @@ describe("Client questions", () => {
       expect(calls).to.equal(2);
     });
 
+    it("puts the text of a document attached to a chat message ahead of the case-wide excerpts", async () => {
+      stash(GraphifyClient, ["caseGraph"]); stash(graphify, ["graphifyEnabled"]); stash(excerpts, ["buildFactExcerptPack", "attachedDocumentText"]);
+      const ready = [{ id: "ledger", name: "ledger.pdf" }, { id: "shot", name: "texts.png" }];
+      (graphify as any).graphifyEnabled = () => false;
+      // The pack fills its budget with the ledger, as on a big case, and never reaches the screenshot.
+      (excerpts as any).buildFactExcerptPack = async () => ({ text: "[ledger] Rent paid.\n".repeat(2_000) });
+      const asked: string[][] = [];
+      (excerpts as any).attachedDocumentText = async (docs: { id: string }[]) => {
+        asked.push(docs.map(d => d.id));
+        return "[shot]\nThe deposit stays with me until you pay the cleaning.";
+      };
+      const chat = await intakeDocumentContext(CASE_ID, ready, "chat", ["shot", "not-on-this-case"]);
+      expect(asked).to.deep.equal([["shot"]]);
+      expect(chat).to.include("Attached to this message: D2. Their text:\n[D2]\nThe deposit stays with me");
+      expect(chat.indexOf("The deposit stays")).to.be.lessThan(chat.indexOf("[D1] Rent paid."));
+      // Without an attachment, and in extraction mode, nothing changes.
+      expect(await intakeDocumentContext(CASE_ID, ready, "chat")).not.to.include("Attached to this message");
+      expect(await intakeDocumentContext(CASE_ID, ready, "extraction", ["shot"])).not.to.include("Attached to this message");
+      expect(asked).to.have.length(1);
+    });
+
     it("distinguishes a name replacement from adding an opponent or assigning an existing person another role", () => {
       const participants = ["North Ltd", "East Ltd"].map(name => ({ name, role: "employer", kind: "opponent" as const }));
       const addition: FactEdit = { detail: "otherSide", value: "West Ltd", evidence: "West Ltd was also involved.", people: [{ name: "West Ltd", kind: "opponent" }] };
