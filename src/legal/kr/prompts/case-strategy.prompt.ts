@@ -14,7 +14,7 @@ ${krAnalysisOutputLanguage(language)}
 From the documents only:
 1. Recommended approach — the concrete litigation or investigation moves the documents support, most important first. If the documents call for any to-do, they support at least one move: never leave this list empty while TODOS has items.
 2. To-dos — every specific next action the lawyer can tick off, most urgent first. A case has as many as its documents call for; do not stop at a round number and do not pad.
-3. Key dates — hearings, filings, notices, contract dates, and other dated events written in the files.
+3. Key dates — hearings, filings, notices, contract dates, and other dated events written in the files, and deadlines a document sets (reply by, pay by, respond within N days, as a date).
 
 A single PDF may contain many exhibits. Use them.
 Do not invent parties, amounts, or dates that are not in the text.
