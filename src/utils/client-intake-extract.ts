@@ -132,11 +132,61 @@ export function participantKind(person: Pick<IntakePerson, "kind" | "role">): No
   return "unknown";
 }
 
+/** Legal-form words that don't make a company a different company. Compared as whole words after
+ * punctuation is gone, so "Co., Ltd." and "co ltd" both reduce to nothing. */
+const LEGAL_FORMS = new Set([
+  "co", "company", "ltd", "limited", "inc", "incorporated", "corp", "corporation", "llc", "plc", "llp", "lp", "gmbh", "ag", "sa", "bv", "pty",
+  "주식회사", "유한회사", "유한책임회사", "합자회사", "합명회사",
+]);
+/** Korean marks written against the name: (주) ㈜ (유) ㈲. */
+const KOREAN_COMPANY_MARKS = /\(\s*(?:주|유|합)\s*\)|[㈜㈲㈾]/gu;
+
+/** A name with what varies between documents taken out, for comparing only (never shown): case,
+ * width, punctuation, spacing and legal forms. "Hanbit Logistics Co., Ltd.", "(주)Hanbit Logistics"
+ * and "hanbit logistics" all give "hanbit logistics". A name that is only a legal form is kept. */
+export function normaliseEntityName(name: string): string {
+  const words = name.normalize("NFKC").toLowerCase().replace(KOREAN_COMPANY_MARKS, " ").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const kept = words.filter((w) => !LEGAL_FORMS.has(w));
+  return (kept.length > 0 ? kept : words).join(" ");
+}
+
+/** The same person or company: the normalised names match and neither is a client where the other
+ * is an opponent (or any other two different known kinds). */
+export function isSameEntity(a: Pick<IntakePerson, "name" | "kind" | "role">, b: Pick<IntakePerson, "name" | "kind" | "role">): boolean {
+  const name = normaliseEntityName(a.name);
+  if (!name || name !== normaliseEntityName(b.name)) return false;
+  const [ka, kb] = [participantKind(a), participantKind(b)];
+  return ka === kb || ka === "unknown" || kb === "unknown";
+}
+
+/** List each person or company once. Of two spellings the fuller name is kept ("… Co., Ltd." beats
+ * "…"), the distinct roles are joined, and every source is kept. Doesn't change its input. */
+export function mergeSameEntities<T extends IntakePerson>(people: T[]): T[] {
+  const kept: T[] = [];
+  for (const p of people) {
+    const twin = kept.find((k) => isSameEntity(k, p));
+    if (!twin) {
+      kept.push({ ...p, sources: [...p.sources] });
+      continue;
+    }
+    if (p.name.trim().length > twin.name.trim().length) twin.name = p.name;
+    const roles = [twin.role, p.role].map((r) => r.trim()).filter((r, i, all) => r && all.findIndex((o) => o.toLowerCase() === r.toLowerCase()) === i);
+    const longest = roles.reduce((best, r) => (r.length > best.length ? r : best), "");
+    // A role that only adds to the other ("employer" / "employer named in the contract") stays as the fuller one.
+    twin.role = roles.length > 1 && !roles.every((r) => longest.toLowerCase().includes(r.toLowerCase())) ? roles.join("; ") : longest;
+    twin.text = twin.role;
+    if (!twin.kind || twin.kind === "unknown") twin.kind = p.kind ?? twin.kind;
+    const known = new Set(twin.sources.map((s) => JSON.stringify(s)));
+    for (const s of p.sources) if (!known.has(JSON.stringify(s))) twin.sources.push(s);
+  }
+  return kept;
+}
+
 /** Combine the case-form and sourced description of one participant. A shared name alone is
  * insufficient when the speaker, a witness or another party has a different role. */
 export function mergeCaseParticipants(people: IntakePerson[]): IntakePerson[] {
   const formOnly = (p: IntakePerson) => p.sources.length > 0 && p.sources.every(s => s.kind === "CASE_DETAILS");
-  const name = (p: IntakePerson) => p.name.normalize("NFC").trim().toLowerCase();
+  const name = (p: IntakePerson) => normaliseEntityName(p.name);
   const result = people.slice();
   for (const form of people.filter(formOnly)) {
     const matches = result.filter(p => !formOnly(p) && name(p) === name(form) && participantKind(p) === participantKind(form));
@@ -179,10 +229,10 @@ export function deriveFormFields(input: {
   typeOfAction: string[];
   venue: string | null;
 }): IntakeFormFields {
-  const parties = input.people.filter((p) => participantKind(p) !== "witness");
-  const clientNames = new Set(input.people.filter((p) => participantKind(p) === "client").map((p) => p.name.toLowerCase()));
-  const opponents = Array.from(new Map(input.people.filter((p) => participantKind(p) === "opponent" && !clientNames.has(p.name.toLowerCase())).map((p) => [p.name.toLowerCase(), p])).values());
-  const witnesses = input.people.filter((p) => participantKind(p) === "witness");
+  const parties = mergeSameEntities(input.people.filter((p) => participantKind(p) !== "witness"));
+  const clientNames = new Set(input.people.filter((p) => participantKind(p) === "client").map((p) => normaliseEntityName(p.name)));
+  const opponents = mergeSameEntities(input.people.filter((p) => participantKind(p) === "opponent" && !clientNames.has(normaliseEntityName(p.name))));
+  const witnesses = mergeSameEntities(input.people.filter((p) => participantKind(p) === "witness"));
   const missing: IntakeFormFields["missing"] = [];
   if (!opponents.length) missing.push("parties");
   if (!witnesses.length) missing.push("witnesses");
@@ -339,7 +389,7 @@ From the conversation and the documents only — never invent or infer anything 
 - Distinguish what has happened from what the client anticipates, who made each allegation, and what they want to prepare for. A threatened claim, hearing or complaint is not filed or scheduled unless the source says so.
 - ${incidentTownInstruction((input.tenantCode ?? "UK") === "UK", true)}
 - Apply the client's latest explicit correction to their own account across all fields, including the summary and storySoFar. A chat correction replaces the earlier detail. Describe the underlying event once with the corrected facts. Editing the case file is not an event in the dispute or an unresolved conflict. Preserve disagreements with independent sources. An assistant question repeating an earlier assumption is not evidence. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
-- people: include every named person, company or organisation from the conversation and documents, even when their role is unclear. All names are needed for redaction. Give each their name as written without an attached grammatical particle, their role in ${language}, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
+- people: include every named person, company or organisation from the conversation and documents, even when their role is unclear. All names are needed for redaction. List each person or organisation once: if the same entity is written differently (for example with or without "Co., Ltd."), give one entry with its full name and cite all its sources. Give each their name as written without an attached grammatical particle, their role in ${language}, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
 - timeline: dated events, each with a date (YYYY-MM-DD if a full date is given, or null if not), datePrecision ("DAY"/"MONTH"/"YEAR"/"UNKNOWN"), and its source handle(s). Never work out a date yourself — only use one that is actually stated or computable from a stated relative date ("last Tuesday") against today's date.
 - facts: other important factual statements, each with its source handle(s).
 - goals: what the client said they want to happen. Keep the other side's offer or demand in attributed facts, even when it concerns money the client wants to recover.
@@ -593,7 +643,7 @@ export function parseIntakeReply(reply: string, docs: CaseDoc[], messages: Intak
       return kind === "client" || kind === "opponent" || kind === "other" || kind === "unknown" || kind === "witness" ? { ...person, kind } : person;
     })
     .filter((x): x is CaseIntake["people"][number] => x !== null);
-  const people = dedupe(peopleAll).slice(0, MAX_LIST);
+  const people = mergeSameEntities(dedupe(peopleAll)).slice(0, MAX_LIST);
 
   const timelineAll = arr(parsed.timeline)
     .map((raw): CaseIntake["timeline"][number] | null => {

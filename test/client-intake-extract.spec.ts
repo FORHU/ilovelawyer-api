@@ -7,7 +7,7 @@ import { reviewPartyRoles } from "../src/services/intake-party-review";
 import { supersededAccountItems } from "../src/services/intake-account-review";
 import { describe, it } from "mocha";
 
-import { parseIntakeReply, buildIntakePrompt, caseDetailsBlock, caseDetailsPeople, deriveFormFields, mergeCaseParticipants, readinessBlock, fitsOutputLanguage, withoutMisfitLanguage, parseIntakeReply as parseReplyForLanguage, type IntakeMessageInput } from "../src/utils/client-intake-extract";
+import { parseIntakeReply, buildIntakePrompt, caseDetailsBlock, caseDetailsPeople, deriveFormFields, mergeCaseParticipants, readinessBlock, fitsOutputLanguage, withoutMisfitLanguage, parseIntakeReply as parseReplyForLanguage, mergeSameEntities, normaliseEntityName, type IntakeMessageInput } from "../src/utils/client-intake-extract";
 import type { CaseDoc } from "../src/utils/case-document-handles";
 import type { CaseIntake } from "../src/types/client-intake";
 import { applyFactEdits, parseTurn, type QuestionTurn } from "../src/utils/client-question-turn";
@@ -725,5 +725,64 @@ describe("one output language per intake file (#884)", () => {
     expect(clean.timeline.map((e) => e.text)).to.deep.equal(["Paid late in March"]);
     expect(clean.facts).to.have.length(1);
     expect(clean.concerns).to.have.length(0);
+  });
+});
+
+describe("the same entity written two ways", () => {
+  const chat = { kind: "CLIENT", messageId: "m1", documentId: null, documentName: null, page: null } as const;
+  const contract = { kind: "DOCUMENT", messageId: null, documentId: "d1", documentName: "contract.pdf", page: 1 } as const;
+  const org = (name: string, role: string, source: typeof chat | typeof contract, kind: "opponent" | "client" | "witness" | "unknown" = "opponent") =>
+    ({ id: name, text: role, name, role, kind, sources: [source] });
+
+  it("normalises legal forms in English and Korean", () => {
+    for (const name of ["Hanbit Logistics Co., Ltd.", "Hanbit Logistics Ltd", "HANBIT LOGISTICS INC.", "Hanbit Logistics Limited", "주식회사 Hanbit Logistics", "(주)Hanbit Logistics", "㈜ Hanbit Logistics"]) {
+      expect(normaliseEntityName(name), name).to.equal("hanbit logistics");
+    }
+    expect(normaliseEntityName("주식회사 한빛물류")).to.equal(normaliseEntityName("(주)한빛물류"));
+    expect(normaliseEntityName("Limited")).to.equal("limited");
+  });
+
+  it("merges the chat and contract names into one entry with both sources and the fuller name", () => {
+    const merged = mergeSameEntities([org("Hanbit Logistics", "employer", chat), org("Hanbit Logistics Co., Ltd.", "employer named in the employment contract", contract)]);
+    expect(merged).to.have.length(1);
+    expect(merged[0]!.name).to.equal("Hanbit Logistics Co., Ltd.");
+    expect(merged[0]!.role).to.equal("employer named in the employment contract");
+    expect(merged[0]!.sources).to.deep.equal([chat, contract]);
+  });
+
+  it("joins roles that don't contain each other", () => {
+    expect(mergeSameEntities([org("Acme Ltd", "employer", chat), org("Acme", "landlord", contract)])[0]!.role).to.equal("employer; landlord");
+  });
+
+  it("keeps a branch, and a company's CEO, as separate entities", () => {
+    const merged = mergeSameEntities([org("Hanbit Logistics", "employer", chat), org("Hanbit Logistics Busan Branch", "workplace", chat), org("Han Tae-sik", "CEO", chat, "other" as never)]);
+    expect(merged).to.have.length(3);
+  });
+
+  it("never merges a client with an opponent of the same name", () => {
+    expect(mergeSameEntities([org("Kim", "me", chat, "client"), org("Kim", "other side", chat, "opponent")])).to.have.length(2);
+  });
+
+  it("does not change what it was given", () => {
+    const a = org("Acme", "employer", chat);
+    mergeSameEntities([a, org("Acme Ltd", "employer", contract)]);
+    expect(a.name).to.equal("Acme");
+    expect(a.sources).to.have.length(1);
+  });
+
+  it("lists the employer once in the case draft's parties and opponents", () => {
+    const fields = deriveFormFields({
+      people: [org("Hanbit Logistics", "employer", chat), org("Hanbit Logistics Co., Ltd.", "employer named in the employment contract", contract)],
+      timeline: [], goals: [], relationship: [], roleAndTerms: [], reasonGiven: [], typeOfAction: [], venue: null,
+    });
+    expect(fields.parties).to.have.length(1);
+    expect(fields.opponents).to.have.length(1);
+  });
+
+  it("matches a form-only party to its sourced entry written with a legal form", () => {
+    const form = { id: "f", text: "employer", name: "Hanbit Logistics", role: "employer", kind: "opponent" as const, sources: [{ kind: "CASE_DETAILS", messageId: null, documentId: null, documentName: null, page: null } as const] };
+    const merged = mergeCaseParticipants([form, org("Hanbit Logistics Co., Ltd.", "employer", contract)]);
+    expect(merged).to.have.length(1);
+    expect(merged[0]!.sources).to.have.length(2);
   });
 });

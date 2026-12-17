@@ -13,6 +13,11 @@ export const BULK_ACTION_MAX = 50;
  * document.validation.ts / case.validation.ts). */
 export const ALLOWED_DOCUMENT_EXTENSIONS = ["pdf", "doc", "docx", "xlsx", "xlsm", "xlam", "txt", "jpg", "jpeg", "png", "webp", "heic", "mp3", "mp4", "m4a", "wav", "webm"];
 
+/** What a client may upload: everything above except the macro-enabled Excel formats (xlsm, xlam).
+ * Lawyers keep the full list. GET /api/client/limits reports this one, and the client app's form,
+ * Documents tab and chats all read it from there. */
+export const CLIENT_DOCUMENT_EXTENSIONS = ALLOWED_DOCUMENT_EXTENSIONS.filter((ext) => ext !== "xlsm" && ext !== "xlam");
+
 /** Audio/video evidence — no text layer to extract, so the extraction pipeline transcribes these
  * with AWS Transcribe (see DocumentExtractionSvc) and indexes the transcript instead. */
 // webm: a voice memo recorded in Chrome (the evidence step); Safari records mp4.
@@ -24,6 +29,11 @@ export const MEDIA_DOCUMENT_MIME_TYPES = [
 
 export const ALLOWED_DOCUMENT_FILENAME_PATTERN = new RegExp(
   `\\.(${ALLOWED_DOCUMENT_EXTENSIONS.join("|")})$`,
+  "i",
+);
+
+export const CLIENT_DOCUMENT_FILENAME_PATTERN = new RegExp(
+  `\\.(${CLIENT_DOCUMENT_EXTENSIONS.join("|")})$`,
   "i",
 );
 

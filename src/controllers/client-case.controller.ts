@@ -19,7 +19,7 @@ import ClientEvidenceSvc from "../services/client-evidence.service";
 import HttpError from "../utils/http-error";
 import ClientCaseDeletionSvc from "../services/client-case-deletion.service";
 import { contentDisposition } from "../utils/content-disposition";
-import { ALLOWED_DOCUMENT_EXTENSIONS } from "../constants";
+import { CLIENT_DOCUMENT_EXTENSIONS } from "../constants";
 import {
   createEvidenceReferenceSchema,
   patchEvidenceReferenceSchema,
@@ -62,7 +62,7 @@ export default class ClientCaseCtrl {
   /** What the app tells the client before they upload: the file types the API accepts. There's no
    * size limit (decided 2026-12-07), so there's no `maxBytes`. */
   static async limits(_req: Request, res: Response) {
-    res.status(200).json({ upload: { extensions: ALLOWED_DOCUMENT_EXTENSIONS } });
+    res.status(200).json({ upload: { extensions: CLIENT_DOCUMENT_EXTENSIONS } });
   }
 
   static async get(req: Request, res: Response) {
