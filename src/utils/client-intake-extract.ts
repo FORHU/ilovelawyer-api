@@ -15,7 +15,7 @@ import type { CaseIntake, IntakeEvent, IntakeFormFields, IntakeItem, IntakePerso
 import { CLIENT_STORY_MAX_LENGTH } from "../constants/client-case.constants";
 import { UK_JURISDICTIONS } from "../types/client-handoff";
 import { CASE_FACT_WORDING, currentTerms, rewordingOf } from "./intake-money";
-import { LANGUAGE_NAME, languageOf } from "./client-questions-plan";
+import { LANGUAGE_NAME, fitsLanguage, languageOf, type PlanLanguage } from "./client-questions-plan";
 import type { TenantCode } from "../types/tenant-code";
 
 export interface IntakeMessageInput {
@@ -334,6 +334,9 @@ export function buildIntakePrompt(input: {
   attachedDocumentCount?: number;
   documentExcerpts: string;
   today: string;
+  /** The one language every client-visible field is written in: the language chosen in the app.
+   * Without it, the language of the client's first message. */
+  language?: PlanLanguage;
   /** Set while the case still has its story placeholders (hasStoryPlaceholderDetails): the site's
    * case areas to suggest from, which also asks for a suggested title. */
   suggestFrom?: { code: string; name: string }[];
@@ -341,7 +344,7 @@ export function buildIntakePrompt(input: {
   const msgs = input.messages.slice(-MAX_MESSAGES);
   // Named, not left to the model: "the client's language" alone has been read as Spanish.
   const firstClientText = input.messages.find((m) => m.role === "user")?.text ?? input.caseDetails.notes ?? "";
-  const language = LANGUAGE_NAME[languageOf(firstClientText, input.tenantCode as TenantCode | undefined)];
+  const language = LANGUAGE_NAME[input.language ?? languageOf(firstClientText, input.tenantCode as TenantCode | undefined)];
   const msgHandles = messageHandles(msgs);
   // The client's first message is where they told what happened (a whole story, on the story-first
   // way in), so it's given in full; later ones are cut.
@@ -356,7 +359,7 @@ export function buildIntakePrompt(input: {
   const suggest = input.suggestFrom?.length ? input.suggestFrom : null;
   const suggestInstructions = suggest
     ? `
-- suggestedTitle: a short, neutral title for this case in the client's own language, at most ${SUGGESTED_TITLE_MAX} characters, saying what the problem is (e.g. "Dismissed without notice and owed wages"). Omit names, specific amounts, dates and legal conclusions.
+- suggestedTitle: a short, neutral title for this case in ${language}, at most ${SUGGESTED_TITLE_MAX} characters, saying what the problem is (e.g. "Dismissed without notice and owed wages"). Omit names, specific amounts, dates and legal conclusions.
 - suggestedAreas: the code(s) from this list that best fit the problem, at most ${SUGGESTED_AREAS_MAX}, or [] if the conversation doesn't make it clear. Use only these codes:
 ${suggest.map((a) => `  ${a.code}: ${a.name}`).join("\n")}
 suggestedTitle and suggestedAreas need no sources.`
@@ -368,7 +371,7 @@ suggestedTitle and suggestedAreas need no sources.`
       .map((d, i) => `${d.id}: ${d.name}${input.documents[i]?.note ? ` (the client's note: ${input.documents[i]!.note})` : ""}`)
       .join("\n") || "(none available to cite)";
 
-  return `${INTAKE_FILE_TAG} You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. The client writes in ${language}. Write the summary and other client-visible descriptions, questions and explanations in that language. Preserve names, source quotations, and JSON keys and enum values. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
+  return `${INTAKE_FILE_TAG} You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. Write every client-visible field (summary,${suggest ? " suggestedTitle," : ""} storySoFar, timeline, facts, goals, concerns, questions, people roles and missing) in ${language}, whatever language the client or the documents use, and never mix languages between fields. Preserve names, source quotations, and JSON keys and enum values as written. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
 
 Today's date is ${input.today}.
 
@@ -495,6 +498,38 @@ export function parseIncidentTown(value: unknown, messages: IntakeMessageInput[]
   return "ukJurisdiction" in raw
     ? { ...item, ukJurisdiction: UK_JURISDICTIONS.find((region) => region === raw.ukJurisdiction) ?? null }
     : item;
+}
+
+/** Whether a client-visible line is in the file's one language. Names and quotations may stay in
+ * another script, so English and Filipino only fail on a line that is mainly Korean; Korean must
+ * have Korean in it. */
+export function fitsOutputLanguage(text: string, language: PlanLanguage): boolean {
+  if (language === "ko") return fitsLanguage(text, "ko");
+  // A quotation stays in the language it was said in.
+  return languageOf(text.replace(/“[^”]*”|"[^"]*"|「[^」]*」|‘[^’]*’/gu, " ")) !== "ko";
+}
+
+/** The parsed file with every client-visible line that isn't in `language` taken out: a wrong-
+ * language title is never applied, and a wrong-language story line, event, fact, goal or concern is
+ * dropped (the summary falls back to the app's provisional one). `dropped` counts what was removed. */
+export function withoutMisfitLanguage(parsed: ParsedIntake, language: PlanLanguage): { parsed: ParsedIntake; dropped: number } {
+  let dropped = 0;
+  const fits = (text: string | null | undefined) => {
+    const ok = !text || fitsOutputLanguage(text, language);
+    if (!ok) dropped++;
+    return ok;
+  };
+  const kept = {
+    ...parsed,
+    summary: fits(parsed.summary) ? parsed.summary : null,
+    suggestedTitle: fits(parsed.suggestedTitle) ? parsed.suggestedTitle : null,
+    storySoFar: parsed.storySoFar.filter((l) => fits(l.text)),
+    timeline: parsed.timeline.filter((e) => fits(e.text)),
+    facts: parsed.facts.filter((f) => fits(f.text)),
+    goals: parsed.goals.filter((g) => fits(g.text)),
+    concerns: parsed.concerns.filter((c) => fits(c.text)),
+  };
+  return { parsed: kept, dropped };
 }
 
 /** The same text (or name) twice gets the same stable id, which breaks list keys downstream. Keeps

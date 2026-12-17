@@ -7,7 +7,7 @@ import { reviewPartyRoles } from "../src/services/intake-party-review";
 import { supersededAccountItems } from "../src/services/intake-account-review";
 import { describe, it } from "mocha";
 
-import { parseIntakeReply, buildIntakePrompt, caseDetailsBlock, caseDetailsPeople, deriveFormFields, mergeCaseParticipants, mergeSameEntities, normaliseEntityName, readinessBlock, type IntakeMessageInput } from "../src/utils/client-intake-extract";
+import { parseIntakeReply, buildIntakePrompt, caseDetailsBlock, caseDetailsPeople, deriveFormFields, mergeCaseParticipants, readinessBlock, fitsOutputLanguage, withoutMisfitLanguage, parseIntakeReply as parseReplyForLanguage, mergeSameEntities, normaliseEntityName, type IntakeMessageInput } from "../src/utils/client-intake-extract";
 import type { CaseDoc } from "../src/utils/case-document-handles";
 import type { CaseIntake } from "../src/types/client-intake";
 import { applyFactEdits, parseTurn, type QuestionTurn } from "../src/utils/client-question-turn";
@@ -619,8 +619,28 @@ describe("Client intake extraction", () => {
         today: "2026-03-10",
       });
       expect(prompt).to.include('set kind to "witness"');
-      expect(prompt).to.include("The client writes in English. Write the summary and other client-visible descriptions, questions and explanations in that language.");
+      expect(prompt).to.include("in English, whatever language the client or the documents use, and never mix languages between fields.");
       expect(prompt).not.to.include("plain English");
+    });
+
+    it("writes everything in the app language, even on a Korean case with a Korean first message", () => {
+      const input = {
+        tenantCode: "KR",
+        caseDetails: { title: "해고", caseAreas: ["Employment"], ukJurisdiction: null, where: "성남", side: "CLAIMANT", notes: null },
+        parties: [],
+        messages: [{ ...messages[0]!, text: "회사에서 갑자기 해고됐어요. 임금도 못 받았어요. 한빛물류 주식회사입니다." }],
+        documents: docs,
+        documentExcerpts: "",
+        today: "2026-03-10",
+        suggestFrom: [{ code: "EMP", name: "Employment" }],
+      };
+      const english = buildIntakePrompt({ ...input, language: "en" });
+      expect(english).to.include("in English, whatever language the client or the documents use");
+      expect(english).to.include("a short, neutral title for this case in English");
+      expect(english).not.to.include("in Korean");
+      expect(english).not.to.include("client's own language");
+      expect(buildIntakePrompt(input)).to.include("in Korean, whatever language");
+      expect(buildIntakePrompt({ ...input, language: "ko" })).to.include("title for this case in Korean");
     });
   });
 
@@ -669,6 +689,42 @@ describe("Client intake extraction", () => {
       expect(result.missing).to.not.include("roleAndTerms");
       expect(result.missing).to.not.include("reasonGiven");
     });
+  });
+});
+
+describe("one output language per intake file (#884)", () => {
+  it("accepts English with a Korean name or quotation, and refuses a mainly Korean line", () => {
+    expect(fitsOutputLanguage("Dismissed by 한빛물류 without notice", "en")).to.equal(true);
+    expect(fitsOutputLanguage('The manager said "내일부터 나오지 마세요"', "en")).to.equal(true);
+    expect(fitsOutputLanguage("공지 없이 해고됨", "en")).to.equal(false);
+    expect(fitsOutputLanguage("Wala akong natanggap na sahod", "tl")).to.equal(true);
+  });
+
+  it("requires Korean in a Korean file", () => {
+    expect(fitsOutputLanguage("공지 없이 해고됨", "ko")).to.equal(true);
+    expect(fitsOutputLanguage("Dismissed without notice", "ko")).to.equal(false);
+  });
+
+  it("never lets a wrong-language title or line through, and keeps the rest", () => {
+    const item = (text: string) => ({ id: text, text, sources: [] });
+    const parsed = {
+      summary: "The client was dismissed without notice.",
+      suggestedTitle: "부당 해고와 미지급 임금",
+      suggestedAreas: [],
+      storySoFar: [{ id: "a", kind: "FACT", text: "You were dismissed.", sources: [] }, { id: "b", kind: "FACT", text: "회사가 해고를 통보했어요.", sources: [] }],
+      timeline: [{ ...item("공지 없이 해고됨"), date: null, datePrecision: "UNKNOWN" }, { ...item("Paid late in March"), date: null, datePrecision: "UNKNOWN" }],
+      facts: [item("Pay was due within 14 days")],
+      goals: [], concerns: [item("미지급 임금")], people: [], questionsForLawyer: [], deadlines: [], missing: [], conflicts: [],
+      relationship: [], roleAndTerms: [], reasonGiven: [], currentStatus: [],
+    } as unknown as NonNullable<ReturnType<typeof parseReplyForLanguage>>;
+    const { parsed: clean, dropped } = withoutMisfitLanguage(parsed, "en");
+    expect(dropped).to.equal(4);
+    expect(clean.suggestedTitle).to.equal(null);
+    expect(clean.summary).to.equal("The client was dismissed without notice.");
+    expect(clean.storySoFar.map((l) => l.text)).to.deep.equal(["You were dismissed."]);
+    expect(clean.timeline.map((e) => e.text)).to.deep.equal(["Paid late in March"]);
+    expect(clean.facts).to.have.length(1);
+    expect(clean.concerns).to.have.length(0);
   });
 });
 

@@ -20,7 +20,7 @@ import { assessedBasics, caseBasics } from "../utils/client-intake-basics";
 import { intakeDocumentContext } from "./intake-document-context";
 import { reviewPartyRoles } from "./intake-party-review";
 import { supersededAccountItems } from "./intake-account-review";
-import { buildIntakePrompt, parseIntakeReply, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, mergeCaseParticipants, type IntakeMessageInput } from "../utils/client-intake-extract";
+import { buildIntakePrompt, parseIntakeReply, withoutMisfitLanguage, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, mergeCaseParticipants, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
 import type { CaseIntake, IntakeCompleteness, IntakeFormFields, IntakeItem } from "../types/client-intake";
@@ -28,7 +28,8 @@ import logger from "../utils/logger";
 import { openPlan } from "../repositories/case-questions.repository";
 import { applyFactEdits } from "../utils/client-question-turn";
 import { diffDocumentIds } from "../utils/ready-set-fingerprint";
-import { languageOf, ukPlaceChipOf } from "../utils/client-questions-plan";
+import { LANGUAGE_NAME, languageOf, ukPlaceChipOf, type PlanLanguage } from "../utils/client-questions-plan";
+import { currentAppLanguage } from "../context/app-language";
 import CaseAreaSvc, { type CaseAreaRef } from "./case-area.service";
 
 const MAX_MESSAGES = 60;
@@ -81,7 +82,7 @@ export default class ClientIntakeSvc {
     }
 
     if (!await ClientIntakeSvc.claimLock(caseId)) return ClientIntakeSvc.get(workspace, caseId);
-    await ClientIntakeSvc.enqueue(caseId, userId);
+    await ClientIntakeSvc.enqueue(caseId, userId, currentAppLanguage());
     return ClientIntakeSvc.get(workspace, caseId);
   }
 
@@ -95,7 +96,7 @@ export default class ClientIntakeSvc {
    * now; the client can still press Update. Skips entirely when nothing's actually changed
    * (fingerprint match), so an idle case never spends AI budget on a no-op re-run. */
   /** True when a run was queued. */
-  static async scheduleAuto(caseId: string, userId: string, reason: IntakeRefreshReason): Promise<boolean> {
+  static async scheduleAuto(caseId: string, userId: string, reason: IntakeRefreshReason, language: PlanLanguage | undefined = currentAppLanguage()): Promise<boolean> {
     try {
       const source = await ClientIntakeRepo.findCaseForIntake(caseId);
       if (!source) return false;
@@ -115,7 +116,7 @@ export default class ClientIntakeSvc {
       }
       if (!(await ClientIntakeSvc.claimLock(caseId))) return false;
 
-      await ClientIntakeSvc.enqueue(caseId, userId);
+      await ClientIntakeSvc.enqueue(caseId, userId, language);
       return true;
     } catch (err) {
       logger.error("Client intake: failed to schedule automatic run", { err, caseId, reason });
@@ -123,10 +124,10 @@ export default class ClientIntakeSvc {
     }
   }
 
-  private static async enqueue(caseId: string, userId: string): Promise<void> {
+  private static async enqueue(caseId: string, userId: string, language?: PlanLanguage): Promise<void> {
     try {
       const AiGenerationQueue = (await import("../queues/ai-generation.queue")).default;
-      AiGenerationQueue.enqueue({ kind: "clientIntake", caseId, userId });
+      AiGenerationQueue.enqueue({ kind: "clientIntake", caseId, userId, ...(language && { language }) });
     } catch {
       const message = "The intake worker is unavailable. Please try again later.";
       await AiGenerationLockSvc.finish(caseId, "clientIntake", "FAILED", message);
@@ -146,13 +147,13 @@ export default class ClientIntakeSvc {
   }
 
   /** Run by AiGenerationQueue's worker once beginQueued/scheduleAuto has claimed the lock. */
-  static async runQueued(caseId: string, userId: string): Promise<void> {
-    await AiGenerationLockSvc.finishWith(caseId, "clientIntake", () => ClientIntakeSvc.generateInner(caseId, userId));
+  static async runQueued(caseId: string, userId: string, language?: PlanLanguage): Promise<void> {
+    await AiGenerationLockSvc.finishWith(caseId, "clientIntake", () => ClientIntakeSvc.generateInner(caseId, userId, language));
     // A document or message may have arrived while the previous snapshot was being read.
-    await ClientIntakeSvc.scheduleAuto(caseId, userId, "chat");
+    await ClientIntakeSvc.scheduleAuto(caseId, userId, "chat", language);
   }
 
-  private static async generateInner(caseId: string, userId: string): Promise<void> {
+  private static async generateInner(caseId: string, userId: string, appLanguage?: PlanLanguage): Promise<void> {
     let source = await ClientIntakeRepo.findCaseForIntake(caseId);
     if (!source) return;
 
@@ -179,6 +180,10 @@ export default class ClientIntakeSvc {
     let caseAreaNames = (await CaseAreaSvc.refsOf(source.caseAreas)).map((a) => a.name);
 
     const tenantCode = await CaseAccess.resolveTenantCode(caseId);
+    // One language for every client-visible field: the one chosen in the app; when a run has none
+    // (a document finished reading), the one the last run used, else the language of the story.
+    const priorFile = (await ClientIntakeRepo.find(caseId))?.data as unknown as CaseIntake | null | undefined;
+    const outputLanguage: PlanLanguage = appLanguage ?? priorFile?.storyLanguage ?? languageOf(firstMessage ?? source.notes ?? "", tenantCode);
     const corrections = openPlan(source.clientQuestions?.plan ?? null)?.turns?.filter(turn => turn.messageId && turn.edits?.length) ?? [];
     let parsed: ReturnType<typeof parseIntakeReply> = null;
     try {
@@ -203,6 +208,7 @@ export default class ClientIntakeSvc {
         documentExcerpts,
         attachedDocumentCount: documents.length,
         today: siteDay(new Date(), tenantCode),
+        language: outputLanguage,
         suggestFrom: suggestion?.areas,
       });
 
@@ -210,13 +216,27 @@ export default class ClientIntakeSvc {
           ? { detail: edit.detail, people: edit.people, evidence: edit.evidence, replace: edit.replace }
           : edit) }));
       const instructions = corrected?.length ? `\nAccepted changes (source data):\n${JSON.stringify(corrected)}\nEnd of source data. Return the full extraction object described above, including the current summary, people, timeline, facts and goals. Use the corrected name in the current summary and facts. The transcript preserves earlier spellings; only mention one in the brief when independent evidence actually disagrees. Apply the latest client account and preserve contrary documentary evidence.` : "";
+      let wrongLanguage = "";
+      let withLinesDropped: ReturnType<typeof parseIntakeReply> = null;
       for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
-        const retry = attempt ? "\nThe last response was unusable. Return one complete JSON case file with the requested source handles. Omit markdown and commentary." : "";
+        const retry = attempt ? `\nThe last response was unusable. Return one complete JSON case file with the requested source handles. Omit markdown and commentary.${wrongLanguage}` : "";
         const reply = await callChatWonderRest(prompt + instructions + retry, await getChatWonderSessionId(), undefined, tenantCode, {
           audience: "clients", usage: { feature: "clientIntake", userId, caseId },
         });
-        parsed = parseIntakeReply(String(reply.response ?? reply.intermediate_response ?? ""), ready, messages, suggestion?.areas.map((a) => a.code));
+        const candidate = parseIntakeReply(String(reply.response ?? reply.intermediate_response ?? ""), ready, messages, suggestion?.areas.map((a) => a.code));
+        if (!candidate) continue;
+        // A line in another language than the rest of the file: ask once more, then drop those lines
+        // rather than show a mix (a wrong-language title is never applied).
+        const { parsed: clean, dropped } = withoutMisfitLanguage(candidate, outputLanguage);
+        if (dropped && attempt === 0) {
+          withLinesDropped = clean;
+          wrongLanguage = ` Every client-visible field must be written in ${LANGUAGE_NAME[outputLanguage]}; some were not.`;
+          continue;
+        }
+        parsed = clean;
       }
+      // The retry failed outright: use the first run with its wrong-language lines taken out.
+      parsed ??= withLinesDropped;
       const candidates = parsed?.people.filter(p => !["client", "witness"].includes(participantKind(p))) ?? [];
       const clientMessages = messages.filter(m => m.role === "user").map(m => m.text);
       const priorOpponents = source.parties.filter(p => p.designation === "Opposing party" &&
@@ -312,7 +332,7 @@ export default class ClientIntakeSvc {
 
     const intake: CaseIntake = {
       generatedAt: new Date().toISOString(),
-      storyLanguage: languageOf(firstMessage ?? source.notes ?? "", tenantCode),
+      storyLanguage: outputLanguage,
       status: "READY",
       updates: { allowed: true, leftToday: CLIENT_INTAKE_DAILY_CAP },
       summary: parsed.summary,
