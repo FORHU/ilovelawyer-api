@@ -27,6 +27,7 @@ import ConsentSvc from "../services/consent.service";
 import { sendMessage, receiveMessages, deleteMessage, withVisibilityHeartbeat } from "../lib/sqs";
 import { AI_GENERATION_QUEUE_URL } from "../config";
 import logger from "../utils/logger";
+import { parseAppLanguage } from "../context/app-language";
 
 export type QueuedAiGenerationKind =
   | "caseRefresh"
@@ -79,6 +80,8 @@ export interface QueuedAiGenerationJob {
   theoryBId?: string;
   // crossExamination only — the witness to prepare for.
   witnessId?: string;
+  // clientIntake only — the app language the client chose ("en" | "ko" | "tl"), when the request sent one.
+  language?: string;
 }
 
 // Each of caseRefresh/redTeam/caseReconstruction/caseTheoryPropose/theoryDiff/
@@ -153,7 +156,7 @@ const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Pr
   clientOverview: (job) => ClientOverviewSvc.runQueued(job.caseId, job.userId),
   // The client app's Intake tab: the controller (beginQueued) or one of the automatic triggers
   // (scheduleAuto) already claimed the "clientIntake" lock.
-  clientIntake: (job) => ClientIntakeSvc.runQueued(job.caseId, job.userId),
+  clientIntake: (job) => ClientIntakeSvc.runQueued(job.caseId, job.userId, parseAppLanguage(job.language)),
 };
 
 // caseRefresh chains three sequential Chat Wonder calls (contradictions scan, case strategy,

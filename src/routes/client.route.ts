@@ -1,5 +1,6 @@
 import express from "express";
 import { supportTenant } from "../lib/support-tenant";
+import { withAppLanguage } from "../context/app-language";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import multer from "multer";
 import rateLimit from "express-rate-limit";
@@ -102,6 +103,7 @@ export const chatLimiter = rateLimit({
 const router = express.Router();
 
 router.use(validSession, asyncHandler(requireClientAccount));
+router.use(withAppLanguage);
 router.use("/support", (req, _res, next) => supportTenant.run(clientWorkspaceOf(req).tenantCode, next));
 
 
