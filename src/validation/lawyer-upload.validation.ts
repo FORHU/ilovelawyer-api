@@ -1,24 +1,33 @@
 import Joi from "joi";
-import { ALLOWED_DOCUMENT_EXTENSIONS, ALLOWED_DOCUMENT_FILENAME_PATTERN, DOCUMENT_UPLOAD_BATCH_MAX } from "../constants";
+import {
+  ALLOWED_DOCUMENT_EXTENSIONS,
+  ALLOWED_DOCUMENT_FILENAME_PATTERN,
+  CLIENT_DOCUMENT_EXTENSIONS,
+  CLIENT_DOCUMENT_FILENAME_PATTERN,
+  DOCUMENT_UPLOAD_BATCH_MAX,
+} from "../constants";
 
-const UNSUPPORTED_FILE_TYPE_MESSAGE = `Unsupported file type. Supported formats: ${ALLOWED_DOCUMENT_EXTENSIONS.join(", ").toUpperCase()}.`;
+const filenameOf = (pattern: RegExp, extensions: string[]) =>
+  Joi.string()
+    .required()
+    .pattern(pattern)
+    .messages({ "string.pattern.base": `Unsupported file type. Supported formats: ${extensions.join(", ").toUpperCase()}.` });
 
-const allowedFilename = Joi.string()
-  .required()
-  .pattern(ALLOWED_DOCUMENT_FILENAME_PATTERN)
-  .messages({ "string.pattern.base": UNSUPPORTED_FILE_TYPE_MESSAGE });
+const allowedFilename = filenameOf(ALLOWED_DOCUMENT_FILENAME_PATTERN, ALLOWED_DOCUMENT_EXTENSIONS);
+/** The client app's uploads: the same, without the macro-enabled Excel formats. */
+const clientFilename = filenameOf(CLIENT_DOCUMENT_FILENAME_PATTERN, CLIENT_DOCUMENT_EXTENSIONS);
 
 /** Bytes of one file. No size cap: lawyer uploads aren't limited by size (decided 2026-12-04). */
 const fileSize = Joi.number().integer().min(0);
 
 /** 50 files per request is only how the web app chunks a selection, not a limit on uploads. */
-export const lawyerPresignSchema = Joi.object({
+const presignSchema = (filename: Joi.StringSchema) => Joi.object({
   caseId: Joi.string().optional(),
   consultationId: Joi.string().optional(),
   files: Joi.array()
     .items(
       Joi.object({
-        filename: allowedFilename,
+        filename,
         contentType: Joi.string().required(),
         fileSize: fileSize.required(),
         folderId: Joi.string().allow(null).optional(),
@@ -29,14 +38,17 @@ export const lawyerPresignSchema = Joi.object({
     .required(),
 });
 
-export const lawyerConfirmSchema = Joi.object({
+export const lawyerPresignSchema = presignSchema(allowedFilename);
+export const clientPresignSchema = presignSchema(clientFilename);
+
+const confirmSchema = (name: Joi.StringSchema) => Joi.object({
   caseId: Joi.string().optional(),
   consultationId: Joi.string().optional(),
   items: Joi.array()
     .items(
       Joi.object({
         key: Joi.string().required(),
-        name: allowedFilename,
+        name,
         contentType: Joi.string().optional(),
         fileSize: fileSize.optional(),
         folderId: Joi.string().allow(null).optional(),
@@ -49,6 +61,9 @@ export const lawyerConfirmSchema = Joi.object({
     .max(DOCUMENT_UPLOAD_BATCH_MAX)
     .required(),
 });
+
+export const lawyerConfirmSchema = confirmSchema(allowedFilename);
+export const clientConfirmSchema = confirmSchema(clientFilename);
 
 /** A multipart upload's parts, as S3 returned their ETags to the browser. */
 export const lawyerCompleteMultipartSchema = Joi.object({

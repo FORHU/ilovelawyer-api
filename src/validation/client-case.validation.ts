@@ -1,5 +1,5 @@
 import Joi from "joi";
-import { ALLOWED_DOCUMENT_EXTENSIONS, ALLOWED_DOCUMENT_FILENAME_PATTERN } from "../constants";
+import { CLIENT_DOCUMENT_EXTENSIONS, CLIENT_DOCUMENT_FILENAME_PATTERN } from "../constants";
 import {
   CLIENT_CASE_NOTES_MAX_LENGTH,
   KR_CLIENT_CASE_NOTES_MAX_LENGTH,
@@ -29,8 +29,8 @@ export const patchEvidenceReferenceSchema = Joi.object({
 
 const filename = Joi.string()
   .required()
-  .pattern(ALLOWED_DOCUMENT_FILENAME_PATTERN)
-  .messages({ "string.pattern.base": `Unsupported file type. Supported formats: ${ALLOWED_DOCUMENT_EXTENSIONS.join(", ").toUpperCase()}.` });
+  .pattern(CLIENT_DOCUMENT_FILENAME_PATTERN)
+  .messages({ "string.pattern.base": `Unsupported file type. Supported formats: ${CLIENT_DOCUMENT_EXTENSIONS.join(", ").toUpperCase()}.` });
 const fileSize = Joi.number().integer().min(0);
 
 const otherParties = Joi.array()
