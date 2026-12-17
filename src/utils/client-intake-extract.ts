@@ -321,7 +321,7 @@ suggestedTitle and suggestedAreas need no sources.`
       .map((d, i) => `${d.id}: ${d.name}${input.documents[i]?.note ? ` (the client's note: ${input.documents[i]!.note})` : ""}`)
       .join("\n") || "(none available to cite)";
 
-  return `${INTAKE_FILE_TAG} You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. Write every client-visible field (summary, suggestedTitle, storySoFar, timeline, facts, goals, concerns, questions, people roles and missing) in ${language}, whatever language the client or the documents use, and never mix languages between fields. Preserve names, source quotations, and JSON keys and enum values as written. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
+  return `${INTAKE_FILE_TAG} You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. Write every client-visible field (summary,${suggest ? " suggestedTitle," : ""} storySoFar, timeline, facts, goals, concerns, questions, people roles and missing) in ${language}, whatever language the client or the documents use, and never mix languages between fields. Preserve names, source quotations, and JSON keys and enum values as written. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
 
 Today's date is ${input.today}.
 

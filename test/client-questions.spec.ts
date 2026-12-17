@@ -343,8 +343,8 @@ describe("Client questions", () => {
         const prompt = (text: string, tenantCode: string) => buildIntakePrompt({ tenantCode, parties: [], documents: [], documentExcerpts: "", today: "2026-12-16",
           caseDetails: { title: "Deposit", caseAreas: [], ukJurisdiction: null, where: null, side: null, notes: null },
           messages: [{ id: "u1", role: "user", text, at: new Date(1) }] });
-        expect(prompt("I paid a £1,200 deposit.", "UK")).to.include("The client writes in English.");
-        expect(prompt("보증금 1,200만 원을 냈어요.", "KR")).to.include("The client writes in Korean.");
+        expect(prompt("I paid a £1,200 deposit.", "UK")).to.include("in English, whatever language the client or the documents use");
+        expect(prompt("보증금 1,200만 원을 냈어요.", "KR")).to.include("in Korean, whatever language the client or the documents use");
       });
 
       it("renames someone in the shown wording even when the quoted clause only says \"he\"", () => {
