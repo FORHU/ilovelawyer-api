@@ -155,6 +155,10 @@ export const OWN_STRIPE_ACCOUNT_SITES = (process.env.OWN_STRIPE_ACCOUNT_SITES ||
   .split(",")
   .map((site) => site.trim().toLowerCase())
   .filter(Boolean);
+/** The service account key PushSvc sends client push notifications with (FCM HTTP v1): the
+ * key's JSON, base64-encoded on one line, since the deploy writes one line per variable. Unset,
+ * push is off (src/lib/fcm.ts). Setup: HANDOFF-firebase-push-phase0.md. */
+export const FIREBASE_SERVICE_ACCOUNT_BASE64 = process.env.FIREBASE_SERVICE_ACCOUNT_BASE64?.trim() || undefined;
 export const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID as string;
 export const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET as string;
 /** Encrypts User.googleRefreshToken at rest (src/utils/google-token-crypto.ts): 32 bytes, as

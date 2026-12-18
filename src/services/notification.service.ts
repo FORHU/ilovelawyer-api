@@ -1,5 +1,7 @@
+import type { Notification } from "@prisma/client";
 import NotificationRepo from "../repositories/notification.repository";
 import { emitToUser } from "../lib/socket";
+import PushSvc from "./push.service";
 
 export default class NotificationSvc {
   static async list(userId: string, organizationId: string | null, filters: { limit?: number; cursor?: string; unreadOnly?: boolean; type?: string }) {
@@ -28,9 +30,20 @@ export default class NotificationSvc {
    * shortcut only: emitToUser is best-effort and never throws, so a client that's offline or
    * never connects still sees this via the normal GET /api/notifications poll/refetch.
    */
-  static async create(input: { userId: string; organizationId?: string; type: "EVENT_REMINDER" | "CASE_UPDATE" | "CLIENT_REQUEST" | "SYSTEM"; title: string; message: string; link?: string }) {
+  static async create(input: { userId: string; organizationId?: string; type: "EVENT_REMINDER" | "CASE_UPDATE" | "CLIENT_REQUEST" | "SYSTEM" | "STORY_READY" | "EVIDENCE_READY"; title: string; message: string; link?: string }) {
     const notification = await NotificationRepo.create(input);
-    emitToUser(input.userId, "notification:new", notification);
+    NotificationSvc.announce(notification);
     return notification;
+  }
+
+  /**
+   * Tells the user about a notification row that already exists: live over the socket, and as a
+   * push to their phones (PushSvc). create() calls it; so does code that has to write the row
+   * itself, such as inside its own transaction (the KR approval alert, the case-limit notice).
+   * Both outputs are best effort and never throw.
+   */
+  static announce(notification: Notification): void {
+    emitToUser(notification.userId, "notification:new", notification);
+    void PushSvc.toUser(notification);
   }
 }

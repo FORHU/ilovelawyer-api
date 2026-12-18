@@ -50,6 +50,9 @@ model User {
   allowancePeriodStart DateTime?
   // One-time fence for the "you're over your tier's case limit" notice (grandfathering).
   caseLimitNotifiedAt  DateTime?
+  // Which kinds of push notification the client wants on their phones (PushPrefs): a missing key
+  // means the kind's default, and evidence is off until they turn it on. Null: every default.
+  pushPreferences      Json?
 
   // A solo lawyer's free trial of their tier (PlanTrialSvc): set once using the site duration after the
   // account is approved and solo, never cleared. Past it with no live subscription, the account is
@@ -187,6 +190,7 @@ model User {
   events                      Event[]
   notes                       Note[]
   notifications               Notification[]
+  pushDevices                 PushDevice[]
   terminalWorkspaces          TerminalWorkspace[]
   terminalWorkspaceSelections TerminalWorkspaceSelection[]
   screenPresets               ScreenPreset[]
@@ -2852,6 +2856,32 @@ model KrApprovalEmail {
 
   @@index([sentAt, nextAttemptAt])
   @@map("kr_approval_emails")
+}
+
+// One row per installation of the client mobile app that may receive push notifications (FCM).
+// The app makes up `installationId` once and keeps it; registering again with the same one moves
+// the row to whoever signed in last, so a shared phone never pushes to the previous account.
+// `tenantCode` is the client's market when the device registered, sent in each push so the app
+// can refuse a tap meant for a different account. PushSvc deletes a row once FCM reports its
+// token is no longer registered.
+model PushDevice {
+  id             String   @id @default(uuid())
+  installationId String   @unique @map("installation_id")
+  token          String   @unique
+  userId         String   @map("user_id")
+  tenantCode     String   @map("tenant_code")
+  /// ANDROID | IOS
+  platform       String
+  /// The app's language for this client ("ko" or "en"), for the lock-screen line.
+  locale         String?
+  appVersion     String?  @map("app_version")
+  createdAt      DateTime @default(now()) @map("created_at")
+  lastSeenAt     DateTime @default(now()) @map("last_seen_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("push_devices")
 }
 
 // ── Transcription ─────────────────────────────────────────────────────────────

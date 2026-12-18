@@ -17,6 +17,7 @@ import {
   validateResetTokenSchema,
   verifyOtpSchema,
 } from "../validation/auth.validation";
+import { pushInstallationIdSchema } from "../validation/push-device.validation";
 
 const router = express.Router();
 router.use((_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
@@ -80,7 +81,9 @@ router.post("/refresh", asyncHandler(async (req, res) => {
 router.post("/logout", asyncHandler(async (req, res) => {
   const tenant = nativeClientTenant(req);
   const previous = refreshCredential(req.body?.refreshToken);
-  await AuthSvc.logoutNative(previous, tenant);
+  // Optional, and ignored when malformed: signing out must never fail over a push detail.
+  const { value: pushInstallationId, error } = pushInstallationIdSchema.validate(req.body?.pushInstallationId);
+  await AuthSvc.logoutNative(previous, tenant, error ? undefined : pushInstallationId);
   return res.json({ message: "Logged out successfully" });
 }));
 

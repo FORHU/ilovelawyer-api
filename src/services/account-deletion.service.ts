@@ -60,7 +60,7 @@ export default class AccountDeletionSvc {
    * after its checks pass (never by refresh). The DB update is deliberately not caught — signing
    * someone in while their account is still scheduled for deletion is worse than a failed
    * sign-in they can retry. The email and notification are best-effort. */
-  static async restoreOnSignIn(user: { id: string; email: string; name: string | null }): Promise<boolean> {
+  static async restoreOnSignIn(user: { id: string; email: string; name: string | null; role?: string }): Promise<boolean> {
     const restored = await AuthRepo.clearDeletionRequestIfSet(user.id);
     if (!restored) return false;
     await SecurityAuditSvc.record({
@@ -84,7 +84,8 @@ export default class AccountDeletionSvc {
       type: "SYSTEM",
       title: "Your account has been restored",
       message: "Welcome back. You signed in, so your scheduled account deletion was cancelled.",
-      link: "/homepage/profile",
+      // A client's settings in the client app (web and mobile); a lawyer's profile in the lawyer app.
+      link: user.role === "USER" ? "/settings" : "/homepage/profile",
     }).catch((err) => logger.error("Failed to create account-restored notification", { err, userId: user.id }));
 
     return true;
