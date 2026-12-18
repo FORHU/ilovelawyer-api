@@ -18,6 +18,7 @@ import logger from "../utils/logger";
 import LlmUsageSvc from "./llm-usage.service";
 import ConsentSvc from "./consent.service";
 import GraphifyEventsSvc from "./graphify-events.service";
+import ClientJobNoticesSvc from "./client-job-notices.service";
 
 /** mp3/mp4 evidence — transcribed via AWS Transcribe rather than text-extracted. */
 function isMediaDocument(mimeType?: string | null, filename?: string): boolean {
@@ -489,6 +490,8 @@ export default class DocumentExtractionSvc {
         scheduleCasePostExtraction(doc.caseId, doc.userId);
         // The client document graph (ilovelawyer-graphify); client cases only, fire-and-forget.
         GraphifyEventsSvc.documentReady(documentId, doc.caseId);
+        // The client is told their evidence was read (client cases only; batched per case, never throws).
+        void ClientJobNoticesSvc.evidenceRead(doc.caseId);
       }
     } catch (err) {
       logger.error("Document extraction failed", { err, documentId });

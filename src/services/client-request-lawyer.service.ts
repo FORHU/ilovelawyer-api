@@ -35,6 +35,7 @@ import EngagementAiBudgetSvc, { meteredCaseIdOf } from "./engagement-ai-budget.s
 import SecurityAuditSvc from "./security-audit.service";
 import AccountLimitsSvc from "./account-limits.service";
 import { emitToUser } from "../lib/socket";
+import NotificationSvc from "./notification.service";
 import HttpError from "../utils/http-error";
 import type { TenantCode } from "../types/tenant-code";
 import type { ClientRequestTakenEvent, ClientRequestUpdatedEvent, CloseOutcome, LawyerExitForLawyer, QuotationInvoice, QuoteTerms } from "../types/client-handoff";
@@ -408,7 +409,7 @@ export default class ClientRequestLawyerSvc {
       clientId: request.clientId, lawyerId: lawyer.userId, organizationId: claim.organizationId });
     if (notification) {
       const updated: ClientRequestUpdatedEvent = { requestId: id, status: "ENGAGED", updatedAt: new Date().toISOString() };
-      emitToUser(request.clientId, "notification:new", notification);
+      NotificationSvc.announce(notification);
       emitToUser(request.clientId, "client-request:updated", updated);
       emitToUser(lawyer.userId, "client-request:updated", updated);
       void KrApprovalEmail.deliver(notification.id).catch((err) => logger.error("Korean approval email dispatch failed", { err, notificationId: notification.id }));

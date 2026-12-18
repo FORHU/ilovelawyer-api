@@ -375,7 +375,8 @@ describe("Client story", () => {
       (AiGenerationQueue as any).enqueue = (job: unknown) => void enqueued.push(job);
 
       await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "story");
-      expect(enqueued).to.deep.equal([{ kind: "clientIntake", caseId: CASE_ID, userId: "user-1" }]);
+      // storyRead: the client is told when the story has been read (ClientJobNoticesSvc.storyRead).
+      expect(enqueued).to.deep.equal([{ kind: "clientIntake", caseId: CASE_ID, userId: "user-1", storyRead: true }]);
       expect(claimed).to.equal(false);
     });
   });

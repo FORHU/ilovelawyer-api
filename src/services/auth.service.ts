@@ -3,6 +3,7 @@ import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { Prisma, Role } from "@prisma/client";
 import AuthRepo from "../repositories/auth.repository";
+import PushDeviceRepo from "../repositories/push-device.repository";
 import OrganizationMemberRepo from "../repositories/organization-member.repository";
 import OrganizationEmailInviteRepo from "../repositories/organization-email-invite.repository";
 import LawyerInviteSvc from "./lawyer-invite.service";
@@ -258,7 +259,7 @@ export default class AuthSvc {
    * see AccountDeletionSvc.restoreOnSignIn. Touches the DB only when the row the caller already
    * read shows a scheduled deletion. */
   private static async restoreIfScheduled(
-    user: { id: string; email: string; name: string | null; deletionRequestedAt?: Date | null } | null,
+    user: { id: string; email: string; name: string | null; role?: string; deletionRequestedAt?: Date | null } | null,
   ): Promise<boolean> {
     if (!user?.deletionRequestedAt) return false;
     return AccountDeletionSvc.restoreOnSignIn(user);
@@ -638,8 +639,11 @@ export default class AuthSvc {
     return { ...tokens, remember, tenantCode: tenant, user: { id: payload.userId, role: "USER" } };
   }
 
-  static async logoutNative(refreshToken: string, tenant: TenantCode) {
-    await AuthSvc.validateSession(refreshToken, tenant, tenant);
+  /** Ends the app's session, and with it this installation's push registration when the app names
+   * it: a phone that signed out gets no more notifications for this account. */
+  static async logoutNative(refreshToken: string, tenant: TenantCode, pushInstallationId?: string) {
+    const payload = await AuthSvc.validateSession(refreshToken, tenant, tenant);
+    if (pushInstallationId) await PushDeviceRepo.remove(pushInstallationId, payload.userId);
     await AuthSvc.logout(refreshToken);
   }
 

@@ -24,6 +24,7 @@ import SupportActionCtrl from "../controllers/support-action.controller";
 import SupportTicketCtrl from "../controllers/support-ticket.controller";
 import ClientDocumentGraphCtrl from "../controllers/client-document-graph.controller";
 import ClientCaseMapCtrl from "../controllers/client-case-map.controller";
+import PushDeviceCtrl from "../controllers/push-device.controller";
 
 // A spoken answer is a short clip (180s at most in the app); in memory, since it goes straight to S3
 // for the Transcribe job.
@@ -137,6 +138,12 @@ router.get("/payments/:paymentId", asyncHandler(ClientCaseCtrl.paymentStatus));
 // it needs AI-processing consent like the chat does. Nothing is kept once the text is returned.
 router.post("/dictations", requireClientIntake, requireConsent("AI_PROCESSING"), dictationLimiter, dictationUpload.single("audio"), asyncHandler(ClientDictationCtrl.start));
 router.get("/dictations/:id", asyncHandler(ClientDictationCtrl.result));
+
+// The mobile app's push notification registration: one row per installation (PushDevice).
+router.put("/push-devices", asyncHandler(PushDeviceCtrl.register));
+router.delete("/push-devices/:installationId", asyncHandler(PushDeviceCtrl.remove));
+router.get("/push-preferences", asyncHandler(PushDeviceCtrl.preferences));
+router.put("/push-preferences", asyncHandler(PushDeviceCtrl.savePreferences));
 
 router.get("/limits", asyncHandler(ClientCaseCtrl.limits));
 // The "Type of issue" choices: the switched-on case areas, in order.

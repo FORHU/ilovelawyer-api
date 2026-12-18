@@ -36,6 +36,7 @@ import { diffDocumentIds } from "../utils/ready-set-fingerprint";
 import { LANGUAGE_NAME, languageOf, ukPlaceChipOf, type PlanLanguage } from "../utils/client-questions-plan";
 import { currentAppLanguage } from "../context/app-language";
 import CaseAreaSvc, { type CaseAreaRef } from "./case-area.service";
+import ClientJobNoticesSvc from "./client-job-notices.service";
 
 const MAX_MESSAGES = 60;
 type PartyRoleCorrection = { name: string; designation: string; at: Date };
@@ -121,7 +122,7 @@ export default class ClientIntakeSvc {
       const lock = await ClientIntakeSvc.claimLock(caseId);
       if (!lock) return false;
 
-      await ClientIntakeSvc.enqueue(caseId, userId, lock.startedAt, language);
+      await ClientIntakeSvc.enqueue(caseId, userId, lock.startedAt, language, reason === "story");
       return true;
     } catch (err) {
       logger.error("Client intake: failed to schedule automatic run", { err, caseId, reason });
@@ -129,10 +130,10 @@ export default class ClientIntakeSvc {
     }
   }
 
-  private static async enqueue(caseId: string, userId: string, startedAt?: Date, language?: PlanLanguage): Promise<void> {
+  private static async enqueue(caseId: string, userId: string, startedAt?: Date, language?: PlanLanguage, storyRead = false): Promise<void> {
     try {
       const AiGenerationQueue = (await import("../queues/ai-generation.queue")).default;
-      AiGenerationQueue.enqueue({ kind: "clientIntake", caseId, userId, ...(startedAt && { intakeStartedAt: startedAt.toISOString() }), ...(language && { language }) });
+      AiGenerationQueue.enqueue({ kind: "clientIntake", caseId, userId, ...(startedAt && { intakeStartedAt: startedAt.toISOString() }), ...(language && { language }), ...(storyRead ? { storyRead } : {}) });
     } catch {
       const message = "The intake worker is unavailable. Please try again later.";
       await AiGenerationLockSvc.finish(caseId, "clientIntake", "FAILED", message, startedAt);
@@ -152,8 +153,10 @@ export default class ClientIntakeSvc {
     }
   }
 
-  /** Run by AiGenerationQueue's worker once beginQueued/scheduleAuto has claimed the lock. */
-  static async runQueued(caseId: string, userId: string, intakeStartedAt?: string, language?: PlanLanguage): Promise<void> {
+  /** Run by AiGenerationQueue's worker once beginQueued/scheduleAuto has claimed the lock.
+   * [storyRead]: the run reads a new story or a fix to it, so the client is told when it is done
+   * (in the bell, and on their phone): they may have left the app while it was read. */
+  static async runQueued(caseId: string, userId: string, intakeStartedAt?: string, language?: PlanLanguage, storyRead = false): Promise<void> {
     let owner: Date | undefined;
     if (intakeStartedAt) {
       const job = await AiGenerationLockSvc.getStatus(caseId, "clientIntake");
@@ -165,6 +168,7 @@ export default class ClientIntakeSvc {
       } else owner = job.startedAt;
     }
     await AiGenerationLockSvc.finishWith(caseId, "clientIntake", () => ClientIntakeSvc.generateInner(caseId, userId, owner, language), owner);
+    if (storyRead) await ClientJobNoticesSvc.storyRead(caseId);
     // A document or message may have arrived while the previous snapshot was being read.
     await ClientIntakeSvc.scheduleAuto(caseId, userId, "chat", language);
   }

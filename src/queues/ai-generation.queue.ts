@@ -83,6 +83,8 @@ export interface QueuedAiGenerationJob {
   witnessId?: string;
   // clientIntake only — the app language the client chose ("en" | "ko" | "tl"), when the request sent one.
   language?: string;
+  // clientIntake only — the run reads a new story (or a fix to it), so the client is told when it is done.
+  storyRead?: boolean;
 }
 
 // Each of caseRefresh/redTeam/caseReconstruction/caseTheoryPropose/theoryDiff/
@@ -157,7 +159,7 @@ const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Pr
   clientOverview: (job) => ClientOverviewSvc.runQueued(job.caseId, job.userId),
   // The client app's Intake tab: the controller (beginQueued) or one of the automatic triggers
   // (scheduleAuto) already claimed the "clientIntake" lock.
-  clientIntake: (job) => ClientIntakeSvc.runQueued(job.caseId, job.userId, job.intakeStartedAt, parseAppLanguage(job.language)),
+  clientIntake: (job) => ClientIntakeSvc.runQueued(job.caseId, job.userId, job.intakeStartedAt, parseAppLanguage(job.language), job.storyRead),
 };
 
 // caseRefresh chains three sequential Chat Wonder calls (contradictions scan, case strategy,
