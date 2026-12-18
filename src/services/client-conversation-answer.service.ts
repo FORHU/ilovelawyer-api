@@ -124,7 +124,10 @@ export async function assessConversation(scope: Scope, caseId: string | null, co
     'If the client has deferred a detail, acknowledge it and leave it open. Reject a reply that immediately asks for the same detail again. ' +
     'An index never establishes evidence. Return no chips on a greeting alone, pause, privacy choice or when none helps. On first review you may propose one relevant reply or preparation action in suggestedReply for independent verification. ' +
     'Check each draft claim and its attribution, negations, uncertainty and timing. Distinguish a template from a claim about the case. ' +
-    'Keep a draft only when requested and grounded. Choose omit for an unsolicited draft, rewrite for a missing or inaccurate requested draft. Legal options require actual sources. ' +
+    'Keep a draft only when requested and grounded. Choose omit for an unsolicited draft, rewrite for a missing or inaccurate requested draft. ' +
+    'General legal information and applicable options are allowed without a source when the reply says what remains uncertain or unverified, ' +
+    'as the writer is instructed to do. Reject legal content only when it cites an authority, form or figure missing from the supplied sources, ' +
+    'presents an unverified rule or outcome as certain, or contradicts a source. Never require a rewrite that would remove the answer to the request. ' +
     'correctionRequested means the user wants to correct their case. Independently read fileableText for grounded facts or corrections ' +
     'missing from candidates. Use {detail,value,evidence} with the EXACT source wording for value and evidence. Use detail place, otherSide, ' +
     'witnesses, relationship, terms, reasonGiven, goal, status, or fact for other statements, amounts and dates. For roles include people:[{name,kind}]. ' +
@@ -227,6 +230,13 @@ export async function rewriteConversationAnswer(scope: Scope, caseId: string | n
   accepted: FactEdit[], feedback?: string, requestedDraft = false, suggestedReplies: string[] = []): Promise<(Spoken & { incompleteDraft?: boolean }) | null> {
   // Steps only, never text (#899).
   const unavailable = (step: string) => { logger.warn("Client conversation: rewrite unavailable", { step, caseId }); return null; };
+  // A final review that rejects the rewrite explains why. Use that feedback for one more attempt
+  // instead of discarding the answer to the client's question.
+  const first = await rewriteAttempt(feedback, true);
+  if (!("retryFeedback" in first)) return first.result;
+  return (await rewriteAttempt(first.retryFeedback, false)).result;
+  async function rewriteAttempt(feedback: string | undefined, retry: boolean):
+    Promise<{ result: (Spoken & { incompleteDraft?: boolean }) | null } | { result: null; retryFeedback: string | undefined }> {
   try {
     const raw = await callChatWonderRest("[intake conversation] " + JSON.stringify({ ...context, replyMenu: replyLabels[conversationLanguage(scope, context)], task: "answer", acceptedEdits: accepted, feedback,
       ...(requestedDraft && { requestedDraft: true }), ...(suggestedReplies.length && { suggestedReplies }) }),
@@ -238,27 +248,29 @@ export async function rewriteConversationAnswer(scope: Scope, caseId: string | n
     const parsed = spokenSchema.validate({ reply: answer.reply, draft: typeof draft === "string" ? draft : null,
       suggestions: Array.isArray(answer.suggestions) ? answer.suggestions.filter((s: unknown) =>
         typeof s === "string" && s.trim() && s.length <= 220).slice(0,4) : [] }, { convert: false });
-    if (parsed.error) return unavailable("schema");
+    if (parsed.error) return { result: unavailable("schema") };
     // Recheck earlier choices against the replacement answer before showing them.
     parsed.value.suggestions = [...new Set([...parsed.value.suggestions, ...suggestedReplies])];
     const check = await assessConversation(scope, caseId, context, "", parsed.value, accepted, true);
-    if (!check) return unavailable("final review");
+    if (!check) return { result: unavailable("final review") };
     const approved = checkedSpeech(parsed.value, check);
     // The introduction and editable field render separately. If both were rejected, verify
     // the requested wording on its own before discarding every part of the response.
     if (requestedDraft && check.reply === "rewrite" && check.draft === "rewrite" && parsed.value.draft?.trim() &&
         await verifyRequestedDraft(scope, caseId, context, parsed.value.draft)) approved.draft = parsed.value.draft;
     const incompleteDraft = !approved.draft?.trim() && (check.draft === "rewrite" || requestedDraft);
-    if (check.reply === "keep") return { ...approved, incompleteDraft };
+    if (check.reply === "keep") return { result: { ...approved, incompleteDraft } };
     const allowed = new Set(check.safeParagraphs);
     const reply = paragraphs(parsed.value.reply).filter((_, i) => allowed.has(i)).join("\n\n");
     if (!reply && approved.draft?.trim()) {
       const lead = { en: "Here is wording you can edit.", ko: "아래 문구를 상황에 맞게 수정해 보세요.", tl: "Maaari mong baguhin ang draft na ito." };
-      return { reply: lead[conversationLanguage(scope, context)], draft: approved.draft, suggestions: approved.suggestions };
+      return { result: { reply: lead[conversationLanguage(scope, context)], draft: approved.draft, suggestions: approved.suggestions } };
     }
-    if (!reply) return unavailable("no approved paragraph");
-    return { ...approved, reply, incompleteDraft };
-  } catch (error) { return unavailable(error instanceof SyntaxError ? "not JSON" : "request"); }
+    if (!reply && retry) return { result: null, retryFeedback: typeof check.feedback === "string" && check.feedback.trim() ? check.feedback : feedback };
+    if (!reply) return { result: unavailable("no approved paragraph") };
+    return { result: { ...approved, reply, incompleteDraft } };
+  } catch (error) { return { result: unavailable(error instanceof SyntaxError ? "not JSON" : "request") }; }
+  }
 }
 
 export function conversationLanguage(scope: Scope, context: AnswerContext) {

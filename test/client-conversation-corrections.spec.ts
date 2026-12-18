@@ -138,6 +138,35 @@ describe("account conversation case corrections", () => {
     });
   });
 
+  it("rewrites once more with the final review's feedback instead of discarding the answer (#899)", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    const text = "The files are uploaded. Am I eligable to file a case then?";
+    const first = "Yes, your GCash record proves the loan.";
+    const second = "Possibly. You said you sent the money by GCash; once the files are read, they can be checked against the note.";
+    const feedback = "Attribute the GCash record to the client's account; the files have not been read.";
+    proposed = { connection: "current", reply: "Yes, you can file.", suggestions: [], edits: [] };
+    const asked: (string | undefined)[] = [];
+    const stubbed = model.callChatWonderRest;
+    stub(model, "callChatWonderRest", async (prompt: string, ...rest: unknown[]) => {
+      if (prompt.startsWith("[intake conversation] ")) {
+        const input = JSON.parse(prompt.slice("[intake conversation] ".length));
+        if (input.task === "answer") {
+          asked.push(input.feedback);
+          return { response: JSON.stringify({ reply: asked.length === 1 ? first : second, suggestions: [], draft: null }) };
+        }
+      }
+      return (stubbed as Function)(prompt, ...rest);
+    });
+    assess = data => data.reviewTurn.reply === second
+      ? { missingEdits: [], reply: "keep", draft: "omit", suggestions: [], correctionRequested: false }
+      : { missingEdits: [], reply: "rewrite", draft: "omit", suggestions: [], correctionRequested: false, safeParagraphs: [],
+        feedback: data.final ? feedback : "Mark what is unverified." };
+    const state = await sendConversationTurn(scope, id, { id: randomUUID(), text });
+    expect(state.messages.at(-1)).to.include({ text: second, replyNeedsRetry: false });
+    expect(asked).to.deep.equal(["Mark what is unverified.", feedback]);
+  });
+
   it("recovers an omitted correction and answers a separate writing request without repeating a known question", async () => {
     const caseId = await makeCase();
     await openConversation(scope, id, caseId);
