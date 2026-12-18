@@ -1,3 +1,4 @@
+import { withAppLanguage } from "../src/context/app-language";
 import { randomUUID } from "crypto";
 import { expect } from "chai";
 import { afterEach, beforeEach, describe, it } from "mocha";
@@ -753,6 +754,11 @@ describe("account conversation case corrections", () => {
     await sendConversationTurn(scope, id, { id: randomUUID(), text: "법원에 무엇을 가져가야 하나요?" }, caseId);
     expect(seenContext.language).to.equal("ko");
     expect((await prisma.clientConversationTurn.findFirst({ where: { conversationId: id } }))?.replyLanguage).to.equal("ko");
+
+    // The app language the client chose (X-App-Language) comes before a guess from the words.
+    await new Promise<void>((resolve, reject) => withAppLanguage({ headers: { "x-app-language": "en" } } as any, {} as any,
+      () => { sendConversationTurn(scope, id, { id: randomUUID(), text: "보증금은 얼마였나요?" }, caseId).then(() => resolve(), reject); }));
+    expect(seenContext.language).to.equal("en");
   });
 
   it("keeps a manual case correction made while the conversation is being reviewed", async () => {

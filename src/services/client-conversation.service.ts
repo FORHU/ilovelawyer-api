@@ -21,6 +21,7 @@ import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { conversationEvidence } from "./intake-case-map.service";
 import { visibleIntakeReplies, replyLabels } from "../utils/intake-reply-choices";
 import { languageOf } from "../utils/client-questions-plan";
+import { currentAppLanguage } from "../context/app-language";
 import { conversationLanguage, appliedReceipt, assessConversation, checkedSpeech, rewriteConversationAnswer, unavailableAnswer } from "./client-conversation-answer.service";
 import {
   fileConversationEdits,
@@ -270,9 +271,9 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   if (viewCaseId && state.caseId !== viewCaseId) throw missing();
   const text = redact(scope, input.text?.trim() ?? "");
   const docIds = [...new Set(input.documentIds ?? [])];
-  // No client sends a language yet. Without one, answer in the language of the client's own words,
-  // never in whatever the earlier conversation drifted into.
-  const language = input.language ?? (text ? languageOf(text, scope.workspace.tenantCode) : undefined);
+  // The turn's language, else the app language the client chose (X-App-Language, #884), else the language
+  // of the client's own words; never whatever the earlier conversation drifted into.
+  const language = input.language ?? currentAppLanguage() ?? (text ? languageOf(text, scope.workspace.tenantCode) : undefined);
   const prior = await prisma.clientConversationTurn.findUnique({ where: { id: input.id } });
   if (prior) {
     if (
