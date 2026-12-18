@@ -1,4 +1,5 @@
 import Joi from "joi";
+import logger from "../utils/logger";
 import { parseConversationJson } from "../utils/client-conversation-turn";
 import { Prisma } from "@prisma/client";
 import { openPlan, CASE_QUESTIONS_PLAN } from "../repositories/case-questions.repository";
@@ -244,7 +245,11 @@ export async function independentConversationAnswer(scope: Scope, caseId: string
     const decision = parseConversationJson(String(rawSelection.response ?? rawSelection.intermediate_response ?? ""));
     const quote = decision?.requestQuote, indices = decision?.sentences;
     if (typeof quote !== "string" || quote.trim().length < 2 || !text.includes(quote) || !Array.isArray(indices) ||
-        !indices.length || indices.some(i => !Number.isInteger(i) || i < 0 || i >= sentences.length)) return null;
+        !indices.length || indices.some(i => !Number.isInteger(i) || i < 0 || i >= sentences.length)) {
+      // Steps only, never text (#899). No quoted request is a normal outcome for a story with no direct question.
+      logger.warn("Client conversation: no independent answer", { caseId, step: typeof quote === "string" && quote.trim() ? "selection" : "no request quote" });
+      return null;
+    }
     const selected = new Set(indices);
     let answer = "", last = -1;
     for (const [index, sentence] of sentences.entries()) {
@@ -258,7 +263,10 @@ export async function independentConversationAnswer(scope: Scope, caseId: string
     }
     const approved = Array.isArray(decision.suggestions) ? decision.suggestions : [];
     return answer ? { reply: answer, suggestions: proposedSuggestions.filter((_, i) => approved.includes(i)).slice(0, 4) } : null;
-  } catch { return null; }
+  } catch (error) {
+    logger.warn("Client conversation: no independent answer", { caseId, step: error instanceof SyntaxError ? "not JSON" : "request" });
+    return null;
+  }
 }
 
 

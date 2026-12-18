@@ -1,5 +1,6 @@
 /// <reference lib="es2022.intl" />
 import Joi from "joi";
+import logger from "../utils/logger";
 import type { ClientWorkspace } from "./client-case.service";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
 import { INTAKE_FILE_TAG } from "../utils/client-intake-extract";
@@ -224,6 +225,8 @@ async function verifyRequestedDraft(scope: Scope, caseId: string | null, context
 /** A replacement answers the actual request, even if the first attempt supplied no useful sentence. */
 export async function rewriteConversationAnswer(scope: Scope, caseId: string | null, context: AnswerContext,
   accepted: FactEdit[], feedback?: string, requestedDraft = false, suggestedReplies: string[] = []): Promise<(Spoken & { incompleteDraft?: boolean }) | null> {
+  // Steps only, never text (#899).
+  const unavailable = (step: string) => { logger.warn("Client conversation: rewrite unavailable", { step, caseId }); return null; };
   try {
     const raw = await callChatWonderRest("[intake conversation] " + JSON.stringify({ ...context, replyMenu: replyLabels[conversationLanguage(scope, context)], task: "answer", acceptedEdits: accepted, feedback,
       ...(requestedDraft && { requestedDraft: true }), ...(suggestedReplies.length && { suggestedReplies }) }),
@@ -235,11 +238,11 @@ export async function rewriteConversationAnswer(scope: Scope, caseId: string | n
     const parsed = spokenSchema.validate({ reply: answer.reply, draft: typeof draft === "string" ? draft : null,
       suggestions: Array.isArray(answer.suggestions) ? answer.suggestions.filter((s: unknown) =>
         typeof s === "string" && s.trim() && s.length <= 220).slice(0,4) : [] }, { convert: false });
-    if (parsed.error) return null;
+    if (parsed.error) return unavailable("schema");
     // Recheck earlier choices against the replacement answer before showing them.
     parsed.value.suggestions = [...new Set([...parsed.value.suggestions, ...suggestedReplies])];
     const check = await assessConversation(scope, caseId, context, "", parsed.value, accepted, true);
-    if (!check) return null;
+    if (!check) return unavailable("final review");
     const approved = checkedSpeech(parsed.value, check);
     // The introduction and editable field render separately. If both were rejected, verify
     // the requested wording on its own before discarding every part of the response.
@@ -253,9 +256,9 @@ export async function rewriteConversationAnswer(scope: Scope, caseId: string | n
       const lead = { en: "Here is wording you can edit.", ko: "아래 문구를 상황에 맞게 수정해 보세요.", tl: "Maaari mong baguhin ang draft na ito." };
       return { reply: lead[conversationLanguage(scope, context)], draft: approved.draft, suggestions: approved.suggestions };
     }
-    if (!reply) return null;
+    if (!reply) return unavailable("no approved paragraph");
     return { ...approved, reply, incompleteDraft };
-  } catch { return null; }
+  } catch (error) { return unavailable(error instanceof SyntaxError ? "not JSON" : "request"); }
 }
 
 export function conversationLanguage(scope: Scope, context: AnswerContext) {
@@ -277,7 +280,8 @@ export function appliedReceipt(scope: Scope, context: AnswerContext, edits: Fact
   const lang = conversationLanguage(scope, context);
   if (!edits.length) return requested ? { en: "I couldn't verify an update to the case record.",
     tl: "Hindi ko nakumpirma ang pagbabago sa tala ng kaso.", ko: "사건 기록의 변경 사항을 확인하지 못했어요." }[lang] : "";
-  const values = [...new Set(edits.map(e => e.value))].map(value => "“" + value + "”").join(", ");
+  // The sentence supplies its own full stop, so a quoted value never ends with one (#899).
+  const values = [...new Set(edits.map(e => e.value.trim().replace(/[.。]+$/u, "")))].filter(Boolean).map(value => "“" + value + "”").join(", ");
   if (lang === "ko") return "사건 기록에 반영했어요. " + values;
   if (lang === "tl") return "Na-update ko ang tala ng kaso sa sinabi mo. " + values;
   return "I updated your case with " + values + ".";

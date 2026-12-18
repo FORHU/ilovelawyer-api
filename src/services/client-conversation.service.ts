@@ -28,6 +28,7 @@ import {
   sealConversationEdits,
 } from "./client-conversation-corrections.service";
 import HttpError from "../utils/http-error";
+import logger from "../utils/logger";
 
 type Scope = { workspace: ClientWorkspace; userId: string };
 type Destination = "current" | "new" | "unfiled" | "existing";
@@ -393,6 +394,18 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
     }
     return turnResult(scope, id, input.id, viewCaseId);
   }
+  /** A reply that repeats a rejected value can present it as recorded or true, so it is never delivered as kept. */
+  function repeatsRejectedEdit(reply: string, proposedEdits: unknown[], acceptedEdits: FactEdit[]) {
+    const kept = new Set(acceptedEdits.flatMap(e => [e.value, ...(e.people ?? []).map(p => p.name)]).map(v => v.trim().toLocaleLowerCase()));
+    const said = reply.toLocaleLowerCase();
+    return proposedEdits.some(edit => {
+      if (!edit || typeof edit !== "object") return false;
+      const { value, people } = edit as { value?: unknown; people?: unknown };
+      const names = Array.isArray(people) ? people.map(p => p && typeof p === "object" ? (p as { name?: unknown }).name : undefined) : [];
+      return [value, ...names].some(v => typeof v === "string" && v.trim().length > 1 &&
+        !kept.has(v.trim().toLocaleLowerCase()) && said.includes(v.trim().toLocaleLowerCase()));
+    });
+  }
   async function propose(retry = false) {
     const payload = retry ? { ...context, responseFormat: "Return a single JSON object with reply, connection, edits, suggestions, draft and relatedTurnIds. Everything must be inside the object." } : context;
     const raw = await callChatWonderRest("[intake conversation] " + JSON.stringify({ ...payload, replyMenu: replyLabels[conversationLanguage(scope, context)] }), await getChatWonderSessionId(),
@@ -428,7 +441,8 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   let replyNeedsRetry = false;
   let draftNeedsRetry = false;
   if (referenced.length || readAccountHistory || rejected || !assessment || assessment.reply === "rewrite" || assessment.draft === "rewrite") {
-    const answer = !referenced.length && !readAccountHistory && rejected && assessment?.reply === "keep" && assessment.draft !== "rewrite" ? await independentConversationAnswer(
+    const keptReply = !referenced.length && !readAccountHistory && rejected && assessment?.reply === "keep" && assessment.draft !== "rewrite";
+    const answer = keptReply ? await independentConversationAnswer(
       scope,
       state.caseId,
       text,
@@ -439,8 +453,24 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
       suggestedReplies,
       input.language,
     ) : null;
-    const revised = answer && checked ? { ...answer, draft: checked.draft } :
+    const rewritten = answer && checked ? null :
       await answerFromContext(readAccountHistory, accepted, assessment?.feedback, assessment?.draft === "rewrite", true, suggestedReplies);
+    let revised = answer && checked ? { ...answer, draft: checked.draft } : rewritten;
+    // The reviewer kept this reply and only a fact edit failed (#899). Before falling back, check the
+    // reply again against the accepted edits alone, and deliver it if that final review keeps it.
+    let keptCheck: "keep" | "rewrite" | "unavailable" | undefined;
+    if (!revised && keptReply && checked?.reply.trim() && !repeatsRejectedEdit(checked.reply, candidates, accepted)) {
+      const check = await assessConversation(scope, state.caseId, context, "", checked, accepted, true);
+      keptCheck = check ? check.reply : "unavailable";
+      if (check?.reply === "keep") revised = checkedSpeech(checked, check);
+    }
+    if (!revised) {
+      // Steps only, never text: replies and edits repeat the client's story.
+      logger.warn("Client conversation: reply unavailable", { caseId: state.caseId, site: scope.workspace.tenantCode,
+        review: assessment ? assessment.reply : "unavailable", rejectedEdit: !!rejected,
+        independentAnswer: keptReply ? answer ? "ok" : "unavailable" : "skipped",
+        rewrite: answer && checked ? "skipped" : rewritten ? "ok" : "unavailable", keptReplyCheck: keptCheck ?? "skipped" });
+    }
     draftNeedsRetry = revised ? "incompleteDraft" in revised && !!revised.incompleteDraft : assessment?.draft === "rewrite";
     answerUnavailable = !revised;
     replyNeedsRetry = answerUnavailable || draftNeedsRetry;
