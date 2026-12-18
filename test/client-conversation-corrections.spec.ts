@@ -10,6 +10,8 @@ import CaseQuestionsRepo from "../src/repositories/case-questions.repository";
 import { chooseConversationCase, conversationState, listConversations, openConversation, sendConversationTurn } from "../src/services/client-conversation.service";
 import { fileConversationEdits } from "../src/services/client-conversation-corrections.service";
 import { buildCaseSummaryDocument } from "../src/utils/client-case-summary-document";
+import LegacyConversationSvc from "../src/services/client-legacy-conversation.service";
+import logger from "../src/utils/logger";
 
 const model = require("../src/utils/chatWonder");
 const edit = (detail: string, value: string, evidence = value) => ({ detail, value, evidence });
@@ -87,6 +89,53 @@ describe("account conversation case corrections", () => {
     await prisma.organizationMember.deleteMany({ where: { userId } });
     await prisma.organization.deleteMany({ where: { createdById: userId } });
     await prisma.user.deleteMany({ where: { id: userId } });
+  });
+
+  describe("a kept reply on a turn with a rejected fact edit (#899)", () => {
+    const text = "My employer has not paid my September wages. Should I file a complaint with the labour office?";
+    const reply = "You can complain to the labour office about unpaid wages. Keep your payslips and messages about pay.";
+    let warnings: { message: string; meta: any }[];
+    beforeEach(() => {
+      warnings = [];
+      stub(logger, "warn", (message: string, meta: unknown) => { warnings.push({ message, meta }); return logger; });
+      proposed = { connection: "current", reply, suggestions: [], edits: [edit("fact", "unpaid September wages")] };
+      review = () => ({ accepted: [] });
+    });
+
+    it("delivers the reply when the final review keeps it, instead of the fallback line", async () => {
+      const caseId = await makeCase();
+      await openConversation(scope, id, caseId);
+      const finals: string[] = [];
+      assess = data => {
+        if (data.final) finals.push(data.reviewTurn.reply);
+        return { missingEdits: [], reply: "keep", draft: "omit", suggestions: [], correctionRequested: false };
+      };
+      const state = await sendConversationTurn(scope, id, { id: randomUUID(), text });
+      expect(state.messages.at(-1)?.text).to.equal(reply);
+      expect(state.messages.at(-1)).to.include({ replyNeedsRetry: false });
+      expect(finals).to.deep.equal([reply]);
+      expect(warnings.map(w => w.message)).not.to.include("Client conversation: reply unavailable");
+    });
+
+    it("keeps the fallback when the final review rejects the reply, logs the steps without text, and regenerates on resend", async () => {
+      const caseId = await makeCase();
+      await openConversation(scope, id, caseId);
+      assess = data => ({ missingEdits: [], reply: data.final ? "rewrite" : "keep", draft: "omit", suggestions: [], correctionRequested: false });
+      const state = await sendConversationTurn(scope, id, { id: randomUUID(), text });
+      expect(state.messages.at(-1)?.text).to.include("couldn’t verify a reply");
+      const logged = warnings.find(w => w.message === "Client conversation: reply unavailable");
+      expect(logged?.meta).to.include({ review: "keep", rejectedEdit: true, independentAnswer: "unavailable", rewrite: "unavailable", keptReplyCheck: "rewrite" });
+      expect(JSON.stringify(warnings)).not.to.include("September").and.not.include("labour");
+
+      const read = await LegacyConversationSvc.questions(scope.workspace, scope.userId, caseId);
+      expect(read.messages.at(-1)).to.include({ role: "assistant", replyNeedsRetry: true });
+
+      revised = { reply: "Yes, you can complain to the labour office.", suggestions: [] };
+      assess = () => ({ missingEdits: [], reply: "keep", draft: "omit", suggestions: [], correctionRequested: false });
+      const after = await LegacyConversationSvc.converse(scope.workspace, scope.userId, caseId, { after: null, text });
+      expect(after.messages.at(-1)).to.include({ role: "assistant", text: revised.reply, replyNeedsRetry: false });
+      expect(after.messages.filter(m => m.role === "user")).to.have.length(1);
+    });
   });
 
   it("recovers an omitted correction and answers a separate writing request without repeating a known question", async () => {
@@ -741,7 +790,7 @@ describe("account conversation case corrections", () => {
     ] };
     review = data => ({ accepted: data.proposed.flatMap((e: any, i: number) => e.detail === "goal" ? [i] : []) });
     const state = await sendConversationTurn(scope, id, { id: randomUUID(), text });
-    expect(state.messages.at(-1)?.text).to.include("I want a refund.").and.not.include("opponent").and.not.include("£200");
+    expect(state.messages.at(-1)?.text).to.include("“I want a refund”").and.not.include("opponent").and.not.include("£200");
     expect(state.messages.at(-1)?.suggestions).to.be.empty;
     expect(state.messages.find(m => m.role === "user")?.text).to.equal(text);
     expect(seenReview.clientMessage).to.equal(text);
