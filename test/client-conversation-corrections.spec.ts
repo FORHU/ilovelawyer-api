@@ -718,6 +718,43 @@ describe("account conversation case corrections", () => {
     expect(await prisma.clientConversationTurn.count({ where: { conversationId: id } })).to.equal(1);
   });
 
+  it("keeps the client's turn when the case is renamed while it is being reviewed", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    proposed = { connection: "current", reply: "You can bring the receipt.", suggestions: [], edits: [] };
+    stub(model, "getChatWonderSessionId", async () => {
+      await prisma.case.update({ where: { id: caseId }, data: { caseName: "Unpaid delivery refund", caseAreas: ["consumer"] } });
+      return "controlled";
+    });
+    const text = "What should I bring?";
+    const state = await sendConversationTurn(scope, id, { id: randomUUID(), text }, caseId);
+    expect(state.messages.map(m => m.text)).to.include(text);
+    expect((await ClientCaseSvc.load(scope.workspace, caseId)).caseName).to.equal("Unpaid delivery refund");
+  });
+
+  it("keeps a question typed in the case in that case when the reviewer calls it general, but not a private one", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    proposed = { connection: "general", reply: "It depends on the claim.", suggestions: [], edits: [] };
+    const question = "How long do I have to file?";
+    const kept = await sendConversationTurn(scope, id, { id: randomUUID(), text: question }, caseId);
+    expect(kept.messages.map(m => m.text)).to.include(question);
+
+    proposed = { connection: "private", reply: "Understood.", suggestions: [], edits: [] };
+    const aside = "Don't save this to my case: my cousin owes me money too.";
+    const hidden = await sendConversationTurn(scope, id, { id: randomUUID(), text: aside }, caseId);
+    expect(hidden.messages.map(m => m.text)).not.to.include(aside);
+  });
+
+  it("answers in the language of the client's words when the client sends no language", async () => {
+    const caseId = await makeCase();
+    await openConversation(scope, id, caseId);
+    proposed = { connection: "current", reply: "영수증을 준비하세요.", suggestions: [], edits: [] };
+    await sendConversationTurn(scope, id, { id: randomUUID(), text: "법원에 무엇을 가져가야 하나요?" }, caseId);
+    expect(seenContext.language).to.equal("ko");
+    expect((await prisma.clientConversationTurn.findFirst({ where: { conversationId: id } }))?.replyLanguage).to.equal("ko");
+  });
+
   it("keeps a manual case correction made while the conversation is being reviewed", async () => {
     const caseId = await makeCase();
     await openConversation(scope, id, caseId);

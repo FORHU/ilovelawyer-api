@@ -20,6 +20,7 @@ import { defaultCaseLanguage } from "../utils/case-analysis-language";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { conversationEvidence } from "./intake-case-map.service";
 import { visibleIntakeReplies, replyLabels } from "../utils/intake-reply-choices";
+import { languageOf } from "../utils/client-questions-plan";
 import { conversationLanguage, appliedReceipt, assessConversation, checkedSpeech, rewriteConversationAnswer, unavailableAnswer } from "./client-conversation-answer.service";
 import {
   fileConversationEdits,
@@ -269,6 +270,9 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   if (viewCaseId && state.caseId !== viewCaseId) throw missing();
   const text = redact(scope, input.text?.trim() ?? "");
   const docIds = [...new Set(input.documentIds ?? [])];
+  // No client sends a language yet. Without one, answer in the language of the client's own words,
+  // never in whatever the earlier conversation drifted into.
+  const language = input.language ?? (text ? languageOf(text, scope.workspace.tenantCode) : undefined);
   const prior = await prisma.clientConversationTurn.findUnique({ where: { id: input.id } });
   if (prior) {
     if (
@@ -287,14 +291,20 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   // The location-revision trigger uses the same PostgreSQL clock at millisecond precision.
   const sourceTime = prior ? prior.createdAt : (await prisma.$queryRaw<{ at: Date }[]>`SELECT
     (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3) AS at`)[0]!.at;
+  // A turn can only overwrite the case's place and people, so only their revisions make it stale. The
+  // background reading renames the case and sets its areas while a turn is being reviewed; that alone
+  // must not discard the client's message. The question plan has its own revision check.
   const version = state.caseId ? await prisma.case.findFirstOrThrow({
-    where: { id: state.caseId, ...owner(scope), status: "ACTIVE", clientPurgeAt: null }, select: { updatedAt: true },
+    where: { id: state.caseId, ...owner(scope), status: "ACTIVE", clientPurgeAt: null },
+    select: { clientLocationUpdatedAt: true, clientPartiesUpdatedAt: true },
   }) : null;
   async function checkCaseVersion(tx: Db) {
     if (!version || !state.caseId) return;
-    const [row] = await tx.$queryRaw<{ updatedAt: Date }[]>`SELECT "updatedAt" FROM "Case"
-      WHERE id = ${state.caseId} AND "organizationId" = ${scope.workspace.id} AND "userId" = ${scope.userId} FOR UPDATE`;
-    if (row?.updatedAt.getTime() !== version.updatedAt.getTime()) throw changed();
+    const [row] = await tx.$queryRaw<{ clientLocationUpdatedAt: Date | null; clientPartiesUpdatedAt: Date | null }[]>`SELECT
+      "clientLocationUpdatedAt", "clientPartiesUpdatedAt" FROM "Case" WHERE id = ${state.caseId}
+      AND "organizationId" = ${scope.workspace.id} AND "userId" = ${scope.userId} AND status = 'ACTIVE' AND "clientPurgeAt" IS NULL FOR UPDATE`;
+    if (!row || row.clientLocationUpdatedAt?.getTime() !== version.clientLocationUpdatedAt?.getTime() ||
+        row.clientPartiesUpdatedAt?.getTime() !== version.clientPartiesUpdatedAt?.getTime()) throw changed();
   }
   const ownedDocuments = state.documents.filter((d) => d.caseId === null || d.caseId === state.caseId);
   if (!prior && docIds.some((id) => !ownedDocuments.some((d) => d.id === id)))
@@ -330,7 +340,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   });
   const context = {
     site: scope.workspace.tenantCode,
-    language: prior ? prior.replyLanguage ?? undefined : input.language,
+    language: prior ? prior.replyLanguage ?? undefined : language,
     caseTitle: caseView?.title ?? null,
     hasCase: !!state.caseId,
     ...(legacy?.question && { earlierQuestion: legacy.question }),
@@ -409,7 +419,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   async function propose(retry = false) {
     const payload = retry ? { ...context, responseFormat: "Return a single JSON object with reply, connection, edits, suggestions, draft and relatedTurnIds. Everything must be inside the object." } : context;
     const raw = await callChatWonderRest("[intake conversation] " + JSON.stringify({ ...payload, replyMenu: replyLabels[conversationLanguage(scope, context)] }), await getChatWonderSessionId(),
-      undefined, scope.workspace.tenantCode, { audience: "clients", replyLanguage: input.language,
+      undefined, scope.workspace.tenantCode, { audience: "clients", replyLanguage: language,
         usage: { feature: "clientIntakeConversation", userId: scope.userId, caseId: state.caseId } });
     return readConversationProposal(String(raw.response ?? raw.intermediate_response ?? ""));
   }
@@ -418,7 +428,15 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
     throw error;
   });
   const assessment = await assessConversation(scope, state.caseId, context, filingScope.text, proposal, proposal.edits);
+  const ownWords = filingScope;
   filingScope = reviewedFilingPassage(text, filingScope, assessment?.filing);
+  // A turn typed inside a case belongs to that case unless the client's own words keep it out. A reviewer
+  // calling it general, or a review that fails its checks, must not hide the client's message from their
+  // case. An explicit "unfiled" review, a private request and the deterministic rules still apply.
+  const keptInCase = !!viewCaseId && state.caseId === viewCaseId && ownWords.full && proposal.connection !== "private" &&
+    assessment?.filing?.destination !== "unfiled" && (filingScope.destination === "general" || filingScope.destination === "unfiled") &&
+    chooseScopedFiling(state.caseId, "current", { ...ownWords, destination: "current", destinationEvidence: text }) === "current";
+  if (keptInCase) filingScope = { ...ownWords, destination: "current", destinationEvidence: text };
   const candidates = [...new Map([...proposal.edits, ...(assessment?.missingEdits ?? [])]
     .map(edit => [JSON.stringify(edit), edit])).values()];
   const earlierSuggestions = new Set((viewCaseId && caseView ? caseView.messages : state.messages)
@@ -430,7 +448,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   // ambiguous "personal" classification. A separate issue still needs a destination.
   const linkedToCase = !!state.caseId && proposal.connection === "personal" && filingScope.destination === "current" &&
     assessment?.correctionRequested && !requestsSeparateCase(text) && accepted.some(e => e.previous?.messageId);
-  const filing = chooseScopedFiling(state.caseId, linkedToCase ? "current" : proposal.connection, filingScope);
+  const filing = chooseScopedFiling(state.caseId, linkedToCase || keptInCase ? "current" : proposal.connection, filingScope);
   const readAccountHistory = !viewCaseId && filing !== "new" && filing !== "current" &&
     accountHistory.some(m => !history.some(h => h.id === m.id && h.text === m.text));
   const checked = assessment ? checkedSpeech(proposal, assessment) : null;
@@ -451,7 +469,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
       evidence,
       context.availableDocuments,
       suggestedReplies,
-      input.language,
+      language,
     ) : null;
     const rewritten = answer && checked ? null :
       await answerFromContext(readAccountHistory, accepted, assessment?.feedback, assessment?.draft === "rewrite", true, suggestedReplies);
@@ -544,7 +562,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
         reply: sealIntakeMessageContent(redact(scope, proposal.reply)),
         replyNeedsRetry,
         draftNeedsRetry,
-        replyLanguage: input.language,
+        replyLanguage: language,
         suggestions: sealIntakeSuggestions(proposal.suggestions.map((s) => redact(scope, s))),
         draft: proposal.draft ? sealIntakeField(redact(scope, proposal.draft), draftLabel, true) : null,
         documentIds: docIds,
