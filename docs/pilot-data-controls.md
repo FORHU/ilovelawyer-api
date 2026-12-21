@@ -14,6 +14,8 @@ The daily 03:15 UTC sweep clears expired upload grants. S3 object deletion requi
 
 Deploy the ChatWonder case-session erasure endpoint (#195) to every runtime serving the environment before rolling out this API. Set `CASE_SESSION_ERASURE_TARGETS` to the comma-separated HTTPS origins of all session-owning workers. Local tests may use HTTP loopback. Each address must resolve to a single known process; a shared load balancer or a multi-worker port cannot attest to erasure on every worker. Keep membership in sync when scaling or replacing instances. The Dev workflow reads `CASE_SESSION_ERASURE_TARGETS` from the GitHub `staging` environment. The UK workflow reads `UK_CASE_SESSION_ERASURE_TARGETS`, and the shared production workflow reads `CASE_SESSION_ERASURE_TARGETS` from its own environment.
 
+Every tenant holds a deleted client case for 30 days before it is purged, and the client can restore it or end the hold with "Delete now". KR no longer erases on request: from #902 it follows the same hold as UK and PH, which is what its Terms describe. Erasure therefore runs from the daily purge, or at once for "Delete now", on all three.
+
 Exercise a synthetic case on every runtime in staging. Check that an unavailable worker keeps the case pending and leaves its files intact, then verify a retry after recovery. The API requires a 204 response from every configured worker before removing local case data. S3 version and backup expiry follow the separate storage policy.
 
 ## Philippine accounting records

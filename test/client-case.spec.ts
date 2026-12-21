@@ -578,82 +578,50 @@ describe("Client app cases", () => {
         expect(calls.caseArchive).to.equal(undefined);
       });
 
-      describe("KR: archive first, and never withdraw for the client (#1087)", () => {
-        const kr: ClientWorkspace = { ...workspace, tenantCode: "KR" };
-        let state: { status: string; clientPurgeAt: Date | null } | null;
+      // #902: one flow on every tenant. Archive sets a case aside and Delete holds it for 30 days,
+      // whichever list it was in; KR's archive-first way out (#1087) is gone, and with it the only
+      // place the API withheld the withdrawal a client's removal implies.
+      describe("archive and delete are the same on every tenant (#902)", () => {
         let undo: (() => void)[];
         beforeEach(() => {
-          state = { status: "ARCHIVED", clientPurgeAt: null };
-          undo = [stash(ClientCaseRepo, ["removalState"]), stash(ClientCaseDeletionSvc, ["schedule", "deleteNow", "deleteImmediately"])];
-          (ClientCaseRepo as any).removalState = async () => state;
+          undo = [stash(ClientCaseDeletionSvc, ["schedule", "deleteNow"])];
           (ClientCaseDeletionSvc as any).schedule = async (...args: unknown[]) => void (calls.schedule = args);
           (ClientCaseDeletionSvc as any).deleteNow = async (...args: unknown[]) => void (calls.deleteNow = args);
-          (ClientCaseDeletionSvc as any).deleteImmediately = async (...args: unknown[]) => void (calls.deleteImmediately = args);
         });
         afterEach(() => undo.forEach((f) => f()));
 
-        it("refuses to archive while a request is up, or a lawyer has accepted it, and withdraws nothing", async () => {
-          const expected: [string, string][] = [
-            ["REQUESTED", "CASE_HAS_OPEN_REQUEST"],
-            ["ROUTED", "CASE_HAS_OPEN_REQUEST"],
-            ["CLAIMED", "CASE_HAS_OPEN_REQUEST"],
-            ["QUOTED", "CASE_HAS_OPEN_REQUEST"],
-            ["CONFIRMED", "CASE_HAS_ACTIVE_ENGAGEMENT"],
-            ["ENGAGED", "CASE_HAS_ACTIVE_ENGAGEMENT"],
-          ];
-          for (const [status, code] of expected) {
-            live = { id: "req-1", status };
-            expect(await errorOf(ClientCaseSvc.archive(kr, "u1", "case-1"))).to.deep.equal({ status: 409, code });
-          }
-          expect(calls.withdraw).to.equal(undefined);
-          expect(calls.caseArchive).to.equal(undefined);
-          live = null;
-          await ClientCaseSvc.archive(kr, "u1", "case-1");
-          expect(calls.caseArchive).to.not.equal(undefined);
-        });
+        for (const tenantCode of ["UK", "PH", "KR"] as const) {
+          const site: ClientWorkspace = { ...workspace, tenantCode };
 
-        it("refuses to delete an active case, and deletes an archived one for good at once, never in 30 days", async () => {
-          state = { status: "ACTIVE", clientPurgeAt: null };
-          expect(await errorOf(ClientCaseSvc.remove(kr, "u1", "case-1", true))).to.deep.equal({ status: 409, code: "CASE_NOT_ARCHIVED" });
-          expect(await errorOf(ClientCaseSvc.remove(kr, "u1", "case-1"))).to.deep.equal({ status: 409, code: "CASE_NOT_ARCHIVED" });
-          expect(calls.deleteImmediately).to.equal(undefined);
-          state = { status: "ARCHIVED", clientPurgeAt: null };
-          for (const now of [true, false]) {
-            calls.deleteImmediately = undefined as never;
-            await ClientCaseSvc.remove(kr, "u1", "case-1", now);
-            expect(calls.deleteImmediately).to.deep.equal(["org-personal", "u1", "case-1"]);
-          }
-          expect(calls.schedule).to.equal(undefined);
-          expect(calls.deleteNow).to.equal(undefined);
-        });
+          it(`${tenantCode}: holds a deleted case for 30 days, and ends the hold at once for Delete now`, async () => {
+            await ClientCaseSvc.remove(site, "u1", "case-1");
+            expect(calls.schedule).to.deep.equal(["org-personal", "u1", "case-1"]);
+            await ClientCaseSvc.remove(site, "u1", "case-1", true);
+            expect(calls.deleteNow).to.deep.equal(["org-personal", "u1", "case-1"]);
+          });
 
-        it("refuses an archived case that still has an open request from before", async () => {
-          live = { id: "req-1", status: "ROUTED" };
-          expect(await errorOf(ClientCaseSvc.remove(kr, "u1", "case-1", true))).to.deep.equal({ status: 409, code: "CASE_HAS_OPEN_REQUEST" });
-          expect(calls.deleteImmediately).to.equal(undefined);
-        });
+          it(`${tenantCode}: never asks for the case to be archived first`, async () => {
+            // Nothing reads the case's status on the way to a delete: an active case goes the same way.
+            await ClientCaseSvc.remove(site, "u1", "case-1");
+            expect(calls.schedule).to.deep.equal(["org-personal", "u1", "case-1"]);
+          });
 
-        it("deletes at once a case left pending deletion from before, whatever its status", async () => {
-          state = { status: "ACTIVE", clientPurgeAt: new Date() };
-          await ClientCaseSvc.remove(kr, "u1", "case-1");
-          expect(calls.deleteImmediately).to.deep.equal(["org-personal", "u1", "case-1"]);
-        });
+          it(`${tenantCode}: archiving withdraws a request nobody has committed to`, async () => {
+            live = { id: "req-1", status: "ROUTED" };
+            await ClientCaseSvc.archive(site, "u1", "case-1");
+            expect(calls.withdraw).to.deep.equal(["u1", "req-1"]);
+            expect(calls.caseArchive).to.deep.equal(["case-1", { organizationId: "org-personal", ownerId: null }, "u1"]);
+          });
 
-        it("answers 404 for a KR case that is not the client's", async () => {
-          state = null;
-          expect(await errorOf(ClientCaseSvc.remove(kr, "u1", "case-1", true))).to.deep.include({ status: 404 });
-        });
-
-        it("leaves UK unchanged: an active case is deleted, and archiving withdraws an uncommitted request", async () => {
-          await ClientCaseSvc.remove(workspace, "u1", "case-1", true);
-          expect(calls.deleteNow).to.deep.equal(["org-personal", "u1", "case-1"]);
-          await ClientCaseSvc.remove(workspace, "u1", "case-1");
-          expect(calls.schedule).to.deep.equal(["org-personal", "u1", "case-1"]);
-          expect(calls.deleteImmediately).to.equal(undefined);
-          live = { id: "req-1", status: "ROUTED" };
-          await ClientCaseSvc.archive(workspace, "u1", "case-1");
-          expect(calls.withdraw).to.deep.equal(["u1", "req-1"]);
-        });
+          it(`${tenantCode}: refuses to archive once a lawyer has accepted, and withdraws nothing`, async () => {
+            for (const status of ["CONFIRMED", "ENGAGED"]) {
+              live = { id: "req-1", status };
+              expect(await errorOf(ClientCaseSvc.archive(site, "u1", "case-1"))).to.deep.equal({ status: 409, code: "CASE_HAS_ACTIVE_ENGAGEMENT" });
+            }
+            expect(calls.withdraw).to.equal(undefined);
+            expect(calls.caseArchive).to.equal(undefined);
+          });
+        }
       });
 
       it("answers 404 for a case that is not the client's", async () => {
