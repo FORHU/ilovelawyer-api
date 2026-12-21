@@ -2608,6 +2608,9 @@ model Law {
   sections                 Json?
   keyProvisions            String[]
   dateEnacted              String?
+  // KR statutes: this version's 공포일 / 시행일. dateEnacted stays null for KR (no source gives a 제정일).
+  datePromulgated          String?
+  dateEffective            String?
   legislativeAgendaPurpose String?  @db.Text
   affectedLawsAmendments   String?  @db.Text
   principalAuthors         String?
