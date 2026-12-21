@@ -24,6 +24,8 @@ import ChatRepo from "../repositories/chat.repository";
 import LawRepo from "../repositories/law.repository";
 import CaseOutlookRepo from "../repositories/case-outlook.repository";
 import CaseChangeSummaryRepo from "../repositories/case-change-summary.repository";
+import CaseRepo from "../repositories/case.repository";
+import { formatTerminalDigest } from "../utils/terminal-chat-digest";
 import prisma from "../lib/prisma";
 import { scoreCaseRisks } from "../utils/case-risk-score";
 import { isMindMapStale } from "../utils/mind-map-staleness";
@@ -56,6 +58,13 @@ export default class CaseSnapshotSvc {
       }] : [];
     }) ?? [];
     return { outlook, history: rows, sharedEvidence, hasSharedOutlooks: rows.some(row => row.sharedSourceTracked) };
+  }
+
+  /** The Terminal's panes as a case chat turn reads them (formatTerminalDigest), with `userId`'s
+   * access. Empty for a client-app case, which has no Terminal. */
+  static async chatDigest(caseId: string, userId: string): Promise<string> {
+    if (await CaseRepo.isClientWorkspaceCase(caseId)) return "";
+    return formatTerminalDigest(await CaseSnapshotSvc.get(caseId, userId));
   }
 
   static async get(caseId: string, userId: string, evidenceActor?: EvidenceActor) {
