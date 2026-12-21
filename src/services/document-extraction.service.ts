@@ -5,10 +5,12 @@ import { emitToUser, type DocumentSocketEvent, type DocumentSocketPayload } from
 import DocumentRepo from "../repositories/document.repository";
 import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import OrganizationRepo from "../repositories/organization.repository";
-import { downloadObjectToTempFile } from "../utils/s3";
+import { deleteFromS3, downloadObjectToTempFile, uploadFileToS3 } from "../utils/s3";
 import { extractPagesFromFile, isImageDocument, type ExtractedPage } from "../utils/document-text-extraction";
 import { TRANSCRIBE_JOB_FAILED, transcribeS3Media } from "./transcription.service";
-import { MEDIA_DOCUMENT_EXTENSIONS, MEDIA_DOCUMENT_MIME_TYPES } from "../constants";
+import { MEDIA_DOCUMENT_EXTENSIONS, MEDIA_DOCUMENT_MIME_TYPES, VIDEO_AUDIO_EXTRACT_EXTENSIONS } from "../constants";
+import { extractAudioToM4a } from "../utils/video-split";
+import VideoAnalysisSvc from "./video-analysis.service";
 import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
 import { embedTexts, isRateLimit } from "../utils/embedding";
 import { categorizeDocument, describeImage, extractEvidenceFacts } from "../utils/chatWonder";
@@ -45,8 +47,32 @@ export function failureReasonOf(err: unknown, stage: "read" | "transcribe"): Doc
   return "CORRUPTED";
 }
 
+/** mov, avi and mkv: AWS Transcribe doesn't take these containers, so their audio track is pulled
+ * out with ffmpeg to M4A, put in S3 next to the upload for the job to read, and removed after. A
+ * file with no audio track has no transcript to make. Returns null for any other file. */
+async function transcribeExtractedAudio(s3Key: string, documentId: string, filename: string): Promise<string | null> {
+  const ext = filename.split(".").pop()?.toLowerCase() ?? "";
+  if (!VIDEO_AUDIO_EXTRACT_EXTENSIONS.includes(ext)) return null;
+  const download = await downloadObjectToTempFile(s3Key);
+  const audioPath = `${download.path}.m4a`;
+  const audioKey = `transcribe-audio/${documentId}-${Date.now()}.m4a`;
+  try {
+    if (!(await extractAudioToM4a(download.path, audioPath))) {
+      return `[Video file "${filename}" has no audio track, so there is no transcript to index.]`;
+    }
+    await uploadFileToS3(audioKey, audioPath, "audio/mp4");
+    try {
+      return (await transcribeS3Media(audioKey, `document-${documentId}`)).trim();
+    } finally {
+      await deleteFromS3(audioKey).catch((err) => logger.warn("Document extraction: could not remove extracted audio", { err, documentId }));
+    }
+  } finally {
+    await download.cleanup();
+  }
+}
+
 async function transcribeMedia(s3Key: string, documentId: string, filename: string): Promise<string> {
-  const transcript = (await transcribeS3Media(s3Key, `document-${documentId}`)).trim();
+  const transcript = ((await transcribeExtractedAudio(s3Key, documentId, filename)) ?? (await transcribeS3Media(s3Key, `document-${documentId}`))).trim();
   if (transcript) return transcript;
   logger.info("Document extraction: media has no recognizable speech", { documentId, name: filename });
   return `[Audio/video file "${filename}" — no speech was detected, so there is no transcript to index.]`;
@@ -222,7 +248,7 @@ export default class DocumentExtractionSvc {
       // the Transcription page uses, reading straight from S3 so the file is never buffered here)
       // and index the transcript through the normal pipeline below. A failed/timed-out job throws,
       // which the catch at the bottom resolves to ragStatus FAILED.
-      // Everything else is streamed to a temp file rather than buffered (uploads go up to 1 GB),
+      // Everything else is streamed to a temp file rather than buffered (uploads have no size limit),
       // and the file is removed as soon as extraction is done with it.
       const isMedia = isMediaDocument(doc.mimeType, doc.name);
       const download = isMedia ? null : await downloadObjectToTempFile(doc.file.s3Key);
@@ -493,6 +519,10 @@ export default class DocumentExtractionSvc {
         // The client is told their evidence was read (client cases only; batched per case, never throws).
         void ClientJobNoticesSvc.evidenceRead(doc.caseId);
       }
+      // A video is READY on its transcript; gpt-6.3-astra's analysis of the picture is queued now
+      // and goes on top of the text when it's done (VideoAnalysisSvc). Never for KR, like photos.
+      // Never throws.
+      if (isMedia) void VideoAnalysisSvc.enqueueForDocument(doc, tenantCode);
     } catch (err) {
       logger.error("Document extraction failed", { err, documentId });
       if (partialChunksWritten) {

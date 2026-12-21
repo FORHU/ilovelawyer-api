@@ -1,0 +1,196 @@
+import axios from "axios";
+import { CHAT_WONDER_API_URL } from "../config";
+import {
+  VIDEO_FINAL_TIMEOUT_MS,
+  VIDEO_MODEL,
+  VIDEO_SEGMENT_TIMEOUT_MS,
+  VIDEO_USAGE_FEATURE,
+} from "../constants/video-analysis.constants";
+import { billedCostUsd } from "../constants/llm-pricing.constants";
+import { ChatWonderUsageOptions, ReportedUsage, parseReportedUsage, recordChatWonderUsage } from "./chat-wonder-usage";
+import { documentRouting } from "./chatWonder";
+import logger from "./logger";
+
+/**
+ * ilovelawyer-api's side of chat-wonder-v2-api's two video endpoints (video analysis plan,
+ * "chat-wonder-v2-api changes"). Both return
+ *
+ *   { status: "ok" | "retry_later" | "permanent_failure", retry_after_s?, error?, model,
+ *     usage, uncharged_usage? }
+ *
+ * plus `timeline` (a segment) or `analysis` (the final pass). `usage` is chat-wonder's usual usage
+ * block for every gpt-6.3-astra call the request made; `uncharged_usage`, same shape, is the part
+ * spent on retries after an empty or cut-off model output, which is recorded but not charged to
+ * the user. chat-wonder retries 429s, 5xx and timeouts itself and answers retry_later only when
+ * its own budget runs out.
+ */
+
+export type VideoCallStatus = "ok" | "retry_later" | "permanent_failure";
+
+export interface VideoCallTotals {
+  tokensIn: number;
+  tokensOut: number;
+  costUsd: number;
+}
+
+export interface VideoCallResult<T> {
+  status: VideoCallStatus;
+  value: T | null;
+  retryAfterS: number | null;
+  error: string | null;
+  /** Every gpt-6.3-astra call this request made, charged and uncharged, for the job's totals. */
+  totals: VideoCallTotals;
+}
+
+/** Who the usage is charged to (the document's owner and organization, and its case). */
+export type VideoUsageOwner = Omit<ChatWonderUsageOptions, "feature">;
+
+function totalsOf(usage: ReportedUsage | undefined): VideoCallTotals {
+  if (!usage) return { tokensIn: 0, tokensOut: 0, costUsd: 0 };
+  const tokens = { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cachedInputTokens: usage.cachedInputTokens };
+  return {
+    tokensIn: usage.inputTokens,
+    tokensOut: usage.outputTokens,
+    costUsd: billedCostUsd(usage.model ?? VIDEO_MODEL, tokens) ?? 0,
+  };
+}
+
+function addTotals(a: VideoCallTotals, b: VideoCallTotals): VideoCallTotals {
+  return { tokensIn: a.tokensIn + b.tokensIn, tokensOut: a.tokensOut + b.tokensOut, costUsd: a.costUsd + b.costUsd };
+}
+
+/** An HTTP failure reaching chat-wonder: always worth retrying later (a 429, a 5xx, a timeout, a
+ * deploy). Only chat-wonder's own permanent_failure is permanent. */
+function retryAfterFromError(err: unknown): number | null {
+  const header = (err as { response?: { headers?: Record<string, string> } })?.response?.headers?.["retry-after"];
+  const seconds = Number(header);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+}
+
+async function callVideoEndpoint<T>(
+  path: string,
+  body: Record<string, unknown>,
+  timeoutMs: number,
+  owner: VideoUsageOwner,
+  inputChars: number,
+  read: (data: Record<string, unknown>) => T | null,
+): Promise<VideoCallResult<T>> {
+  const startedAt = Date.now();
+  let reported: ReportedUsage | undefined;
+  let uncharged: ReportedUsage | undefined;
+  let outputChars = 0;
+  let success = false;
+  try {
+    const route = await documentRouting(owner.userId);
+    const { data } = await axios.post(`${CHAT_WONDER_API_URL}${path}`, { ...route.fields, ...body }, { headers: route.headers, timeout: timeoutMs });
+    const payload = (data ?? {}) as Record<string, unknown>;
+    reported = parseReportedUsage(payload.usage);
+    uncharged = parseReportedUsage(payload.uncharged_usage);
+    const status: VideoCallStatus =
+      payload.status === "retry_later" || payload.status === "permanent_failure" ? payload.status : "ok";
+    const value = status === "ok" ? read(payload) : null;
+    // An "ok" with nothing in it is a bad answer, not a result: retry it later rather than store it.
+    const finalStatus: VideoCallStatus = status === "ok" && value === null ? "retry_later" : status;
+    success = finalStatus === "ok";
+    outputChars = JSON.stringify(value ?? "").length;
+    const retryAfter = Number(payload.retry_after_s);
+    return {
+      status: finalStatus,
+      value: success ? value : null,
+      retryAfterS: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
+      error: finalStatus === "ok" ? null : typeof payload.error === "string" ? payload.error : `chat-wonder answered ${finalStatus}`,
+      totals: addTotals(totalsOf(reported), totalsOf(uncharged)),
+    };
+  } catch (err) {
+    logger.warn("Chat Wonder video call failed", { path, err: (err as Error).message });
+    return {
+      status: "retry_later",
+      value: null,
+      retryAfterS: retryAfterFromError(err),
+      error: (err as Error).message,
+      totals: addTotals(totalsOf(reported), totalsOf(uncharged)),
+    };
+  } finally {
+    // Every call is recorded, whatever its outcome: the charged part as usual, and the retries
+    // after a bad model output as their own row, not charged to the user.
+    recordChatWonderUsage({
+      usage: { ...owner, feature: VIDEO_USAGE_FEATURE },
+      startedAt,
+      inputChars,
+      outputChars,
+      traceStarts: null,
+      reported,
+      success,
+    });
+    if (uncharged) {
+      recordChatWonderUsage({
+        usage: { ...owner, feature: VIDEO_USAGE_FEATURE },
+        startedAt,
+        inputChars: 0,
+        outputChars: 0,
+        traceStarts: null,
+        reported: uncharged,
+        success: false,
+        chargedToUser: false,
+      });
+    }
+  }
+}
+
+export interface SegmentRequest {
+  segmentUrl: string;
+  index: number;
+  startSec: number;
+  endSec: number;
+  filename: string;
+  /** A question about the segment (the chat tool). Omitted for the pipeline's own timeline. */
+  question?: string;
+}
+
+/** POST /api/legal/analyze-video-segment: a factual timeline of one segment, with timestamps
+ * already shifted by start_sec to match the full video. */
+export function analyzeVideoSegment(req: SegmentRequest, owner: VideoUsageOwner): Promise<VideoCallResult<string>> {
+  return callVideoEndpoint(
+    "/api/legal/analyze-video-segment",
+    {
+      segment_url: req.segmentUrl,
+      index: req.index,
+      start_sec: req.startSec,
+      end_sec: req.endSec,
+      filename: req.filename,
+      ...(req.question ? { question: req.question } : {}),
+    },
+    VIDEO_SEGMENT_TIMEOUT_MS,
+    owner,
+    req.filename.length + (req.question?.length ?? 0),
+    (data) => (typeof data.timeline === "string" && data.timeline.trim() ? data.timeline.trim() : null),
+  );
+}
+
+export interface FinalAnalysisRequest {
+  timelines: { index: number; startSec: number; endSec: number; timeline: string }[];
+  transcript: string;
+  caseContext: string;
+  segmentUrls: string[];
+  filename: string;
+}
+
+/** POST /api/legal/final-video-analysis: one analysis of the whole video (summary, sequence of
+ * events, people/vehicles/objects, key moments, audio against picture, gaps and limits). */
+export function finalVideoAnalysis(req: FinalAnalysisRequest, owner: VideoUsageOwner): Promise<VideoCallResult<string>> {
+  const timelines = req.timelines.map((t) => ({ index: t.index, start_sec: t.startSec, end_sec: t.endSec, timeline: t.timeline }));
+  return callVideoEndpoint(
+    "/api/legal/final-video-analysis",
+    {
+      timelines,
+      transcript: req.transcript,
+      case_context: req.caseContext,
+      segment_urls: req.segmentUrls,
+      filename: req.filename,
+    },
+    VIDEO_FINAL_TIMEOUT_MS,
+    owner,
+    JSON.stringify(timelines).length + req.transcript.length + req.caseContext.length,
+    (data) => (typeof data.analysis === "string" && data.analysis.trim() ? data.analysis.trim() : null),
+  );
+}

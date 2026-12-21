@@ -27,6 +27,11 @@ const SIGNATURES: Record<string, (head: Buffer) => boolean> = {
   mp3: isMp3,
   m4a: (h) => isIso(h, [...MP4_FAMILY_BRANDS, "M4A ", "M4B "]),
   mp4: (h) => isIso(h, [...MP4_FAMILY_BRANDS, "M4A ", "qt  "]),
+  // QuickTime: an ftyp box with the "qt  " brand, or (older files) a first atom with no ftyp at all.
+  mov: (h) => isIso(h, [...MP4_FAMILY_BRANDS, "qt  "]) || ["moov", "mdat", "wide", "free", "skip", "pnot"].includes(ascii(h, 4, 8)),
+  avi: (h) => isRiff(h, "AVI "),
+  // Matroska is EBML.
+  mkv: (h) => startsWith(h, [0x1a, 0x45, 0xdf, 0xa3]),
   // OOXML files are zip containers; legacy .doc is an OLE compound file.
   docx: (h) => startsWith(h, [0x50, 0x4b]),
   xlsx: (h) => startsWith(h, [0x50, 0x4b]),

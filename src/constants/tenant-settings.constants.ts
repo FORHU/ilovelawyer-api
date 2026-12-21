@@ -8,6 +8,9 @@ export const TENANT_SETTING_KEYS = {
   // { perUsd: number } — how much of the site's currency buys $1 of AI usage on an account top-up,
   // for a site that doesn't charge in US dollars (won on KR). AccountTopUpPricingSvc.
   accountTopUpRate: "accountTopUp.rate",
+  // boolean — whether a video whose estimated analysis cost passes VIDEO_BIG_COST_USD is analyzed
+  // (VideoAnalysisSvc). Off by default; one "Allow big videos" button per tenant in ilovelawyer-admin.
+  videoAllowBigVideos: "video.allowBigVideos",
 } as const;
 
 /** AccountTopUpPricingSvc.quote's fallback for a US-dollar site with no fee row yet — a lawyer can

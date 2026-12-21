@@ -1,0 +1,142 @@
+# Video analysis queue, its dead-letter queue, and the alert when a job lands there
+# (video analysis plan, "Dead-letter queue"). Not deployed by CI: create the stack once per
+# environment, then set VIDEO_ANALYSIS_QUEUE_URL and VIDEO_ANALYSIS_DLQ_URL from its outputs.
+#
+#   aws cloudformation deploy --stack-name dev-video-analysis \
+#     --template-file infra/video-analysis-queue.yml --capabilities CAPABILITY_IAM \
+#     --parameter-overrides Env=dev AlertEmail=<address> DiscordWebhookParameter=/dev/video-analysis/discord-webhook
+#
+# The Discord webhook URL is read from SSM Parameter Store (a SecureString you create first), never
+# written into the template. The email subscription has to be confirmed from the email AWS sends.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: ilovelawyer-api video analysis queue, dead-letter queue and alert
+
+Parameters:
+  Env:
+    Type: String
+    AllowedValues: [dev, prod, uk]
+  AlertEmail:
+    Type: String
+    Description: Where the dead-letter alert is emailed.
+  DiscordWebhookParameter:
+    Type: String
+    Description: SSM Parameter Store name of a SecureString holding the Discord channel's webhook URL.
+
+Resources:
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${Env}-video-analysis-dlq"
+      MessageRetentionPeriod: 1209600 # 14 days
+
+  Queue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${Env}-video-analysis"
+      VisibilityTimeout: 900
+      MessageRetentionPeriod: 1209600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
+        # The worker moves a job to the dead-letter queue itself after 5 attempts. Waits and
+        # busy re-checks are receives too, so this is only a safety net.
+        maxReceiveCount: 50
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${Env}-video-analysis-dlq-alert"
+
+  EmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  DeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${Env}-video-analysis-dead-letter"
+      AlarmDescription: A video analysis job is in the dead-letter queue. Fix the cause, then re-drive it (SQS console "Start DLQ redrive", or Re-drive in ilovelawyer-admin's Video analysis page).
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt DeadLetterQueue.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  DiscordRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: read-webhook
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DiscordWebhookParameter}"
+
+  DiscordFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Env}-video-analysis-dlq-discord"
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt DiscordRole.Arn
+      Timeout: 10
+      Environment:
+        Variables:
+          WEBHOOK_PARAMETER: !Ref DiscordWebhookParameter
+          ENV_NAME: !Ref Env
+      Code:
+        ZipFile: |
+          import json, os, urllib.request
+          import boto3
+
+          def handler(event, _context):
+              url = boto3.client("ssm").get_parameter(Name=os.environ["WEBHOOK_PARAMETER"], WithDecryption=True)["Parameter"]["Value"]
+              for record in event.get("Records", []):
+                  alarm = json.loads(record["Sns"]["Message"])
+                  if alarm.get("NewStateValue") != "ALARM":
+                      continue
+                  text = f"[{os.environ['ENV_NAME']}] A video analysis job is in the dead-letter queue. {alarm.get('AlarmDescription', '')}"
+                  req = urllib.request.Request(url, data=json.dumps({"content": text}).encode(), headers={"Content-Type": "application/json"})
+                  urllib.request.urlopen(req, timeout=5)
+
+  DiscordSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: lambda
+      Endpoint: !GetAtt DiscordFunction.Arn
+
+  DiscordInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref DiscordFunction
+      Principal: sns.amazonaws.com
+      SourceArn: !Ref AlertTopic
+
+Outputs:
+  QueueUrl:
+    Description: VIDEO_ANALYSIS_QUEUE_URL
+    Value: !Ref Queue
+  DeadLetterQueueUrl:
+    Description: VIDEO_ANALYSIS_DLQ_URL
+    Value: !Ref DeadLetterQueue

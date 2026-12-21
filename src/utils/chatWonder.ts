@@ -251,7 +251,7 @@ export async function getChatWonderSessionId(): Promise<string> {
  * Wonder picks itself (no fixed taxonomy, never user-supplied). Best-effort: any failure
  * (Chat Wonder unreachable, malformed response) returns null rather than throwing, so a
  * categorization miss never fails the extraction pipeline that calls this alongside it. */
-async function documentRouting(userId?: string | null) {
+export async function documentRouting(userId?: string | null) {
   const user = userId && await prisma.user.findUnique({ where: { id: userId }, select: { role: true, tenant: { select: { code: true } } } });
   if (!user || !isTenantCode(user.tenant?.code)) return { fields: {}, headers: {} };
   const client = user.role === "USER";
