@@ -520,6 +520,8 @@ export class UkLawSourceProvider implements LawSourceProvider {
         sections: (row.sections as unknown[] | null) ?? null,
         key_provisions: row.keyProvisions,
         date_enacted: row.dateEnacted,
+        date_promulgated: row.datePromulgated,
+        date_effective: row.dateEffective,
         legislative_agenda_purpose: row.legislativeAgendaPurpose,
         affected_laws_amendments: row.affectedLawsAmendments,
         principal_authors: row.principalAuthors,
