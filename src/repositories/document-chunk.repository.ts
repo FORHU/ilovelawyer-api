@@ -5,7 +5,7 @@ import { openField, sealField } from "../utils/field-crypto";
 
 type DbClient = Prisma.TransactionClient | typeof prisma;
 
-interface NewChunk {
+export interface NewChunk {
   caseDocumentId: string;
   chunkIndex: number;
   chunkText: string;
@@ -431,6 +431,46 @@ export default class DocumentChunkRepo {
     }
 
     return rows;
+  }
+
+  /** A document's chunk text from `fromIndex` on, joined with "\n", up to `maxChars`: the transcript
+   * under a video's analysis chunks (VideoAnalysisJob.prefixChunkCount). */
+  static async findTextFrom(caseDocumentId: string, fromIndex: number, maxChars: number, client: DbClient = prisma): Promise<string> {
+    const parts: string[] = [];
+    let chars = 0;
+    let afterIndex = fromIndex - 1;
+    while (chars < maxChars) {
+      const rows = await client.caseDocumentChunk.findMany({
+        where: { caseDocumentId, chunkIndex: { gt: afterIndex } },
+        select: { chunkIndex: true, chunkText: true },
+        orderBy: { chunkIndex: "asc" },
+        take: FULL_TEXT_PAGE_SIZE,
+      });
+      for (const r of rows) {
+        const text = openText(r.chunkText);
+        parts.push(text);
+        chars += text.length + 1;
+        if (chars >= maxChars) break;
+      }
+      if (rows.length < FULL_TEXT_PAGE_SIZE) break;
+      afterIndex = rows[rows.length - 1].chunkIndex;
+    }
+    return parts.join("\n").slice(0, maxChars);
+  }
+
+  /** Replaces the `removeCount` chunks starting at `at` with `rows` (whose chunkIndex values are
+   * ignored and renumbered from `at`), moving every later chunk along so the order stays whole.
+   * For a video's analysis and segment timelines, kept in front of its transcript. Pass a
+   * transaction client: the three steps must land together. */
+  static async spliceChunks(caseDocumentId: string, at: number, removeCount: number, rows: NewChunk[], client: DbClient = prisma): Promise<void> {
+    if (removeCount > 0) {
+      await client.$executeRaw`DELETE FROM "CaseDocumentChunk" WHERE "caseDocumentId" = ${caseDocumentId} AND "chunkIndex" >= ${at} AND "chunkIndex" < ${at + removeCount}`;
+    }
+    const shift = rows.length - removeCount;
+    if (shift !== 0) {
+      await client.$executeRaw`UPDATE "CaseDocumentChunk" SET "chunkIndex" = "chunkIndex" + ${shift} WHERE "caseDocumentId" = ${caseDocumentId} AND "chunkIndex" >= ${at + removeCount}`;
+    }
+    if (rows.length) await DocumentChunkRepo.insertMany(rows.map((row, i) => ({ ...row, caseDocumentId, chunkIndex: at + i })), client);
   }
 
   /**

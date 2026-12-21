@@ -238,6 +238,17 @@ export const DOCUMENT_EXTRACTION_QUEUE_URL = process.env.DOCUMENT_EXTRACTION_QUE
  * emitted from whichever process extracts, and socket.io rooms live only in the API process, so
  * with a separate worker the web app picks up status changes by polling instead of instantly. */
 export const DOCUMENT_EXTRACTION_IN_API = process.env.DOCUMENT_EXTRACTION_IN_API !== "false";
+/** Video analysis on gpt-6.3-astra (VideoAnalysisQueue). Unset = video analysis is off: videos are
+ * still transcribed and indexed, and no analysis job is queued. Its dead-letter queue takes jobs
+ * that failed VIDEO_MAX_ATTEMPTS times or failed permanently; set the main queue's redrive policy
+ * to it too (maxReceiveCount above VIDEO_MAX_ATTEMPTS, as a safety net). */
+export const VIDEO_ANALYSIS_QUEUE_URL = process.env.VIDEO_ANALYSIS_QUEUE_URL || "";
+export const VIDEO_ANALYSIS_DLQ_URL = process.env.VIDEO_ANALYSIS_DLQ_URL || "";
+/** Whether the API process consumes VIDEO_ANALYSIS_QUEUE_URL, like DOCUMENT_EXTRACTION_IN_API. */
+export const VIDEO_ANALYSIS_IN_API = process.env.VIDEO_ANALYSIS_IN_API !== "false";
+/** The organization monthly cap on video analysis (Organization.videoMonthlyCapUsd). Built and off
+ * for now: only "true" turns it on. */
+export const VIDEO_ORG_MONTHLY_CAP_ENABLED = process.env.VIDEO_ORG_MONTHLY_CAP_ENABLED === "true";
 export const CITATION_EXTRACTION_QUEUE_URL = process.env.CITATION_EXTRACTION_QUEUE_URL as string;
 export const AUDIO_OVERVIEW_QUEUE_URL = process.env.AUDIO_OVERVIEW_QUEUE_URL as string;
 export const CASE_RECONSTRUCTION_AUDIO_QUEUE_URL = process.env.CASE_RECONSTRUCTION_AUDIO_QUEUE_URL as string;

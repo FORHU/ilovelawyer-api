@@ -26,3 +26,4 @@ export * from "./tenant-settings.constants";
 export * from "./terminal.constants";
 export * from "./witness-scoring.constants";
 export * from "./witness-extract.constants";
+export * from "./video-analysis.constants";

@@ -34,6 +34,9 @@ export interface LlmUsageEntry {
   consultationId?: string | null;
   durationMs?: number | null;
   success?: boolean;
+  /** False to record a call without charging it to the user (LlmUsage.chargedToUser): a
+   * video-analysis retry caused by an empty or cut-off model output. Defaults to true. */
+  chargedToUser?: boolean;
 }
 
 interface UsageTotals {
@@ -93,7 +96,7 @@ export default class LlmUsageSvc {
         .then(() => {
           // An engagement's AI budget is only ever metered on a case (its lawyer's workspace
           // copy): nothing to check for usage scoped to a consultation alone.
-          if (row.caseId) void EngagementAiBudgetSvc.checkThresholds(row.caseId, row.estimatedCostUsd ?? 0);
+          if (row.caseId && row.chargedToUser !== false) void EngagementAiBudgetSvc.checkThresholds(row.caseId, row.estimatedCostUsd ?? 0);
         })
         .catch((err) => logger.warn("LLM usage: failed to write row", { err, feature: entry.feature }));
     } catch (err) {
@@ -157,6 +160,7 @@ export default class LlmUsageSvc {
       consultationId: entry.consultationId ?? scope?.consultationId ?? null,
       durationMs: entry.durationMs ?? null,
       success: entry.success ?? true,
+      chargedToUser: entry.chargedToUser ?? true,
     };
   }
 

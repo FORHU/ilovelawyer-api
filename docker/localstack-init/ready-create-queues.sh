@@ -29,3 +29,8 @@ done
 # graphify-events dead-letters to graphify-events-dlq after 5 failed receives (ilovelawyer-graphify's worker).
 awslocal sqs create-queue --region "$REGION" --queue-name graphify-events-dlq --output text
 awslocal sqs create-queue --region "$REGION" --queue-name graphify-events --output text   --attributes "{\"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"arn:aws:sqs:${REGION}:000000000000:graphify-events-dlq\\\",\\\"maxReceiveCount\\\":\\\"5\\\"}\"}"
+
+# video-analysis dead-letters to video-analysis-dlq (VideoAnalysisQueue moves a job there itself
+# after 5 attempts; maxReceiveCount 50 is only a safety net, as waits and busy re-checks count as receives too).
+awslocal sqs create-queue --region "$REGION" --queue-name video-analysis-dlq --output text
+awslocal sqs create-queue --region "$REGION" --queue-name video-analysis --output text   --attributes "{\"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"arn:aws:sqs:${REGION}:000000000000:video-analysis-dlq\\\",\\\"maxReceiveCount\\\":\\\"50\\\"}\"}"

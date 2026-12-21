@@ -41,6 +41,9 @@ export interface ReceivedMessage {
   /** The SQS-assigned id for this delivery — same id sendMessage returns, so a job's whole SQS
    * lifecycle (sent -> received -> acked) can be traced by it. */
   messageId: string;
+  /** When SQS first handed this message to any receiver (epoch ms), when it said. A message stays
+   * hidden for at most 12 hours from then, however often its visibility is extended. */
+  firstReceivedAt?: number;
 }
 
 /** `delaySeconds`, when given, makes the message invisible to receivers until it elapses (SQS
@@ -101,12 +104,16 @@ export async function receiveMessages(
         MaxNumberOfMessages: capped,
         WaitTimeSeconds: WAIT_TIME_SECONDS,
         ...(visibilityTimeoutSeconds ? { VisibilityTimeout: visibilityTimeoutSeconds } : {}),
+        MessageSystemAttributeNames: ["ApproximateFirstReceiveTimestamp"],
       }),
     );
     failingQueues.delete(queueUrl);
     return (result.Messages ?? [])
       .filter((m): m is typeof m & { Body: string; ReceiptHandle: string } => !!m.Body && !!m.ReceiptHandle)
-      .map((m) => ({ body: m.Body, receiptHandle: m.ReceiptHandle, messageId: m.MessageId ?? "" }));
+      .map((m) => {
+        const first = Number(m.Attributes?.ApproximateFirstReceiveTimestamp);
+        return { body: m.Body, receiptHandle: m.ReceiptHandle, messageId: m.MessageId ?? "", ...(Number.isFinite(first) && first > 0 ? { firstReceivedAt: first } : {}) };
+      });
   } catch (err) {
     // Previously silent (bare `return []`, same as the normal "nothing to receive" case) — a
     // real ReceiveMessage failure (bad queue URL, network blip, throttling) was indistinguishable
@@ -122,6 +129,12 @@ export async function receiveMessages(
     await sleep(RECEIVE_ERROR_BACKOFF_MS);
     return [];
   }
+}
+
+/** Hides a received message for `seconds` more (SQS caps it at 12 hours from first receipt).
+ * Used to wait out a retry delay longer than SendMessage's 15-minute DelaySeconds. */
+export async function changeMessageVisibility(queueUrl: string, receiptHandle: string, seconds: number): Promise<void> {
+  await client.send(new ChangeMessageVisibilityCommand({ QueueUrl: queueUrl, ReceiptHandle: receiptHandle, VisibilityTimeout: Math.max(0, Math.round(seconds)) }));
 }
 
 export async function deleteMessage(queueUrl: string, receiptHandle: string): Promise<void> {

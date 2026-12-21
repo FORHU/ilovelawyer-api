@@ -3,7 +3,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import jwt from "jsonwebtoken";
 import type { Readable } from "stream";
 import { pipeline } from "stream/promises";
-import { createWriteStream } from "fs";
+import { createReadStream, createWriteStream } from "fs";
 import { mkdtemp, rm, stat } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -26,7 +26,7 @@ const client = new S3Client({
 });
 
 // An hour, not minutes: a batch presigns up to DOCUMENT_UPLOAD_BATCH_MAX URLs at once but the
-// browser PUTs only a few at a time, so with large files (up to 1 GB each) the last PUTs in a
+// browser PUTs only a few at a time, so with large files (there is no size limit) the last PUTs in a
 // batch can start well after the first. S3 checks expiry when a PUT starts, not when it ends.
 const PRESIGN_EXPIRY_SECONDS = 3600;
 
@@ -55,6 +55,13 @@ export async function uploadToS3(key: string, body: Buffer, contentType: string)
   );
 
   return s3UrlForKey(key);
+}
+
+/** Uploads a local file, streamed (a video segment can be hundreds of MB). */
+export async function uploadFileToS3(key: string, path: string, contentType: string): Promise<void> {
+  if (!AWS_S3_BUCKET) throw new Error("AWS_S3_BUCKET is not configured");
+  const { size } = await stat(path);
+  await client.send(new PutObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key, Body: createReadStream(path), ContentLength: size, ContentType: contentType }));
 }
 
 /** Removes one object. Callers that clean up after themselves decide what a failure means. */
@@ -208,7 +215,7 @@ export async function headOriginal(key: string, versionId?: string) {
   return { versionId: object.VersionId, length: object.ContentLength };
 }
 
-/** Streams an object to a temp file — document extraction reads uploads (up to 1 GB) this way
+/** Streams an object to a temp file — document extraction reads uploads (any size) this way
  * instead of getObjectBuffer, which holds every chunk plus the joined copy (about 2x the file) at
  * once. Call `cleanup` when done; it never throws. */
 export async function downloadObjectToTempFile(key: string): Promise<{ path: string; bytes: number; cleanup: () => Promise<void> }> {

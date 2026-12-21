@@ -139,6 +139,9 @@ interface FinishedCall {
   /** Chat Wonder's own numbers, when it sent them. */
   reported?: ReportedUsage;
   success: boolean;
+  /** False to record without charging the user (LlmUsage.chargedToUser): a video-analysis retry
+   * caused by an empty or cut-off model output. Defaults to true. */
+  chargedToUser?: boolean;
 }
 
 /** Records the one LlmUsage row for a Chat Wonder call — exactly one per call, whatever its
@@ -176,6 +179,7 @@ export function recordChatWonderUsage(call: FinishedCall): void {
     consultationId: call.usage?.consultationId ?? null,
     durationMs: Date.now() - call.startedAt,
     success: call.success,
+    chargedToUser: call.chargedToUser ?? true,
   };
 
   // A turn can span more than one model (CW-7: a tool override mid-turn diverts one tool call to

@@ -22,8 +22,9 @@ import TrialGuestPurgeQueue from "./queues/trial-guest-purge.queue";
 import ClientRequestSweepQueue from "./queues/client-request-sweep.queue";
 import SupportTicketSweepQueue from "./queues/support-ticket-sweep.queue";
 import PlanTrialSweepQueue from "./queues/plan-trial-sweep.queue";
+import VideoAnalysisQueue from "./queues/video-analysis.queue";
 
-import { DOCUMENT_EXTRACTION_IN_API, FREE_CREDIT_USD, PORT } from "./config";
+import { DOCUMENT_EXTRACTION_IN_API, FREE_CREDIT_USD, PORT, VIDEO_ANALYSIS_IN_API } from "./config";
 import logger from "./utils/logger";
 import { fieldEncryptionStatus } from "./utils/field-crypto";
 import { confidenceViewEnabled } from "./utils/message-confidence";
@@ -39,6 +40,8 @@ LlmUsageSvc.registerJevRecorder();
 
 // Off when a separate extraction worker consumes the queue instead (see DOCUMENT_EXTRACTION_IN_API).
 if (DOCUMENT_EXTRACTION_IN_API) DocumentExtractionQueue.start();
+// Video analysis on gpt-6.3-astra; off when VIDEO_ANALYSIS_QUEUE_URL is unset (see VideoAnalysisQueue).
+if (VIDEO_ANALYSIS_IN_API) VideoAnalysisQueue.start();
 let processingSharedEvidence = false;
 setInterval(() => {
   if (processingSharedEvidence) return;

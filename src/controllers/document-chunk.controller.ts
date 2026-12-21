@@ -4,6 +4,7 @@ import { isDocumentInScope, filterDocumentsInScope } from "../services/case-docu
 import HttpError from "../utils/http-error";
 import prisma from "../lib/prisma";
 import logger from "../utils/logger";
+import VideoAnalysisSvc, { isVideoDocument } from "../services/video-analysis.service";
 import {
   listChunksByDocumentSchema,
   listChunksByDocumentQuerySchema,
@@ -29,6 +30,26 @@ export default class DocumentChunkCtrl {
     const result = await DocumentChunkSvc.listByDocument(params.caseDocumentId, queryParams.query);
     logger.info("Case document: get succeeded", { caseDocumentId: params.caseDocumentId, chunks: result.chunks.length, ragStatus: result.ragStatus });
     return res.status(200).json(result);
+  }
+
+  /** GET /api/v1/case-document/:caseDocumentId/video-segments — for chat-wonder's
+   * analyze_case_video tool: the video's segment time ranges and timelines, with a short-lived URL
+   * for each segment file, so a follow-up question reads only the one or two segments it is about.
+   * Same scope rule as the by-id route. A video with no analysis (a KR video, or one not analyzed
+   * yet) has no segments, and the tool tells the model only the transcript is available. */
+  static async videoSegments(req: Request, res: Response) {
+    const { error, value: params } = listChunksByDocumentSchema.validate(req.params);
+    if (error) throw new HttpError(error.message, 400);
+    if (!(await isDocumentInScope(params.caseDocumentId)) || await prisma.document.count({ where: { id: params.caseDocumentId, case: { clientPurgeAt: { not: null } } } })) {
+      throw new HttpError("Case document not found", 404);
+    }
+    const doc = await prisma.document.findUnique({ where: { id: params.caseDocumentId }, select: { name: true, mimeType: true } });
+    if (!doc) throw new HttpError("Case document not found", 404);
+    if (!isVideoDocument(doc.mimeType, doc.name)) throw new HttpError("Case document is not a video", 400);
+
+    const result = await VideoAnalysisSvc.segmentsForChat(params.caseDocumentId);
+    logger.info("Case document: video segments returned", { caseDocumentId: params.caseDocumentId, segments: result.segments.length, status: result.status });
+    return res.status(200).json({ caseDocumentId: params.caseDocumentId, ...result });
   }
 
   static async listByFilter(req: Request, res: Response) {

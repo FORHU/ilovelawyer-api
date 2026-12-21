@@ -201,7 +201,7 @@ export default class AccountLimitsSvc {
     }
 
     const { _sum } = await db.llmUsage.aggregate({
-      where: { userId, ...(user.allowancePeriodStart ? { createdAt: { gte: user.allowancePeriodStart } } : {}) },
+      where: { userId, chargedToUser: true, ...(user.allowancePeriodStart ? { createdAt: { gte: user.allowancePeriodStart } } : {}) },
       _sum: { estimatedCostUsd: true },
     });
     const reserved = user.paymentPlan?.defaultAiModel
@@ -245,7 +245,7 @@ export default class AccountLimitsSvc {
       select: { extraAiAllowanceUsd: true, allowancePeriodStart: true, paymentPlan: { select: { includedAllowanceUsd: true } } },
     });
     const { _sum } = await db.llmUsage.aggregate({
-      where: { userId, ...(user.allowancePeriodStart ? { createdAt: { gte: user.allowancePeriodStart } } : {}) },
+      where: { userId, chargedToUser: true, ...(user.allowancePeriodStart ? { createdAt: { gte: user.allowancePeriodStart } } : {}) },
       _sum: { estimatedCostUsd: true },
     });
     const included = user.paymentPlan?.includedAllowanceUsd ?? 0;

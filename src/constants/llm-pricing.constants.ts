@@ -34,6 +34,10 @@
  *    on 2026-12-11. gpt-6-terra does not exist as a model id (confirmed 404 against both the docs
  *    page and a live API call) -- gpt-6.1-terra is its only real "6-series" terra.
  *
+ *  - gpt-6.3-astra ($8 in / $0.40 cached in / $40 out; $16 / $0.80 / $60 on a request over 272,000
+ *    input tokens): OpenAI's pricing page and model page, read 2026-12-18 (video analysis plan). The
+ *    only model with native video analysis (VideoAnalysisSvc); frames and audio bill as input.
+ *
  * Any other model has no price, so its cost stays null until one is added.
  *
  * Reasoning tokens bill as output; Chat Wonder's reported completion_tokens is assumed to include
@@ -48,6 +52,11 @@ export interface ModelPrice {
   cachedInput?: number;
   /** Per 1M output tokens. */
   output: number;
+  /** A dearer tier for a request over `aboveInputTokens` input tokens, which then bills whole
+   * (input and output) at these rates. Applied to a ledger row's input count: a row that sums
+   * several requests can cross the line when no single request did, so it can overcount but never
+   * undercounts. */
+  longContext?: { aboveInputTokens: number; input: number; cachedInput?: number; output: number };
 }
 
 /** A key ending in "*" matches every model whose name starts with the text before it. */
@@ -68,6 +77,10 @@ export const LLM_PRICES: Record<string, ModelPrice> = {
   "gpt-5.6-sol": { input: 5, cachedInput: 0.5, output: 30 },
   "gpt-6-sol": { input: 2, cachedInput: 0.2, output: 10 },
   "gpt-6.1-sol": { input: 2, cachedInput: 0.1, output: 10 },
+  "gpt-6.3-astra": {
+    input: 8, cachedInput: 0.4, output: 40,
+    longContext: { aboveInputTokens: 272_000, input: 16, cachedInput: 0.8, output: 60 },
+  },
 };
 
 /** The rate an account's unpriced Chat Wonder rows are charged at against its free credit (LlmUsageSvc.chatWonderSpendUsd):
@@ -108,8 +121,9 @@ export function estimateCostUsd(
   prices: Record<string, ModelPrice> = LLM_PRICES,
 ): number | null {
   if (!model) return null;
-  const price = findPrice(model, prices);
-  if (!price) return null;
+  const listed = findPrice(model, prices);
+  if (!listed) return null;
+  const price = listed.longContext && tokens.inputTokens > listed.longContext.aboveInputTokens ? listed.longContext : listed;
   const cached = Math.min(Math.max(tokens.cachedInputTokens ?? 0, 0), tokens.inputTokens);
   const uncached = tokens.inputTokens - cached;
   const cachedRate = price.cachedInput ?? price.input;

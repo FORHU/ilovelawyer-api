@@ -25,4 +25,11 @@ aws --endpoint-url="$ENDPOINT" sqs create-queue --queue-name graphify-events-dlq
 echo "Creating queue: graphify-events"
 aws --endpoint-url="$ENDPOINT" sqs create-queue --queue-name graphify-events --output text   --attributes "{\"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"arn:aws:sqs:${REGION}:000000000000:graphify-events-dlq\\\",\\\"maxReceiveCount\\\":\\\"5\\\"}\"}"
 
+# video-analysis dead-letters to video-analysis-dlq (VideoAnalysisQueue moves a job there itself
+# after 5 attempts; maxReceiveCount 50 is only a safety net, as waits and busy re-checks count as receives too).
+echo "Creating queue: video-analysis-dlq"
+aws --endpoint-url="$ENDPOINT" sqs create-queue --queue-name video-analysis-dlq --output text
+echo "Creating queue: video-analysis"
+aws --endpoint-url="$ENDPOINT" sqs create-queue --queue-name video-analysis --output text   --attributes "{\"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"arn:aws:sqs:${REGION}:000000000000:video-analysis-dlq\\\",\\\"maxReceiveCount\\\":\\\"50\\\"}\"}"
+
 echo "All queues ready."
