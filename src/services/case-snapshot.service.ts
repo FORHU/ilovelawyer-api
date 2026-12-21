@@ -21,6 +21,7 @@ import CaseTheoryRepo from "../repositories/case-theory.repository";
 import AnnotationRepo from "../repositories/annotation.repository";
 import CaseGraphRepo from "../repositories/case-graph.repository";
 import ChatRepo from "../repositories/chat.repository";
+import { sourcePromptsFor } from "../utils/source-prompt";
 import LawRepo from "../repositories/law.repository";
 import CaseOutlookRepo from "../repositories/case-outlook.repository";
 import CaseChangeSummaryRepo from "../repositories/case-change-summary.repository";
@@ -146,23 +147,12 @@ export default class CaseSnapshotSvc {
     // populated at check time by CitationCheckSvc, or lazily by CitationMapSvc.getSeed).
     // Decisions are grouped in the Terminal UI by the chat turn that produced them, not by any
     // category on the record itself (there isn't one — see DecisionRecord's schema comment).
-    // sourceMessageId is the assistant reply; its parentMessageId is the actual user prompt, so
-    // this is a two-hop lookup, batched to avoid an N+1 per decision.
-    const assistantMessageIds = [...new Set(decisions.map((d) => d.sourceMessageId).filter((id): id is string => !!id))];
-    const assistantMessages = await ChatRepo.findManyByIds(assistantMessageIds);
-    const parentMessageIds = [...new Set(assistantMessages.map((m) => m.parentMessageId).filter((id): id is string => !!id))];
-    const userMessages = await ChatRepo.findManyByIds(parentMessageIds);
-    const userMessageById = new Map(userMessages.map((m) => [m.id, m]));
-    const promptByAssistantMessageId = new Map(
-      assistantMessages.map((m) => [m.id, m.parentMessageId ? (userMessageById.get(m.parentMessageId) ?? null) : null]),
-    );
-    const decisionsWithSourcePrompt = decisions.map((decision) => {
-      const prompt = decision.sourceMessageId ? (promptByAssistantMessageId.get(decision.sourceMessageId) ?? null) : null;
-      return {
-        ...decision,
-        sourcePrompt: prompt ? { messageId: prompt.id, consultationId: prompt.consultationId, content: prompt.content, createdAt: prompt.createdAt } : null,
-      };
-    });
+    // sourceMessageId is the assistant reply; sourcePromptsFor finds the user prompt behind it.
+    const promptByReplyId = await sourcePromptsFor(decisions.map((d) => d.sourceMessageId).filter((id): id is string => !!id));
+    const decisionsWithSourcePrompt = decisions.map((decision) => ({
+      ...decision,
+      sourcePrompt: (decision.sourceMessageId && promptByReplyId.get(decision.sourceMessageId)) || null,
+    }));
 
     const resolvedLawIds = tenantCode === "KR"
       ? []
