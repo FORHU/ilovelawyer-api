@@ -245,6 +245,9 @@ export interface DocumentResult {
     sections: unknown[] | null;
     key_provisions: string[];
     date_enacted: string | null;
+    /** KR statutes: this version's 공포일 / 시행일 ("2026.07.01"); null elsewhere. */
+    date_promulgated: string | null;
+    date_effective: string | null;
     legislative_agenda_purpose: string | null;
     affected_laws_amendments: string | null;
     principal_authors: string | null;
@@ -536,6 +539,8 @@ export default class LawSvc {
         sections: (row.sections as unknown[] | null) ?? null,
         key_provisions: row.keyProvisions,
         date_enacted: row.dateEnacted,
+        date_promulgated: row.datePromulgated,
+        date_effective: row.dateEffective,
         legislative_agenda_purpose: row.legislativeAgendaPurpose,
         affected_laws_amendments: row.affectedLawsAmendments,
         principal_authors: row.principalAuthors,
