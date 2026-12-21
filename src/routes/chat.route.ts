@@ -40,6 +40,10 @@ router.get(
   "/consultations/:consultationId/messages/:messageId/audio-overview/audio/poll",
   asyncHandler(ChatCtrl.pollAudioOverviewAudio),
 );
+// The confirm card a case chat reply carries when it offers a Terminal edit (ChatTerminalEditSvc).
+router.post("/consultations/:consultationId/messages/:messageId/proposed-edit/apply", blockTrialWrites, asyncHandler(ChatCtrl.applyProposedEdit));
+router.post("/consultations/:consultationId/messages/:messageId/proposed-edit/dismiss", blockTrialWrites, asyncHandler(ChatCtrl.dismissProposedEdit));
+router.post("/consultations/:consultationId/messages/:messageId/proposed-edit/undo", blockTrialWrites, asyncHandler(ChatCtrl.undoProposedEdit));
 router.post("/consultations/:consultationId/mind-map/expand", blockTrialWrites, asyncHandler(ChatCtrl.expandMindMapNode));
 router.post("/consultations/:consultationId/mind-map/revert", asyncHandler(ChatCtrl.revertMindMap));
 router.patch("/consultations/:consultationId/mind-map", asyncHandler(ChatCtrl.editMindMapNode));

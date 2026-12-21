@@ -8,6 +8,8 @@ import DocumentRepo from "../repositories/document.repository";
 import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import CaseSvc from "./case.service";
 import CaseAreaSvc from "./case-area.service";
+import ChatTerminalEditSvc, { type ProposeOutcome } from "./chat-terminal-edit.service";
+import type { ProposedEdit } from "../types/proposed-edit";
 import CaseAccess from "../utils/case-access";
 import DocumentChunkSvc from "./document-chunk.service";
 import TranscriptionChunkSvc from "./transcription-chunk.service";
@@ -114,6 +116,8 @@ export interface AssistantTurnPayload {
   confidence?: ConfidencePayload;
   draftedDocument?: { content: string; format: "docx" | "pdf"; documentType?: string; documentName?: string };
   researchSteps?: TraceStep[];
+  /** A Terminal edit this turn offers on a confirm card (ChatTerminalEditSvc), and the case it is for. */
+  proposedEdit?: { caseId: string; proposal: ProposedEdit };
 }
 
 export default class ChatSvc {
@@ -915,7 +919,17 @@ export default class ChatSvc {
     // this is a no-op (empty string, no added latency) whenever the flag is off. One Jev call
     // answers both questions — urgency and intent (what the user is asking for: advice, a
     // document, a pleading, document analysis, research, paralegal work).
-    const triage = await triageMessage(userInput);
+    // Read alongside triage, so a turn pays no extra wait for it: whether the message asks to
+    // change one of the case's Terminal panes. Only on the case's own chat (never a chat that just
+    // points at the case), and a no-op unless USE_CHAT_TERMINAL_EDITS is on.
+    const editCaseId = caseRecord && consultation.caseId === caseRecord.id ? caseRecord.id : null;
+    const [triage, editOutcome] = await Promise.all([
+      triageMessage(userInput),
+      editCaseId
+        ? ChatTerminalEditSvc.propose({ caseId: editCaseId, userId, message: userInput, tenantCode, consultationId })
+        : Promise.resolve<ProposeOutcome>({ kind: "none" }),
+    ]);
+    const editContext = ChatTerminalEditSvc.contextFor(editOutcome);
     // "Is anything actually attached?" for the missing-attachment guard: documents sent with this
     // message, ranked case/consultation chunks, pasted document_context, or transcript chunks all
     // count. Only looked up when Jev says the message depends on a document, so the routine path
@@ -991,7 +1005,7 @@ export default class ChatSvc {
       return undefined;
     });
 
-    const resolvedContext = [trialRecap, caseContext, terminalContext, mindMapChangesContext, documentContext, groundingContext, transcriptContext, triageContext]
+    const resolvedContext = [trialRecap, caseContext, terminalContext, mindMapChangesContext, documentContext, groundingContext, transcriptContext, triageContext, editContext]
       .filter(Boolean)
       .join("\n\n");
     logger.info("Chat: grounding/RAG context resolved", {
@@ -1001,6 +1015,7 @@ export default class ChatSvc {
       transcriptChunks: transcriptGrounding?.transcriptionIds.length ?? 0,
       mindMapChangesChars: mindMapChangesContext.length,
       terminalChars: terminalContext.length,
+      terminalEdit: editOutcome.kind,
       urgent: triage?.urgent ?? false,
       intent: triage?.intent ?? null,
       contextChars: resolvedContext.length,
@@ -1272,6 +1287,7 @@ export default class ChatSvc {
       confidence: streamedConfidence,
       draftedDocument: streamedDraftedDocument,
       researchSteps: streamedResearchSteps,
+      ...(editCaseId && editOutcome.kind === "proposed" && { proposedEdit: { caseId: editCaseId, proposal: editOutcome.proposal } }),
     };
 
     // A Stop on another instance may not have reached this job's abort signal yet (the poll runs
@@ -1622,6 +1638,12 @@ export default class ChatSvc {
       });
     }
     if (p.relatedCases.length) await ChatRepo.saveRelatedCases(assistantMessage.id, p.relatedCases);
+    // The confirm card for a Terminal edit this turn offered. Same anchor as the other extras.
+    if (p.proposedEdit) {
+      await ChatTerminalEditSvc.save(assistantMessage.id, p.proposedEdit.caseId, p.proposedEdit.proposal).catch((err) => {
+        logger.error("Failed to persist proposed Terminal edit", { err, messageId: assistantMessage.id });
+      });
+    }
 
     await ChatRepo.setReplyStatus(p.parentMessageId, "DONE", { clearPendingContent: true }).catch((err) => {
       logger.error("Message persistence: failed to mark parent message DONE", {

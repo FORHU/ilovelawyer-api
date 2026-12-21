@@ -444,6 +444,7 @@ model Message {
   decisionRecords   MessageDecisionRecord?
   researchSteps     MessageResearchSteps?
   confidence        MessageConfidence?
+  proposedEdit      MessageProposedEdit?
   documents         Document[]
   generatedDocument MessageGeneratedDocument?
   groundingChecks   AnswerGroundingCheck[]
@@ -808,6 +809,26 @@ model MessageConfidence {
   createdAt DateTime @default(now())
 
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+}
+
+// A change to one Terminal pane item that the case chat offered under this reply (see
+// ChatTerminalEditSvc). Nothing changes until the lawyer presses Apply on the card; Undo then puts
+// it back. `caseId` is the case the reply was about, checked again on Apply. `payload` is the
+// ProposedEdit (src/types/proposed-edit.ts). `status` is kept outside it so Apply, Dismiss and
+// Undo can each claim the row atomically: proposed → applying → applied → undoing → undone, or
+// proposed → dismissed.
+model MessageProposedEdit {
+  id        String   @id @default(uuid())
+  messageId String   @unique
+  caseId    String
+  status    String   @default("proposed")
+  payload   Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([caseId])
 }
 
 // The customer-facing explanation log (the Terminal's "trace" pane): one row per plain-language

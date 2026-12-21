@@ -215,6 +215,8 @@ export default class ChatRepo {
         researchSteps: true,
         // Confidence view — sealed payload, opened below (and left out when the flag is off).
         confidence: true,
+        // The confirm card for a Terminal edit the reply offered (ChatTerminalEditSvc), if any.
+        proposedEdit: { select: { status: true, payload: true } },
         documents: { include: { file: true } },
         generatedDocument: { include: { file: true } },
         // Verification rows for this reply (docs/plans/grounding-verifier.md). `passage` is
@@ -227,9 +229,13 @@ export default class ChatRepo {
       },
     });
     const showConfidence = confidenceViewEnabled();
-    return openMessages(rows).map(({ confidence, ...row }) => {
+    return openMessages(rows).map(({ confidence, proposedEdit, ...row }) => {
       const payload = showConfidence ? openConfidencePayload(confidence?.payload) : null;
-      return { ...row, confidence: payload ? { payload } : null };
+      return {
+        ...row,
+        confidence: payload ? { payload } : null,
+        proposedEdit: proposedEdit ? { ...(proposedEdit.payload as object), status: proposedEdit.status } : null,
+      };
     });
   }
 
