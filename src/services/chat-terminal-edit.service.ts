@@ -4,6 +4,9 @@ import ChatRepo from "../repositories/chat.repository";
 import CaseRepo from "../repositories/case.repository";
 import HttpError from "../utils/http-error";
 import SecurityAuditSvc from "./security-audit.service";
+import RemovalSnapshotSvc from "./removal-snapshot.service";
+import ManualEditLog from "./manual-edit-log.service";
+import CaseAccess from "../utils/case-access";
 import logger from "../utils/logger";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
 import type { TenantCode } from "../types/tenant-code";
@@ -304,7 +307,9 @@ export default class ChatTerminalEditSvc {
       const row = proposal.itemId ? await adapter.find(caseId, proposal.itemId) : null;
       if (!row) throw new HttpError(`This ${adapter.noun} has been removed since the edit was proposed`, 409);
       if (proposal.action === "removed") {
-        const restore = ChatTerminalEditSvc.restorable(adapter, row);
+        // Taken just before the delete, so Undo puts back exactly what this removal took away.
+        const restore = await RemovalSnapshotSvc.capture(adapter.model, row.id, caseId);
+        if (adapter.removal) restore.extras = await adapter.removal.capture(caseId, row);
         await ChatTerminalEditSvc.removeItem(adapter, caseId, row.id, userId, messageId, "apply");
         return { ...proposal, restore, appliedAt };
       }
@@ -325,9 +330,9 @@ export default class ChatTerminalEditSvc {
   }
 
   /** Puts an applied edit back: an edit is reversed field by field (refused if the item has been
-   * changed again since), an added item is removed, and a removed item is added back — as a new item,
-   * with the fields its pane form takes (scores, links and notes made by other features don't
-   * return). */
+   * changed again since), an added item is removed, and a removed item is put back under its own id
+   * with everything the removal took (RemovalSnapshotSvc) — its scores, cross-examination
+   * questions, graph links, annotations and the links other items had to it. */
   static async undo(consultation: { id: string; caseId: string | null }, userId: string, messageId: string): Promise<ProposedEditView> {
     const { caseId, proposal, adapter } = await ChatTerminalEditSvc.load(consultation, messageId);
     return ChatTerminalEditSvc.transition(messageId, "applied", "undoing", "undone", async () => {
@@ -339,10 +344,12 @@ export default class ChatTerminalEditSvc {
         return { ...proposal, undoneAt };
       }
       if (proposal.action === "removed") {
-        const body = proposal.restore ? validated(adapter, "create", { ...adapter.createDefaults, ...stripNulls(proposal.restore) }) : null;
-        if (!body) throw new HttpError(`This ${adapter.noun} can't be added back — add it again in the pane`, 409);
-        const created = await adapter.create(caseId, userId, body);
-        return { ...proposal, appliedItemId: created.id, undoneAt };
+        if (!proposal.restore || !proposal.itemId) throw new HttpError(`This ${adapter.noun} can't be put back — add it again in the pane`, 409);
+        await CaseAccess.assertCanEdit(caseId, userId);
+        await RemovalSnapshotSvc.restore(proposal.restore);
+        if (adapter.removal) await adapter.removal.restore(caseId, proposal.restore.extras ?? {});
+        await ManualEditLog.record(caseId, userId, { pane: adapter.pane, kind: adapter.kind, itemId: proposal.itemId, action: "restored", label: proposal.label });
+        return { ...proposal, appliedItemId: proposal.itemId, undoneAt };
       }
       const row = proposal.itemId ? await adapter.find(caseId, proposal.itemId) : null;
       if (!row) throw new HttpError(`This ${adapter.noun} has been removed since the edit was applied`, 409);
@@ -369,25 +376,9 @@ export default class ChatTerminalEditSvc {
     });
   }
 
-  /** The fields a removed item's pane form would add it back with — everything its create schema
-   * takes, as stored. */
-  static restorable(adapter: TerminalEditAdapter, row: Row): Record<string, EditValue> {
-    const keys = Object.keys(adapter.createSchema.describe().keys ?? {});
-    const restore: Record<string, EditValue> = {};
-    for (const key of keys) {
-      const value = toEditValue(row[key]);
-      if (value !== null) restore[key] = value;
-    }
-    return restore;
-  }
-
   /** The card's view of the proposal on each of these replies. */
   static view(row: { status: string; payload: unknown } | null | undefined): ProposedEditView | null {
     if (!row) return null;
     return { ...(row.payload as ProposedEdit), status: row.status as ProposedEditStatus };
   }
-}
-
-function stripNulls(values: Record<string, EditValue>): Record<string, EditValue> {
-  return Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null));
 }

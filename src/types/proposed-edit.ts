@@ -37,11 +37,30 @@ export interface ProposedEdit {
   changes: ProposedEditChange[];
   /** The item Apply created (added) or Undo recreated (removed) — what Undo or the pane links to. */
   appliedItemId?: string | null;
-  /** A removed item's fields, kept by Apply so Undo can add it back. */
-  restore?: Record<string, EditValue> | null;
+  /** Everything Apply's removal took away, kept so Undo can put the item back whole. */
+  restore?: RemovalSnapshot | null;
   appliedAt?: string | null;
   undoneAt?: string | null;
 }
 
 /** The card's view of a proposal: the payload plus its status. */
 export type ProposedEditView = ProposedEdit & { status: ProposedEditStatus };
+
+/**
+ * What a removal takes with it (RemovalSnapshotSvc.capture), so Undo can put the item back under
+ * its own id with everything that hung off it. Rows are as stored, in JSON form.
+ */
+export interface RemovalSnapshot {
+  version: 1;
+  /** The item first, then what the database deleted with it, each parent before its children. */
+  rows: { model: string; data: Record<string, unknown> }[];
+  /** Links the database cleared: `field` on rows `ids` of `model` pointed at `value`. */
+  links: { model: string; field: string; ids: string[]; value: string }[];
+  graphNodes: Record<string, unknown>[];
+  graphEdges: Record<string, unknown>[];
+  caseEdges: Record<string, unknown>[];
+  annotations: Record<string, unknown>[];
+  /** What the pane's own delete did besides (TerminalEditAdapter.removal). */
+  extras?: Record<string, unknown>;
+  takenAt: string;
+}

@@ -62,7 +62,8 @@ export type ManualEditAction =
   | "unconfirmed"
   | "recomputed"
   | "expanded"
-  | "reverted";
+  | "reverted"
+  | "restored";
 
 export type ManualEditValue = string | number | boolean | null;
 

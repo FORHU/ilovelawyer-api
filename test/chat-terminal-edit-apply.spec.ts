@@ -122,16 +122,32 @@ describe("Chat-proposed Terminal edits: Apply, Dismiss, Undo (local Postgres)", 
     expect(await prisma.caseFinding.findUnique({ where: { id: created.id } })).to.equal(null);
   });
 
-  it("removes an item and adds it back on Undo", async () => {
-    const risk = await prisma.caseRisk.create({ data: { caseId, title: "Limitation period", severity: "DEADLINE", description: "Runs in March" } });
+  it("removes an item, and Undo puts it back under its own id with everything that hung off it", async () => {
+    const doc = await prisma.document.create({ data: { caseId, userId: lawyerId, name: "Payroll ledger" } });
+    const w = await prisma.witness.create({
+      data: { caseId, name: "R. Dela Cruz", role: "Payroll clerk", status: "ADVERSE", aiCredibility: 72, aiFactors: { A: { answer: "yes" } }, credibilityOverride: 65 },
+    });
+    const question = await prisma.crossExamQuestion.create({
+      data: { caseId, witnessId: w.id, topic: "Overtime", question: "You kept the ledger?", position: 1, sourceDocumentId: doc.id, sourceQuote: "kept by R. Dela Cruz" },
+    });
+    const exhibit = await prisma.evidenceMatrixItem.create({ data: { caseId, documentId: doc.id, sponsoringWitnessId: w.id } });
+    const event = await prisma.caseTimelineEvent.create({ data: { caseId, title: "Ledger closed", occurredOn: new Date("2026-03-01") } });
+    const witnessNode = await prisma.caseGraphNode.create({ data: { caseId, nodeType: "WITNESS", refId: w.id } });
+    const eventNode = await prisma.caseGraphNode.create({ data: { caseId, nodeType: "TIMELINE_EVENT", refId: event.id } });
+    const dependency = await prisma.caseGraphEdge.create({ data: { caseId, sourceNodeId: eventNode.id, targetNodeId: witnessNode.id, kind: "MENTIONS" } });
+    const contradiction = await prisma.caseEdge.create({
+      data: { caseId, sourceEntityId: witnessNode.id, targetEntityId: eventNode.id, relationType: "CONTRADICTS", metadata: { quote: "closed in April" } },
+    });
+    const note = await prisma.annotation.create({ data: { caseId, authorUserId: lawyerId, targetType: "NODE", targetId: witnessNode.id, body: "Ask about April" } });
+
     const messageId = await replyWith({
       version: 1,
-      target: "risk",
-      pane: "command",
-      kind: "risk",
+      target: "witness",
+      pane: "witnesses",
+      kind: "witness",
       action: "removed",
-      itemId: risk.id,
-      label: "Limitation period",
+      itemId: w.id,
+      label: "R. Dela Cruz",
       changes: [],
     });
     const audited: Parameters<typeof SecurityAuditSvc.record>[0][] = [];
@@ -142,14 +158,56 @@ describe("Chat-proposed Terminal edits: Apply, Dismiss, Undo (local Postgres)", 
     } finally {
       SecurityAuditSvc.record = record;
     }
-    expect(await prisma.caseRisk.findUnique({ where: { id: risk.id } })).to.equal(null);
+    expect(await prisma.witness.findUnique({ where: { id: w.id } })).to.equal(null);
+    expect(await prisma.crossExamQuestion.findUnique({ where: { id: question.id } })).to.equal(null);
+    expect((await prisma.evidenceMatrixItem.findUniqueOrThrow({ where: { id: exhibit.id } })).sponsoringWitnessId).to.equal(null);
+    expect(await prisma.caseGraphNode.findUnique({ where: { id: witnessNode.id } })).to.equal(null);
+    expect(await prisma.caseEdge.findUnique({ where: { id: contradiction.id } })).to.equal(null);
+    expect(await prisma.caseEdgeArchive.count({ where: { caseId, sourceEntityId: witnessNode.id } })).to.equal(1);
     // Recorded like a DELETE under /my-cases, though it didn't go through that route.
     const deletion = audited.find((a) => a.action === "case.item_deleted");
-    expect(deletion).to.deep.include({ targetType: "case_item", targetId: risk.id, caseId });
-    expect(deletion?.payload).to.deep.include({ kind: "risk", messageId });
+    expect(deletion).to.deep.include({ targetType: "case_item", targetId: w.id, caseId });
+    expect(deletion?.payload).to.deep.include({ kind: "witness", messageId });
+
     const undone = await card(messageId, "undo").expect(200);
-    const back = await prisma.caseRisk.findUniqueOrThrow({ where: { id: undone.body.appliedItemId } });
-    expect(back).to.include({ caseId, title: "Limitation period", severity: "DEADLINE", description: "Runs in March" });
+    expect(undone.body).to.include({ status: "undone", appliedItemId: w.id });
+    const back = await prisma.witness.findUniqueOrThrow({ where: { id: w.id } });
+    expect(back).to.include({ caseId, name: "R. Dela Cruz", status: "ADVERSE", aiCredibility: 72, credibilityOverride: 65 });
+    expect(back.aiFactors).to.deep.equal({ A: { answer: "yes" } });
+    expect(back.createdAt.toISOString()).to.equal(w.createdAt.toISOString());
+    expect(await prisma.crossExamQuestion.findUniqueOrThrow({ where: { id: question.id } })).to.include({ witnessId: w.id, sourceDocumentId: doc.id, question: "You kept the ledger?" });
+    expect((await prisma.evidenceMatrixItem.findUniqueOrThrow({ where: { id: exhibit.id } })).sponsoringWitnessId).to.equal(w.id);
+    expect(await prisma.caseGraphNode.findUniqueOrThrow({ where: { id: witnessNode.id } })).to.include({ refId: w.id, nodeType: "WITNESS" });
+    expect(await prisma.caseGraphEdge.findUniqueOrThrow({ where: { id: dependency.id } })).to.include({ sourceNodeId: eventNode.id, targetNodeId: witnessNode.id });
+    const link = await prisma.caseEdge.findUniqueOrThrow({ where: { id: contradiction.id } });
+    expect(link.metadata).to.deep.equal({ quote: "closed in April" });
+    // The link is live again, so it no longer shows as archived.
+    expect(await prisma.caseEdgeArchive.count({ where: { caseId, sourceEntityId: witnessNode.id } })).to.equal(0);
+    expect(await prisma.annotation.findUniqueOrThrow({ where: { id: note.id } })).to.include({ targetId: witnessNode.id, body: "Ask about April" });
+    const restored = await prisma.caseManualEdit.findFirst({ where: { caseId, itemId: w.id, action: "restored" } });
+    expect(restored).to.include({ pane: "witnesses", sourceMessageId: messageId, label: "R. Dela Cruz" });
+
+    // It is back already: a second Undo is refused, changing nothing.
+    await card(messageId, "undo").expect(409);
+  });
+
+  it("undoing the removal of an AI damages item also forgets the dismissal the removal made", async () => {
+    const found = await prisma.damageClaim.create({ data: { caseId, title: "Unpaid overtime", kind: "DAMAGE", source: "AI", amount: 48000 } });
+    const messageId = await replyWith({
+      version: 1,
+      target: "damage",
+      pane: "damages",
+      kind: "damage",
+      action: "removed",
+      itemId: found.id,
+      label: "Unpaid overtime",
+      changes: [],
+    });
+    await card(messageId, "apply").expect(200);
+    expect(await prisma.damageClaimDismissal.count({ where: { caseId } })).to.equal(1);
+    await card(messageId, "undo").expect(200);
+    expect(await prisma.damageClaim.findUniqueOrThrow({ where: { id: found.id } })).to.include({ source: "AI", amount: 48000 });
+    expect(await prisma.damageClaimDismissal.count({ where: { caseId } })).to.equal(0);
   });
 
   it("only the case's own chat applies its edits, and only for someone who may write to it", async () => {

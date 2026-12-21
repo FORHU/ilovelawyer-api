@@ -1,5 +1,5 @@
 import type Joi from "joi";
-import { FindingCategory } from "@prisma/client";
+import { FindingCategory, type Prisma } from "@prisma/client";
 import type { ManualEditKind, ManualEditPane } from "../types/manual-edit";
 import type { EditValue } from "../types/proposed-edit";
 import { FINDING_TAGS_BY_CATEGORY } from "../constants";
@@ -29,6 +29,7 @@ import CaseRiskSvc from "./case-risk.service";
 import CaseTimelineSvc from "./case-timeline.service";
 import DamageClaimSvc from "./damage-claim.service";
 import CaseAuthoritySvc from "./case-authority.service";
+import { damageHeadKey } from "../utils/damages-extract-parse";
 
 /**
  * The Terminal panes the case chat may change, one adapter per kind of item. An adapter only says
@@ -78,6 +79,14 @@ export interface TerminalEditAdapter {
   create(caseId: string, userId: string, body: Record<string, unknown>): Promise<{ id: string }>;
   update(caseId: string, id: string, userId: string, body: Record<string, unknown>): Promise<unknown>;
   remove(caseId: string, id: string, userId: string): Promise<unknown>;
+  /** The table the item lives in — what a chat removal snapshots so Undo can put it back whole. */
+  model: Prisma.ModelName;
+  /** What the pane's delete does beyond the database's own cascades, kept by Apply and reversed by
+   * Undo (a removed AI damages item is remembered as dismissed so the next run doesn't re-add it). */
+  removal?: {
+    capture(caseId: string, row: Row): Promise<Record<string, unknown>>;
+    restore(caseId: string, captured: Record<string, unknown>): Promise<void>;
+  };
 }
 
 // The pane services take their own input types; the body has already passed the same Joi schema
@@ -105,6 +114,7 @@ function findingAdapter(category: FindingCategory, pane: ManualEditPane, paneTit
     create: (caseId, userId, body) => CaseFindingSvc.create(caseId, userId, body as Any),
     update: (caseId, id, userId, body) => CaseFindingSvc.update(caseId, id, userId, body as Any),
     remove: (caseId, id, userId) => CaseFindingSvc.delete(caseId, id, userId),
+    model: "CaseFinding",
   };
 }
 
@@ -124,6 +134,7 @@ export const TERMINAL_EDIT_ADAPTERS: readonly TerminalEditAdapter[] = [
     create: (caseId, userId, body) => WitnessSvc.create(caseId, userId, body as Any),
     update: (caseId, id, userId, body) => WitnessSvc.update(caseId, id, userId, body as Any),
     remove: (caseId, id, userId) => WitnessSvc.delete(caseId, id, userId),
+    model: "Witness",
   },
   findingAdapter("LEGAL_ISSUE", "legalIssues", "Legal Issues", "legal issue"),
   findingAdapter("STRENGTH", "strengths", "Strengths", "strength"),
@@ -145,6 +156,7 @@ export const TERMINAL_EDIT_ADAPTERS: readonly TerminalEditAdapter[] = [
     create: (caseId, userId, body) => CaseRiskSvc.create(caseId, userId, body as Any),
     update: (caseId, id, userId, body) => CaseRiskSvc.update(caseId, id, userId, body as Any),
     remove: (caseId, id, userId) => CaseRiskSvc.delete(caseId, id, userId),
+    model: "CaseRisk",
   },
   {
     key: "timelineEntry",
@@ -162,6 +174,7 @@ export const TERMINAL_EDIT_ADAPTERS: readonly TerminalEditAdapter[] = [
     create: (caseId, userId, body) => CaseTimelineSvc.create(caseId, userId, body as Any),
     update: (caseId, id, userId, body) => CaseTimelineSvc.update(caseId, id, userId, body as Any),
     remove: (caseId, id, userId) => CaseTimelineSvc.delete(caseId, id, userId),
+    model: "CaseTimelineEvent",
   },
   {
     key: "damage",
@@ -178,6 +191,22 @@ export const TERMINAL_EDIT_ADAPTERS: readonly TerminalEditAdapter[] = [
     create: (caseId, userId, body) => DamageClaimSvc.create(caseId, userId, body as Any),
     update: (caseId, id, userId, body) => DamageClaimSvc.update(caseId, id, userId, body as Any),
     remove: (caseId, id, userId) => DamageClaimSvc.delete(caseId, id, userId),
+    model: "DamageClaim",
+    removal: {
+      // Deleting an AI-found item records it as dismissed; undoing that delete forgets it again,
+      // unless it had already been dismissed before.
+      capture: async (caseId, row) => {
+        if (row.source !== "AI") return {};
+        const key = damageHeadKey(String(row.kind), String(row.title));
+        const dismissed = await DamageClaimRepo.listDismissedKeys(caseId);
+        return { dismissalKey: key, alreadyDismissed: dismissed.has(key) };
+      },
+      restore: async (caseId, captured) => {
+        if (typeof captured.dismissalKey === "string" && captured.alreadyDismissed === false) {
+          await DamageClaimRepo.undismiss(caseId, captured.dismissalKey);
+        }
+      },
+    },
   },
   {
     key: "authority",
@@ -195,6 +224,7 @@ export const TERMINAL_EDIT_ADAPTERS: readonly TerminalEditAdapter[] = [
     create: (caseId, userId, body) => CaseAuthoritySvc.create(caseId, userId, body as Any),
     update: (caseId, id, userId, body) => CaseAuthoritySvc.update(caseId, id, userId, body as Any),
     remove: (caseId, id, userId) => CaseAuthoritySvc.delete(caseId, id, userId),
+    model: "CaseAuthority",
   },
 ];
 
