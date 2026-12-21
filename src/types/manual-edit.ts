@@ -40,7 +40,8 @@ export type ManualEditKind =
   | "theoryAssumption"
   | "theoryQuestion"
   | "narrative"
-  | "mapPoint";
+  | "mapPoint"
+  | "caseDetails";
 
 export type ManualEditAction =
   | "added"

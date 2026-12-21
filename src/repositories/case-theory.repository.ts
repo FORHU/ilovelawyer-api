@@ -92,6 +92,20 @@ export default class CaseTheoryRepo {
     return result.count > 0;
   }
 
+  /** A claim, assumption or open question of one of this case's theories — the theory is the
+   * case's own only if `caseId` matches. */
+  static async findClaim(id: string, caseId: string) {
+    return prisma.theoryClaim.findFirst({ where: { id, theory: { caseId } } });
+  }
+
+  static async findAssumption(id: string, caseId: string) {
+    return prisma.theoryAssumption.findFirst({ where: { id, theory: { caseId } } });
+  }
+
+  static async findOpenQuestion(id: string, caseId: string) {
+    return prisma.theoryOpenQuestion.findFirst({ where: { id, theory: { caseId } } });
+  }
+
   static async addClaim(theoryId: string, data: { statement: string; stance: TheoryStance; graphNodeId?: string | null }) {
     return prisma.theoryClaim.create({ data: { theoryId, ...data } });
   }

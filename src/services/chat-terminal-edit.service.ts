@@ -3,6 +3,8 @@ import MessageProposedEditRepo from "../repositories/message-proposed-edit.repos
 import ChatRepo from "../repositories/chat.repository";
 import CaseRepo from "../repositories/case.repository";
 import HttpError from "../utils/http-error";
+import prisma from "../lib/prisma";
+import { Prisma } from "@prisma/client";
 import SecurityAuditSvc from "./security-audit.service";
 import RemovalSnapshotSvc from "./removal-snapshot.service";
 import ManualEditLog from "./manual-edit-log.service";
@@ -23,6 +25,7 @@ import {
 } from "../utils/terminal-edit-intent";
 import {
   TERMINAL_EDIT_ADAPTERS,
+  adapterActions,
   editFields,
   sameEditValue,
   terminalEditAdapter,
@@ -88,11 +91,60 @@ function bodyFrom(fields: EditField[], values: Record<string, EditValue>): Recor
 
 function validated(adapter: TerminalEditAdapter, mode: "create" | "update", body: Record<string, unknown>) {
   const schema = mode === "create" ? adapter.createSchema : adapter.updateSchema;
+  if (!schema) return null;
   const { error, value } = schema.validate(body);
   return error ? null : (value as Record<string, unknown>);
 }
 
-const titleOf = (adapter: TerminalEditAdapter, row: Row) => String(row[adapter.titleField] ?? "").trim() || `Untitled ${adapter.noun}`;
+/** An edit's body with the fields the pane's update always takes filled in from the item as it
+ * is — a contradiction's status goes with every change to its note, as the pane sends it. */
+function withRequired(adapter: TerminalEditAdapter, row: Row, body: Record<string, unknown>): Record<string, unknown> {
+  const keys = (adapter.updateSchema.describe().keys ?? {}) as Record<string, { flags?: { presence?: string } }>;
+  const out = { ...body };
+  for (const [key, d] of Object.entries(keys)) {
+    if (d.flags?.presence === "required" && !(key in out) && row[key] !== undefined && row[key] !== null) out[key] = toEditValue(row[key]);
+  }
+  return out;
+}
+
+/** The body Apply or Undo sends to set `values` on `row`. */
+const updateBody = (adapter: TerminalEditAdapter, row: Row, values: Record<string, EditValue>) =>
+  validated(adapter, "update", withRequired(adapter, row, bodyFrom(editFields(adapter, "update"), values)));
+
+const titleOf = (adapter: TerminalEditAdapter, row: Row) =>
+  String((adapter.title ? adapter.title(row) : row[adapter.titleField]) ?? "").trim() || `Untitled ${adapter.noun}`;
+
+/** Through JSON, as a proposal stores it, so values read back the way they were saved. */
+const asJson = (v: unknown): unknown => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(asJson(a)) === JSON.stringify(asJson(b));
+
+/** The item's row as stored, for noting what a pane write changes on it besides the edit. */
+async function storedRow(adapter: TerminalEditAdapter, caseId: string, id: string): Promise<Record<string, unknown> | null> {
+  if (!adapter.model) return null;
+  const where = adapter.rowWhere ? adapter.rowWhere(caseId, id) : { id };
+  const delegate = (prisma as unknown as Record<string, { findFirst(a: unknown): Promise<Record<string, unknown> | null> }>)[
+    adapter.model.charAt(0).toLowerCase() + adapter.model.slice(1)
+  ];
+  return delegate.findFirst({ where });
+}
+
+/** What Apply's write changed on the row other than the edit's own fields and its timestamp. */
+function sideEffectsOf(before: Record<string, unknown> | null, after: Record<string, unknown> | null, fields: string[]) {
+  if (!before || !after) return null;
+  const changed = Object.keys(after)
+    .filter((k) => k !== "updatedAt" && !fields.includes(k) && !sameJson(before[k], after[k]))
+    .map((field) => ({ field, before: asJson(before[field]), after: asJson(after[field]) }));
+  return changed.length ? changed : null;
+}
+
+/** A model's columns and their types, from the Prisma schema. */
+function modelFields(model: string): Map<string, string> {
+  const m = Prisma.dmmf.datamodel.models.find((x) => x.name === model);
+  return new Map((m?.fields ?? []).filter((f) => f.kind === "scalar" || f.kind === "enum").map((f) => [f.name, f.type]));
+}
+
+const revisionOf = (write: unknown): number | null =>
+  write && typeof write === "object" && typeof (write as { revision?: unknown }).revision === "number" ? (write as { revision: number }).revision : null;
 
 /**
  * Terminal edits proposed from the case chat (Phases 3–4 of the chat ↔ Terminal wiring): reading a
@@ -119,7 +171,8 @@ export default class ChatTerminalEditSvc {
           if (v === null || v === "") continue;
           values[f.name] = typeof v === "string" ? cut(v, EDIT_CATALOG_VALUE_MAX_CHARS) : v;
         }
-        return { ref, values };
+        const within = adapter.within?.(row);
+        return { ref, ...(within && { in: cut(within, EDIT_CATALOG_VALUE_MAX_CHARS) }), values };
       });
       const sameFields = create.length === update.length && create.every((f, k) => f.name === update[k].name);
       return {
@@ -127,7 +180,9 @@ export default class ChatTerminalEditSvc {
         pane: adapter.paneTitle,
         item: adapter.noun,
         fields: describe(update),
-        ...(!sameFields && { addFields: describe(create) }),
+        ...(create.length && !sameFields && { addFields: describe(create) }),
+        actions: adapterActions(adapter),
+        ...(adapter.parent && { addTo: adapter.parent }),
         items: listed,
       };
     });
@@ -143,10 +198,17 @@ export default class ChatTerminalEditSvc {
   static toProposal(reply: TerminalEditReply, items: CatalogItems): ProposedEdit | null {
     if (reply.kind !== "edit") return null;
     const adapter = terminalEditAdapter(reply.target);
-    if (!adapter) return null;
+    if (!adapter || !adapterActions(adapter).includes(reply.action)) return null;
     const base = { version: 1 as const, target: adapter.key, pane: adapter.pane, kind: adapter.kind, action: reply.action };
 
     if (reply.action === "added") {
+      // An item that goes in another names that one by its ref.
+      let parent: { id: string; label: string } | null = null;
+      if (adapter.parent) {
+        const found = reply.ref ? items.get(reply.ref) : undefined;
+        if (!found || found.adapter.key !== adapter.parent) return null;
+        parent = { id: found.row.id, label: titleOf(found.adapter, found.row) };
+      }
       const fields = editFields(adapter, "create");
       const values: Record<string, EditValue> = {};
       for (const [name, raw] of Object.entries(reply.values)) {
@@ -159,7 +221,7 @@ export default class ChatTerminalEditSvc {
       if (typeof title !== "string" || !title.trim()) return null;
       if (!validated(adapter, "create", { ...adapter.createDefaults, ...bodyFrom(fields, values) })) return null;
       const changes = fields.filter((f) => f.name in values).map((f) => ({ field: f.name, from: null, to: values[f.name] }));
-      return { ...base, itemId: null, label: title.trim(), changes };
+      return { ...base, itemId: null, label: title.trim(), changes, ...(parent && { parentId: parent.id, parentLabel: parent.label }) };
     }
 
     const found = reply.ref ? items.get(reply.ref) : undefined;
@@ -176,8 +238,7 @@ export default class ChatTerminalEditSvc {
       if (!sameEditValue(row[name], to)) changes.push({ field: name, from: toEditValue(row[name]), to });
     }
     if (!changes.length) return null;
-    const body = bodyFrom(fields, Object.fromEntries(changes.map((c) => [c.field, c.to])));
-    if (!validated(adapter, "update", body)) return null;
+    if (!updateBody(adapter, row, Object.fromEntries(changes.map((c) => [c.field, c.to])))) return null;
     return { ...base, itemId: row.id, label: titleOf(adapter, row), changes };
   }
 
@@ -262,7 +323,9 @@ export default class ChatTerminalEditSvc {
     // Only a chat on the case itself may change it — never one that just mentions the case.
     if (!consultation.caseId || consultation.caseId !== row.caseId) throw new HttpError("Proposed edit not found", 404);
     const adapter = terminalEditAdapter((row.payload as unknown as ProposedEdit).target);
-    if (!adapter) throw new HttpError("This kind of edit can no longer be applied from chat", 409);
+    if (!adapter || !adapterActions(adapter).includes((row.payload as unknown as ProposedEdit).action)) {
+      throw new HttpError("This kind of edit can no longer be applied from chat", 409);
+    }
     return { caseId: row.caseId, status: row.status as ProposedEditStatus, proposal: row.payload as unknown as ProposedEdit, adapter };
   }
 
@@ -299,17 +362,21 @@ export default class ChatTerminalEditSvc {
           ...adapter.createDefaults,
           ...bodyFrom(fields, Object.fromEntries(proposal.changes.map((c) => [c.field, c.to]))),
         });
-        if (!body) throw new HttpError("This edit no longer fits the pane — ask again in the chat", 409);
-        const created = await adapter.create(caseId, userId, body);
-        return { ...proposal, appliedItemId: created.id, appliedAt };
+        if (!body || !adapter.create) throw new HttpError("This edit no longer fits the pane — ask again in the chat", 409);
+        const created = await adapter.create(caseId, userId, body, proposal.parentId ?? null);
+        return { ...proposal, appliedItemId: created.id ?? null, revision: revisionOf(created), appliedAt };
       }
 
       const row = proposal.itemId ? await adapter.find(caseId, proposal.itemId) : null;
       if (!row) throw new HttpError(`This ${adapter.noun} has been removed since the edit was proposed`, 409);
       if (proposal.action === "removed") {
+        if (adapter.undoRevision) {
+          const removed = await ChatTerminalEditSvc.removeItem(adapter, caseId, row.id, userId, messageId, "apply");
+          return { ...proposal, revision: revisionOf(removed), appliedAt };
+        }
         // Taken just before the delete, so Undo puts back exactly what this removal took away.
-        const restore = await RemovalSnapshotSvc.capture(adapter.model, row.id, caseId);
-        if (adapter.removal) restore.extras = await adapter.removal.capture(caseId, row);
+        const restore = adapter.model ? await RemovalSnapshotSvc.capture(adapter.model, row.id, caseId) : null;
+        if (restore && adapter.removal) restore.extras = await adapter.removal.capture(caseId, row);
         await ChatTerminalEditSvc.removeItem(adapter, caseId, row.id, userId, messageId, "apply");
         return { ...proposal, restore, appliedAt };
       }
@@ -317,10 +384,12 @@ export default class ChatTerminalEditSvc {
       if (proposal.changes.some((c) => !sameEditValue(row[c.field], c.from))) {
         throw new HttpError(`This ${adapter.noun} has changed since the edit was proposed — ask again in the chat`, 409);
       }
-      const body = validated(adapter, "update", bodyFrom(editFields(adapter, "update"), Object.fromEntries(proposal.changes.map((c) => [c.field, c.to]))));
+      const body = updateBody(adapter, row, Object.fromEntries(proposal.changes.map((c) => [c.field, c.to])));
       if (!body) throw new HttpError("This edit no longer fits the pane — ask again in the chat", 409);
-      await adapter.update(caseId, row.id, userId, body);
-      return { ...proposal, appliedAt };
+      const before = await storedRow(adapter, caseId, row.id);
+      const written = await adapter.update(caseId, row.id, userId, body);
+      const sideEffects = sideEffectsOf(before, await storedRow(adapter, caseId, row.id), proposal.changes.map((c) => c.field));
+      return { ...proposal, revision: revisionOf(written), sideEffects, appliedAt };
     });
   }
 
@@ -329,18 +398,28 @@ export default class ChatTerminalEditSvc {
     return ChatTerminalEditSvc.transition(messageId, "proposed", "dismissed", "dismissed", async () => proposal);
   }
 
-  /** Puts an applied edit back: an edit is reversed field by field (refused if the item has been
-   * changed again since), an added item is removed, and a removed item is put back under its own id
-   * with everything the removal took (RemovalSnapshotSvc) — its scores, cross-examination
-   * questions, graph links, annotations and the links other items had to it. */
+  /**
+   * Puts an applied edit back. An edit is reversed field by field — and whatever else the pane's
+   * write changed on the item goes back too, unless it has changed again since — refused if the
+   * item has been edited again. An added item is removed. A removed item is put back under its own
+   * id with everything the removal took (RemovalSnapshotSvc): its scores, cross-examination
+   * questions, graph links, annotations and the links other items had to it. On the mind map,
+   * whose every write is a version, Undo steps back the version Apply made.
+   */
   static async undo(consultation: { id: string; caseId: string | null }, userId: string, messageId: string): Promise<ProposedEditView> {
     const { caseId, proposal, adapter } = await ChatTerminalEditSvc.load(consultation, messageId);
     return ChatTerminalEditSvc.transition(messageId, "applied", "undoing", "undone", async () => {
       const undoneAt = new Date().toISOString();
+      if (adapter.undoRevision) {
+        if (proposal.revision == null) throw new HttpError(`This edit can't be undone from chat — change it in the pane instead`, 409);
+        await adapter.undoRevision(caseId, userId, proposal.revision);
+        return { ...proposal, undoneAt };
+      }
       if (proposal.action === "added") {
         const row = proposal.appliedItemId ? await adapter.find(caseId, proposal.appliedItemId) : null;
         if (!row) throw new HttpError(`This ${adapter.noun} has already been removed`, 409);
-        await ChatTerminalEditSvc.removeItem(adapter, caseId, row.id, userId, messageId, "undo");
+        if (adapter.remove) await ChatTerminalEditSvc.removeItem(adapter, caseId, row.id, userId, messageId, "undo");
+        else throw new HttpError(`This ${adapter.noun} can't be removed from chat — remove it in the pane`, 409);
         return { ...proposal, undoneAt };
       }
       if (proposal.action === "removed") {
@@ -356,17 +435,41 @@ export default class ChatTerminalEditSvc {
       if (proposal.changes.some((c) => !sameEditValue(row[c.field], c.to))) {
         throw new HttpError(`This ${adapter.noun} has changed again since the edit was applied — change it in the pane instead`, 409);
       }
-      const body = validated(adapter, "update", bodyFrom(editFields(adapter, "update"), Object.fromEntries(proposal.changes.map((c) => [c.field, c.from]))));
+      const body = updateBody(adapter, row, Object.fromEntries(proposal.changes.map((c) => [c.field, c.from])));
       if (!body) throw new HttpError(`This edit can't be undone from chat — change it in the pane instead`, 409);
       await adapter.update(caseId, row.id, userId, body);
+      await ChatTerminalEditSvc.putBackSideEffects(adapter, caseId, row.id, proposal.sideEffects ?? []);
       return { ...proposal, undoneAt };
     });
+  }
+
+  /** Writes back what Apply's write changed on the item besides the edit, column by column, where
+   * the column still holds what Apply left (or Undo's own write has just set it to that again) —
+   * never over a change made since. */
+  private static async putBackSideEffects(adapter: TerminalEditAdapter, caseId: string, id: string, effects: NonNullable<ProposedEdit["sideEffects"]>) {
+    if (!effects.length || !adapter.model) return;
+    const now = await storedRow(adapter, caseId, id);
+    if (!now) return;
+    const types = modelFields(adapter.model);
+    const data: Record<string, unknown> = {};
+    for (const e of effects) {
+      if (!sameJson(now[e.field], e.after) || sameJson(now[e.field], e.before)) continue;
+      const type = types.get(e.field);
+      data[e.field] =
+        e.before === null ? (type === "Json" ? Prisma.DbNull : null) : type === "DateTime" && typeof e.before === "string" ? new Date(e.before) : e.before;
+    }
+    if (!Object.keys(data).length) return;
+    const delegate = (prisma as unknown as Record<string, { updateMany(a: unknown): Promise<unknown> }>)[
+      adapter.model.charAt(0).toLowerCase() + adapter.model.slice(1)
+    ];
+    await delegate.updateMany({ where: adapter.rowWhere ? adapter.rowWhere(caseId, id) : { id }, data });
   }
 
   /** Removes a case item through its pane, and records it the way a DELETE under /my-cases does
    * (recordCaseItemDeletions) — a chat Apply or Undo doesn't pass through that route. */
   private static async removeItem(adapter: TerminalEditAdapter, caseId: string, id: string, userId: string, messageId: string, step: "apply" | "undo") {
-    await adapter.remove(caseId, id, userId);
+    if (!adapter.remove) throw new HttpError(`This ${adapter.noun} can't be removed from chat — remove it in the pane`, 409);
+    const removed = await adapter.remove(caseId, id, userId);
     await SecurityAuditSvc.record({
       action: "case.item_deleted",
       targetType: "case_item",
@@ -374,6 +477,7 @@ export default class ChatTerminalEditSvc {
       caseId,
       payload: { route: `/api/chat/consultations/:consultationId/messages/:messageId/proposed-edit/${step}`, kind: adapter.kind, messageId },
     });
+    return removed;
   }
 
   /** The card's view of the proposal on each of these replies. */

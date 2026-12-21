@@ -8,6 +8,7 @@ import ChatTerminalEditSvc, { coerceEditValue, type CatalogItems } from "../src/
 import {
   NEVER_CHAT_EDITABLE_PANES,
   TERMINAL_EDIT_ADAPTERS,
+  adapterActions,
   editFields,
   sameEditValue,
   terminalEditAdapter,
@@ -166,6 +167,48 @@ describe("ChatTerminalEditSvc.toProposal", () => {
       label: "M. Reyes",
       changes: [],
     });
+  });
+});
+
+describe("Terminal edit adapters for the other panes", () => {
+  const theory = { id: "t-1", title: "Constructive dismissal", thesis: "Pay was cut", claims: [], assumptions: [], openQuestions: [] };
+  const claim = { id: "c-1", theoryId: "t-1", statement: "Pay was cut in March", stance: "ASSERTS", theory: "Constructive dismissal" };
+  const contradiction = { id: "x-1", factKey: "start date", leftValue: "March", rightValue: "April", status: "OPEN", resolutionNote: null };
+  const more = (): CatalogItems =>
+    new Map([
+      ["theory:1", { adapter: terminalEditAdapter("theory")!, row: theory }],
+      ["theoryClaim:1", { adapter: terminalEditAdapter("theoryClaim")!, row: claim }],
+      ["contradiction:1", { adapter: terminalEditAdapter("contradiction")!, row: contradiction }],
+      ["witness:1", { adapter: witness, row: reyes }],
+    ]);
+
+  it("cover every pane but chat, reasoning, Audio Overview and Red Team", () => {
+    const panes = new Set(TERMINAL_EDIT_ADAPTERS.map((a) => a.pane));
+    for (const pane of ["witnesses", "legalIssues", "strengths", "weaknesses", "attackStrategy", "defenseStrategy", "command", "evidence", "damages", "law", "procedure", "theories", "decisions", "caseReconstruction", "mindMap"]) {
+      expect(panes.has(pane as never), pane).to.equal(true);
+    }
+    expect(panes.has("audioOverview" as never)).to.equal(false);
+    expect(panes.has("redTeam" as never)).to.equal(false);
+  });
+
+  it("offer only the actions the pane itself has", () => {
+    expect(adapterActions(terminalEditAdapter("contradiction")!)).to.deep.equal(["edited"]);
+    expect(adapterActions(terminalEditAdapter("todo")!)).to.deep.equal(["added", "edited"]);
+    expect(adapterActions(terminalEditAdapter("theoryClaim")!)).to.deep.equal(["added", "edited", "removed"]);
+    expect(ChatTerminalEditSvc.toProposal(edit("contradiction", "removed", "contradiction:1"), more())).to.equal(null);
+  });
+
+  it("add a theory's claim to the theory the extractor names, and nowhere else", () => {
+    const added = ChatTerminalEditSvc.toProposal(edit("theoryClaim", "added", "theory:1", { statement: "No warning was given", stance: "asserts" }), more());
+    expect(added).to.deep.include({ action: "added", parentId: "t-1", parentLabel: "Constructive dismissal", label: "No warning was given" });
+    expect(ChatTerminalEditSvc.toProposal(edit("theoryClaim", "added", null, { statement: "No warning was given", stance: "ASSERTS" }), more())).to.equal(null);
+    expect(ChatTerminalEditSvc.toProposal(edit("theoryClaim", "added", "witness:1", { statement: "No warning was given", stance: "ASSERTS" }), more())).to.equal(null);
+  });
+
+  it("send the fields a pane's update always takes, from the item as it is", () => {
+    const noted = ChatTerminalEditSvc.toProposal(edit("contradiction", "edited", "contradiction:1", { resolutionNote: "Payslips settle it" }), more());
+    expect(noted).to.deep.include({ label: "start date: March vs April" });
+    expect(noted!.changes).to.deep.equal([{ field: "resolutionNote", from: null, to: "Payslips settle it" }]);
   });
 });
 

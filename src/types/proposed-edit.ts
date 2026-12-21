@@ -35,8 +35,16 @@ export interface ProposedEdit {
   /** The item's name or title, as the card shows it. */
   label: string;
   changes: ProposedEditChange[];
-  /** The item Apply created (added) or Undo recreated (removed) — what Undo or the pane links to. */
+  /** An added item that belongs to another (a theory's claim, a map point's branch): that item. */
+  parentId?: string | null;
+  parentLabel?: string | null;
+  /** The item Apply created (added), or the removed item once Undo has put it back. */
   appliedItemId?: string | null;
+  /** For a pane whose writes are versions (the mind map): the version Apply made. */
+  revision?: number | null;
+  /** Columns the pane's own write changed on an edited item besides the edit's fields (a damages
+   * amount clears its basis), so Undo can put them back too. Values as JSON. */
+  sideEffects?: { field: string; before: unknown; after: unknown }[] | null;
   /** Everything Apply's removal took away, kept so Undo can put the item back whole. */
   restore?: RemovalSnapshot | null;
   appliedAt?: string | null;

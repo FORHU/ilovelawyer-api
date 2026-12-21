@@ -198,23 +198,8 @@ export default class RemovalSnapshotSvc {
       if (graphEdges.length) {
         await tx.caseGraphEdge.createMany({ data: graphEdges.map((e) => writable("CaseGraphEdge", e)) as never, skipDuplicates: true });
       }
-      const caseEdges = snapshot.caseEdges.filter((e) => nodeIds.has(String(e.sourceEntityId)) && nodeIds.has(String(e.targetEntityId)));
-      if (caseEdges.length) {
-        await tx.caseEdge.createMany({ data: caseEdges.map((e) => writable("CaseEdge", e)) as never, skipDuplicates: true });
-        // The removal archived these links (the archive_case_edge trigger); they're live again.
-        for (const e of caseEdges) {
-          await tx.caseEdgeArchive.deleteMany({
-            where: {
-              caseId: String(e.caseId),
-              sourceEntityId: String(e.sourceEntityId),
-              targetEntityId: String(e.targetEntityId),
-              relationType: e.relationType as Prisma.CaseEdgeArchiveWhereInput["relationType"],
-              createdAt: new Date(String(e.createdAt)),
-            },
-          });
-        }
-      }
-      const back = new Set([...restored, ...nodeIds, ...caseEdges.map((e) => String(e.id))]);
+      const caseEdges = await RemovalSnapshotSvc.restoreCaseEdges(snapshot.caseEdges, tx, nodeIds);
+      const back = new Set([...restored, ...nodeIds, ...caseEdges]);
       for (const n of snapshot.graphNodes) back.add(String(n.id));
       const annotations = snapshot.annotations.filter((a) => back.has(String(a.targetId)));
       if (annotations.length) {
@@ -222,5 +207,37 @@ export default class RemovalSnapshotSvc {
       }
       return { skipped };
     });
+  }
+
+  /**
+   * Writes evidence links back where both of their nodes exist, and takes them out of the archive
+   * their delete put them in (the archive_case_edge trigger), since they're live again. Returns
+   * the ids of the links written. `nodeIds`, when given, is the set of nodes known to exist.
+   */
+  static async restoreCaseEdges(edges: Data[], db: Prisma.TransactionClient | typeof prisma = prisma, nodeIds?: Set<string>): Promise<string[]> {
+    if (!edges.length) return [];
+    const known =
+      nodeIds ??
+      new Set(
+        (await db.caseGraphNode.findMany({
+          where: { id: { in: edges.flatMap((e) => [String(e.sourceEntityId), String(e.targetEntityId)]) } },
+          select: { id: true },
+        })).map((n) => n.id),
+      );
+    const live = edges.filter((e) => known.has(String(e.sourceEntityId)) && known.has(String(e.targetEntityId)));
+    if (!live.length) return [];
+    await db.caseEdge.createMany({ data: live.map((e) => writable("CaseEdge", e)) as never, skipDuplicates: true });
+    for (const e of live) {
+      await db.caseEdgeArchive.deleteMany({
+        where: {
+          caseId: String(e.caseId),
+          sourceEntityId: String(e.sourceEntityId),
+          targetEntityId: String(e.targetEntityId),
+          relationType: e.relationType as Prisma.CaseEdgeArchiveWhereInput["relationType"],
+          createdAt: new Date(String(e.createdAt)),
+        },
+      });
+    }
+    return live.map((e) => String(e.id));
   }
 }
