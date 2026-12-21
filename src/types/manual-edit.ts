@@ -81,4 +81,6 @@ export interface ManualEditEntry {
   action: ManualEditAction;
   label: string;
   changes?: ManualEditChange[];
+  /** The chat reply that proposed this edit, when it was applied from the case chat. */
+  sourceMessageId?: string | null;
 }

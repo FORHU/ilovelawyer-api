@@ -27,6 +27,7 @@ function sessionView(session: ReturnType<typeof groupEditSessions<EditRow>>[numb
       action: e.action,
       label: e.label,
       changes: e.changes,
+      sourceMessageId: e.sourceMessageId,
       createdAt: e.createdAt,
     })),
   };
