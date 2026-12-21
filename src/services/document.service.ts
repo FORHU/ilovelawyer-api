@@ -38,6 +38,16 @@ export interface EvidenceDraftFields {
 
 type OnBatchCreated = (tx: Prisma.TransactionClient, docs: Document[]) => Promise<void>;
 
+/** One file of a batch confirm (createMany / createEach). */
+export type BatchUploadItem = { key: string; name: string; contentType?: string; fileSize?: number; folderId?: string | null; category?: string; documentType?: string };
+
+/** A file `createEach` refused, with the reason to show for it. */
+export interface FailedUpload {
+  key: string;
+  name: string;
+  error: string;
+}
+
 /** Flattens the related File row's fileUrl onto the Document, matching the Swagger `UserDocument`
  * contract (a top-level `fileUrl`, not a nested `file` object) — see docs/adr for the fileUrl gap
  * this closes: fileUrl was declared in the contract but no query ever included the File relation.
@@ -205,26 +215,31 @@ export default class DocumentSvc {
   }
 
   /** Checks that each uploaded file is what its extension says (the extension alone is trivially
-   * faked), removing and refusing one that isn't, and converts HEIC photos to JPEG so they can be
-   * read and shown. A converted file replaces the original: new key, `.jpg` name, JPEG type. */
+   * faked), refusing the batch at the first one that isn't, and converts HEIC photos to JPEG so
+   * they can be read and shown. A converted file replaces the original: new key, `.jpg` name,
+   * JPEG type. */
   private static async verifyUploads<T extends { key: string; name: string; contentType?: string; fileSize?: number }>(items: T[]): Promise<T[]> {
     const checked: T[] = [];
-    for (const item of items) {
-      let head: Buffer;
-      try {
-        head = await getObjectHead(item.key, CONTENT_SNIFF_BYTES);
-      } catch (err) {
-        throw new HttpError("Uploaded object is not available. Retry confirmation after upload completes.", 409);
-      }
-      if (!contentMatchesExtension(item.name, head)) {
-        throw new HttpError(
-          `${item.name} doesn't look like a real .${extensionOf(item.name)} file. Supported formats: ${ALLOWED_DOCUMENT_EXTENSIONS.join(", ").toUpperCase()}.`,
-          400,
-        );
-      }
-      checked.push(extensionOf(item.name) === "heic" ? await DocumentSvc.convertHeic(item) : item);
-    }
+    for (const item of items) checked.push(await DocumentSvc.verifyUpload(item));
     return checked;
+  }
+
+  /** One file's content check (see verifyUploads). Throws an HttpError naming the file when its
+   * bytes are missing, don't match its extension, or a HEIC photo can't be converted. */
+  private static async verifyUpload<T extends { key: string; name: string; contentType?: string; fileSize?: number }>(item: T): Promise<T> {
+    let head: Buffer;
+    try {
+      head = await getObjectHead(item.key, CONTENT_SNIFF_BYTES);
+    } catch (err) {
+      throw new HttpError("Uploaded object is not available. Retry confirmation after upload completes.", 409);
+    }
+    if (!contentMatchesExtension(item.name, head)) {
+      throw new HttpError(
+        `${item.name} doesn't look like a real .${extensionOf(item.name)} file. Supported formats: ${ALLOWED_DOCUMENT_EXTENSIONS.join(", ").toUpperCase()}.`,
+        400,
+      );
+    }
+    return extensionOf(item.name) === "heic" ? DocumentSvc.convertHeic(item) : item;
   }
 
   private static async convertHeic<T extends { key: string; name: string; contentType?: string; fileSize?: number }>(item: T): Promise<T> {
@@ -294,20 +309,69 @@ export default class DocumentSvc {
   /** Bulk variant of `create()` — confirms several files uploaded to S3 in one transaction.
    * Extraction is queued when either caseId or consultationId is given. Per item, `folderId`,
    * `category` and `documentType` are stored as given (the lawyer upload endpoints check the
-   * folder first); a folder or category means extraction skips AI categorization. No size limit. */
+   * folder first); a folder or category means extraction skips AI categorization. No size limit.
+   * All or nothing: one file failing its content check refuses the whole batch (see
+   * `createEach` for the per-file variant). */
   static async createMany(
     scope: WorkspaceScope,
     userId: string,
-    items: { key: string; name: string; contentType?: string; fileSize?: number; folderId?: string | null; category?: string; documentType?: string }[],
+    items: BatchUploadItem[],
     caseId?: string,
     consultationId?: string,
     onCreated?: OnBatchCreated,
   ) {
     await DocumentSvc.assertCanUploadTo(scope, userId, caseId, consultationId);
     const documentOrganizationId = await DocumentSvc.organizationFor(scope, caseId, consultationId);
-    const originals = items;
-    await DocumentSvc.checkUploads(userId, originals, caseId, consultationId);
-    items = await DocumentSvc.verifyUploads(originals);
+    await DocumentSvc.checkUploads(userId, items, caseId, consultationId);
+    const verified = await DocumentSvc.verifyUploads(items);
+    return DocumentSvc.insertVerified(documentOrganizationId, userId, items, verified, caseId, consultationId, onCreated);
+  }
+
+  /** Like `createMany`, but each file is checked on its own (#888): the files that pass become
+   * documents and the ones that fail their content check come back in `failed`, each with its
+   * own reason, instead of refusing the whole batch. A failed file's upload grant is left
+   * unused, so the client can release it (POST /lawyer/uploads/cancel). `documents` keeps the
+   * order of the passing items. Access, grant and storage checks still apply to the batch. */
+  static async createEach(
+    scope: WorkspaceScope,
+    userId: string,
+    items: BatchUploadItem[],
+    caseId?: string,
+    consultationId?: string,
+  ) {
+    await DocumentSvc.assertCanUploadTo(scope, userId, caseId, consultationId);
+    const documentOrganizationId = await DocumentSvc.organizationFor(scope, caseId, consultationId);
+    await DocumentSvc.checkUploads(userId, items, caseId, consultationId);
+    const originals: BatchUploadItem[] = [];
+    const verified: BatchUploadItem[] = [];
+    const failed: FailedUpload[] = [];
+    for (const item of items) {
+      try {
+        verified.push(await DocumentSvc.verifyUpload(item));
+        originals.push(item);
+      } catch (err) {
+        // Only a refusal of this one file; anything else (S3 down, a bug) still fails the batch.
+        if (!(err instanceof HttpError) || err.statusCode >= 500) throw err;
+        failed.push({ key: item.key, name: item.name, error: err.message });
+      }
+    }
+    if (!originals.length) return { documents: [], failed };
+    const documents = await DocumentSvc.insertVerified(documentOrganizationId, userId, originals, verified, caseId, consultationId);
+    return { documents, failed };
+  }
+
+  /** The transaction shared by `createMany` and `createEach`: consumes each original's grant and
+   * creates its File and Document from the verified (possibly HEIC-converted) item at the same
+   * position. Only these items' grants are consumed. */
+  private static async insertVerified(
+    documentOrganizationId: string | null,
+    userId: string,
+    originals: BatchUploadItem[],
+    items: BatchUploadItem[],
+    caseId?: string,
+    consultationId?: string,
+    onCreated?: OnBatchCreated,
+  ) {
     const { createdDocuments, files } = await prisma.$transaction(async (tx) => {
       await DocumentSvc.checkUploads(userId, originals, caseId, consultationId, tx);
       const filesToCreate = items.map(item => ({ filename: item.name, fileUrl: s3UrlForKey(item.key), s3Key: item.key }));
