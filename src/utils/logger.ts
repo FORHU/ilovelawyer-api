@@ -7,13 +7,57 @@ const sensitiveKeys = new Set([
   "payload", "config", "headers", "request", "response", "stack", "filename", "detail", "token", "password",
 ]);
 
+const IDENTIFIER = /^[\w.:-]{1,80}$/;
+const identifier = (v: unknown): string | number | undefined =>
+  typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && IDENTIFIER.test(v) ? v : undefined;
+
+/** Where in our own code an error was thrown: the first stack frame under src/ (or dist/), as
+ * "path/file.ts:line (function)". Paths and function names are code, never client content. */
+function thrownAt(stack: string | undefined): string | undefined {
+  const frames = (stack ?? "").split("\n").slice(1).map((l) => l.trim()).filter((l) => l.startsWith("at "));
+  const ours = frames.find((f) => /[\\/](src|dist)[\\/]/.test(f) && !/node_modules/.test(f)) ?? frames[0];
+  if (!ours) return undefined;
+  const m = /^at (?:(.+?) \()?(?:.*[\\/](?:src|dist)[\\/])?([^()]+?):(\d+):\d+\)?$/.exec(ours);
+  if (!m) return undefined;
+  const fn = m[1] && /^[\w.<>$ \[\]]{1,80}$/.test(m[1]) ? ` (${m[1]})` : "";
+  return `${m[2].replace(/\\/g, "/").slice(-120)}:${m[3]}${fn}`;
+}
+
+/**
+ * An Error as the logs keep it: its class, codes and where it was thrown, never its message or
+ * stack text, which can carry client content (a Prisma error quotes the query's values). A Prisma
+ * error's code and the table, column or model it names are schema, so they are kept — "P2021 table
+ * MessageProposedEdit" says a migration hasn't been applied.
+ */
+export function errorMetadata(value: Error): Record<string, unknown> {
+  const err = value as Error & {
+    status?: number;
+    statusCode?: number;
+    code?: unknown;
+    errorCode?: unknown;
+    response?: { status?: number };
+    meta?: Record<string, unknown>;
+    cause?: unknown;
+  };
+  const meta = err.meta && typeof err.meta === "object" ? err.meta : undefined;
+  const out: Record<string, unknown> = {
+    type: "error",
+    name: identifier(err.name) ?? identifier(err.constructor?.name),
+    code: identifier(err.code) ?? identifier(err.errorCode),
+    status: err.response?.status ?? err.status ?? err.statusCode,
+    table: identifier(meta?.table),
+    column: identifier(meta?.column),
+    model: identifier(meta?.modelName),
+    at: thrownAt(err.stack),
+  };
+  if (err.cause instanceof Error) out.cause = { name: identifier(err.cause.name), code: identifier((err.cause as { code?: unknown }).code) };
+  return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
+}
+
 function sanitize(value: unknown, seen = new WeakSet<object>()): unknown {
   if (!value || typeof value !== "object") return value;
   if (value instanceof Date) return value.toISOString();
-  if (value instanceof Error) {
-    const err = value as Error & { status?: number; response?: { status?: number } };
-    return { type: "error", status: err.response?.status ?? err.status };
-  }
+  if (value instanceof Error) return errorMetadata(value);
   if (seen.has(value)) return "[circular]";
   seen.add(value);
   if (Array.isArray(value)) return value.map(item => sanitize(item, seen));

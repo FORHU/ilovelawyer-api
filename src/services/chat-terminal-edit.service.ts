@@ -13,11 +13,12 @@ import logger from "../utils/logger";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
 import type { TenantCode } from "../types/tenant-code";
 import {
-  EDIT_CATALOG_MAX_ITEMS,
   EDIT_CATALOG_VALUE_MAX_CHARS,
   EDIT_INTENT_THRESHOLD,
   editIntentProbability,
   parseTerminalEditReply,
+  rankCatalogRows,
+  rowHaystack,
   terminalEditInstruction,
   terminalEditsEnabled,
   type EditCatalogEntry,
@@ -50,6 +51,8 @@ export type CatalogItems = Map<string, { adapter: TerminalEditAdapter; row: Row 
 export type ProposeOutcome = { kind: "none" } | { kind: "ambiguous" } | { kind: "proposed"; proposal: ProposedEdit };
 
 const TEXT_MAX_CHARS = 2000;
+/** Default cap on how long reading a message for an edit may hold the reply up. */
+export const PROPOSE_TIMEOUT_MS = 8000;
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
 /** A value the extractor gave for `field`, as the pane stores it — or undefined when it isn't one
@@ -153,26 +156,64 @@ const revisionOf = (write: unknown): number | null =>
  * hand edit and its change-log row is tagged with the reply that proposed it.
  */
 export default class ChatTerminalEditSvc {
-  /** Every editable pane and its items, as the extractor is shown them, with refs back to rows. */
-  static async catalog(caseId: string): Promise<{ entries: EditCatalogEntry[]; items: CatalogItems }> {
+  /** Names of the documents rows came from, by id. A failed lookup only leaves the names out. */
+  static async documentNames(ids: string[]): Promise<Map<string, string>> {
+    if (!ids.length) return new Map();
+    try {
+      const docs = await prisma.document.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } });
+      return new Map(docs.map((d) => [d.id, d.name]));
+    } catch (err) {
+      logger.warn("Chat Terminal edit: document names unavailable", { err });
+      return new Map();
+    }
+  }
+
+  /**
+   * Every editable pane and its items, as the extractor is shown them, with refs back to rows. The
+   * items listed are the ones the message names first (amounts, dates, names, the source document),
+   * then the rest, within EDIT_CATALOG_MAX_ITEMS per pane and EDIT_CATALOG_MAX_TOTAL_ITEMS in all —
+   * so the item a correction is about is listed even on a busy timeline.
+   */
+  static async catalog(caseId: string, message = ""): Promise<{ entries: EditCatalogEntry[]; items: CatalogItems }> {
     const items: CatalogItems = new Map();
     const lists = await Promise.all(TERMINAL_EDIT_ADAPTERS.map((a) => a.list(caseId).catch(() => [] as Row[])));
+    const docIds = [...new Set(lists.flat().flatMap((row) => (typeof row.documentId === "string" ? [row.documentId] : [])))];
+    const docNames = await ChatTerminalEditSvc.documentNames(docIds);
     const describe = (fields: EditField[]) => fields.map((f) => ({ name: f.name, type: f.kind, ...(f.options && { options: f.options }) }));
-    const entries = TERMINAL_EDIT_ADAPTERS.map((adapter, i): EditCatalogEntry => {
+    const shown = TERMINAL_EDIT_ADAPTERS.map((adapter, i) => {
       const update = editFields(adapter, "update");
-      const create = editFields(adapter, "create");
-      const rows = lists[i].slice(0, EDIT_CATALOG_MAX_ITEMS);
-      const listed = rows.map((row, n) => {
-        const ref = `${adapter.key}:${n + 1}`;
-        items.set(ref, { adapter, row });
+      return lists[i].map((row) => {
         const values: Record<string, EditValue> = {};
         for (const f of update) {
           const v = toEditValue(row[f.name]);
           if (v === null || v === "") continue;
-          values[f.name] = typeof v === "string" ? cut(v, EDIT_CATALOG_VALUE_MAX_CHARS) : v;
+          values[f.name] = v;
         }
-        const within = adapter.within?.(row);
-        return { ref, ...(within && { in: cut(within, EDIT_CATALOG_VALUE_MAX_CHARS) }), values };
+        const within = adapter.within?.(row) ?? null;
+        const source = typeof row.documentId === "string" ? (docNames.get(row.documentId) ?? null) : null;
+        return { values, within, source, hay: rowHaystack([titleOf(adapter, row), ...Object.values(values), within, source]) };
+      });
+    });
+    const { picked } = rankCatalogRows(
+      message,
+      shown.map((rows) => rows.map((r) => r.hay)),
+    );
+    const entries = TERMINAL_EDIT_ADAPTERS.map((adapter, i): EditCatalogEntry => {
+      const update = editFields(adapter, "update");
+      const create = editFields(adapter, "create");
+      const listed = picked[i].map((index, n) => {
+        const ref = `${adapter.key}:${n + 1}`;
+        items.set(ref, { adapter, row: lists[i][index] });
+        const { values, within, source } = shown[i][index];
+        const cutValues = Object.fromEntries(
+          Object.entries(values).map(([k, v]) => [k, typeof v === "string" ? cut(v, EDIT_CATALOG_VALUE_MAX_CHARS) : v]),
+        ) as Record<string, EditValue>;
+        return {
+          ref,
+          ...(within && { in: cut(within, EDIT_CATALOG_VALUE_MAX_CHARS) }),
+          ...(source && { source: cut(source, EDIT_CATALOG_VALUE_MAX_CHARS) }),
+          values: cutValues,
+        };
       });
       const sameFields = create.length === update.length && create.every((f, k) => f.name === update[k].name);
       return {
@@ -242,9 +283,17 @@ export default class ChatTerminalEditSvc {
     return { ...base, itemId: row.id, label: titleOf(adapter, row), changes };
   }
 
+  /** How long reading a message for an edit may hold up the reply before it is given up as
+   * "none". CHAT_TERMINAL_EDIT_TIMEOUT_MS overrides it. */
+  static proposeTimeoutMs(): number {
+    const ms = Number(process.env.CHAT_TERMINAL_EDIT_TIMEOUT_MS);
+    return Number.isFinite(ms) && ms > 0 ? ms : PROPOSE_TIMEOUT_MS;
+  }
+
   /**
    * Reads one case chat message for a Terminal edit. Off unless USE_CHAT_TERMINAL_EDITS; a message
-   * Jev doesn't read as an edit request costs that one call. Never throws — a failure is "none".
+   * Jev doesn't read as an edit request costs that one call. Never throws — a failure is "none" —
+   * and never holds the reply up past proposeTimeoutMs: a slow Jev or extractor call is "none" too.
    */
   static async propose(input: {
     caseId: string;
@@ -253,13 +302,54 @@ export default class ChatTerminalEditSvc {
     tenantCode?: TenantCode;
     consultationId?: string;
   }): Promise<ProposeOutcome> {
-    if (!terminalEditsEnabled() || !input.message?.trim()) return { kind: "none" };
+    if (!input.message?.trim()) return { kind: "none" };
+    if (!terminalEditsEnabled()) {
+      // Logged so a missing card is always explained: the flag is read per call from the running
+      // API's environment, so setting it in .env needs a restart.
+      logger.info("Chat Terminal edit skipped: USE_CHAT_TERMINAL_EDITS is not true", { caseId: input.caseId, consultationId: input.consultationId });
+      return { kind: "none" };
+    }
+    const started = Date.now();
+    const timeoutMs = ChatTerminalEditSvc.proposeTimeoutMs();
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<ProposeOutcome>((resolve) => {
+      timer = setTimeout(() => {
+        logger.warn("Chat Terminal edit read timed out, answering without it", {
+          caseId: input.caseId,
+          consultationId: input.consultationId,
+          timeoutMs,
+        });
+        resolve({ kind: "none" });
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race([ChatTerminalEditSvc.read(input, started), timedOut]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private static async read(
+    input: { caseId: string; userId: string; message: string; tenantCode?: TenantCode; consultationId?: string },
+    started: number,
+  ): Promise<ProposeOutcome> {
     try {
       // A client's own workspace case has no Terminal of the lawyer's to edit.
-      if (await CaseRepo.isClientWorkspaceCase(input.caseId)) return { kind: "none" };
+      if (await CaseRepo.isClientWorkspaceCase(input.caseId)) {
+        logger.info("Chat Terminal edit skipped: a client's workspace case", { caseId: input.caseId, consultationId: input.consultationId });
+        return { kind: "none" };
+      }
       const probability = await editIntentProbability(input.message);
-      if (probability === null || probability < EDIT_INTENT_THRESHOLD) return { kind: "none" };
-      const { entries, items } = await ChatTerminalEditSvc.catalog(input.caseId);
+      if (probability === null || probability < EDIT_INTENT_THRESHOLD) {
+        logger.info(probability === null ? "Chat Terminal edit skipped: Jev failed" : "Chat Terminal edit skipped: not read as an edit request", {
+          caseId: input.caseId,
+          consultationId: input.consultationId,
+          probability,
+          threshold: EDIT_INTENT_THRESHOLD,
+        });
+        return { kind: "none" };
+      }
+      const { entries, items } = await ChatTerminalEditSvc.catalog(input.caseId, input.message);
       const data = JSON.stringify({ message: input.message, terminal: entries });
       const reply = await callChatWonderRest(`${terminalEditInstruction()}\n${data}`, await getChatWonderSessionId(), undefined, input.tenantCode, {
         usage: { feature: "terminalEditExtract", userId: input.userId, caseId: input.caseId, consultationId: input.consultationId },
@@ -270,9 +360,13 @@ export default class ChatTerminalEditSvc {
         caseId: input.caseId,
         consultationId: input.consultationId,
         probability,
+        listed: items.size,
+        promptChars: data.length,
         reply: parsed.kind,
         target: parsed.kind === "edit" ? parsed.target : null,
+        ref: parsed.kind === "edit" ? parsed.ref : null,
         proposed: Boolean(proposal),
+        elapsedMs: Date.now() - started,
       });
       if (proposal) return { kind: "proposed", proposal };
       return parsed.kind === "none" ? { kind: "none" } : { kind: "ambiguous" };
