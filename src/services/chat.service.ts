@@ -48,6 +48,7 @@ import ParticipantRepo from "../repositories/participant.repository";
 import { ChatGenerationJob, ChatGenerationSource, chatGenerationQueueFor } from "../queues/chat-generation.queue";
 import { getProxyFileUrl } from "../utils/s3";
 import CaseMindMapSvc from "./case-mind-map.service";
+import CaseSnapshotSvc from "./case-snapshot.service";
 import DamageClaimSvc, { type CaseDamagesChatContext } from "./damage-claim.service";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
@@ -826,6 +827,18 @@ export default class ChatSvc {
           return "";
         })
       : "";
+    // Every pane of the case's Terminal as it stands now, the lawyer's own edits included, so the
+    // answer works from what they see beside the chat. Best-effort, like the map changes above.
+    const terminalContext = caseRecord
+      ? await CaseSnapshotSvc.chatDigest(caseRecord.id, userId).catch((err) => {
+          logger.warn("Chat: Terminal digest unavailable, sending the turn without it", {
+            err,
+            consultationId,
+            caseId: caseRecord?.id,
+          });
+          return "";
+        })
+      : "";
 
     // Grounding priority:
     // 1. Explicit caseDocumentId on this message (single-doc ranking) — only if it belongs
@@ -978,7 +991,7 @@ export default class ChatSvc {
       return undefined;
     });
 
-    const resolvedContext = [trialRecap, caseContext, mindMapChangesContext, documentContext, groundingContext, transcriptContext, triageContext]
+    const resolvedContext = [trialRecap, caseContext, terminalContext, mindMapChangesContext, documentContext, groundingContext, transcriptContext, triageContext]
       .filter(Boolean)
       .join("\n\n");
     logger.info("Chat: grounding/RAG context resolved", {
@@ -987,6 +1000,7 @@ export default class ChatSvc {
       caseDocumentChunks: grounding?.caseDocumentIds.length ?? 0,
       transcriptChunks: transcriptGrounding?.transcriptionIds.length ?? 0,
       mindMapChangesChars: mindMapChangesContext.length,
+      terminalChars: terminalContext.length,
       urgent: triage?.urgent ?? false,
       intent: triage?.intent ?? null,
       contextChars: resolvedContext.length,
