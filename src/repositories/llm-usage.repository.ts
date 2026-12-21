@@ -114,6 +114,12 @@ export default class LlmUsageRepo {
     return prisma.llmUsage.create({ data });
   }
 
+  /** Writes the row unless one with the same unique key (graphifyUsageId) is already there. True when written. */
+  static async createOnce(data: Prisma.LlmUsageCreateManyInput): Promise<boolean> {
+    const { count } = await prisma.llmUsage.createMany({ data: [data], skipDuplicates: true });
+    return count === 1;
+  }
+
   /** What one case has cost in AI so far, in USD — the engagement AI budget (#515) reads this of
    * a lawyer's workspace copy, same aggregate CaseLimitsSvc reads of the internal allowance. */
   static async sumCostUsd(caseId: string): Promise<number> {
