@@ -1,6 +1,6 @@
 import { expect } from "chai";
 import { describe, it } from "mocha";
-import { createCaseSchema } from "../src/validation/case.validation";
+import { createCaseSchema, updateCaseSchema } from "../src/validation/case.validation";
 import { normalizeCaseBody } from "../src/utils/case.utils";
 
 const base = { caseName: "R v Brandon", parties: [{ name: "Sheila Brandon", designation: "Respondent / Defendant" }] };
@@ -17,9 +17,15 @@ describe("case creation client side", () => {
     expect(normalizeCaseBody(value)).to.include({ clientSide: "CLAIMANT" });
   });
 
-  it("lets a case be created without choosing a side", () => {
-    expect(createCaseSchema.validate(base).error).to.equal(undefined);
-    expect(createCaseSchema.validate({ ...base, clientSide: null }).error).to.equal(undefined);
+  it("requires a side when a case is created", () => {
+    expect(createCaseSchema.validate(base).error?.message).to.equal("Choose which side you act for.");
+    expect(createCaseSchema.validate({ ...base, clientSide: null }).error).to.not.equal(undefined);
+  });
+
+  it("doesn't let the side be changed once the case exists", () => {
+    const { error } = updateCaseSchema.validate({ clientSide: "RESPONDENT" });
+    expect(error?.message).to.equal("Who we act for can't be changed after the case is created.");
+    expect(updateCaseSchema.validate({ caseName: "Renamed" }).error).to.equal(undefined);
   });
 
   it("rejects a side that isn't claimant or respondent", () => {

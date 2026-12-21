@@ -123,12 +123,8 @@ export default class CaseSvc {
    * organization doesn't reach it through this one. */
   static async update(id: string, scope: WorkspaceScope, actorId: string, data: CaseData) {
     await CaseAccess.assertCanEdit(id, actorId);
-    const before = data.clientSide !== undefined ? await CaseRepo.findById(id, scope) : null;
     const updated = await CaseRepo.update(id, scope, data);
     if (!updated) throw new HttpError("Case not found", 404);
-    // The findings were written for the other side — the next Terminal load regenerates them
-    // (CaseFindingAiSvc.scheduleIfOutdated).
-    if (before && before.clientSide !== data.clientSide) await CaseRepo.clearFindingsFormatVersion(id);
     return CaseRepo.findById(id, scope);
   }
 
