@@ -4901,6 +4901,9 @@ model LlmUsage {
   tierActionId String?
   tierPlanId   String?
   tierCallId   String? @unique
+  /// graphify's id for one usage report (its UsageReport.id, sent as `usageId`), the same on every resend, so a
+  /// resent report is recorded once. Null for every other row.
+  graphifyUsageId String? @unique
   /// Tenant responsible at the time of the call. Unattributed events stay outside tenant reports.
   tenantId String?
   id        String   @id @default(uuid())
