@@ -65,6 +65,19 @@ export async function editIntentProbability(message: string): Promise<number | n
   }
 }
 
+/** Whether the message is plainly worded as a change to something recorded: a correction ("there
+ * is a correction", "should read", "it was May 30, not May 3") or an instruction to add, change,
+ * mark, rename or remove. A backstop for the Jev gate, not a reading of what to change. */
+export function looksLikeEditRequest(message: string): boolean {
+  const text = (message ?? "").toLowerCase();
+  if (/\b(correction|correct (?:the|it|this|that|his|her|their)|should (?:be|read|say)|is wrong|was wrong|typo)\b/.test(text)) return true;
+  if (/\b(?:fix|update|change|amend|edit|rename|remove|delete|drop)\s+(?:the|it|this|that|his|her|their|a|an)\b/.test(text)) return true;
+  if (/\b(?:mark|set|flag)\s+.{1,60}?\s+as\b/.test(text)) return true;
+  if (/\badd\s+(?:a|an|the)\s+\w+/.test(text) && /\b(timeline|witness|risk|issue|weakness|strength|authority|to-?do|deadline|damages?|claim|theory|question|point)\b/.test(text)) return true;
+  // "made on May 30 not May 3", "£450,000, not £500,000"
+  return /\b\w[\w,.£$€]*\s*,?\s+not\s+(?:on\s+)?[£$€]?\d/.test(text) || new RegExp(`\\bnot\\s+(?:on\\s+)?(?:${MONTH_RE})\\b`).test(text);
+}
+
 /** One pane as the extractor sees it. */
 export interface EditCatalogEntry {
   target: string;

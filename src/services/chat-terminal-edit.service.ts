@@ -16,6 +16,7 @@ import {
   EDIT_CATALOG_VALUE_MAX_CHARS,
   EDIT_INTENT_THRESHOLD,
   editIntentProbability,
+  looksLikeEditRequest,
   parseTerminalEditReply,
   rankCatalogRows,
   rowHaystack,
@@ -51,8 +52,20 @@ export type CatalogItems = Map<string, { adapter: TerminalEditAdapter; row: Row 
 export type ProposeOutcome = { kind: "none" } | { kind: "ambiguous" } | { kind: "proposed"; proposal: ProposedEdit };
 
 const TEXT_MAX_CHARS = 2000;
-/** Default cap on how long reading a message for an edit may hold the reply up. */
-export const PROPOSE_TIMEOUT_MS = 8000;
+/** Cap on reading a message for an edit, start to finish. The read runs beside the reply's own
+ * generation, which takes far longer, and only the saved reply waits for it. */
+export const PROPOSE_TIMEOUT_MS = 90_000;
+/** How long the reply waits for the read before it starts generating. A read done by then tells
+ * the reply exactly what the card offers; a slower one still lands its card when the reply is saved. */
+export const PROPOSE_HEAD_START_MS = 8000;
+
+/** What the reply is told while the read is still running. */
+export type EarlyProposeOutcome = ProposeOutcome | { kind: "pending" };
+
+const msFromEnv = (name: string, fallback: number) => {
+  const ms = Number(process.env[name]);
+  return Number.isFinite(ms) && ms > 0 ? ms : fallback;
+};
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
 /** A value the extractor gave for `field`, as the pane stores it — or undefined when it isn't one
@@ -283,17 +296,34 @@ export default class ChatTerminalEditSvc {
     return { ...base, itemId: row.id, label: titleOf(adapter, row), changes };
   }
 
-  /** How long reading a message for an edit may hold up the reply before it is given up as
-   * "none". CHAT_TERMINAL_EDIT_TIMEOUT_MS overrides it. */
+  /** The cap on a whole read; CHAT_TERMINAL_EDIT_TIMEOUT_MS overrides it. */
   static proposeTimeoutMs(): number {
-    const ms = Number(process.env.CHAT_TERMINAL_EDIT_TIMEOUT_MS);
-    return Number.isFinite(ms) && ms > 0 ? ms : PROPOSE_TIMEOUT_MS;
+    return msFromEnv("CHAT_TERMINAL_EDIT_TIMEOUT_MS", PROPOSE_TIMEOUT_MS);
+  }
+
+  /** How long the reply waits for the read; CHAT_TERMINAL_EDIT_HEAD_START_MS overrides it. */
+  static headStartMs(): number {
+    return msFromEnv("CHAT_TERMINAL_EDIT_HEAD_START_MS", PROPOSE_HEAD_START_MS);
+  }
+
+  /** The read's outcome if it is done within the head start, else "pending": the reply starts
+   * generating either way, and the card is saved with the reply once the read finishes. */
+  static async headStart(read: Promise<ProposeOutcome>): Promise<EarlyProposeOutcome> {
+    let timer: NodeJS.Timeout | undefined;
+    const pending = new Promise<EarlyProposeOutcome>((resolve) => {
+      timer = setTimeout(() => resolve({ kind: "pending" }), ChatTerminalEditSvc.headStartMs());
+    });
+    try {
+      return await Promise.race([read, pending]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
    * Reads one case chat message for a Terminal edit. Off unless USE_CHAT_TERMINAL_EDITS; a message
    * Jev doesn't read as an edit request costs that one call. Never throws — a failure is "none" —
-   * and never holds the reply up past proposeTimeoutMs: a slow Jev or extractor call is "none" too.
+   * and gives up as "none" after proposeTimeoutMs. The reply itself waits only headStart for it.
    */
   static async propose(input: {
     caseId: string;
@@ -340,7 +370,12 @@ export default class ChatTerminalEditSvc {
         return { kind: "none" };
       }
       const probability = await editIntentProbability(input.message);
-      if (probability === null || probability < EDIT_INTENT_THRESHOLD) {
+      // Jev decides, except that a message plainly worded as a change ("there is a correction",
+      // "it was May 30, not May 3", "mark X as adverse") is read even when Jev failed or scored it
+      // low: the extractor still answers "no edit" when there is none, and a miss costs the card.
+      const worded = looksLikeEditRequest(input.message);
+      const gate = probability !== null && probability >= EDIT_INTENT_THRESHOLD ? "jev" : worded ? "wording" : null;
+      if (!gate) {
         logger.info(probability === null ? "Chat Terminal edit skipped: Jev failed" : "Chat Terminal edit skipped: not read as an edit request", {
           caseId: input.caseId,
           consultationId: input.consultationId,
@@ -360,6 +395,7 @@ export default class ChatTerminalEditSvc {
         caseId: input.caseId,
         consultationId: input.consultationId,
         probability,
+        gate,
         listed: items.size,
         promptChars: data.length,
         reply: parsed.kind,
@@ -388,7 +424,13 @@ export default class ChatTerminalEditSvc {
   }
 
   /** What the reply is told, so it neither claims the edit is done nor ignores the request. */
-  static contextFor(outcome: ProposeOutcome): string {
+  static contextFor(outcome: EarlyProposeOutcome): string {
+    if (outcome.kind === "pending") {
+      return [
+        "[TERMINAL EDIT POSSIBLE — the message may ask to change an item on the case's Legal Terminal. If it does, a card under your reply will offer that change for the lawyer to apply.]",
+        "Nothing on the Terminal has changed. Do not say that anything was updated or corrected there; if the message asks for a change, say it is offered for them to apply.",
+      ].join("\n");
+    }
     if (outcome.kind === "proposed") {
       return [
         `[TERMINAL EDIT PROPOSED — a card under your reply offers this change: ${ChatTerminalEditSvc.describe(outcome.proposal)}.]`,

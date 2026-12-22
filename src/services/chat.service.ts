@@ -923,13 +923,13 @@ export default class ChatSvc {
     // change one of the case's Terminal panes. Only on the case's own chat (never a chat that just
     // points at the case), and a no-op unless USE_CHAT_TERMINAL_EDITS is on.
     const editCaseId = caseRecord && consultation.caseId === caseRecord.id ? caseRecord.id : null;
-    const [triage, editOutcome] = await Promise.all([
-      triageMessage(userInput),
-      editCaseId
-        ? ChatTerminalEditSvc.propose({ caseId: editCaseId, userId, message: userInput, tenantCode, consultationId })
-        : Promise.resolve<ProposeOutcome>({ kind: "none" }),
-    ]);
-    const editContext = ChatTerminalEditSvc.contextFor(editOutcome);
+    // The read gets a head start of a few seconds; past that the reply starts anyway (told only
+    // that a card may follow), and the card is saved with the reply once the read is done.
+    const editRead: Promise<ProposeOutcome> = editCaseId
+      ? ChatTerminalEditSvc.propose({ caseId: editCaseId, userId, message: userInput, tenantCode, consultationId })
+      : Promise.resolve<ProposeOutcome>({ kind: "none" });
+    const [triage, editEarly] = await Promise.all([triageMessage(userInput), ChatTerminalEditSvc.headStart(editRead)]);
+    const editContext = ChatTerminalEditSvc.contextFor(editEarly);
     // "Is anything actually attached?" for the missing-attachment guard: documents sent with this
     // message, ranked case/consultation chunks, pasted document_context, or transcript chunks all
     // count. Only looked up when Jev says the message depends on a document, so the routine path
@@ -1015,7 +1015,7 @@ export default class ChatSvc {
       transcriptChunks: transcriptGrounding?.transcriptionIds.length ?? 0,
       mindMapChangesChars: mindMapChangesContext.length,
       terminalChars: terminalContext.length,
-      terminalEdit: editOutcome.kind,
+      terminalEdit: editEarly.kind,
       urgent: triage?.urgent ?? false,
       intent: triage?.intent ?? null,
       contextChars: resolvedContext.length,
@@ -1271,6 +1271,9 @@ export default class ChatSvc {
       );
     }
 
+    // Done by now unless the read is slower than the whole reply; it never rejects and gives up on
+    // its own (ChatTerminalEditSvc.proposeTimeoutMs).
+    const editOutcome = await editRead;
     const assistantTurnPayload: AssistantTurnPayload = {
       consultationId,
       parentMessageId,

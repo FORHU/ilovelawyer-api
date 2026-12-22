@@ -9,6 +9,7 @@ import { TERMINAL_EDIT_ADAPTERS, terminalEditAdapter } from "../src/services/ter
 import {
   EDIT_CATALOG_MAX_ITEMS,
   EDIT_CATALOG_MAX_TOTAL_ITEMS,
+  looksLikeEditRequest,
   messageTerms,
   rankCatalogRows,
   rowHaystack,
@@ -132,7 +133,7 @@ describe("ChatTerminalEditSvc.propose on a correction", () => {
       return { answers: { edit: { noul: 0.1 } } };
     });
     stub(CaseRepo, "isClientWorkspaceCase", async () => false);
-    await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: USER_MESSAGE });
+    await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: "What does the third payment prove?" });
     expect(question).to.include("correction").and.include("timeline events").and.include("not May 3").and.include("cross-examination");
   });
 
@@ -160,7 +161,7 @@ describe("ChatTerminalEditSvc.propose on a correction", () => {
     expect(ChatTerminalEditSvc.contextFor(outcome)).to.include("2025-05-03 → 2025-05-30");
   });
 
-  it("gives up as no edit when Jev or the extractor is too slow, so the reply isn't held up", async () => {
+  it("gives up as no edit when Jev or the extractor never answers", async () => {
     process.env.USE_CHAT_TERMINAL_EDITS = "true";
     process.env.CHAT_TERMINAL_EDIT_TIMEOUT_MS = "30";
     stub(CaseRepo, "isClientWorkspaceCase", async () => false);
@@ -169,7 +170,61 @@ describe("ChatTerminalEditSvc.propose on a correction", () => {
     expect(await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: USER_MESSAGE })).to.deep.equal({ kind: "none" });
     expect(Date.now() - started).to.be.below(1000);
     delete process.env.CHAT_TERMINAL_EDIT_TIMEOUT_MS;
-    expect(ChatTerminalEditSvc.proposeTimeoutMs()).to.equal(8000);
+    expect(ChatTerminalEditSvc.proposeTimeoutMs()).to.equal(90_000);
+    expect(ChatTerminalEditSvc.headStartMs()).to.equal(8000);
+  });
+
+  it("lets the reply start after the head start, telling it only that a card may follow", async () => {
+    process.env.CHAT_TERMINAL_EDIT_HEAD_START_MS = "20";
+    try {
+      let finish!: (o: { kind: "none" }) => void;
+      const slow = new Promise<{ kind: "none" }>((resolve) => (finish = resolve));
+      const early = await ChatTerminalEditSvc.headStart(slow);
+      expect(early).to.deep.equal({ kind: "pending" });
+      const context = ChatTerminalEditSvc.contextFor(early);
+      expect(context).to.include("may ask to change").and.include("Do not say that anything was updated");
+      finish({ kind: "none" });
+      expect(await ChatTerminalEditSvc.headStart(Promise.resolve({ kind: "ambiguous" as const }))).to.deep.equal({ kind: "ambiguous" });
+    } finally {
+      delete process.env.CHAT_TERMINAL_EDIT_HEAD_START_MS;
+    }
+  });
+
+  it("reads a message plainly worded as a correction even when Jev fails or scores it low", async () => {
+    process.env.USE_CHAT_TERMINAL_EDITS = "true";
+    panes({ timelineEntry: busyTimeline() });
+    stub(CaseRepo, "isClientWorkspaceCase", async () => false);
+    stub(chatWonder, "getChatWonderSessionId", async () => "session");
+    let extractorCalls = 0;
+    stub(chatWonder, "callChatWonderRest", async () => {
+      extractorCalls++;
+      return { response: '{"edit":null}' };
+    });
+    stub(typesafe, "jevAsk", async () => {
+      throw new Error("Jev down");
+    });
+    await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: USER_MESSAGE });
+    stub(typesafe, "jevAsk", async () => ({ answers: { edit: { noul: 0.3 } } }));
+    await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: USER_MESSAGE });
+    expect(extractorCalls).to.equal(2);
+    // A question still costs only the Jev call.
+    await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: "What does the fourth payment prove?" });
+    expect(extractorCalls).to.equal(2);
+  });
+
+  it("knows a correction or an instruction from a question by its wording", () => {
+    for (const yes of [
+      USER_MESSAGE,
+      "The hearing date should read 12 June",
+      "it was £450,000, not £500,000",
+      "mark M. Reyes as adverse",
+      "please fix the date of the second payment",
+      "Remove the risk about limitation",
+      "add a witness called Elaine Tan",
+    ])
+      expect(looksLikeEditRequest(yes), yes).to.equal(true);
+    for (const no of ["What does the third payment prove?", "Draft a letter before action to Garo", "Is the claim time-barred?", "Summarise the timeline"])
+      expect(looksLikeEditRequest(no), no).to.equal(false);
   });
 
   it("tells the extractor how corrections and yearless dates work", () => {
@@ -199,7 +254,7 @@ describe("ChatTerminalEditSvc.propose explains every skip in the log", () => {
 
     stub(CaseRepo, "isClientWorkspaceCase", async () => false);
     stub(typesafe, "jevAsk", async () => ({ answers: { edit: { noul: 0.42 } } }));
-    await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: USER_MESSAGE });
+    await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: "What does the fourth payment prove?" });
     const gate = lines.find((l) => l.message === "Chat Terminal edit skipped: not read as an edit request");
     expect(gate?.meta).to.include({ probability: 0.42, threshold: 0.6 });
   });
