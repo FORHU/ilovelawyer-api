@@ -230,7 +230,7 @@ export default class ClientCaseCtrl {
   }
 
   static async listMessages(req: Request, res: Response) {
-    res.status(200).json(await ClientCaseSvc.listMessages(clientWorkspaceOf(req), req.user.userId, req.params.caseId));
+    res.status(200).json(await ClientCaseSvc.listMessages(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.query.account === "true"));
   }
 
   static async sendMessage(req: Request, res: Response) {

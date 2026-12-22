@@ -1,7 +1,7 @@
 import { visibleIntakeReplies } from "../utils/intake-reply-choices";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
-import { openConversation, sendConversationTurn } from "./client-conversation.service";
+import { openConversation, sendConversationTurn, unfiledCaseMessages, type TurnStep } from "./client-conversation.service";
 import { randomUUID } from "crypto";
 import prisma from "../lib/prisma";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
@@ -63,8 +63,9 @@ export default class IntakeChatSvc {
   private static activeGenerations = new Map<string, IntakeGenerationControl>();
 
   /** The chat, oldest first. `replying` mirrors ClientCaseSvc.listMessages' existing shape so the
-   * frontend's polling/typing-indicator logic needs no change once repointed. */
-  static async listMessages(_workspace: ClientWorkspace, _userId: string, caseId: string) {
+   * frontend's polling/typing-indicator logic needs no change once repointed. `accountMessages`,
+   * only when asked for, is what was said here but not added to the case (#908). */
+  static async listMessages(workspace: ClientWorkspace, userId: string, caseId: string, includeAccount = false) {
     const messages = await IntakeChatRepo.listByCase(caseId, prisma, true);
     const visible = messages.filter((m) => m.role === "user" || m.role === "assistant");
     return {
@@ -89,6 +90,7 @@ export default class IntakeChatSvc {
           createdAt: m.createdAt,
         };
       }),
+      ...(includeAccount && { accountMessages: await unfiledCaseMessages({ workspace, userId }, caseId) }),
     };
   }
 
@@ -197,7 +199,8 @@ export default class IntakeChatSvc {
       if (!await IntakeChatRepo.endPendingTurn(job.jobId, job.caseId, "FAILED")) return;
       logger.info("Intake chat generation: skipped, AI processing consent is withdrawn", { jobId: job.jobId, caseId: job.caseId });
       try {
-        emitToUser(job.userId, "chat:error", { caseId: job.caseId, messageId: job.jobId, message: "The AI can't read your case until you agree to it in your account settings." });
+        emitToUser(job.userId, "chat:error", { caseId: job.caseId, messageId: job.jobId, message: "The AI can't read your case until you agree to it in your account settings.",
+          ...(!job.audioS3Key && job.userInput && { text: job.userInput }) });
       } catch (err) {
         logger.warn("Intake chat generation: emitToUser failed, continuing without it", { err, jobId: job.jobId });
       }
@@ -231,7 +234,9 @@ export default class IntakeChatSvc {
       catch (err) { logger.warn("Intake chat event delivery failed", { err, event, messageId }); }
     }
     emit("chat:started");
-    let text = job.userInput;
+    // A recording's userInput is only a stand-in until it is transcribed.
+    let text = job.audioS3Key ? "" : job.userInput;
+    let step: TurnStep | "transcribe" = "transcribe";
     try {
       if (job.audioS3Key) {
         if (!job.audioS3Key.startsWith("voice-messages/" + caseId + "/") || job.audioS3Key.includes("..")) {
@@ -241,11 +246,24 @@ export default class IntakeChatSvc {
         if (!text) throw new Error("Empty transcription");
       }
       if (control.abort.signal.aborted) return;
+      step = "read";
       const workspace = await ClientCaseSvc.workspaceFor(userId, "");
+      text = maskResidentNumbers(text, workspace.tenantCode);
       const scope = { workspace, userId };
       const thread = await openConversation(scope, randomUUID(), caseId);
-      const result = await sendConversationTurn(scope, thread.id, { id: messageId, text, documentIds: job.documentIds }, caseId,
-        { reservation: { caseId, audioKey: job.audioS3Key } });
+      const send = () => {
+        step = "read";
+        return sendConversationTurn(scope, thread.id, { id: messageId, text, documentIds: job.documentIds }, caseId,
+          { reservation: { caseId, audioKey: job.audioS3Key }, onStep: next => { step = next; } });
+      };
+      const result = await send().catch(async err => {
+        // Something else saved to the case while the reply was written, so nothing of this turn was
+        // kept (#908). Answer once more from the case as it now is, unless the client stopped it.
+        if (!(err instanceof HttpError) || err.code !== "CONVERSATION_CHANGED") throw err;
+        if ((await IntakeChatRepo.findReplyState(messageId))?.replyStatus !== "PENDING") throw err;
+        logger.info("Intake interview turn: the case changed, answering again", { caseId, messageId, step });
+        return send();
+      });
       const answer = result.messages.find(m => "replyToId" in m && m.replyToId === messageId);
       const privateAnswer = result.accountMessages.find(m => m.role === "assistant");
       if (job.audioS3Key) {
@@ -263,8 +281,11 @@ export default class IntakeChatSvc {
         ...(result.accountMessages.length && { accountMessages: result.accountMessages }) });
     } catch (err) {
       if (await IntakeChatRepo.endPendingTurn(messageId, caseId, "FAILED")) {
-        logger.warn("Intake interview turn failed", { err, caseId, messageId });
-        emit("chat:error", { message: "Couldn't finish this turn. Please try again." });
+        // Never the error itself: a provider's or the database's message can repeat the client's words.
+        logger.warn("Intake interview turn failed", { caseId, messageId, step, error: err instanceof Error ? err.name : typeof err,
+          code: (err as { code?: unknown } | null)?.code });
+        // Their own words go back to them, since the case keeps none of a failed turn.
+        emit("chat:error", { message: "Couldn't finish this turn. Please try again.", ...(text && { text }) });
       }
     }
   }

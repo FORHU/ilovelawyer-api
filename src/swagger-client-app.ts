@@ -682,7 +682,8 @@ export const clientAppPaths: Paths = {
       summary: "The case's AI chat, oldest first",
       description: "Poll while `replying` is true: the answer is generated in the background.",
       security,
-      parameters: [caseId],
+      parameters: [caseId, { in: "query", name: "account", schema: { type: "string", enum: ["true"] },
+        description: "Also return accountMessages: what was said here but not added to the case. For its writer only." }],
       responses: {
         200: {
           description: "Messages",
@@ -711,6 +712,25 @@ export const clientAppPaths: Paths = {
                         "#158: 2-4 short tappable replies to the question this AI message just asked, worded exactly as the client could say them. Empty — never omitted — when CW isn't confident enough to suggest anything; always empty on the client's own message. Tapping one sends it as an ordinary chat message, same as typing or speaking it.",
                     },
                     audioUrl: { type: "string", nullable: true, description: "Playable audio: the client's own recording on a voice-originated user message, or Polly's synthesized reply on its answer" },
+                    createdAt: { type: "string", format: "date-time" },
+                  },
+                },
+              },
+              accountMessages: {
+                type: "array",
+                description:
+                  "Only with account=true. Messages and replies kept in the client's account and never added to the case. A lawyer never sees them.",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string" },
+                    role: { type: "string", enum: ["user", "assistant"] },
+                    text: { type: "string" },
+                    replyToId: { type: "string", description: "On a reply: the client message it answers" },
+                    suggestions: { type: "array", items: { type: "string" } },
+                    documentIds: { type: "array", items: { type: "string" } },
+                    filingPending: { type: "boolean", description: "The client can still choose where this message goes" },
+                    audioUrl: { type: "string", description: "The client's own recording, on a voice message" },
                     createdAt: { type: "string", format: "date-time" },
                   },
                 },
