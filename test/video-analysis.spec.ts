@@ -5,6 +5,9 @@ import prisma from "../src/lib/prisma";
 import * as sqs from "../src/lib/sqs";
 import * as s3 from "../src/utils/s3";
 import * as videoSplit from "../src/utils/video-split";
+import * as mediaconvert from "../src/lib/mediaconvert";
+import * as transcription from "../src/services/transcription.service";
+import { failureReasonOf, transcribeExtractedAudio } from "../src/services/document-extraction.service";
 import * as cwVideo from "../src/utils/chat-wonder-video";
 import LlmUsageRepo from "../src/repositories/llm-usage.repository";
 import LlmUsageSvc from "../src/services/llm-usage.service";
@@ -234,20 +237,23 @@ describe("video analysis: the worker", () => {
   let userSpent: number;
   let tenantSpent: number;
   let segmentRequests: any[];
+  let cutJobs: { settings: any; token: string }[];
+  let cutStatus: (id: string) => string;
 
   const ok = (value: string): cwVideo.VideoCallResult<string> => ({ status: "ok", value, retryAfterS: null, error: null, totals: { tokensIn: 10, tokensOut: 1, costUsd: 0.01 } });
   const later: cwVideo.VideoCallResult<string> = { status: "retry_later", value: null, retryAfterS: null, error: "429", totals: { tokensIn: 0, tokensOut: 0, costUsd: 0 } };
 
   beforeEach(() => {
     restore = stashAll([
-      [VideoAnalysisRepo, ["findByDocument", "findDocument", "acquireLease", "renewLease", "releaseLease", "update", "addTotals", "listSegments", "createSegments", "finishSegment", "findById", "upsertForDocument", "findCaseForContext", "userVideoSpendSince", "tenantVideoSpendSince"]],
+      [VideoAnalysisRepo, ["findByDocument", "findDocument", "acquireLease", "renewLease", "releaseLease", "update", "addTotals", "listSegments", "createSegments", "finishSegment", "findById", "upsertForDocument", "findCaseForContext", "userVideoSpendSince", "tenantVideoSpendSince", "updateSegment"]],
       [cwVideo, ["analyzeVideoSegment", "finalVideoAnalysis"]],
-      [s3, ["getPresignedGetUrl", "downloadObjectToTempFile"]],
-      [videoSplit, ["probeVideo", "sha256File"]],
+      [s3, ["getPresignedGetUrl", "downloadObjectToTempFile", "s3UriForKey"]],
+      [videoSplit, ["probeS3Video"]],
+      [mediaconvert, ["createMediaConvertJob", "getMediaConvertJob"]],
       [ConsentSvc, ["mayRunAi"]],
       [TenantSettingSvc, ["isBigVideosAllowed"]],
       [DocumentChunkRepo, ["findTextFrom"]],
-      [VideoAnalysisSvc as any, ["appendSegmentChunks", "writePrefix", "split", "freeTempBytes"]],
+      [VideoAnalysisSvc as any, ["appendSegmentChunks", "writePrefix", "cutPollMs", "mediaConvertConfigured"]],
       [sqs, ["sendMessage"]],
     ]);
     job = {
@@ -255,9 +261,9 @@ describe("video analysis: the worker", () => {
       estimatedCostUsd: 4, segmentCount: 3, segmentsDone: 1, prefixChunkCount: 0, analysisText: null, costUsd: 0,
     };
     segments = [
-      { id: "s0", segmentIndex: 0, startSec: 0, endSec: 245, s3Key: "video-segments/doc-1/0.mkv", timeline: "already done" },
-      { id: "s1", segmentIndex: 1, startSec: 240, endSec: 485, s3Key: "video-segments/doc-1/1.mkv", timeline: null },
-      { id: "s2", segmentIndex: 2, startSec: 480, endSec: 600, s3Key: "video-segments/doc-1/2.mkv", timeline: null },
+      { id: "s0", segmentIndex: 0, startSec: 0, endSec: 240, s3Key: "video-segments/doc-1/0.mp4", timeline: "already done", cutJobId: "mc-0", cutReady: true, cutAttempts: 1 },
+      { id: "s1", segmentIndex: 1, startSec: 235, endSec: 475, s3Key: "video-segments/doc-1/1.mp4", timeline: null, cutJobId: "mc-a", cutReady: true, cutAttempts: 1 },
+      { id: "s2", segmentIndex: 2, startSec: 470, endSec: 600, s3Key: "video-segments/doc-1/2.mp4", timeline: null, cutJobId: "mc-b", cutReady: true, cutAttempts: 1 },
     ];
     doc = {
       id: "doc-1", name: "cctv.mp4", userId: "user-1", organizationId: "org-1", caseId: "case-1", consultationId: null, mimeType: "video/mp4",
@@ -293,6 +299,16 @@ describe("video analysis: the worker", () => {
       findById: async () => ({ ...job }),
       upsertForDocument: async (id: string) => void enqueued.push(`upsert ${id}`),
       findCaseForContext: async () => null,
+      createSegments: async (_j: string, rows: any[]) => {
+        segments = rows.map((r, i) => ({ id: `n${i}`, timeline: null, cutJobId: null, cutReady: false, cutAttempts: 0, ...r }));
+        job.segmentCount = rows.length;
+        job.segmentsDone = 0;
+      },
+      updateSegment: async (id: string, data: any) => {
+        const seg = segments.find((x) => x.id === id);
+        Object.assign(seg, data);
+        return { ...seg };
+      },
       userVideoSpendSince: async () => userSpent,
       tenantVideoSpendSince: async () => tenantSpent,
     });
@@ -304,16 +320,30 @@ describe("video analysis: the worker", () => {
       },
       finalVideoAnalysis: async () => finalAnswer,
     });
-    Object.assign(s3 as any, { getPresignedGetUrl: async (k: string) => `https://signed/${k}` });
+    Object.assign(s3 as any, { getPresignedGetUrl: async (k: string) => `https://signed/${k}`, s3UriForKey: (k: string) => `s3://bucket/${k}` });
     (ConsentSvc as any).mayRunAi = async () => true;
     (TenantSettingSvc as any).isBigVideosAllowed = async () => false;
     (DocumentChunkRepo as any).findTextFrom = async () => "transcript";
     Object.assign(VideoAnalysisSvc as any, {
       appendSegmentChunks: async () => {},
       writePrefix: async () => void (prefixWrites += 1),
-      split: async () => {},
-      freeTempBytes: async () => null,
+      cutPollMs: 1,
+      mediaConvertConfigured: () => true,
     });
+    cutJobs = [];
+    cutStatus = () => "COMPLETE";
+    Object.assign(mediaconvert as any, {
+      createMediaConvertJob: async (settings: any, token: string) => {
+        cutJobs.push({ settings, token });
+        return `mc-${cutJobs.length}`;
+      },
+      getMediaConvertJob: async (id: string) => ({ id, status: cutStatus(id), error: cutStatus(id) === "ERROR" ? "1010 bad input" : null }),
+    });
+    // The worker never downloads a video: MediaConvert cuts it in S3.
+    (s3 as any).downloadObjectToTempFile = async () => {
+      throw new Error("the worker must never download a video");
+    };
+    (videoSplit as any).probeS3Video = async () => ({ durationSec: 500, hasVideo: true, hasAudio: true, videoHeight: 1080, sizeBytes: 1, etag: "etag-1" });
     (sqs as any).sendMessage = async (_url: string, body: string) => void enqueued.push(`send ${body}`);
   });
   afterEach(() => restore());
@@ -390,12 +420,9 @@ describe("video analysis: the worker", () => {
     expect(outcome).to.deep.equal({ kind: "held", reason: "CONSENT" });
   });
 
-  it("holds a video that would take its owner past the user monthly limit, without downloading it", async () => {
+  it("holds a video that would take its owner past the user monthly limit", async () => {
     userSpent = 48;
     job.segmentsDone = 0;
-    (s3 as any).downloadObjectToTempFile = async () => {
-      throw new Error("should not download a held video");
-    };
     const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
     expect(outcome).to.deep.equal({ kind: "held", reason: "USER_MONTHLY_LIMIT" });
     expect(job.status).to.equal("PENDING");
@@ -436,21 +463,60 @@ describe("video analysis: the worker", () => {
     expect(segmentRequests.map((r) => r.idempotencyKey).sort()).to.deep.equal(["job-1:1", "job-1:2"]);
   });
 
-  it("dead-letters a video too big for the temp disk before downloading it", async () => {
-    job.segmentCount = 0;
-    job.segmentsDone = 0;
-    job.durationSec = null;
-    doc.fileSize = 10_000_000_000;
-    let downloaded = false;
-    (s3 as any).downloadObjectToTempFile = async () => {
-      downloaded = true;
-      throw new Error("no download expected");
-    };
-    (VideoAnalysisSvc as any).freeTempBytes = async () => 5_000_000_000;
+  it("reads a new video's length from S3 and has MediaConvert cut its parts, never downloading it", async () => {
+    Object.assign(job, { durationSec: null, estimatedCostUsd: null, segmentCount: 0, segmentsDone: 0 });
+    segments = [];
+    const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
+    expect(outcome).to.deep.equal({ kind: "done" });
+    expect(job).to.include({ durationSec: 500, hasAudio: true, videoHeight: 1080, sourceEtag: "etag-1", segmentCount: 3 });
+    expect(segments.map((x) => [x.startSec, x.endSec, x.s3Key])).to.deep.equal([
+      [0, 240, "video-segments/doc-1/0.mp4"],
+      [235, 475, "video-segments/doc-1/1.mp4"],
+      [470, 500, "video-segments/doc-1/2.mp4"],
+    ]);
+    expect(cutJobs.map((c) => c.token)).to.deep.equal(["job-1:0:1", "job-1:1:1", "job-1:2:1"]);
+    const clip = (i: number) => cutJobs[i].settings.Inputs[0].InputClippings[0];
+    expect(clip(0)).to.deep.equal({ StartTimecode: "00:00:00:00", EndTimecode: "00:04:00:00" });
+    // The last part runs to the end of the video.
+    expect(clip(2)).to.deep.equal({ StartTimecode: "00:07:50:00" });
+    expect(cutJobs[0].settings.OutputGroups[0].Outputs[0].VideoDescription.Height).to.equal(720);
+    expect(segmentCalls.sort()).to.deep.equal([0, 1, 2]);
+  });
+
+  it("waits for MediaConvert, then analyzes each part once it is cut", async () => {
+    segments[2].cutReady = false;
+    let checks = 0;
+    cutStatus = () => (++checks < 3 ? "PROGRESSING" : "COMPLETE");
+    expect((await VideoAnalysisSvc.run("doc-1", ctx)).kind).to.equal("done");
+    expect(segmentCalls.sort()).to.deep.equal([1, 2]);
+    expect(checks).to.be.at.least(3);
+  });
+
+  it("sends a failed cut again, and gives up on the video after three failed cuts", async () => {
+    segments[2].cutReady = false;
+    cutStatus = () => "ERROR";
     const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
     expect(outcome.kind).to.equal("dead_letter");
-    expect(downloaded).to.equal(false);
-    expect(job.lastError).to.match(/Not enough temp disk/);
+    expect(cutJobs.map((c) => c.token)).to.deep.equal(["job-1:2:2", "job-1:2:3"]);
+    expect(job.lastError).to.match(/could not cut segment 3 after 3 tries/);
+  });
+
+  it("finishes a video with no picture from its transcript alone, without cutting it", async () => {
+    Object.assign(job, { durationSec: null, segmentCount: 0, segmentsDone: 0 });
+    (videoSplit as any).probeS3Video = async () => ({ durationSec: 60, hasVideo: false, hasAudio: true, videoHeight: null, sizeBytes: 1, etag: null });
+    expect((await VideoAnalysisSvc.run("doc-1", ctx)).kind).to.equal("done");
+    expect(cutJobs).to.deep.equal([]);
+    expect(segmentCalls).to.deep.equal([]);
+  });
+
+  it("dead-letters a file whose header can't be read, without retrying", async () => {
+    Object.assign(job, { durationSec: null, segmentCount: 0, segmentsDone: 0 });
+    (videoSplit as any).probeS3Video = async () => {
+      throw new videoSplit.UnreadableVideoError("The video has no readable length");
+    };
+    const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
+    expect(outcome.kind).to.equal("dead_letter");
+    expect(job.attempts).to.equal(0);
   });
 
   it("never analyzes a KR video", async () => {
@@ -485,6 +551,9 @@ describe("video analysis: the worker", () => {
 
   it("queues a video once it's indexed, but never a KR one or an audio file", async () => {
     await VideoAnalysisSvc.enqueueForDocument({ id: "v", mimeType: "video/mp4", name: "a.mp4" }, "PH", "https://sqs/q");
+    (VideoAnalysisSvc as any).mediaConvertConfigured = () => false;
+    await VideoAnalysisSvc.enqueueForDocument({ id: "no-mc", mimeType: "video/mp4", name: "a.mp4" }, "PH", "https://sqs/q");
+    (VideoAnalysisSvc as any).mediaConvertConfigured = () => true;
     await VideoAnalysisSvc.enqueueForDocument({ id: "kr", mimeType: "video/mp4", name: "a.mp4" }, "KR", "https://sqs/q");
     await VideoAnalysisSvc.enqueueForDocument({ id: "a", mimeType: "audio/mpeg", name: "a.mp3" }, "PH", "https://sqs/q");
     expect(enqueued).to.deep.equal(["upsert v", "send v"]);
@@ -610,25 +679,7 @@ describe("video analysis: holds, limits and status", () => {
   });
 });
 
-describe("video analysis: tool timeouts and file checks", () => {
-  it("kills a tool that runs past its time and counts it as a failed attempt, not a bad file", async () => {
-    const started = Date.now();
-    let caught: unknown;
-    try {
-      await videoSplit.runProcess("sleep", ["5"], 200);
-    } catch (err) {
-      caught = err;
-    }
-    expect(caught).to.be.instanceOf(videoSplit.VideoToolTimeoutError);
-    expect(caught).not.to.be.instanceOf(videoSplit.UnreadableVideoError);
-    expect(Date.now() - started).to.be.lessThan(3_000);
-  });
-
-  it("gives a re-encode at least 30 minutes, and twice the video's length for a long one", () => {
-    expect(videoSplit.reencodeTimeoutMs(60)).to.equal(30 * 60_000);
-    expect(videoSplit.reencodeTimeoutMs(3 * 3600)).to.equal(6 * 3600_000);
-  });
-
+describe("video analysis: file checks", () => {
   it("takes an old QuickTime file by its first atom only when the atom's size is sane", () => {
     const atom = (size: number, type: string) => {
       const head = Buffer.alloc(16);
@@ -641,5 +692,70 @@ describe("video analysis: tool timeouts and file checks", () => {
     expect(contentMatchesExtension("clip.mov", atom(0, "free"))).to.equal(false);
     expect(contentMatchesExtension("clip.mov", atom(4, "wide"))).to.equal(false);
     expect(contentMatchesExtension("clip.mov", atom(16, "abcd"))).to.equal(false);
+  });
+});
+
+describe("video analysis: mov, avi and mkv audio for transcription", () => {
+  let restore: () => void;
+  let calls: string[];
+
+  beforeEach(() => {
+    restore = stashAll([
+      [mediaconvert, ["isMediaConvertConfigured", "createMediaConvertJob", "getMediaConvertJob"]],
+      [videoSplit, ["probeS3Video"]],
+      [transcription, ["transcribeS3Media"]],
+      [s3, ["deleteFromS3", "s3UriForKey", "downloadObjectToTempFile"]],
+    ]);
+    calls = [];
+    Object.assign(mediaconvert as any, {
+      isMediaConvertConfigured: () => true,
+      createMediaConvertJob: async (settings: any) => {
+        calls.push(`job ${settings.OutputGroups[0].OutputGroupSettings.FileGroupSettings.Destination}`);
+        return "mc-audio";
+      },
+      getMediaConvertJob: async (id: string) => ({ id, status: "COMPLETE", error: null }),
+    });
+    (videoSplit as any).probeS3Video = async () => ({ durationSec: 30, hasVideo: true, hasAudio: true, videoHeight: 480, sizeBytes: 1, etag: "e" });
+    (transcription as any).transcribeS3Media = async (key: string) => {
+      calls.push(`transcribe ${key}`);
+      return " hello there ";
+    };
+    Object.assign(s3 as any, {
+      s3UriForKey: (k: string) => `s3://bucket/${k}`,
+      deleteFromS3: async (k: string) => void calls.push(`delete ${k}`),
+      downloadObjectToTempFile: async () => {
+        throw new Error("never downloaded");
+      },
+    });
+  });
+  afterEach(() => restore());
+
+  it("has MediaConvert pull the sound out in S3, transcribes it, then removes it", async () => {
+    const text = await transcribeExtractedAudio("docs/clip.mov", "doc-9", "clip.mov");
+    expect(text).to.equal("hello there");
+    expect(calls[0]).to.match(/^job s3:\/\/bucket\/transcribe-audio\/doc-9-\d+$/);
+    expect(calls[1]).to.match(/^transcribe transcribe-audio\/doc-9-\d+\.m4a$/);
+    expect(calls[2]).to.equal(calls[1].replace("transcribe ", "delete "));
+  });
+
+  it("indexes a placeholder for a video with no sound, without a MediaConvert job", async () => {
+    (videoSplit as any).probeS3Video = async () => ({ durationSec: 30, hasVideo: true, hasAudio: false, videoHeight: 480, sizeBytes: 1, etag: "e" });
+    expect(await transcribeExtractedAudio("docs/clip.mkv", "doc-9", "clip.mkv")).to.match(/no audio track/);
+    expect(calls).to.deep.equal([]);
+  });
+
+  it("leaves mp4 to Transcribe directly", async () => {
+    expect(await transcribeExtractedAudio("docs/clip.mp4", "doc-9", "clip.mp4")).to.equal(null);
+  });
+
+  it("fails as our setup, not as a bad file, when MediaConvert isn't set up", async () => {
+    (mediaconvert as any).isMediaConvertConfigured = () => false;
+    let caught: any;
+    try {
+      await transcribeExtractedAudio("docs/clip.avi", "doc-9", "clip.avi");
+    } catch (err) {
+      caught = err;
+    }
+    expect(failureReasonOf(caught, "read")).to.equal("PROCESSING_FAILED");
   });
 });

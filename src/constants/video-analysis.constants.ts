@@ -16,8 +16,19 @@ export const VIDEO_SEGMENT_SECONDS = 240;
 export const VIDEO_SEGMENT_OVERLAP_SECONDS = 5;
 /** Segments analyzed at once per video; the worker backs off on 429. To tune. */
 export const VIDEO_SEGMENT_CONCURRENCY = Number(process.env.VIDEO_SEGMENT_CONCURRENCY) || 4;
-/** Videos one worker process analyzes at once. Each splits on temp disk (about 2x the file). */
-export const VIDEO_JOB_CONCURRENCY = 1;
+/** Videos one worker process analyzes at once. No video is on this app's disk (MediaConvert cuts
+ * them in S3), so a run is mostly waiting on chat-wonder. */
+export const VIDEO_JOB_CONCURRENCY = Number(process.env.VIDEO_JOB_CONCURRENCY) || 3;
+
+/** Tries at cutting one segment with MediaConvert before the job fails for good. */
+export const VIDEO_CUT_MAX_ATTEMPTS = 3;
+/** How often a run checks on MediaConvert while it waits for segments to be cut. */
+export const VIDEO_CUT_POLL_MS = 15_000;
+/** How long one run waits with no segment cut before it lets the message go and looks later
+ * (not counted as an attempt). */
+export const VIDEO_CUT_WAIT_MAX_MS = 60 * 60_000;
+/** How long a mov/avi/mkv audio pull for transcription may take. */
+export const VIDEO_AUDIO_PULL_MAX_MS = 60 * 60_000;
 
 /** Queue attempts before the dead-letter queue (5 attempts, about 2.5 hours of waiting). */
 export const VIDEO_MAX_ATTEMPTS = 5;
@@ -64,6 +75,6 @@ export const VIDEO_MONTHLY_HOLD_REASONS: string[] = [
   VIDEO_HOLD_REASONS.tenantMonthlyLimit,
 ];
 
-/** Container extensions AWS Transcribe doesn't take: their audio track is pulled out with ffmpeg
- * (to M4A) and that is transcribed instead. */
+/** Container extensions AWS Transcribe doesn't take: MediaConvert pulls their audio track out to
+ * M4A in S3, and that is transcribed instead. */
 export const VIDEO_AUDIO_EXTRACT_EXTENSIONS = ["mov", "avi", "mkv"];

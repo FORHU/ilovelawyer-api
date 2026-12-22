@@ -9,6 +9,8 @@ on:
       - 'src/repositories/video-analysis.repository.ts'
       - 'src/queues/video-analysis.queue.ts'
       - 'src/utils/video-split.ts'
+      - 'src/lib/mediaconvert.ts'
+      - 'src/utils/s3.ts'
       - 'src/utils/chat-wonder-video.ts'
       - 'src/utils/chat-wonder-usage.ts'
       - 'src/utils/upload-content.ts'
@@ -22,6 +24,9 @@ on:
       - 'src/services/tenant-setting.service.ts'
       - 'src/config.ts'
       - 'test/video-analysis*.spec.ts'
+      - 'test/fixtures/video/**'
+      - 'package.json'
+      - 'package-lock.json'
 
 permissions:
   contents: read
@@ -48,8 +53,6 @@ jobs:
         with:
           node-version: 20
           cache: npm
-      - name: Install ffmpeg (the split spec cuts real videos)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: npm ci
       - run: npx prisma migrate deploy
       - run: npx tsc --noEmit

@@ -244,9 +244,12 @@ export const DOCUMENT_EXTRACTION_IN_API = process.env.DOCUMENT_EXTRACTION_IN_API
  * to it too (maxReceiveCount above VIDEO_MAX_ATTEMPTS, as a safety net). */
 export const VIDEO_ANALYSIS_QUEUE_URL = process.env.VIDEO_ANALYSIS_QUEUE_URL || "";
 export const VIDEO_ANALYSIS_DLQ_URL = process.env.VIDEO_ANALYSIS_DLQ_URL || "";
-/** Whether the API process also consumes VIDEO_ANALYSIS_QUEUE_URL. Off unless "true": splitting and
- * re-encoding need disk and CPU, so they run in the extraction worker (src/extraction-worker.ts). */
-export const VIDEO_ANALYSIS_IN_API = process.env.VIDEO_ANALYSIS_IN_API === "true";
+/** AWS Elemental MediaConvert, which cuts video segments and pulls audio out of mov/avi/mkv for
+ * transcription, straight from S3 to S3 (no video is ever on this app's disk). The role it runs
+ * as (read the bucket, write video-segments/ and transcribe-audio/) and, optionally, a queue of
+ * its own. Video analysis stays off without the role. */
+export const MEDIACONVERT_ROLE_ARN = process.env.MEDIACONVERT_ROLE_ARN || "";
+export const MEDIACONVERT_QUEUE_ARN = process.env.MEDIACONVERT_QUEUE_ARN || "";
 /** The organization monthly cap on video analysis (Organization.videoMonthlyCapUsd). Built and off
  * for now: only "true" turns it on. */
 export const VIDEO_ORG_MONTHLY_CAP_ENABLED = process.env.VIDEO_ORG_MONTHLY_CAP_ENABLED === "true";

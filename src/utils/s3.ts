@@ -3,7 +3,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import jwt from "jsonwebtoken";
 import type { Readable } from "stream";
 import { pipeline } from "stream/promises";
-import { createReadStream, createWriteStream } from "fs";
+import { createWriteStream } from "fs";
 import { mkdtemp, rm, stat } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -57,11 +57,26 @@ export async function uploadToS3(key: string, body: Buffer, contentType: string)
   return s3UrlForKey(key);
 }
 
-/** Uploads a local file, streamed (a video segment can be hundreds of MB). */
-export async function uploadFileToS3(key: string, path: string, contentType: string): Promise<void> {
+/** The s3:// address of an object, as AWS Elemental MediaConvert takes it for input and output. */
+export function s3UriForKey(key: string): string {
   if (!AWS_S3_BUCKET) throw new Error("AWS_S3_BUCKET is not configured");
-  const { size } = await stat(path);
-  await client.send(new PutObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key, Body: createReadStream(path), ContentLength: size, ContentType: contentType }));
+  return `s3://${AWS_S3_BUCKET}/${key}`;
+}
+
+/** An object's size and ETag (S3 HeadObject), without reading it. */
+export async function headObjectInfo(key: string): Promise<{ size: number | null; etag: string | null }> {
+  const res = await client.send(new HeadObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key }));
+  return { size: res.ContentLength ?? null, etag: res.ETag ? res.ETag.replace(/"/g, "") : null };
+}
+
+/** `length` bytes of an object from `offset` (a ranged read), held in memory: for reading a video's
+ * header without downloading the video. */
+export async function readObjectRange(key: string, offset: number, length: number): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0);
+  const res = await client.send(new GetObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key, Range: `bytes=${offset}-${offset + length - 1}` }));
+  const chunks: Buffer[] = [];
+  for await (const chunk of res.Body as Readable) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  return Buffer.concat(chunks);
 }
 
 /** Removes one object. Callers that clean up after themselves decide what a failure means. */

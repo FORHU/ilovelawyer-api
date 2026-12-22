@@ -1,65 +1,120 @@
 import { expect } from "chai";
-import { describe, it, before, after } from "mocha";
-import { spawnSync } from "child_process";
-import { mkdtempSync, rmSync, existsSync } from "fs";
-import { tmpdir } from "os";
+import { describe, it } from "mocha";
+import { readFileSync } from "fs";
 import { join } from "path";
-import {
-  cutSegment,
-  extractAudioToM4a,
-  formatClock,
-  keyframeTimes,
-  planSegments,
-  probeVideo,
-  sha256File,
-  UnreadableVideoError,
-} from "../src/utils/video-split";
+import { formatClock, planSegments, probeWithReader, UnreadableVideoError } from "../src/utils/video-split";
+import { audioJobSettings, segmentJobSettings, timecode } from "../src/lib/mediaconvert";
 import { contentMatchesExtension } from "../src/utils/upload-content";
 
-/** Every second of [0, duration] lies in at least one segment, and neighbours overlap. */
-function expectCovered(segments: { startSec: number; durationSec: number }[], duration: number, overlap: number) {
-  expect(segments[0].startSec).to.equal(0);
-  for (let i = 1; i < segments.length; i++) {
-    const prevEnd = segments[i - 1].startSec + segments[i - 1].durationSec;
-    expect(prevEnd - segments[i].startSec).to.be.closeTo(overlap, 1e-9);
-  }
-  const last = segments[segments.length - 1];
-  expect(last.startSec + last.durationSec).to.be.closeTo(duration, 1e-9);
+const fixture = (name: string) => readFileSync(join(__dirname, "fixtures", "video", name));
+
+/** Probes a buffer the way probeS3Video probes S3: by ranged reads, counting what was read. */
+async function probeBuffer(buf: Buffer) {
+  let read = 0;
+  const probe = await probeWithReader(buf.length, async (offset, length) => {
+    read += length;
+    return buf.subarray(offset, offset + length);
+  }, "etag");
+  return { probe, read };
 }
 
 describe("video splitting: planSegments", () => {
-  it("cuts a long video into ~4-minute segments on its keyframes, overlapping by a few seconds", () => {
-    const keyframes = Array.from({ length: 600 }, (_, i) => i * 2); // every 2 s
-    const segments = planSegments(1200, keyframes, 240, 5);
-    expect(segments.length).to.be.within(5, 6);
-    for (const s of segments) {
-      expect(keyframes).to.include(s.startSec);
-      expect(s.durationSec).to.be.at.most(240);
+  it("cuts a long video into 4-minute segments that overlap by 5 seconds, on whole seconds", () => {
+    const segments = planSegments(1200.4, 240, 5);
+    expect(segments.map((s) => s.startSec)).to.deep.equal([0, 235, 470, 705, 940, 1175]);
+    for (let i = 0; i < segments.length - 1; i++) {
+      expect(segments[i].endSec - segments[i].startSec).to.equal(240);
+      expect(segments[i].endSec - segments[i + 1].startSec).to.equal(5);
     }
-    expectCovered(segments, 1200, 5);
+    const last = segments[segments.length - 1];
+    expect(last).to.include({ endSec: 1200.4, last: true });
   });
 
-  it("gives a short video one segment", () => {
-    const segments = planSegments(90, [0, 10, 20], 240, 5);
-    expect(segments).to.deep.equal([{ index: 0, startSec: 0, durationSec: 90 }]);
+  it("gives a short video one segment, to its end", () => {
+    expect(planSegments(90, 240, 5)).to.deep.equal([{ index: 0, startSec: 0, endSec: 90, last: true }]);
   });
 
-  it("runs a segment to the next keyframe when keyframes are further apart than a segment (CCTV)", () => {
-    const keyframes = [0, 600, 1200];
-    const segments = planSegments(1500, keyframes, 240, 5);
-    expect(segments.map((s) => s.startSec)).to.deep.equal([0, 600, 1200]);
-    expect(segments[0].durationSec).to.equal(605);
-    expectCovered(segments, 1500, 5);
-  });
-
-  it("starts at 0 even when the first keyframe is later", () => {
-    const segments = planSegments(500, [3, 200, 400], 240, 5);
-    expect(segments[0].startSec).to.equal(0);
-  });
-
-  it("formats video time as hh:mm:ss", () => {
+  it("formats video time as hh:mm:ss, and MediaConvert timecodes as hh:mm:ss:ff", () => {
     expect(formatClock(0)).to.equal("00:00:00");
     expect(formatClock(3725.9)).to.equal("01:02:05");
+    expect(timecode(3725.9)).to.equal("01:02:05:00");
+  });
+});
+
+describe("video splitting: reading a video's header without downloading it", () => {
+  it("reads the length and tracks of an mp4 with sound", async () => {
+    const { probe } = await probeBuffer(fixture("with-audio.mp4"));
+    expect(probe).to.include({ hasVideo: true, hasAudio: true, videoHeight: 120, etag: "etag" });
+    expect(probe.durationSec).to.be.closeTo(3, 0.2);
+  });
+
+  it("reads an mkv with no sound", async () => {
+    const { probe } = await probeBuffer(fixture("no-audio.mkv"));
+    expect(probe).to.include({ hasVideo: true, hasAudio: false, videoHeight: 720 });
+    expect(probe.durationSec).to.be.closeTo(2, 0.2);
+  });
+
+  it("tells an audio-only file from a video", async () => {
+    const { probe } = await probeBuffer(fixture("audio-only.m4a"));
+    expect(probe).to.include({ hasVideo: false, hasAudio: true });
+  });
+
+  it("calls a file with no readable length unreadable", async () => {
+    let caught: unknown;
+    try {
+      await probeBuffer(Buffer.from("this is not a video at all, just some text ".repeat(200)));
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).to.be.instanceOf(UnreadableVideoError);
+  });
+
+  it("passes an S3 read error on as ours, not as a bad file", async () => {
+    let caught: any;
+    try {
+      await probeWithReader(10_000, async () => {
+        throw Object.assign(new Error("SlowDown"), { $metadata: { httpStatusCode: 503 } });
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).not.to.be.instanceOf(UnreadableVideoError);
+    expect(caught.$metadata.httpStatusCode).to.equal(503);
+  });
+});
+
+describe("video splitting: MediaConvert jobs", () => {
+  const base = { inputUri: "s3://bucket/docs/cctv.mov", outputUriBase: "s3://bucket/video-segments/doc-1/3", hasAudio: true };
+
+  it("cuts a segment exactly at its start and end, to H.264/AAC in MP4", () => {
+    const settings: any = segmentJobSettings({ ...base, startSec: 705, endSec: 945, videoHeight: 480 });
+    const input = settings.Inputs[0];
+    expect(input).to.include({ FileInput: "s3://bucket/docs/cctv.mov", TimecodeSource: "ZEROBASED" });
+    expect(input.InputClippings).to.deep.equal([{ StartTimecode: "00:11:45:00", EndTimecode: "00:15:45:00" }]);
+    const group = settings.OutputGroups[0];
+    expect(group.OutputGroupSettings.FileGroupSettings.Destination).to.equal("s3://bucket/video-segments/doc-1/3");
+    const output = group.Outputs[0];
+    expect(output.ContainerSettings.Container).to.equal("MP4");
+    expect(output.VideoDescription.CodecSettings.Codec).to.equal("H_264");
+    // 480p stays 480p; nothing is scaled up.
+    expect(output.VideoDescription.Height).to.equal(undefined);
+    expect(output.AudioDescriptions[0].CodecSettings.Codec).to.equal("AAC");
+  });
+
+  it("scales pictures taller than 720 down to 720, and leaves sound out of a silent video", () => {
+    const settings: any = segmentJobSettings({ ...base, hasAudio: false, startSec: 0, endSec: null, videoHeight: 2160 });
+    expect(settings.Inputs[0].InputClippings).to.deep.equal([{ StartTimecode: "00:00:00:00" }]);
+    expect(settings.Inputs[0].AudioSelectors).to.equal(undefined);
+    expect(settings.OutputGroups[0].Outputs[0].VideoDescription.Height).to.equal(720);
+    expect(settings.OutputGroups[0].Outputs[0].AudioDescriptions).to.equal(undefined);
+  });
+
+  it("pulls only the sound out to an .m4a for transcription", () => {
+    const settings: any = audioJobSettings("s3://bucket/docs/a.mkv", "s3://bucket/transcribe-audio/doc-1-1");
+    const output = settings.OutputGroups[0].Outputs[0];
+    expect(output.Extension).to.equal("m4a");
+    expect(output.VideoDescription).to.equal(undefined);
+    expect(output.AudioDescriptions[0].CodecSettings.Codec).to.equal("AAC");
   });
 });
 
@@ -79,71 +134,5 @@ describe("video uploads: content check for mov, avi and mkv", () => {
     expect(contentMatchesExtension("a.mkv", head("%PDF-1.7"))).to.equal(false);
     expect(contentMatchesExtension("a.avi", head("RIFF\0\0\0\0WAVE"))).to.equal(false);
     expect(contentMatchesExtension("a.mov", head("%PDF-1.7"))).to.equal(false);
-  });
-});
-
-const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0 && spawnSync("ffprobe", ["-version"]).status === 0;
-
-(hasFfmpeg ? describe : describe.skip)("video splitting with ffmpeg", function () {
-  this.timeout(60_000);
-  let dir: string;
-  let video: string;
-
-  before(() => {
-    dir = mkdtempSync(join(tmpdir(), "video-split-spec-"));
-    video = join(dir, "in.mp4");
-    // 50 s at 10 fps with a keyframe every 7 s, and a tone for the audio track.
-    const made = spawnSync("ffmpeg", [
-      "-v", "error", "-y",
-      "-f", "lavfi", "-i", "testsrc=duration=50:size=160x120:rate=10",
-      "-f", "lavfi", "-i", "sine=frequency=440:duration=50",
-      "-c:v", "libx264", "-g", "70", "-keyint_min", "70", "-sc_threshold", "0", "-c:a", "aac", "-shortest", video,
-    ]);
-    if (made.status !== 0) throw new Error(`could not make the test video: ${made.stderr}`);
-  });
-
-  after(() => rmSync(dir, { recursive: true, force: true }));
-
-  it("probes duration and streams", async () => {
-    const probe = await probeVideo(video);
-    expect(probe.durationSec).to.be.closeTo(50, 0.5);
-    expect(probe.hasVideo).to.equal(true);
-    expect(probe.hasAudio).to.equal(true);
-  });
-
-  it("reads keyframes and cuts segments that start on them, at their real length", async () => {
-    const keyframes = await keyframeTimes(video);
-    expect(keyframes.slice(0, 3)).to.deep.equal([0, 7, 14]);
-    const segments = planSegments(50, keyframes, 20, 3);
-    expect(segments.map((s) => s.startSec)).to.deep.equal([0, 14, 28, 42]);
-    const out = join(dir, "1.mkv");
-    const real = await cutSegment(video, segments[1], out);
-    expect(existsSync(out)).to.equal(true);
-    expect(real).to.be.closeTo(segments[1].durationSec, 1);
-  });
-
-  it("pulls the audio track out to M4A for transcription", async () => {
-    const out = join(dir, "audio.m4a");
-    expect(await extractAudioToM4a(video, out)).to.equal(true);
-    const probe = await probeVideo(out);
-    expect(probe.hasVideo).to.equal(false);
-    expect(probe.hasAudio).to.equal(true);
-  });
-
-  it("hashes the original with SHA-256", async () => {
-    const digest = await sha256File(video);
-    expect(digest).to.match(/^[0-9a-f]{64}$/);
-  });
-
-  it("calls a file ffprobe can't read unreadable (a permanent failure)", async () => {
-    const bad = join(dir, "bad.mkv");
-    require("fs").writeFileSync(bad, "not a video at all");
-    let caught: unknown;
-    try {
-      await probeVideo(bad);
-    } catch (err) {
-      caught = err;
-    }
-    expect(caught).to.be.instanceOf(UnreadableVideoError);
   });
 });

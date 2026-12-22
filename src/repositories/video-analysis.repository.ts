@@ -93,6 +93,11 @@ export default class VideoAnalysisRepo {
     ]);
   }
 
+  /** A segment's MediaConvert cut: its job, tries and whether it finished. */
+  static async updateSegment(segmentId: string, data: Prisma.VideoAnalysisSegmentUpdateInput) {
+    return prisma.videoAnalysisSegment.update({ where: { id: segmentId }, data });
+  }
+
   /** Saves a finished segment's timeline and counts it done. */
   static async finishSegment(jobId: string, segmentId: string, timeline: string) {
     const [, job] = await prisma.$transaction([

@@ -5437,9 +5437,13 @@ model VideoAnalysisJob {
   lastError        String?
   /// Always gpt-6.3-astra: video analysis has no model fallback.
   model            String              @default("gpt-6.3-astra")
-  /// SHA-256 of the original file, so every analysis is tied to the exact file it came from.
-  videoSha256      String?
+  /// S3 ETag of the original, so every analysis is tied to the exact file it came from (read from
+  /// S3's own record: the video is never downloaded).
+  sourceEtag       String?
+  /// Read from the file's header in S3 (mediainfo.js): length, whether it has sound, picture height.
   durationSec      Float?
+  hasAudio         Boolean?
+  videoHeight      Int?
   /// Up-front estimate (VIDEO_COST_PER_MINUTE_USD), checked against VIDEO_BIG_COST_USD and the ledger.
   estimatedCostUsd Float?
   segmentCount     Int                 @default(0)
@@ -5472,12 +5476,17 @@ model VideoAnalysisSegment {
   id           String    @id @default(uuid())
   jobId        String
   segmentIndex Int
-  /// The segment's real start and end in the full video, read with ffprobe (stream copy cuts at
-  /// keyframes, so these are not the planned times).
+  /// The segment's start and end in the full video. AWS Elemental MediaConvert cuts it there
+  /// exactly (it re-encodes, so cuts needn't fall on keyframes).
   startSec     Float
   endSec       Float
-  /// video-segments/<documentId>/<index>.mkv
+  /// video-segments/<documentId>/<index>.mp4, written by MediaConvert straight from the original in S3.
   s3Key        String
+  /// The MediaConvert job cutting this segment; cutReady once it finished. A failed cut is
+  /// submitted again, up to VIDEO_CUT_MAX_ATTEMPTS times.
+  cutJobId     String?
+  cutReady     Boolean   @default(false)
+  cutAttempts  Int       @default(0)
   timeline     String?   @db.Text
   tokensIn     Int       @default(0)
   tokensOut    Int       @default(0)

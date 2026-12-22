@@ -1,7 +1,5 @@
 import { randomUUID } from "crypto";
-import { mkdtemp, rm, statfs } from "fs/promises";
-import { hostname, tmpdir } from "os";
-import { join } from "path";
+import { hostname } from "os";
 import { VideoAnalysisJob, VideoAnalysisSegment, VideoAnalysisStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { sendMessage } from "../lib/sqs";
@@ -9,6 +7,9 @@ import { emitToUser, type VideoProgressPayload } from "../lib/socket";
 import { VIDEO_ANALYSIS_QUEUE_URL, VIDEO_ORG_MONTHLY_CAP_ENABLED, VIDEO_TENANT_MONTHLY_LIMIT_USD, VIDEO_USER_MONTHLY_LIMIT_USD } from "../config";
 import {
   VIDEO_BIG_COST_USD,
+  VIDEO_CUT_MAX_ATTEMPTS,
+  VIDEO_CUT_POLL_MS,
+  VIDEO_CUT_WAIT_MAX_MS,
   VIDEO_COST_PER_MINUTE_USD,
   VIDEO_DOCUMENT_EXTENSIONS,
   VIDEO_DOCUMENT_MIME_TYPES,
@@ -25,17 +26,9 @@ import {
 } from "../constants";
 import VideoAnalysisRepo, { type VideoDocument } from "../repositories/video-analysis.repository";
 import DocumentChunkRepo, { type NewChunk } from "../repositories/document-chunk.repository";
-import { downloadObjectToTempFile, getPresignedGetUrl, uploadFileToS3 } from "../utils/s3";
-import {
-  UnreadableVideoError,
-  cutSegment,
-  formatClock,
-  keyframeTimes,
-  planSegments,
-  probeVideo,
-  reencodeVideo,
-  sha256File,
-} from "../utils/video-split";
+import { getPresignedGetUrl, s3UriForKey } from "../utils/s3";
+import { createMediaConvertJob, getMediaConvertJob, isMediaConvertConfigured, segmentJobSettings } from "../lib/mediaconvert";
+import { UnreadableVideoError, formatClock, planSegments, probeS3Video } from "../utils/video-split";
 import { analyzeVideoSegment, finalVideoAnalysis, type VideoCallResult, type VideoUsageOwner } from "../utils/chat-wonder-video";
 import { chunkPages } from "../utils/chunking";
 import { embedTexts } from "../utils/embedding";
@@ -75,20 +68,6 @@ const FINAL_TRANSCRIPT_MAX_CHARS = 200_000;
 const EMBED_BATCH = 100;
 /** How long to wait for a transcript that is still being indexed. Not counted as an attempt. */
 const TRANSCRIPT_WAIT_S = 60;
-/** Temp disk a video needs, as a multiple of its size: the original, its segments one at a time,
- * and a re-encoded copy when stream copy fails. */
-export const VIDEO_TEMP_DISK_FACTOR = 3;
-
-/** Free bytes on the temp disk. Null when the platform can't say. */
-export async function freeTempBytes(dir = tmpdir()): Promise<number | null> {
-  try {
-    const s = await statfs(dir);
-    return s.bavail * s.bsize;
-  } catch {
-    return null;
-  }
-}
-
 /** A video a picture can be analyzed in (mp4, webm, mov, avi, mkv). Audio-only media isn't. */
 export function isVideoDocument(mimeType?: string | null, filename?: string | null): boolean {
   if (mimeType && VIDEO_DOCUMENT_MIME_TYPES.includes(mimeType)) return true;
@@ -184,8 +163,8 @@ function emitProgress(doc: VideoDocument, job: Pick<VideoAnalysisJob, "status" |
 }
 
 export default class VideoAnalysisSvc {
-  /** Seam for the spec. */
-  static freeTempBytes = freeTempBytes;
+  /** Seam for the spec: whether MEDIACONVERT_ROLE_ARN is set. */
+  static mediaConvertConfigured = isMediaConvertConfigured;
 
   /** Queues every job held because the owner hadn't consented to AI processing, once they do
    * (ConsentSvc.set). Their transcripts are already READY, so extraction won't queue them again. */
@@ -206,7 +185,8 @@ export default class VideoAnalysisSvc {
     queueUrl = VIDEO_ANALYSIS_QUEUE_URL,
   ): Promise<void> {
     try {
-      if (!queueUrl || tenantCode === "KR" || !isVideoDocument(doc.mimeType, doc.name)) return;
+      // Off until MediaConvert is set up: it cuts the segments, and nothing is cut on this server.
+      if (!queueUrl || !VideoAnalysisSvc.mediaConvertConfigured() || tenantCode === "KR" || !isVideoDocument(doc.mimeType, doc.name)) return;
       await VideoAnalysisRepo.upsertForDocument(doc.id);
       await sendMessage(queueUrl, doc.id);
     } catch (err) {
@@ -332,48 +312,29 @@ export default class VideoAnalysisSvc {
       return { kind: "held", reason: VIDEO_HOLD_REASONS.consent };
     }
 
-    // Known length: check the holds before downloading anything, so a held video isn't fetched again.
-    if (job.durationSec != null) {
-      const early = await VideoAnalysisSvc.holdJob(job, doc);
-      if (early) return early;
-    }
-    const needsDownload = job.durationSec == null || job.segmentCount === 0;
-    if (needsDownload && doc.fileSize) {
-      // Checked before the download: a video too big for this worker's temp disk can't fit on a
-      // retry either, so it stops here with its reason instead of filling the disk.
-      const free = await VideoAnalysisSvc.freeTempBytes();
-      const needed = doc.fileSize * VIDEO_TEMP_DISK_FACTOR;
-      if (free !== null && free < needed) {
-        return VideoAnalysisSvc.deadLetter(job.id, doc, `Not enough temp disk for this video: needs about ${Math.ceil(needed / 1e9)} GB, ${Math.floor(free / 1e9)} GB free`);
-      }
-    }
-    const download = needsDownload ? await downloadObjectToTempFile(doc.file.s3Key) : null;
-    try {
-      if (download && job.durationSec == null) {
-        const probe = await probeVideo(download.path);
-        if (!probe.hasVideo) {
-          job = await VideoAnalysisRepo.update(job.id, {
-            status: VideoAnalysisStatus.DONE, durationSec: probe.durationSec, lastError: "The file has no picture to analyze; it is indexed from its audio transcript.", finishedAt: new Date(),
-          });
-          emitProgress(doc, job, { stage: "done" });
-          return { kind: "done" };
-        }
+    // The length and tracks come from the file's header in S3: the video is never downloaded.
+    if (job.durationSec == null) {
+      const probe = await probeS3Video(doc.file.s3Key);
+      if (!probe.hasVideo) {
         job = await VideoAnalysisRepo.update(job.id, {
-          durationSec: probe.durationSec,
-          videoSha256: await sha256File(download.path),
-          estimatedCostUsd: estimateVideoCostUsd(probe.durationSec),
+          status: VideoAnalysisStatus.DONE, durationSec: probe.durationSec, lastError: "The file has no picture to analyze; it is indexed from its audio transcript.", finishedAt: new Date(),
         });
+        emitProgress(doc, job, { stage: "done" });
+        return { kind: "done" };
       }
-
-      const held = await VideoAnalysisSvc.holdJob(job, doc);
-      if (held) return held;
-
-      if (download && job.segmentCount === 0) {
-        await VideoAnalysisSvc.split(job, doc, download.path);
-      }
-    } finally {
-      await download?.cleanup();
+      job = await VideoAnalysisRepo.update(job.id, {
+        durationSec: probe.durationSec,
+        hasAudio: probe.hasAudio,
+        videoHeight: probe.videoHeight,
+        sourceEtag: probe.etag,
+        estimatedCostUsd: estimateVideoCostUsd(probe.durationSec),
+      });
     }
+
+    const held = await VideoAnalysisSvc.holdJob(job, doc);
+    if (held) return held;
+
+    if (job.segmentCount === 0) job = await VideoAnalysisSvc.planCuts(job, doc);
 
     job = await VideoAnalysisRepo.update(job.id, { status: VideoAnalysisStatus.RUNNING, holdReason: null, nextAttemptAt: null });
     emitProgress(doc, job, { stage: "segments" });
@@ -454,48 +415,105 @@ export default class VideoAnalysisSvc {
     };
   }
 
-  /** Splits the original into overlapping Matroska segments on its keyframes, uploads them to S3
-   * (video-segments/<documentId>/<index>.mkv) one at a time, and writes a row per segment with its
-   * real start and end. A video that can't be stream-copied is re-encoded to H.264/AAC first. */
-  private static async split(job: VideoAnalysisJob, doc: VideoDocument, originalPath: string) {
-    const dir = await mkdtemp(join(tmpdir(), "video-split-"));
-    const duration = job.durationSec ?? (await probeVideo(originalPath)).durationSec;
-    const cutAll = async (source: string) => {
-      const planned = planSegments(duration, await keyframeTimes(source), VIDEO_SEGMENT_SECONDS, VIDEO_SEGMENT_OVERLAP_SECONDS);
-      const rows: { segmentIndex: number; startSec: number; endSec: number; s3Key: string }[] = [];
-      for (const p of planned) {
-        const file = join(dir, `${p.index}.mkv`);
-        const realDuration = await cutSegment(source, p, file);
-        const s3Key = `video-segments/${doc.id}/${p.index}.mkv`;
-        await uploadFileToS3(s3Key, file, "video/x-matroska");
-        await rm(file, { force: true });
-        rows.push({ segmentIndex: p.index, startSec: p.startSec, endSec: p.startSec + realDuration, s3Key });
+  /** Plans the overlapping segments, writes a row for each, and has MediaConvert cut each one
+   * from the original in S3 to video-segments/<documentId>/<index>.mp4 (H.264/AAC). Nothing is
+   * downloaded: MediaConvert reads and writes S3 itself. */
+  private static async planCuts(job: VideoAnalysisJob, doc: VideoDocument): Promise<VideoAnalysisJob> {
+    const planned = planSegments(job.durationSec ?? 0, VIDEO_SEGMENT_SECONDS, VIDEO_SEGMENT_OVERLAP_SECONDS);
+    await VideoAnalysisRepo.createSegments(
+      job.id,
+      planned.map((p) => ({ segmentIndex: p.index, startSec: p.startSec, endSec: p.endSec, s3Key: `video-segments/${doc.id}/${p.index}.mp4` })),
+    );
+    const updated = await VideoAnalysisRepo.update(job.id, {});
+    for (const seg of await VideoAnalysisRepo.listSegments(job.id)) await VideoAnalysisSvc.submitCut(updated, doc, seg);
+    logger.info("Video analysis: segments sent to MediaConvert", { documentId: doc.id, segments: planned.length, durationSec: job.durationSec });
+    return updated;
+  }
+
+  /** Has MediaConvert cut one segment (again, after a failed cut). The request token is per
+   * attempt, so a repeated call never starts a second paid job for the same attempt. */
+  private static async submitCut(job: VideoAnalysisJob, doc: VideoDocument, seg: VideoAnalysisSegment): Promise<VideoAnalysisSegment> {
+    if (!doc.file?.s3Key) throw new Error("The video's file is gone");
+    const attempt = seg.cutAttempts + 1;
+    const last = seg.segmentIndex === job.segmentCount - 1;
+    const cutJobId = await createMediaConvertJob(
+      segmentJobSettings({
+        inputUri: s3UriForKey(doc.file.s3Key),
+        startSec: seg.startSec,
+        endSec: last ? null : seg.endSec,
+        outputUriBase: s3UriForKey(seg.s3Key.replace(/\.mp4$/, "")),
+        hasAudio: job.hasAudio ?? false,
+        videoHeight: job.videoHeight,
+      }),
+      `${job.id}:${seg.segmentIndex}:${attempt}`,
+      { documentId: doc.id, videoAnalysisJobId: job.id, segmentIndex: String(seg.segmentIndex) },
+    );
+    const updated = await VideoAnalysisRepo.updateSegment(seg.id, { cutJobId, cutAttempts: attempt, cutReady: false });
+    Object.assign(seg, updated);
+    return seg;
+  }
+
+  /** Checks MediaConvert on every segment still being cut, marking the finished ones ready and
+   * sending a failed cut again. The error when a cut failed VIDEO_CUT_MAX_ATTEMPTS times. */
+  private static async refreshCuts(job: VideoAnalysisJob, doc: VideoDocument, segments: VideoAnalysisSegment[]): Promise<string | null> {
+    for (const seg of segments) {
+      if (seg.cutReady || seg.timeline) continue;
+      if (!seg.cutJobId) {
+        await VideoAnalysisSvc.submitCut(job, doc, seg);
+        continue;
       }
-      return rows;
-    };
-    try {
-      let rows;
-      try {
-        rows = await cutAll(originalPath);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT" || (err as { $metadata?: unknown }).$metadata) throw err;
-        logger.warn("Video analysis: stream copy failed, re-encoding to H.264/AAC", { documentId: doc.id, err: (err as Error).message });
-        const reencoded = join(dir, "reencoded.mkv");
-        await reencodeVideo(originalPath, reencoded, duration);
-        rows = await cutAll(reencoded);
+      const cut = await getMediaConvertJob(seg.cutJobId);
+      if (cut.status === "COMPLETE") {
+        Object.assign(seg, await VideoAnalysisRepo.updateSegment(seg.id, { cutReady: true }));
+      } else if (cut.status === "ERROR" || cut.status === "CANCELED") {
+        logger.warn("Video analysis: a segment cut failed", { documentId: doc.id, segmentIndex: seg.segmentIndex, attempt: seg.cutAttempts, error: cut.error });
+        if (seg.cutAttempts >= VIDEO_CUT_MAX_ATTEMPTS) {
+          return `MediaConvert could not cut segment ${seg.segmentIndex + 1} after ${seg.cutAttempts} tries: ${cut.error ?? cut.status}`;
+        }
+        await VideoAnalysisSvc.submitCut(job, doc, seg);
       }
-      await VideoAnalysisRepo.createSegments(job.id, rows);
-      logger.info("Video analysis: split", { documentId: doc.id, segments: rows.length, durationSec: duration });
-    } finally {
-      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+    return null;
+  }
+
+  /** Analyzes each segment as MediaConvert finishes cutting it, VIDEO_SEGMENT_CONCURRENCY at a time,
+   * saving and indexing each as it finishes. Null when all are done; otherwise what the queue
+   * should do. */
+  private static async runSegments(job: VideoAnalysisJob, doc: VideoDocument, ctx: VideoRunContext): Promise<VideoRunOutcome | null> {
+    const segments = await VideoAnalysisRepo.listSegments(job.id);
+    let lastProgress = Date.now();
+    for (;;) {
+      if (ctx.shouldHandOff()) return { kind: "handoff" };
+      const cutError = await VideoAnalysisSvc.refreshCuts(job, doc, segments);
+      if (cutError) return VideoAnalysisSvc.deadLetter(job.id, doc, cutError);
+      if (segments.every((s) => s.timeline)) return null;
+
+      const ready = segments.filter((s) => s.cutReady && !s.timeline);
+      if (ready.length) {
+        const outcome = await VideoAnalysisSvc.analyzeSegments(job, doc, segments, ready, ctx);
+        if (outcome) return outcome;
+        lastProgress = Date.now();
+        continue;
+      }
+      // Waiting on MediaConvert. A cut that takes this long lets the message go; the job is
+      // looked at again later, from where it is, without counting an attempt.
+      if (Date.now() - lastProgress > VIDEO_CUT_WAIT_MAX_MS) return { kind: "retry", inSeconds: 300 };
+      await new Promise((resolve) => setTimeout(resolve, VideoAnalysisSvc.cutPollMs));
     }
   }
 
-  /** Analyzes every unfinished segment, VIDEO_SEGMENT_CONCURRENCY at a time, saving and indexing
-   * each as it finishes. Null when all are done; otherwise what the queue should do. */
-  private static async runSegments(job: VideoAnalysisJob, doc: VideoDocument, ctx: VideoRunContext): Promise<VideoRunOutcome | null> {
-    const segments = await VideoAnalysisRepo.listSegments(job.id);
-    const pending = segments.filter((s) => !s.timeline);
+  /** Seam for the spec: how long a run waits between checks on MediaConvert. */
+  static cutPollMs = VIDEO_CUT_POLL_MS;
+
+  /** Sends `ready` segments to the model. Null when they all finished; otherwise the outcome. */
+  private static async analyzeSegments(
+    job: VideoAnalysisJob,
+    doc: VideoDocument,
+    segments: VideoAnalysisSegment[],
+    ready: VideoAnalysisSegment[],
+    ctx: VideoRunContext,
+  ): Promise<VideoRunOutcome | null> {
+    const pending = ready;
     const owner = ownerOf(doc);
     let failure: { permanent: boolean; retryAfterS: number | null; error: string } | null = null;
     let handoff = false;
@@ -529,6 +547,7 @@ export default class VideoAnalysisSvc {
         await VideoAnalysisRepo.addTotals(job.id, result.totals, seg.id);
         if (result.status === "ok" && result.value) {
           const updated = await VideoAnalysisRepo.finishSegment(job.id, seg.id, result.value);
+          seg.timeline = result.value;
           await VideoAnalysisSvc.appendSegmentChunks(job.id, doc.id, segmentPageText(seg, segments.length, result.value));
           emitProgress(doc, updated, {
             stage: "segments",
@@ -642,7 +661,7 @@ export default class VideoAnalysisSvc {
     return { kind: "retry", inSeconds: delay };
   }
 
-  /** Stops retrying: a permanent failure (corrupt file, a codec ffmpeg can't decode, no access to
+  /** Stops retrying: a permanent failure (a corrupt file, a cut MediaConvert can't make, no access to
    * gpt-6.3-astra) or too many attempts. Nothing is lost: the job, its finished segments and the
    * message stay, and a re-drive resumes it. */
   private static async deadLetter(jobId: string, doc: VideoDocument | null, error: string, attempts?: number): Promise<VideoRunOutcome> {

@@ -1,10 +1,16 @@
-# Video analysis queue, its dead-letter queue, and the alert when a job lands there
-# (video analysis plan, "Dead-letter queue"). Not deployed by CI: create the stack once per
-# environment, then set VIDEO_ANALYSIS_QUEUE_URL and VIDEO_ANALYSIS_DLQ_URL from its outputs.
+# Video analysis queue, its dead-letter queue, the alert when a job lands there (video analysis
+# plan, "Dead-letter queue"), and the AWS Elemental MediaConvert role that cuts videos in S3.
+# Not deployed by CI: create the stack once per environment, then set VIDEO_ANALYSIS_QUEUE_URL,
+# VIDEO_ANALYSIS_DLQ_URL and MEDIACONVERT_ROLE_ARN from its outputs, and attach the AppPolicy
+# output to the role or user the API and extraction worker run as.
 #
 #   aws cloudformation deploy --stack-name dev-video-analysis \
 #     --template-file infra/video-analysis-queue.yml --capabilities CAPABILITY_IAM \
-#     --parameter-overrides Env=dev AlertEmail=<address> DiscordWebhookParameter=/dev/video-analysis/discord-webhook
+#     --parameter-overrides Env=dev AlertEmail=<address> DiscordWebhookParameter=/dev/video-analysis/discord-webhook \
+#       DocumentBucket=<AWS_S3_BUCKET>
+#
+# Deploy it in the bucket's region: MediaConvert runs there (AWS_S3_REGION). If the bucket is
+# encrypted with a customer-managed KMS key, also let MediaConvertRole use that key.
 #
 # The Discord webhook URL is read from SSM Parameter Store (a SecureString you create first), never
 # written into the template. The email subscription has to be confirmed from the email AWS sends.
@@ -21,6 +27,9 @@ Parameters:
   DiscordWebhookParameter:
     Type: String
     Description: SSM Parameter Store name of a SecureString holding the Discord channel's webhook URL.
+  DocumentBucket:
+    Type: String
+    Description: The documents bucket (AWS_S3_BUCKET). MediaConvert reads uploads from it and writes segments and audio back.
 
 Resources:
   DeadLetterQueue:
@@ -133,6 +142,48 @@ Resources:
       Principal: sns.amazonaws.com
       SourceArn: !Ref AlertTopic
 
+  # MediaConvert runs as this role: it reads the original from the bucket and writes each segment
+  # (video-segments/) and the audio for transcription (transcribe-audio/) back to it.
+  MediaConvertRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: mediaconvert.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: documents-bucket
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${DocumentBucket}/*"
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub "arn:aws:s3:::${DocumentBucket}/video-segments/*"
+                  - !Sub "arn:aws:s3:::${DocumentBucket}/transcribe-audio/*"
+
+  # Attach to the role or user the API and the extraction worker run as: start and check
+  # MediaConvert jobs, as MediaConvertRole only.
+  AppPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [mediaconvert:CreateJob, mediaconvert:GetJob]
+            Resource: "*"
+          - Effect: Allow
+            Action: iam:PassRole
+            Resource: !GetAtt MediaConvertRole.Arn
+            Condition:
+              StringEquals: { "iam:PassedToService": mediaconvert.amazonaws.com }
+
 Outputs:
   QueueUrl:
     Description: VIDEO_ANALYSIS_QUEUE_URL
@@ -140,3 +191,9 @@ Outputs:
   DeadLetterQueueUrl:
     Description: VIDEO_ANALYSIS_DLQ_URL
     Value: !Ref DeadLetterQueue
+  MediaConvertRoleArn:
+    Description: MEDIACONVERT_ROLE_ARN
+    Value: !GetAtt MediaConvertRole.Arn
+  AppPolicyArn:
+    Description: Attach to the API's and the extraction worker's role or user
+    Value: !Ref AppPolicy
