@@ -13,11 +13,14 @@ import VideoAnalysisSvc, {
   estimateVideoCostUsd,
   isBigVideo,
   isVideoDocument,
+  overMonthlyLimit,
   prefixPages,
   retryDelaySeconds,
 } from "../src/services/video-analysis.service";
 import VideoAnalysisQueue, { visibilityLeftS } from "../src/queues/video-analysis.queue";
 import ConsentSvc from "../src/services/consent.service";
+import ConsentRepo from "../src/repositories/consent.repository";
+import { contentMatchesExtension } from "../src/utils/upload-content";
 import TenantSettingSvc from "../src/services/tenant-setting.service";
 import DocumentChunkRepo from "../src/repositories/document-chunk.repository";
 import { estimateCostUsd } from "../src/constants/llm-pricing.constants";
@@ -228,20 +231,23 @@ describe("video analysis: the worker", () => {
   let finalAnswer: cwVideo.VideoCallResult<string>;
   let prefixWrites: number;
   let enqueued: string[];
+  let userSpent: number;
+  let tenantSpent: number;
+  let segmentRequests: any[];
 
   const ok = (value: string): cwVideo.VideoCallResult<string> => ({ status: "ok", value, retryAfterS: null, error: null, totals: { tokensIn: 10, tokensOut: 1, costUsd: 0.01 } });
   const later: cwVideo.VideoCallResult<string> = { status: "retry_later", value: null, retryAfterS: null, error: "429", totals: { tokensIn: 0, tokensOut: 0, costUsd: 0 } };
 
   beforeEach(() => {
     restore = stashAll([
-      [VideoAnalysisRepo, ["findByDocument", "findDocument", "acquireLease", "renewLease", "releaseLease", "update", "addTotals", "listSegments", "createSegments", "finishSegment", "findById", "upsertForDocument", "findCaseForContext"]],
+      [VideoAnalysisRepo, ["findByDocument", "findDocument", "acquireLease", "renewLease", "releaseLease", "update", "addTotals", "listSegments", "createSegments", "finishSegment", "findById", "upsertForDocument", "findCaseForContext", "userVideoSpendSince", "tenantVideoSpendSince"]],
       [cwVideo, ["analyzeVideoSegment", "finalVideoAnalysis"]],
       [s3, ["getPresignedGetUrl", "downloadObjectToTempFile"]],
       [videoSplit, ["probeVideo", "sha256File"]],
       [ConsentSvc, ["mayRunAi"]],
       [TenantSettingSvc, ["isBigVideosAllowed"]],
       [DocumentChunkRepo, ["findTextFrom"]],
-      [VideoAnalysisSvc as any, ["appendSegmentChunks", "writePrefix", "split"]],
+      [VideoAnalysisSvc as any, ["appendSegmentChunks", "writePrefix", "split", "freeTempBytes"]],
       [sqs, ["sendMessage"]],
     ]);
     job = {
@@ -263,6 +269,9 @@ describe("video analysis: the worker", () => {
     finalAnswer = ok("The final analysis.");
     prefixWrites = 0;
     enqueued = [];
+    userSpent = 0;
+    tenantSpent = 0;
+    segmentRequests = [];
 
     Object.assign(VideoAnalysisRepo as any, {
       findByDocument: async () => ({ ...job }),
@@ -284,10 +293,13 @@ describe("video analysis: the worker", () => {
       findById: async () => ({ ...job }),
       upsertForDocument: async (id: string) => void enqueued.push(`upsert ${id}`),
       findCaseForContext: async () => null,
+      userVideoSpendSince: async () => userSpent,
+      tenantVideoSpendSince: async () => tenantSpent,
     });
     Object.assign(cwVideo as any, {
       analyzeVideoSegment: async (req: { index: number }) => {
         segmentCalls.push(req.index);
+        segmentRequests.push(req);
         return segmentAnswer(req.index);
       },
       finalVideoAnalysis: async () => finalAnswer,
@@ -300,6 +312,7 @@ describe("video analysis: the worker", () => {
       appendSegmentChunks: async () => {},
       writePrefix: async () => void (prefixWrites += 1),
       split: async () => {},
+      freeTempBytes: async () => null,
     });
     (sqs as any).sendMessage = async (_url: string, body: string) => void enqueued.push(`send ${body}`);
   });
@@ -377,6 +390,69 @@ describe("video analysis: the worker", () => {
     expect(outcome).to.deep.equal({ kind: "held", reason: "CONSENT" });
   });
 
+  it("holds a video that would take its owner past the user monthly limit, without downloading it", async () => {
+    userSpent = 48;
+    job.segmentsDone = 0;
+    (s3 as any).downloadObjectToTempFile = async () => {
+      throw new Error("should not download a held video");
+    };
+    const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
+    expect(outcome).to.deep.equal({ kind: "held", reason: "USER_MONTHLY_LIMIT" });
+    expect(job.status).to.equal("PENDING");
+    expect(segmentCalls).to.deep.equal([]);
+  });
+
+  it("counts only the unfinished parts of a resumed video against the limit", async () => {
+    // $4 estimate, 1 of 3 parts done: about $2.67 left, so $47 + $2.67 stays under $50.
+    userSpent = 47;
+    expect((await VideoAnalysisSvc.run("doc-1", ctx)).kind).to.equal("done");
+  });
+
+  it("holds a video that would take its tenant past the tenant monthly limit", async () => {
+    tenantSpent = 499;
+    const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
+    expect(outcome).to.deep.equal({ kind: "held", reason: "TENANT_MONTHLY_LIMIT" });
+  });
+
+  it("lifts the user and tenant monthly limits where the tenant allows big videos", async () => {
+    userSpent = 1_000;
+    tenantSpent = 10_000;
+    (TenantSettingSvc as any).isBigVideosAllowed = async () => true;
+    expect((await VideoAnalysisSvc.run("doc-1", ctx)).kind).to.equal("done");
+  });
+
+  it("stops sending parts to the model once consent is withdrawn mid-run", async () => {
+    let checks = 0;
+    // Allowed at the start and for the first unfinished part, then withdrawn.
+    (ConsentSvc as any).mayRunAi = async () => ++checks <= 2;
+    const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
+    expect(outcome).to.deep.equal({ kind: "held", reason: "CONSENT" });
+    expect(segmentCalls).to.deep.equal([1]);
+    expect(job.holdReason).to.equal("CONSENT");
+  });
+
+  it("sends chat-wonder an idempotency key per job and part", async () => {
+    await VideoAnalysisSvc.run("doc-1", ctx);
+    expect(segmentRequests.map((r) => r.idempotencyKey).sort()).to.deep.equal(["job-1:1", "job-1:2"]);
+  });
+
+  it("dead-letters a video too big for the temp disk before downloading it", async () => {
+    job.segmentCount = 0;
+    job.segmentsDone = 0;
+    job.durationSec = null;
+    doc.fileSize = 10_000_000_000;
+    let downloaded = false;
+    (s3 as any).downloadObjectToTempFile = async () => {
+      downloaded = true;
+      throw new Error("no download expected");
+    };
+    (VideoAnalysisSvc as any).freeTempBytes = async () => 5_000_000_000;
+    const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
+    expect(outcome.kind).to.equal("dead_letter");
+    expect(downloaded).to.equal(false);
+    expect(job.lastError).to.match(/Not enough temp disk/);
+  });
+
   it("never analyzes a KR video", async () => {
     doc.organization.tenant.code = "KR";
     expect((await VideoAnalysisSvc.run("doc-1", ctx)).kind).to.equal("gone");
@@ -445,5 +521,125 @@ describe("video analysis: settings and housekeeping", () => {
       restore();
     }
     expect(removed).to.deep.equal(["video-segments/gone/0.mkv", "video-segments/gone/1.mkv"]);
+  });
+});
+
+describe("video analysis: holds, limits and status", () => {
+  let restore: () => void;
+  let sent: string[];
+  let cleared: string[][];
+
+  beforeEach(() => {
+    restore = stashAll([
+      [VideoAnalysisRepo, ["findHeldForUser", "findMonthlyHeldBefore", "clearHold", "findByDocument"]],
+      [sqs, ["sendMessage"]],
+      [ConsentSvc, ["mayRunAi"]],
+      [ConsentRepo, ["findPendingDocumentIds"]],
+      [VideoAnalysisSvc, ["releaseHeldForUser"]],
+    ]);
+    sent = [];
+    cleared = [];
+    (sqs as any).sendMessage = async (_url: string, body: string) => void sent.push(body);
+    (VideoAnalysisRepo as any).clearHold = async (ids: string[]) => void cleared.push(ids);
+  });
+  afterEach(() => restore());
+
+  it("has no monthly limit at 0, and holds past a limit otherwise", () => {
+    expect(overMonthlyLimit(1_000, 10, 0)).to.equal(false);
+    expect(overMonthlyLimit(45, 5, 50)).to.equal(false);
+    expect(overMonthlyLimit(45, 5.01, 50)).to.equal(true);
+  });
+
+  it("re-queues a user's consent-held videos once they consent again", async () => {
+    let askedReason = "";
+    (VideoAnalysisRepo as any).findHeldForUser = async (_u: string, reason: string) => {
+      askedReason = reason;
+      return [{ id: "j1", documentId: "d1" }, { id: "j2", documentId: "d2" }];
+    };
+    const count = await VideoAnalysisSvc.releaseHeldForUser("user-1", "https://queue");
+    expect(count).to.equal(2);
+    expect(askedReason).to.equal("CONSENT");
+    expect(cleared).to.deep.equal([["j1", "j2"]]);
+    expect(sent).to.deep.equal(["d1", "d2"]);
+  });
+
+  it("releases consent-held videos from ConsentSvc when AI consent is granted", async () => {
+    (ConsentSvc as any).mayRunAi = async () => true;
+    (ConsentRepo as any).findPendingDocumentIds = async () => [];
+    const released: string[] = [];
+    (VideoAnalysisSvc as any).releaseHeldForUser = async (userId: string) => {
+      released.push(userId);
+      return 0;
+    };
+    await (ConsentSvc as any).releaseHeldDocuments("user-1");
+    expect(released).to.deep.equal(["user-1"]);
+  });
+
+  it("re-queues jobs a monthly limit held last month, once the new month starts", async () => {
+    let asked: { reasons: string[]; before: Date } | null = null;
+    (VideoAnalysisRepo as any).findMonthlyHeldBefore = async (reasons: string[], before: Date) => {
+      asked = { reasons, before };
+      return [{ id: "j3", documentId: "d3" }];
+    };
+    const count = await VideoAnalysisSvc.releaseMonthlyHolds(new Date("2027-01-03T10:00:00Z"), "https://queue");
+    expect(count).to.equal(1);
+    expect(asked!.reasons).to.have.members(["USER_MONTHLY_LIMIT", "TENANT_MONTHLY_LIMIT", "ORG_MONTHLY_CAP"]);
+    expect(asked!.before.toISOString()).to.equal("2027-01-01T00:00:00.000Z");
+    expect(sent).to.deep.equal(["d3"]);
+  });
+
+  it("gives the apps a video's analysis status", async () => {
+    (VideoAnalysisRepo as any).findByDocument = async () => ({
+      status: "PENDING", holdReason: "USER_MONTHLY_LIMIT", segmentsDone: 2, segmentCount: 5, nextAttemptAt: null, analysisText: null, finishedAt: null,
+    });
+    expect(await VideoAnalysisSvc.statusForDocument("d1")).to.deep.include({
+      documentId: "d1", status: "PENDING", holdReason: "USER_MONTHLY_LIMIT", segmentsDone: 2, segmentCount: 5, analysisReady: false, failed: false,
+    });
+    (VideoAnalysisRepo as any).findByDocument = async () => null;
+    expect(await VideoAnalysisSvc.statusForDocument("d2")).to.deep.equal({ documentId: "d2", status: null });
+  });
+
+  it("locks the job row before clearing its analysis count when the transcript is re-indexed", async () => {
+    const calls: string[] = [];
+    const tx = {
+      $queryRaw: async (strings: TemplateStringsArray) => void calls.push(strings.join("?").includes("FOR UPDATE") ? "lock" : "query"),
+      videoAnalysisJob: { updateMany: async (args: any) => void calls.push(`reset ${args.data.prefixChunkCount}`) },
+    };
+    await VideoAnalysisRepo.resetPrefix("d1", tx as any);
+    expect(calls).to.deep.equal(["lock", "reset 0"]);
+  });
+});
+
+describe("video analysis: tool timeouts and file checks", () => {
+  it("kills a tool that runs past its time and counts it as a failed attempt, not a bad file", async () => {
+    const started = Date.now();
+    let caught: unknown;
+    try {
+      await videoSplit.runProcess("sleep", ["5"], 200);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).to.be.instanceOf(videoSplit.VideoToolTimeoutError);
+    expect(caught).not.to.be.instanceOf(videoSplit.UnreadableVideoError);
+    expect(Date.now() - started).to.be.lessThan(3_000);
+  });
+
+  it("gives a re-encode at least 30 minutes, and twice the video's length for a long one", () => {
+    expect(videoSplit.reencodeTimeoutMs(60)).to.equal(30 * 60_000);
+    expect(videoSplit.reencodeTimeoutMs(3 * 3600)).to.equal(6 * 3600_000);
+  });
+
+  it("takes an old QuickTime file by its first atom only when the atom's size is sane", () => {
+    const atom = (size: number, type: string) => {
+      const head = Buffer.alloc(16);
+      head.writeUInt32BE(size, 0);
+      head.write(type, 4, "ascii");
+      return head;
+    };
+    expect(contentMatchesExtension("clip.mov", atom(8, "free"))).to.equal(true);
+    expect(contentMatchesExtension("clip.mov", atom(1, "mdat"))).to.equal(true);
+    expect(contentMatchesExtension("clip.mov", atom(0, "free"))).to.equal(false);
+    expect(contentMatchesExtension("clip.mov", atom(4, "wide"))).to.equal(false);
+    expect(contentMatchesExtension("clip.mov", atom(16, "abcd"))).to.equal(false);
   });
 });

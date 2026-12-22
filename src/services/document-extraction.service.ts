@@ -11,6 +11,7 @@ import { TRANSCRIBE_JOB_FAILED, transcribeS3Media } from "./transcription.servic
 import { MEDIA_DOCUMENT_EXTENSIONS, MEDIA_DOCUMENT_MIME_TYPES, VIDEO_AUDIO_EXTRACT_EXTENSIONS } from "../constants";
 import { extractAudioToM4a } from "../utils/video-split";
 import VideoAnalysisSvc from "./video-analysis.service";
+import VideoAnalysisRepo from "../repositories/video-analysis.repository";
 import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
 import { embedTexts, isRateLimit } from "../utils/embedding";
 import { categorizeDocument, describeImage, extractEvidenceFacts } from "../utils/chatWonder";
@@ -393,7 +394,15 @@ export default class DocumentExtractionSvc {
       const singleRound = chunks.length <= EMBED_ROUND_CHUNKS;
       if (!singleRound) {
         partialChunksWritten = true;
-        await DocumentChunkRepo.deleteByDocument(documentId);
+        if (isMedia) {
+          // Under the video job's row lock, as in the single-round path (VideoAnalysisRepo.resetPrefix).
+          await prisma.$transaction(async (tx) => {
+            await DocumentChunkRepo.deleteByDocument(documentId, tx);
+            await VideoAnalysisRepo.resetPrefix(documentId, tx);
+          });
+        } else {
+          await DocumentChunkRepo.deleteByDocument(documentId);
+        }
       }
       let embedMs = 0;
       let storeMs = 0;
@@ -438,6 +447,8 @@ export default class DocumentExtractionSvc {
             async (tx) => {
               await DocumentChunkRepo.deleteByDocument(documentId, tx);
               await DocumentChunkRepo.insertMany(rows, tx);
+              // The video analysis chunks went with the old chunks (VideoAnalysisRepo.resetPrefix).
+              if (isMedia) await VideoAnalysisRepo.resetPrefix(documentId, tx);
             },
             { timeout: Math.min(600_000, Math.max(120_000, rows.length * 40)) },
           );

@@ -1,18 +1,19 @@
 import { randomUUID } from "crypto";
-import { mkdtemp, rm } from "fs/promises";
+import { mkdtemp, rm, statfs } from "fs/promises";
 import { hostname, tmpdir } from "os";
 import { join } from "path";
 import { VideoAnalysisJob, VideoAnalysisSegment, VideoAnalysisStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { sendMessage } from "../lib/sqs";
 import { emitToUser, type VideoProgressPayload } from "../lib/socket";
-import { VIDEO_ANALYSIS_QUEUE_URL, VIDEO_ORG_MONTHLY_CAP_ENABLED } from "../config";
+import { VIDEO_ANALYSIS_QUEUE_URL, VIDEO_ORG_MONTHLY_CAP_ENABLED, VIDEO_TENANT_MONTHLY_LIMIT_USD, VIDEO_USER_MONTHLY_LIMIT_USD } from "../config";
 import {
   VIDEO_BIG_COST_USD,
   VIDEO_COST_PER_MINUTE_USD,
   VIDEO_DOCUMENT_EXTENSIONS,
   VIDEO_DOCUMENT_MIME_TYPES,
   VIDEO_HOLD_REASONS,
+  VIDEO_MONTHLY_HOLD_REASONS,
   VIDEO_JOB_LEASE_MS,
   VIDEO_MAX_ATTEMPTS,
   VIDEO_MODEL,
@@ -74,6 +75,19 @@ const FINAL_TRANSCRIPT_MAX_CHARS = 200_000;
 const EMBED_BATCH = 100;
 /** How long to wait for a transcript that is still being indexed. Not counted as an attempt. */
 const TRANSCRIPT_WAIT_S = 60;
+/** Temp disk a video needs, as a multiple of its size: the original, its segments one at a time,
+ * and a re-encoded copy when stream copy fails. */
+export const VIDEO_TEMP_DISK_FACTOR = 3;
+
+/** Free bytes on the temp disk. Null when the platform can't say. */
+export async function freeTempBytes(dir = tmpdir()): Promise<number | null> {
+  try {
+    const s = await statfs(dir);
+    return s.bavail * s.bsize;
+  } catch {
+    return null;
+  }
+}
 
 /** A video a picture can be analyzed in (mp4, webm, mov, avi, mkv). Audio-only media isn't. */
 export function isVideoDocument(mimeType?: string | null, filename?: string | null): boolean {
@@ -136,8 +150,17 @@ async function embedPages(documentId: string, pages: { pageNumber: number; text:
   return rows;
 }
 
+function tenantOf(doc: VideoDocument): string | null {
+  return doc.organization?.tenantId ?? doc.user?.tenantId ?? null;
+}
+
 function ownerOf(doc: VideoDocument): VideoUsageOwner {
-  return { userId: doc.userId, organizationId: doc.organizationId, caseId: doc.caseId, consultationId: doc.consultationId };
+  return { userId: doc.userId, organizationId: doc.organizationId, caseId: doc.caseId, consultationId: doc.consultationId, tenantId: tenantOf(doc) };
+}
+
+/** Whether `spent` plus this video's remaining estimate goes over `limitUsd` (0 = no limit). */
+export function overMonthlyLimit(spent: number, remaining: number, limitUsd: number): boolean {
+  return limitUsd > 0 && spent + remaining > limitUsd;
 }
 
 function emitProgress(doc: VideoDocument, job: Pick<VideoAnalysisJob, "status" | "segmentsDone" | "segmentCount" | "nextAttemptAt" | "holdReason">, extra: Partial<VideoProgressPayload> = {}) {
@@ -161,6 +184,20 @@ function emitProgress(doc: VideoDocument, job: Pick<VideoAnalysisJob, "status" |
 }
 
 export default class VideoAnalysisSvc {
+  /** Seam for the spec. */
+  static freeTempBytes = freeTempBytes;
+
+  /** Queues every job held because the owner hadn't consented to AI processing, once they do
+   * (ConsentSvc.set). Their transcripts are already READY, so extraction won't queue them again. */
+  static async releaseHeldForUser(userId: string, queueUrl = VIDEO_ANALYSIS_QUEUE_URL): Promise<number> {
+    const held = await VideoAnalysisRepo.findHeldForUser(userId, VIDEO_HOLD_REASONS.consent);
+    await VideoAnalysisRepo.clearHold(held.map((j) => j.id));
+    for (const job of held) {
+      if (queueUrl) await sendMessage(queueUrl, job.documentId).catch((err) => logger.error("Video analysis: could not queue a released job", { err, documentId: job.documentId }));
+    }
+    return held.length;
+  }
+
   /** Called once a document's transcript is indexed (DocumentExtractionSvc): queues the video's
    * analysis. Never throws. KR videos are transcribed only, never analyzed, the same as photos. */
   static async enqueueForDocument(
@@ -295,7 +332,21 @@ export default class VideoAnalysisSvc {
       return { kind: "held", reason: VIDEO_HOLD_REASONS.consent };
     }
 
+    // Known length: check the holds before downloading anything, so a held video isn't fetched again.
+    if (job.durationSec != null) {
+      const early = await VideoAnalysisSvc.holdJob(job, doc);
+      if (early) return early;
+    }
     const needsDownload = job.durationSec == null || job.segmentCount === 0;
+    if (needsDownload && doc.fileSize) {
+      // Checked before the download: a video too big for this worker's temp disk can't fit on a
+      // retry either, so it stops here with its reason instead of filling the disk.
+      const free = await VideoAnalysisSvc.freeTempBytes();
+      const needed = doc.fileSize * VIDEO_TEMP_DISK_FACTOR;
+      if (free !== null && free < needed) {
+        return VideoAnalysisSvc.deadLetter(job.id, doc, `Not enough temp disk for this video: needs about ${Math.ceil(needed / 1e9)} GB, ${Math.floor(free / 1e9)} GB free`);
+      }
+    }
     const download = needsDownload ? await downloadObjectToTempFile(doc.file.s3Key) : null;
     try {
       if (download && job.durationSec == null) {
@@ -314,13 +365,8 @@ export default class VideoAnalysisSvc {
         });
       }
 
-      const hold = await VideoAnalysisSvc.holdReasonFor(job, doc);
-      if (hold) {
-        job = await VideoAnalysisRepo.update(job.id, { status: VideoAnalysisStatus.PENDING, holdReason: hold });
-        logger.info("Video analysis: held", { documentId: doc.id, holdReason: hold, estimatedCostUsd: job.estimatedCostUsd });
-        emitProgress(doc, job, { stage: "held" });
-        return { kind: "held", reason: hold };
-      }
+      const held = await VideoAnalysisSvc.holdJob(job, doc);
+      if (held) return held;
 
       if (download && job.segmentCount === 0) {
         await VideoAnalysisSvc.split(job, doc, download.path);
@@ -337,21 +383,75 @@ export default class VideoAnalysisSvc {
     return VideoAnalysisSvc.runFinal(job.id, doc);
   }
 
-  /** Big video in a tenant that doesn't allow them, or (once enabled) past the organization's
-   * monthly cap. Null when the job may run. */
-  private static async holdReasonFor(job: VideoAnalysisJob, doc: VideoDocument): Promise<string | null> {
+  /** Holds the job if a hold applies (holdReasonFor), else null. */
+  private static async holdJob(job: VideoAnalysisJob, doc: VideoDocument): Promise<VideoRunOutcome | null> {
+    const hold = await VideoAnalysisSvc.holdReasonFor(job, doc);
+    if (!hold) return null;
+    const held = await VideoAnalysisRepo.update(job.id, { status: VideoAnalysisStatus.PENDING, holdReason: hold });
+    logger.info("Video analysis: held", { documentId: doc.id, holdReason: hold, estimatedCostUsd: held.estimatedCostUsd });
+    emitProgress(doc, held, { stage: "held" });
+    return { kind: "held", reason: hold };
+  }
+
+  /** Big video in a tenant that doesn't allow them; past the user's or the tenant's monthly limit
+   * (in a tenant that doesn't allow big videos); or (once enabled) past the organization's monthly cap. Null when the job may run. A monthly
+   * hold ends with the month (releaseMonthlyHolds). */
+  static async holdReasonFor(job: VideoAnalysisJob, doc: VideoDocument): Promise<string | null> {
     const estimate = job.estimatedCostUsd ?? 0;
-    const tenantId = doc.organization?.tenantId ?? doc.user?.tenantId ?? null;
-    if (isBigVideo(estimate) && !(await TenantSettingSvc.isBigVideosAllowed(tenantId))) return VIDEO_HOLD_REASONS.bigVideo;
+    const tenantId = tenantOf(doc);
+    // A tenant that allows big videos (the admin's testing switch) is also past the user and
+    // tenant monthly limits; the organization cap, once enabled, still applies.
+    const allowsBig = await TenantSettingSvc.isBigVideosAllowed(tenantId);
+    if (isBigVideo(estimate) && !allowsBig) return VIDEO_HOLD_REASONS.bigVideo;
+
+    // What's left of this video: a resumed job has already been charged for its finished parts.
+    const remaining = job.segmentCount ? estimate * (1 - job.segmentsDone / job.segmentCount) : estimate;
+    const since = monthStartUtc();
+    if (!allowsBig && VIDEO_USER_MONTHLY_LIMIT_USD > 0 && doc.userId) {
+      const spent = await VideoAnalysisRepo.userVideoSpendSince(doc.userId, since);
+      if (overMonthlyLimit(spent, remaining, VIDEO_USER_MONTHLY_LIMIT_USD)) return VIDEO_HOLD_REASONS.userMonthlyLimit;
+    }
+    if (!allowsBig && VIDEO_TENANT_MONTHLY_LIMIT_USD > 0 && tenantId) {
+      const spent = await VideoAnalysisRepo.tenantVideoSpendSince(tenantId, since);
+      if (overMonthlyLimit(spent, remaining, VIDEO_TENANT_MONTHLY_LIMIT_USD)) return VIDEO_HOLD_REASONS.tenantMonthlyLimit;
+    }
 
     const cap = doc.organization?.videoMonthlyCapUsd;
     if (VIDEO_ORG_MONTHLY_CAP_ENABLED && doc.organizationId && cap != null) {
-      // What's left of this video: a resumed job has already been charged for its finished parts.
-      const remaining = job.segmentCount ? estimate * (1 - job.segmentsDone / job.segmentCount) : estimate;
-      const spent = await VideoAnalysisRepo.orgVideoSpendSince(doc.organizationId, monthStartUtc());
-      if (spent + remaining > cap) return VIDEO_HOLD_REASONS.orgMonthlyCap;
+      const spent = await VideoAnalysisRepo.orgVideoSpendSince(doc.organizationId, since);
+      if (overMonthlyLimit(spent, remaining, cap)) return VIDEO_HOLD_REASONS.orgMonthlyCap;
     }
     return null;
+  }
+
+  /** Re-queues jobs a monthly limit held in an earlier month (the queue's sweep). Each is checked
+   * again when it runs, so one still over this month's limit is held again. */
+  static async releaseMonthlyHolds(now = new Date(), queueUrl = VIDEO_ANALYSIS_QUEUE_URL): Promise<number> {
+    if (!queueUrl) return 0;
+    const held = await VideoAnalysisRepo.findMonthlyHeldBefore(VIDEO_MONTHLY_HOLD_REASONS, monthStartUtc(now));
+    await VideoAnalysisRepo.clearHold(held.map((j) => j.id));
+    for (const job of held) {
+      await sendMessage(queueUrl, job.documentId).catch((err) => logger.error("Video analysis: could not queue a released job", { err, documentId: job.documentId }));
+    }
+    return held.length;
+  }
+
+  /** A video's analysis status for the apps (GET .../documents/:documentId/video-analysis), so it
+   * survives a reload: the socket event is lost when the extraction worker runs the job. */
+  static async statusForDocument(documentId: string) {
+    const job = await VideoAnalysisRepo.findByDocument(documentId);
+    if (!job) return { documentId, status: null };
+    return {
+      documentId,
+      status: job.status,
+      holdReason: job.status === VideoAnalysisStatus.PENDING ? job.holdReason : null,
+      segmentsDone: job.segmentsDone,
+      segmentCount: job.segmentCount,
+      nextAttemptAt: job.nextAttemptAt ? job.nextAttemptAt.toISOString() : null,
+      analysisReady: job.status === VideoAnalysisStatus.DONE && !!job.analysisText,
+      finishedAt: job.finishedAt ? job.finishedAt.toISOString() : null,
+      failed: job.status === VideoAnalysisStatus.DEAD_LETTER,
+    };
   }
 
   /** Splits the original into overlapping Matroska segments on its keyframes, uploads them to S3
@@ -381,7 +481,7 @@ export default class VideoAnalysisSvc {
         if ((err as NodeJS.ErrnoException).code === "ENOENT" || (err as { $metadata?: unknown }).$metadata) throw err;
         logger.warn("Video analysis: stream copy failed, re-encoding to H.264/AAC", { documentId: doc.id, err: (err as Error).message });
         const reencoded = join(dir, "reencoded.mkv");
-        await reencodeVideo(originalPath, reencoded);
+        await reencodeVideo(originalPath, reencoded, duration);
         rows = await cutAll(reencoded);
       }
       await VideoAnalysisRepo.createSegments(job.id, rows);
@@ -399,18 +499,31 @@ export default class VideoAnalysisSvc {
     const owner = ownerOf(doc);
     let failure: { permanent: boolean; retryAfterS: number | null; error: string } | null = null;
     let handoff = false;
+    let consentWithdrawn = false;
     let next = 0;
 
     const worker = async () => {
-      while (!failure && !handoff) {
+      while (!failure && !handoff && !consentWithdrawn) {
         if (ctx.shouldHandOff()) {
           handoff = true;
           return;
         }
         const seg = pending[next++];
         if (!seg) return;
+        // Consent can be withdrawn mid-run: no further part of the video goes to the model then.
+        if (doc.userId && !(await ConsentSvc.mayRunAi(doc.userId))) {
+          consentWithdrawn = true;
+          return;
+        }
         const result = await analyzeVideoSegment(
-          { segmentUrl: await getPresignedGetUrl(seg.s3Key, VIDEO_SEGMENT_URL_TTL_S), index: seg.segmentIndex, startSec: seg.startSec, endSec: seg.endSec, filename: doc.name },
+          {
+            segmentUrl: await getPresignedGetUrl(seg.s3Key, VIDEO_SEGMENT_URL_TTL_S),
+            index: seg.segmentIndex,
+            startSec: seg.startSec,
+            endSec: seg.endSec,
+            filename: doc.name,
+            idempotencyKey: `${job.id}:${seg.segmentIndex}`,
+          },
           owner,
         );
         await VideoAnalysisRepo.addTotals(job.id, result.totals, seg.id);
@@ -427,6 +540,12 @@ export default class VideoAnalysisSvc {
       }
     };
     await Promise.all(Array.from({ length: Math.max(1, Math.min(VIDEO_SEGMENT_CONCURRENCY, pending.length)) }, worker));
+
+    if (consentWithdrawn) {
+      const held = await VideoAnalysisRepo.update(job.id, { status: VideoAnalysisStatus.PENDING, holdReason: VIDEO_HOLD_REASONS.consent });
+      emitProgress(doc, held, { stage: "held" });
+      return { kind: "held", reason: VIDEO_HOLD_REASONS.consent };
+    }
 
     const settled = failure as { permanent: boolean; retryAfterS: number | null; error: string } | null;
     if (settled) {
@@ -451,6 +570,7 @@ export default class VideoAnalysisSvc {
         caseContext: await VideoAnalysisSvc.caseContext(doc.caseId),
         segmentUrls: await Promise.all(segments.map((s) => getPresignedGetUrl(s.s3Key, VIDEO_SEGMENT_URL_TTL_S))),
         filename: doc.name,
+        idempotencyKey: `${jobId}:final`,
       },
       ownerOf(doc),
     );

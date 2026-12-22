@@ -45,6 +45,8 @@ router.delete("/", asyncHandler(CaseCtrl.deleteMany));
  */
 
 router.post("/:caseId/documents", asyncHandler(CaseCtrl.handleCreateCaseWithDocument));
+// A video's analysis status (VideoAnalysisSvc.statusForDocument), so the app can show it after a reload.
+router.get("/:caseId/documents/:documentId/video-analysis", asyncHandler(CaseCtrl.videoAnalysisStatus));
 router.post("/:caseId/relevant-chunks", asyncHandler(CaseCtrl.relevantChunks));
 
 router.get("/:caseId/snapshot", asyncHandler(CaseTerminalCtrl.snapshot));

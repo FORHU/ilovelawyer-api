@@ -309,6 +309,10 @@ export default class ClientCaseCtrl {
     res.status(200).json(await ClientCaseSvc.documentUrl(clientWorkspaceOf(req), req.params.caseId, req.params.documentId));
   }
 
+  static async videoAnalysisStatus(req: Request, res: Response) {
+    res.status(200).json(await ClientCaseSvc.videoAnalysisStatus(clientWorkspaceOf(req), req.params.caseId, req.params.documentId));
+  }
+
   static async retryDocument(req: Request, res: Response) {
     res.status(200).json(await ClientCaseSvc.retryDocument(clientWorkspaceOf(req), req.params.caseId, req.params.documentId));
   }

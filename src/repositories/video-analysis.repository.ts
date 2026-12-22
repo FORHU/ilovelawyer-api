@@ -22,14 +22,26 @@ const DOCUMENT_SELECT = {
 export type VideoDocument = NonNullable<Awaited<ReturnType<typeof VideoAnalysisRepo.findDocument>>>;
 
 export default class VideoAnalysisRepo {
-  /** Creates the document's job, or makes an existing one ready to run again. The analysis chunks
-   * are gone whenever this is called (the transcript was just re-indexed), so prefixChunkCount
-   * starts over; a DONE job keeps its analysis and puts it back without paying for it again. */
+  /** Creates the document's job if it has none. A DONE job keeps its analysis and puts it back
+   * without paying for it again (VideoAnalysisSvc.run). */
   static async upsertForDocument(documentId: string) {
-    return prisma.videoAnalysisJob.upsert({
-      where: { documentId },
-      create: { documentId },
-      update: { prefixChunkCount: 0 },
+    return prisma.videoAnalysisJob.upsert({ where: { documentId }, create: { documentId }, update: {} });
+  }
+
+  /** The document's chunks were just replaced by a fresh transcript, so none of them is analysis
+   * any more. Called by extraction inside the same transaction that replaces the chunks, holding
+   * the job row's lock, so a segment being indexed at that moment (which takes the same lock) can
+   * never splice at a stale position. */
+  static async resetPrefix(documentId: string, tx: Prisma.TransactionClient) {
+    await tx.$queryRaw`SELECT id FROM "VideoAnalysisJob" WHERE "documentId" = ${documentId} FOR UPDATE`;
+    await tx.videoAnalysisJob.updateMany({ where: { documentId }, data: { prefixChunkCount: 0 } });
+  }
+
+  /** One user's jobs held for `holdReason` (consent). */
+  static async findHeldForUser(userId: string, holdReason: string) {
+    return prisma.videoAnalysisJob.findMany({
+      where: { status: VideoAnalysisStatus.PENDING, holdReason, document: { userId } },
+      select: { id: true, documentId: true },
     });
   }
 
@@ -108,6 +120,34 @@ export default class VideoAnalysisRepo {
       _sum: { estimatedCostUsd: true },
     });
     return _sum.estimatedCostUsd ?? 0;
+  }
+
+  /** What one user's video analysis has been charged since `since`, from the ledger. */
+  static async userVideoSpendSince(userId: string, since: Date): Promise<number> {
+    const { _sum } = await prisma.llmUsage.aggregate({
+      where: { userId, feature: VIDEO_USAGE_FEATURE, chargedToUser: true, createdAt: { gte: since } },
+      _sum: { estimatedCostUsd: true },
+    });
+    return _sum.estimatedCostUsd ?? 0;
+  }
+
+  /** What a tenant's video analysis has been charged since `since`, from the ledger (video usage
+   * rows carry the tenant: VideoUsageOwner.tenantId). */
+  static async tenantVideoSpendSince(tenantId: string, since: Date): Promise<number> {
+    const { _sum } = await prisma.llmUsage.aggregate({
+      where: { tenantId, feature: VIDEO_USAGE_FEATURE, chargedToUser: true, createdAt: { gte: since } },
+      _sum: { estimatedCostUsd: true },
+    });
+    return _sum.estimatedCostUsd ?? 0;
+  }
+
+  /** Jobs held by a monthly limit since before `before` (the start of this month). */
+  static async findMonthlyHeldBefore(holdReasons: string[], before: Date) {
+    return prisma.videoAnalysisJob.findMany({
+      where: { status: VideoAnalysisStatus.PENDING, holdReason: { in: holdReasons }, updatedAt: { lt: before } },
+      select: { id: true, documentId: true },
+      take: 500,
+    });
   }
 
   /** Jobs held for `holdReason` in a tenant (the organization's tenant, else the owner's). */

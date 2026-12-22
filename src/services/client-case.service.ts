@@ -706,6 +706,13 @@ export default class ClientCaseSvc {
     return { url, expiresAt: new Date(Date.now() + CLIENT_DOCUMENT_LINK_SECONDS * 1000) };
   }
 
+  /** A video's analysis status (VideoAnalysisSvc.statusForDocument); null status for any other file. */
+  static async videoAnalysisStatus(workspace: ClientWorkspace, caseId: string, documentId: string) {
+    const doc = await ClientCaseSvc.loadDocument(workspace, caseId, documentId);
+    const { default: VideoAnalysisSvc } = await import("./video-analysis.service");
+    return VideoAnalysisSvc.statusForDocument(doc.id);
+  }
+
   /** Reads a document that couldn't be read again, now rather than at the next sweep. Only a FAILED
    * one: a PENDING one is already queued, and a READY one has nothing to retry. */
   static async retryDocument(workspace: ClientWorkspace, caseId: string, documentId: string) {

@@ -178,6 +178,10 @@ export default class ConsentSvc {
       if (!(await ConsentSvc.mayRunAi(userId))) return;
       const ids = await ConsentRepo.findPendingDocumentIds(userId);
       if (ids.length) DocumentExtractionQueue.enqueueMany(ids);
+      // Video analyses held for consent: their transcripts are READY, so extraction won't queue them.
+      // Imported here: the video service reaches back into this one for the consent check.
+      const { default: VideoAnalysisSvc } = await import("./video-analysis.service");
+      await VideoAnalysisSvc.releaseHeldForUser(userId);
     } catch (err) {
       // The answer is saved either way; a document left waiting is picked up by the case's next refresh.
       logger.warn("Consent: couldn't queue documents held for consent", { err, userId });

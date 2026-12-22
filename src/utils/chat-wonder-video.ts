@@ -18,6 +18,9 @@ import logger from "./logger";
  *   { status: "ok" | "retry_later" | "permanent_failure", retry_after_s?, error?, model,
  *     usage, uncharged_usage? }
  *
+ * Each request carries an idempotency_key that stays the same across attempts at the same segment
+ * (or final pass), so a call that finished after our timeout can be answered from its result.
+ *
  * plus `timeline` (a segment) or `analysis` (the final pass). `usage` is chat-wonder's usual usage
  * block for every gpt-6.3-astra call the request made; `uncharged_usage`, same shape, is the part
  * spent on retries after an empty or cut-off model output, which is recorded but not charged to
@@ -145,6 +148,9 @@ export interface SegmentRequest {
   filename: string;
   /** A question about the segment (the chat tool). Omitted for the pipeline's own timeline. */
   question?: string;
+  /** `<jobId>:<segmentIndex>`: the same for every attempt at a segment, so chat-wonder can answer a
+   * retry after a timeout with the result (or at least the usage) of a call that did finish. */
+  idempotencyKey?: string;
 }
 
 /** POST /api/legal/analyze-video-segment: a factual timeline of one segment, with timestamps
@@ -159,6 +165,7 @@ export function analyzeVideoSegment(req: SegmentRequest, owner: VideoUsageOwner)
       end_sec: req.endSec,
       filename: req.filename,
       ...(req.question ? { question: req.question } : {}),
+      ...(req.idempotencyKey ? { idempotency_key: req.idempotencyKey } : {}),
     },
     VIDEO_SEGMENT_TIMEOUT_MS,
     owner,
@@ -173,6 +180,8 @@ export interface FinalAnalysisRequest {
   caseContext: string;
   segmentUrls: string[];
   filename: string;
+  /** `<jobId>:final`, as for a segment. */
+  idempotencyKey?: string;
 }
 
 /** POST /api/legal/final-video-analysis: one analysis of the whole video (summary, sequence of
@@ -187,6 +196,7 @@ export function finalVideoAnalysis(req: FinalAnalysisRequest, owner: VideoUsageO
       case_context: req.caseContext,
       segment_urls: req.segmentUrls,
       filename: req.filename,
+      ...(req.idempotencyKey ? { idempotency_key: req.idempotencyKey } : {}),
     },
     VIDEO_FINAL_TIMEOUT_MS,
     owner,

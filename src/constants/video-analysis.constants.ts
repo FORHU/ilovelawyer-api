@@ -50,7 +50,19 @@ export const VIDEO_SEGMENT_TIMEOUT_MS = 15 * 60_000;
 export const VIDEO_FINAL_TIMEOUT_MS = 45 * 60_000;
 
 /** Why a job is held as PENDING. */
-export const VIDEO_HOLD_REASONS = { consent: "CONSENT", bigVideo: "BIG_VIDEO", orgMonthlyCap: "ORG_MONTHLY_CAP" } as const;
+export const VIDEO_HOLD_REASONS = {
+  consent: "CONSENT",
+  bigVideo: "BIG_VIDEO",
+  orgMonthlyCap: "ORG_MONTHLY_CAP",
+  userMonthlyLimit: "USER_MONTHLY_LIMIT",
+  tenantMonthlyLimit: "TENANT_MONTHLY_LIMIT",
+} as const;
+/** Holds that end with the month: the sweep re-queues them once a new month starts. */
+export const VIDEO_MONTHLY_HOLD_REASONS: string[] = [
+  VIDEO_HOLD_REASONS.orgMonthlyCap,
+  VIDEO_HOLD_REASONS.userMonthlyLimit,
+  VIDEO_HOLD_REASONS.tenantMonthlyLimit,
+];
 
 /** Container extensions AWS Transcribe doesn't take: their audio track is pulled out with ffmpeg
  * (to M4A) and that is transcribed instead. */

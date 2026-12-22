@@ -15,15 +15,37 @@ export class UnreadableVideoError extends Error {
   }
 }
 
+/** ffmpeg or ffprobe ran past its time limit and was killed. Not permanent: the attempt fails and
+ * the job is retried, so a stalled read can't hold a worker's lease forever. */
+export class VideoToolTimeoutError extends Error {
+  constructor(binary: string, timeoutMs: number) {
+    super(`${binary} took longer than ${Math.round(timeoutMs / 1000)} s and was stopped`);
+    this.name = "VideoToolTimeoutError";
+  }
+}
+
+/** Time limits for one ffmpeg/ffprobe run. A re-encode or an audio pull scales with the video's length. */
+export const PROBE_TIMEOUT_MS = 2 * 60_000;
+export const KEYFRAMES_TIMEOUT_MS = 15 * 60_000;
+export const CUT_TIMEOUT_MS = 10 * 60_000;
+export const reencodeTimeoutMs = (durationSec: number) => Math.max(30 * 60_000, durationSec * 2 * 1000);
+export const audioExtractTimeoutMs = (durationSec: number) => Math.max(10 * 60_000, durationSec * 1000);
+
 interface RunResult {
   stdout: string;
   stderr: string;
 }
 
-/** Runs a binary, collecting its output. Rejects with the exit code and the end of stderr. */
-export function runProcess(binary: string, args: string[]): Promise<RunResult> {
+/** Runs a binary, collecting its output. Rejects with the exit code and the end of stderr, or with
+ * VideoToolTimeoutError after `timeoutMs`, when the process is killed. */
+export function runProcess(binary: string, args: string[], timeoutMs: number): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const proc = spawn(binary, args);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.kill("SIGKILL");
+    }, timeoutMs);
     const out: Buffer[] = [];
     let stderr = "";
     proc.stdout.on("data", (chunk: Buffer) => out.push(chunk));
@@ -31,8 +53,13 @@ export function runProcess(binary: string, args: string[]): Promise<RunResult> {
       // Only the end matters for an error message; keep memory flat on a chatty run.
       stderr = (stderr + chunk.toString()).slice(-8000);
     });
-    proc.on("error", reject);
+    proc.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
     proc.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) return reject(new VideoToolTimeoutError(binary, timeoutMs));
       const stdout = Buffer.concat(out).toString();
       if (code === 0) resolve({ stdout, stderr });
       else reject(Object.assign(new Error(`${binary} exited with code ${code}: ${stderr.slice(-2000)}`), { exitCode: code }));
@@ -53,9 +80,9 @@ export async function probeVideo(path: string): Promise<VideoProbe> {
   try {
     ({ stdout } = await runProcess(FFPROBE_PATH, [
       "-v", "error", "-show_entries", "format=duration:stream=codec_type,codec_name", "-of", "json", path,
-    ]));
+    ], PROBE_TIMEOUT_MS));
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") throw err;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT" || err instanceof VideoToolTimeoutError) throw err;
     throw new UnreadableVideoError(`ffprobe could not read the video: ${(err as Error).message}`);
   }
   const parsed = JSON.parse(stdout || "{}") as { format?: { duration?: string }; streams?: { codec_type?: string; codec_name?: string }[] };
@@ -76,7 +103,7 @@ export async function probeVideo(path: string): Promise<VideoProbe> {
 export async function keyframeTimes(path: string): Promise<number[]> {
   const { stdout } = await runProcess(FFPROBE_PATH, [
     "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", path,
-  ]);
+  ], KEYFRAMES_TIMEOUT_MS);
   const times: number[] = [];
   for (const line of stdout.split("\n")) {
     const [time, flags] = line.split(",");
@@ -143,23 +170,23 @@ export async function cutSegment(input: string, segment: PlannedSegment, outPath
     "-map", "0:v:0?", "-map", "0:a:0?",
     "-c", "copy", "-avoid_negative_ts", "make_zero",
     outPath,
-  ]);
+  ], CUT_TIMEOUT_MS);
   const { durationSec } = await probeVideo(outPath);
   return durationSec;
 }
 
 /** Re-encodes a video ffmpeg can't stream-copy into H.264/AAC, so it can be split. Throws
  * UnreadableVideoError when ffmpeg can't decode it either. */
-export async function reencodeVideo(input: string, outPath: string): Promise<void> {
+export async function reencodeVideo(input: string, outPath: string, durationSec: number): Promise<void> {
   try {
     await runProcess(FFMPEG_PATH, [
       "-v", "error", "-y", "-i", input,
       "-map", "0:v:0?", "-map", "0:a:0?",
       "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac",
       outPath,
-    ]);
+    ], reencodeTimeoutMs(durationSec));
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") throw err;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT" || err instanceof VideoToolTimeoutError) throw err;
     throw new UnreadableVideoError(`ffmpeg could not decode the video: ${(err as Error).message}`);
   }
 }
@@ -169,7 +196,7 @@ export async function reencodeVideo(input: string, outPath: string): Promise<voi
 export async function extractAudioToM4a(input: string, outPath: string): Promise<boolean> {
   const probe = await probeVideo(input);
   if (!probe.hasAudio) return false;
-  await runProcess(FFMPEG_PATH, ["-v", "error", "-y", "-i", input, "-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "128k", outPath]);
+  await runProcess(FFMPEG_PATH, ["-v", "error", "-y", "-i", input, "-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "128k", outPath], audioExtractTimeoutMs(probe.durationSec));
   return true;
 }
 

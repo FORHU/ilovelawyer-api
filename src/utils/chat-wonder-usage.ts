@@ -22,6 +22,8 @@ export interface ChatWonderUsageOptions {
   organizationId?: string | null;
   caseId?: string | null;
   consultationId?: string | null;
+  /** LlmUsage.tenantId, where the caller knows it (video analysis, for its tenant monthly limit). */
+  tenantId?: string | null;
 }
 
 /** One model's slice of a turn (chat-wonder-v2-api llm_usage.py's `by_model` row) -- a turn can
@@ -177,6 +179,7 @@ export function recordChatWonderUsage(call: FinishedCall): void {
     organizationId: call.usage?.organizationId,
     caseId: call.usage?.caseId ?? call.trace?.caseId ?? null,
     consultationId: call.usage?.consultationId ?? null,
+    tenantId: call.usage?.tenantId ?? null,
     durationMs: Date.now() - call.startedAt,
     success: call.success,
     chargedToUser: call.chargedToUser ?? true,

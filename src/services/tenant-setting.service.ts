@@ -63,7 +63,10 @@ export default class TenantSettingSvc {
     if (allowed) {
       // Imported here: the video queue reaches back into this service for the setting.
       const { default: VideoAnalysisSvc } = await import("./video-analysis.service");
-      await VideoAnalysisSvc.releaseHeld(tenant.id, VIDEO_HOLD_REASONS.bigVideo);
+      // Allowing big videos also lifts the user and tenant monthly limits here (holdReasonFor).
+      for (const reason of [VIDEO_HOLD_REASONS.bigVideo, VIDEO_HOLD_REASONS.userMonthlyLimit, VIDEO_HOLD_REASONS.tenantMonthlyLimit]) {
+        await VideoAnalysisSvc.releaseHeld(tenant.id, reason);
+      }
     }
   }
 

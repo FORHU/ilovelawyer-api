@@ -5413,7 +5413,8 @@ model ClientConversationUpload {
 /// re-drive. The document stays READY on its transcript the whole time.
 enum VideoAnalysisStatus {
   /// Queued, or held: the owner hasn't consented to AI processing, a big video in a tenant that
-  /// doesn't allow them, or the organization's monthly cap (see holdReason).
+  /// doesn't allow them, a user's or tenant's monthly limit, or the organization's monthly cap
+  /// (see holdReason).
   PENDING
   RUNNING
   /// Re-queued with a growing delay after retry_later or an error (nextAttemptAt).
@@ -5428,7 +5429,8 @@ model VideoAnalysisJob {
   id               String              @id @default(uuid())
   documentId       String              @unique
   status           VideoAnalysisStatus @default(PENDING)
-  /// Why a PENDING job is held: "CONSENT" | "BIG_VIDEO" | "ORG_MONTHLY_CAP". Null when just queued.
+  /// Why a PENDING job is held: "CONSENT" | "BIG_VIDEO" | "USER_MONTHLY_LIMIT" | "TENANT_MONTHLY_LIMIT" |
+  /// "ORG_MONTHLY_CAP". Null when just queued.
   holdReason       String?
   attempts         Int                 @default(0)
   nextAttemptAt    DateTime?

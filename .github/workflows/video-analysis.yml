@@ -1,0 +1,66 @@
+name: Video analysis
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/video-analysis.yml'
+      - 'prisma/**'
+      - 'src/services/video-analysis.service.ts'
+      - 'src/repositories/video-analysis.repository.ts'
+      - 'src/queues/video-analysis.queue.ts'
+      - 'src/utils/video-split.ts'
+      - 'src/utils/chat-wonder-video.ts'
+      - 'src/utils/chat-wonder-usage.ts'
+      - 'src/utils/upload-content.ts'
+      - 'src/constants/video-analysis.constants.ts'
+      - 'src/constants/llm-pricing.constants.ts'
+      - 'src/services/llm-usage.service.ts'
+      - 'src/repositories/llm-usage.repository.ts'
+      - 'src/repositories/document-chunk.repository.ts'
+      - 'src/services/document-extraction.service.ts'
+      - 'src/services/consent.service.ts'
+      - 'src/services/tenant-setting.service.ts'
+      - 'src/config.ts'
+      - 'test/video-analysis*.spec.ts'
+
+permissions:
+  contents: read
+
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: ilovelawyer_video_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/ilovelawyer_video_test
+      NODE_ENV: development
+      RUN_VIDEO_DB_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install ffmpeg (the split spec cuts real videos)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: npm ci
+      - run: npx prisma migrate deploy
+      - run: npx tsc --noEmit
+      - name: Video analysis specs
+        run: |
+          export FILE_TOKEN_SECRET="$(openssl rand -hex 32)"
+          export ACCESS_TOKEN_SECRET="$(openssl rand -hex 32)"
+          export REFRESH_TOKEN_SECRET="$(openssl rand -hex 32)"
+          npx mocha --exit --timeout 60000 --require ts-node/register \
+            --require ./test/support/security-audit-test-double.ts \
+            --require ./test/support/llm-usage-test-double.ts \
+            --require ./test/support/s3-head-test-double.ts \
+            --require ./test/support/fcm-test-double.ts \
+            test/video-analysis.spec.ts test/video-analysis-split.spec.ts test/video-analysis-chunks.spec.ts

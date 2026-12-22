@@ -75,6 +75,8 @@ export default class VideoAnalysisQueue {
         const stale = await VideoAnalysisRepo.findStale(STALE_AFTER_MS);
         for (const job of stale) await sendMessage(VIDEO_ANALYSIS_QUEUE_URL, job.documentId);
         if (stale.length) logger.info("Video analysis queue: re-sent stale jobs", { count: stale.length });
+        const released = await VideoAnalysisSvc.releaseMonthlyHolds();
+        if (released) logger.info("Video analysis queue: re-queued jobs held by last month's limits", { count: released });
       } catch (err) {
         logger.error("Video analysis queue: stale sweep failed", { err });
       }

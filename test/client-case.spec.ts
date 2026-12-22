@@ -849,6 +849,7 @@ describe("Client app cases", () => {
       "POST /cases/:caseId/documents",
       "DELETE /cases/:caseId/documents/:documentId",
       "GET /cases/:caseId/documents/:documentId/url",
+      "GET /cases/:caseId/documents/:documentId/video-analysis",
       "POST /cases/:caseId/uploads/presign",
       "POST /cases/:caseId/uploads/multipart/complete",
       "POST /cases/:caseId/uploads/cancel",

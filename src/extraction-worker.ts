@@ -11,7 +11,7 @@ import { verifyDocumentBucketRegion } from "./utils/s3";
 void verifyDocumentBucketRegion();
 
 DocumentExtractionQueue.start();
-// Run with VIDEO_ANALYSIS_IN_API=false on the API to have only this process analyze videos: a
+// The API leaves videos to this process unless VIDEO_ANALYSIS_IN_API=true: a
 // video's split needs about twice the file in temp disk.
 VideoAnalysisQueue.start();
 logger.info("Document extraction worker started");
