@@ -947,10 +947,12 @@ export default class ChatSvc {
     // problem this replaces. The sender's own preferredLanguage is the tie-breaker when Jev is
     // unsure, so an uncertain read never silently forces English on a non-English speaker; it is
     // only looked up on turns that were actually triaged.
-    const senderPreferredLanguage = triage
+    // The sender's UI language, when the client sent one, decides outright: the reply is written in
+    // the language the lawyer is reading the app in, whatever language this message was typed in.
+    const senderPreferredLanguage = triage && !job.uiLanguage
       ? await AuthRepo.findPreferredLanguage(userId).catch(() => null)
       : undefined;
-    const replyLanguage = resolveReplyLanguage(triage, senderPreferredLanguage);
+    const replyLanguage = job.uiLanguage ?? resolveReplyLanguage(triage, senderPreferredLanguage);
     // Separate from replyLanguage: decisions and reasoning follow the UI language, not the language
     // this one message happened to be typed in.
     const analysisLanguage = await resolveAnalysisLanguage({ uiLanguage: job.uiLanguage, caseId: effectiveCaseId, tenantCode });
