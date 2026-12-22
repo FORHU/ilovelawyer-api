@@ -259,3 +259,22 @@ describe("ChatTerminalEditSvc.propose explains every skip in the log", () => {
     expect(gate?.meta).to.include({ probability: 0.42, threshold: 0.6 });
   });
 });
+
+describe("ChatTerminalEditSvc.catalog names items whose name isn't a field", () => {
+  it("lists a contradiction, a missing item and a document's evidence rating with their names", async () => {
+    panes({
+      contradiction: [{ id: "x-1", factKey: "shipment date", leftValue: "1 June", rightValue: "1 July", status: "OPEN", resolutionNote: null }],
+      missingEvidence: [{ id: "m-1", label: "Bank confirmation for the fourth payment", status: "OPEN", resolutionNote: null }],
+      evidenceRating: [{ id: "d-1", name: "02_Complaint_Affidavit_Daniel_Romano.docx", needsVerify: true, privilegeStatus: "NONE" }],
+      witness: [{ id: "w-1", name: "Daniel Romano", status: "OUTSTANDING" }],
+    });
+    const { entries } = await ChatTerminalEditSvc.catalog("c-1", "the bank confirmation is no longer missing");
+    const first = (target: string) => entries.find((e) => e.target === target)!.items[0];
+    expect(first("contradiction").label).to.equal("shipment date: 1 June vs 1 July");
+    expect(first("missingEvidence").label).to.equal("Bank confirmation for the fourth payment");
+    expect(first("evidenceRating").label).to.equal("02_Complaint_Affidavit_Daniel_Romano.docx");
+    // A name that is already one of the fields isn't repeated.
+    expect(first("witness")).to.not.have.property("label");
+    expect(terminalEditInstruction()).to.include('"label", "in" and "source" only help recognise it');
+  });
+});

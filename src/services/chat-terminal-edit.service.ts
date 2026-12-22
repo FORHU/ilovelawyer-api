@@ -204,7 +204,11 @@ export default class ChatTerminalEditSvc {
         }
         const within = adapter.within?.(row) ?? null;
         const source = typeof row.documentId === "string" ? (docNames.get(row.documentId) ?? null) : null;
-        return { values, within, source, hay: rowHaystack([titleOf(adapter, row), ...Object.values(values), within, source]) };
+        // An item whose name isn't one of its editable fields (a contradiction, a decision, the
+        // document an evidence rating is for) is listed with its name, or nothing would say which it is.
+        const title = titleOf(adapter, row);
+        const label = values[adapter.titleField] === undefined ? title : null;
+        return { values, label, within, source, hay: rowHaystack([title, ...Object.values(values), within, source]) };
       });
     });
     const { picked } = rankCatalogRows(
@@ -217,12 +221,13 @@ export default class ChatTerminalEditSvc {
       const listed = picked[i].map((index, n) => {
         const ref = `${adapter.key}:${n + 1}`;
         items.set(ref, { adapter, row: lists[i][index] });
-        const { values, within, source } = shown[i][index];
+        const { values, label, within, source } = shown[i][index];
         const cutValues = Object.fromEntries(
           Object.entries(values).map(([k, v]) => [k, typeof v === "string" ? cut(v, EDIT_CATALOG_VALUE_MAX_CHARS) : v]),
         ) as Record<string, EditValue>;
         return {
           ref,
+          ...(label && { label: cut(label, EDIT_CATALOG_VALUE_MAX_CHARS) }),
           ...(within && { in: cut(within, EDIT_CATALOG_VALUE_MAX_CHARS) }),
           ...(source && { source: cut(source, EDIT_CATALOG_VALUE_MAX_CHARS) }),
           values: cutValues,
