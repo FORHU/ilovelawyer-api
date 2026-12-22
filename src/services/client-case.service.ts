@@ -507,12 +507,12 @@ export default class ClientCaseSvc {
   /** The chat, oldest first. `replying` is true while the AI is still answering the last message,
    * so the app shows it's typing until chat:done or chat:error arrives over the socket. Reads the
    * intake pipeline's own table (IntakeMessage) — never Message/Consultation. */
-  static async listMessages(workspace: ClientWorkspace, userId: string, caseId: string) {
+  static async listMessages(workspace: ClientWorkspace, userId: string, caseId: string, includeAccount = false) {
     // consultationOf used to do this ownership check as a side effect of resolving a
     // consultationId; IntakeChatSvc.listMessages needs no such resolution, so the check has to be
     // explicit here now.
     await ClientCaseSvc.load(workspace, caseId);
-    return IntakeChatSvc.listMessages(workspace, userId, caseId);
+    return IntakeChatSvc.listMessages(workspace, userId, caseId, includeAccount);
   }
 
   /** Asks the AI. The answer is generated in the background, on the intake

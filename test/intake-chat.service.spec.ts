@@ -51,7 +51,9 @@ describe("legacy Interview job delivery", () => {
   it("passes the typed account and selected documents to the shared writer, publishing its approved result", async () => {
     await IntakeChatSvc.processIntakeGenerationJob(job);
     expect(calls).to.have.length(1);
-    expect(calls[0].slice(1)).to.deep.equal(["account-thread", { id: job.jobId, text: job.userInput, documentIds: job.documentIds },
+    const { onStep, ...options } = calls[0][4];
+    expect(onStep).to.be.a("function");
+    expect([...calls[0].slice(1, 4), options]).to.deep.equal(["account-thread", { id: job.jobId, text: job.userInput, documentIds: job.documentIds },
       job.caseId, { reservation: { caseId: job.caseId, audioKey: undefined } }]);
     expect(events.map(e => e.event)).to.deep.equal(["chat:started", "chat:done"]);
     expect(events[1].payload.assistantMessageId).to.equal("reply");
