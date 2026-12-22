@@ -4,12 +4,14 @@ import { VideoAnalysisJob, VideoAnalysisSegment, VideoAnalysisStatus } from "@pr
 import prisma from "../lib/prisma";
 import { sendMessage } from "../lib/sqs";
 import { emitToUser, type VideoProgressPayload } from "../lib/socket";
-import { VIDEO_ANALYSIS_QUEUE_URL, VIDEO_ORG_MONTHLY_CAP_ENABLED, VIDEO_TENANT_MONTHLY_LIMIT_USD, VIDEO_USER_MONTHLY_LIMIT_USD } from "../config";
+import { AWS_S3_BUCKET, VIDEO_ANALYSIS_QUEUE_URL, VIDEO_ORG_MONTHLY_CAP_ENABLED, VIDEO_TENANT_MONTHLY_LIMIT_USD, VIDEO_USER_MONTHLY_LIMIT_USD } from "../config";
 import {
   VIDEO_BIG_COST_USD,
   VIDEO_CUT_MAX_ATTEMPTS,
   VIDEO_CUT_POLL_MS,
   VIDEO_CUT_WAIT_MAX_MS,
+  VIDEO_FRAME_FPS,
+  VIDEO_FRAME_QUALITY,
   VIDEO_COST_PER_MINUTE_USD,
   VIDEO_DOCUMENT_EXTENSIONS,
   VIDEO_DOCUMENT_MIME_TYPES,
@@ -22,14 +24,13 @@ import {
   VIDEO_SEGMENT_CONCURRENCY,
   VIDEO_SEGMENT_OVERLAP_SECONDS,
   VIDEO_SEGMENT_SECONDS,
-  VIDEO_SEGMENT_URL_TTL_S,
 } from "../constants";
 import VideoAnalysisRepo, { type VideoDocument } from "../repositories/video-analysis.repository";
 import DocumentChunkRepo, { type NewChunk } from "../repositories/document-chunk.repository";
-import { getPresignedGetUrl, s3UriForKey } from "../utils/s3";
+import { listS3Objects, s3UriForKey } from "../utils/s3";
 import { createMediaConvertJob, getMediaConvertJob, isMediaConvertConfigured, segmentJobSettings } from "../lib/mediaconvert";
 import { UnreadableVideoError, formatClock, planSegments, probeS3Video } from "../utils/video-split";
-import { analyzeVideoSegment, finalVideoAnalysis, type VideoCallResult, type VideoUsageOwner } from "../utils/chat-wonder-video";
+import { analyzeVideoSegment, finalVideoAnalysis, mediaBody, type SegmentMedia, type VideoCallResult, type VideoUsageOwner } from "../utils/chat-wonder-video";
 import { chunkPages } from "../utils/chunking";
 import { embedTexts } from "../utils/embedding";
 import logger from "../utils/logger";
@@ -135,6 +136,43 @@ function tenantOf(doc: VideoDocument): string | null {
 
 function ownerOf(doc: VideoDocument): VideoUsageOwner {
   return { userId: doc.userId, organizationId: doc.organizationId, caseId: doc.caseId, consultationId: doc.consultationId, tenantId: tenantOf(doc) };
+}
+
+/** Where MediaConvert writes one segment: the MP4, the still frames and the sound. */
+export function segmentKeys(documentId: string, index: number) {
+  const dir = `video-segments/${documentId}/${index}`;
+  return {
+    video: `${dir}.mp4`,
+    videoBase: dir,
+    framesBase: `${dir}/frames/frame`,
+    /** Frames are `<framesPrefix><7 digits>.jpg`. */
+    framesPrefix: `${dir}/frames/frame.`,
+    audio: `${dir}/audio.m4a`,
+    audioBase: `${dir}/audio`,
+  };
+}
+
+/** The numbers of the frame files MediaConvert wrote under a prefix: how many, and the first. */
+export function frameRange(keys: string[], framesPrefix: string): { first: number; count: number } {
+  const numbers = keys
+    .filter((k) => k.startsWith(framesPrefix) && k.endsWith(".jpg"))
+    .map((k) => Number(k.slice(framesPrefix.length, -4)))
+    .filter((n) => Number.isInteger(n) && n >= 0)
+    .sort((a, b) => a - b);
+  return { first: numbers[0] ?? 0, count: numbers.length };
+}
+
+/** One segment's frames and sound, as chat-wonder is told where to read them. */
+export function segmentMedia(doc: { id: string }, job: Pick<VideoAnalysisJob, "hasAudio">, seg: Pick<VideoAnalysisSegment, "segmentIndex" | "frameFirstIndex" | "frameCount">): SegmentMedia {
+  const keys = segmentKeys(doc.id, seg.segmentIndex);
+  return {
+    bucket: AWS_S3_BUCKET,
+    framesKeyPrefix: keys.framesPrefix,
+    frameFirstIndex: seg.frameFirstIndex,
+    frameCount: seg.frameCount,
+    fps: VIDEO_FRAME_FPS,
+    audioKey: job.hasAudio ? keys.audio : null,
+  };
 }
 
 /** Whether `spent` plus this video's remaining estimate goes over `limitUsd` (0 = no limit). */
@@ -246,15 +284,15 @@ export default class VideoAnalysisSvc {
       status: job.status,
       analysisReady: job.status === VideoAnalysisStatus.DONE,
       model: VIDEO_MODEL,
-      segments: await Promise.all(
-        segments.map(async (s) => ({
-          index: s.segmentIndex,
-          startSec: s.startSec,
-          endSec: s.endSec,
-          timeline: s.timeline,
-          url: await getPresignedGetUrl(s.s3Key, VIDEO_SEGMENT_URL_TTL_S),
-        })),
-      ),
+      // Each finished segment's frames and sound, for a closer look: chat-wonder reads the frames
+      // for the range a question is about, and never a video file.
+      segments: segments.map((s) => ({
+        index: s.segmentIndex,
+        startSec: s.startSec,
+        endSec: s.endSec,
+        timeline: s.timeline,
+        ...(s.cutReady ? { media: mediaBody(segmentMedia({ id: documentId }, job, s)) } : {}),
+      })),
     };
   }
 
@@ -416,13 +454,14 @@ export default class VideoAnalysisSvc {
   }
 
   /** Plans the overlapping segments, writes a row for each, and has MediaConvert cut each one
-   * from the original in S3 to video-segments/<documentId>/<index>.mp4 (H.264/AAC). Nothing is
-   * downloaded: MediaConvert reads and writes S3 itself. */
+   * from the original in S3 into video-segments/<documentId>/<index>: an H.264/AAC MP4, still
+   * frames (VIDEO_FRAME_FPS a second) and its sound. Nothing is downloaded: MediaConvert reads and
+   * writes S3 itself. */
   private static async planCuts(job: VideoAnalysisJob, doc: VideoDocument): Promise<VideoAnalysisJob> {
     const planned = planSegments(job.durationSec ?? 0, VIDEO_SEGMENT_SECONDS, VIDEO_SEGMENT_OVERLAP_SECONDS);
     await VideoAnalysisRepo.createSegments(
       job.id,
-      planned.map((p) => ({ segmentIndex: p.index, startSec: p.startSec, endSec: p.endSec, s3Key: `video-segments/${doc.id}/${p.index}.mp4` })),
+      planned.map((p) => ({ segmentIndex: p.index, startSec: p.startSec, endSec: p.endSec, s3Key: segmentKeys(doc.id, p.index).video })),
     );
     const updated = await VideoAnalysisRepo.update(job.id, {});
     for (const seg of await VideoAnalysisRepo.listSegments(job.id)) await VideoAnalysisSvc.submitCut(updated, doc, seg);
@@ -436,14 +475,19 @@ export default class VideoAnalysisSvc {
     if (!doc.file?.s3Key) throw new Error("The video's file is gone");
     const attempt = seg.cutAttempts + 1;
     const last = seg.segmentIndex === job.segmentCount - 1;
+    const keys = segmentKeys(doc.id, seg.segmentIndex);
     const cutJobId = await createMediaConvertJob(
       segmentJobSettings({
         inputUri: s3UriForKey(doc.file.s3Key),
         startSec: seg.startSec,
         endSec: last ? null : seg.endSec,
-        outputUriBase: s3UriForKey(seg.s3Key.replace(/\.mp4$/, "")),
+        videoUriBase: s3UriForKey(keys.videoBase),
+        framesUriBase: s3UriForKey(keys.framesBase),
+        audioUriBase: s3UriForKey(keys.audioBase),
         hasAudio: job.hasAudio ?? false,
         videoHeight: job.videoHeight,
+        fps: VIDEO_FRAME_FPS,
+        frameQuality: VIDEO_FRAME_QUALITY,
       }),
       `${job.id}:${seg.segmentIndex}:${attempt}`,
       { documentId: doc.id, videoAnalysisJobId: job.id, segmentIndex: String(seg.segmentIndex) },
@@ -463,12 +507,22 @@ export default class VideoAnalysisSvc {
         continue;
       }
       const cut = await getMediaConvertJob(seg.cutJobId);
+      let failed = cut.status === "ERROR" || cut.status === "CANCELED" ? cut.error ?? cut.status : null;
       if (cut.status === "COMPLETE") {
-        Object.assign(seg, await VideoAnalysisRepo.updateSegment(seg.id, { cutReady: true }));
-      } else if (cut.status === "ERROR" || cut.status === "CANCELED") {
-        logger.warn("Video analysis: a segment cut failed", { documentId: doc.id, segmentIndex: seg.segmentIndex, attempt: seg.cutAttempts, error: cut.error });
+        // The frames are what the model reads: count them once, from S3's own listing.
+        const prefix = segmentKeys(doc.id, seg.segmentIndex).framesPrefix;
+        const frames = frameRange((await VideoAnalysisSvc.listKeys(prefix)).map((o) => o.key), prefix);
+        if (frames.count > 0) {
+          Object.assign(seg, await VideoAnalysisRepo.updateSegment(seg.id, { cutReady: true, frameCount: frames.count, frameFirstIndex: frames.first }));
+        } else {
+          failed = "MediaConvert finished but saved no frames";
+        }
+      }
+      if (failed) {
+        const cutError = failed;
+        logger.warn("Video analysis: a segment cut failed", { documentId: doc.id, segmentIndex: seg.segmentIndex, attempt: seg.cutAttempts, error: cutError });
         if (seg.cutAttempts >= VIDEO_CUT_MAX_ATTEMPTS) {
-          return `MediaConvert could not cut segment ${seg.segmentIndex + 1} after ${seg.cutAttempts} tries: ${cut.error ?? cut.status}`;
+          return `MediaConvert could not cut segment ${seg.segmentIndex + 1} after ${seg.cutAttempts} tries: ${cutError}`;
         }
         await VideoAnalysisSvc.submitCut(job, doc, seg);
       }
@@ -504,6 +558,8 @@ export default class VideoAnalysisSvc {
 
   /** Seam for the spec: how long a run waits between checks on MediaConvert. */
   static cutPollMs = VIDEO_CUT_POLL_MS;
+  /** Seam for the spec: S3's listing of a prefix. */
+  static listKeys = listS3Objects;
 
   /** Sends `ready` segments to the model. Null when they all finished; otherwise the outcome. */
   private static async analyzeSegments(
@@ -535,7 +591,7 @@ export default class VideoAnalysisSvc {
         }
         const result = await analyzeVideoSegment(
           {
-            segmentUrl: await getPresignedGetUrl(seg.s3Key, VIDEO_SEGMENT_URL_TTL_S),
+            media: segmentMedia(doc, job, seg),
             index: seg.segmentIndex,
             startSec: seg.startSec,
             endSec: seg.endSec,
@@ -587,7 +643,7 @@ export default class VideoAnalysisSvc {
         timelines: segments.map((s) => ({ index: s.segmentIndex, startSec: s.startSec, endSec: s.endSec, timeline: s.timeline ?? "" })),
         transcript,
         caseContext: await VideoAnalysisSvc.caseContext(doc.caseId),
-        segmentUrls: await Promise.all(segments.map((s) => getPresignedGetUrl(s.s3Key, VIDEO_SEGMENT_URL_TTL_S))),
+        media: segments.map((s) => segmentMedia(doc, job, s)),
         filename: doc.name,
         idempotencyKey: `${jobId}:final`,
       },

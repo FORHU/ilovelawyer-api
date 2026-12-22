@@ -1,8 +1,8 @@
 # Video analysis queue, its dead-letter queue, the alert when a job lands there (video analysis
 # plan, "Dead-letter queue"), and the AWS Elemental MediaConvert role that cuts videos in S3.
 # Not deployed by CI: create the stack once per environment, then set VIDEO_ANALYSIS_QUEUE_URL,
-# VIDEO_ANALYSIS_DLQ_URL and MEDIACONVERT_ROLE_ARN from its outputs, and attach the AppPolicy
-# output to the role or user the API and extraction worker run as.
+# VIDEO_ANALYSIS_DLQ_URL and MEDIACONVERT_ROLE_ARN from its outputs, attach the AppPolicy output
+# to the role or user the API and extraction worker run as, and ChatWonderReadPolicy to chat-wonder's.
 #
 #   aws cloudformation deploy --stack-name dev-video-analysis \
 #     --template-file infra/video-analysis-queue.yml --capabilities CAPABILITY_IAM \
@@ -184,6 +184,18 @@ Resources:
             Condition:
               StringEquals: { "iam:PassedToService": mediaconvert.amazonaws.com }
 
+  # Attach to the role or user chat-wonder runs as: it reads the still frames and sound of the
+  # segments the model asks about (video-segments/), and nothing else in the bucket.
+  ChatWonderReadPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub "arn:aws:s3:::${DocumentBucket}/video-segments/*"
+
 Outputs:
   QueueUrl:
     Description: VIDEO_ANALYSIS_QUEUE_URL
@@ -197,3 +209,6 @@ Outputs:
   AppPolicyArn:
     Description: Attach to the API's and the extraction worker's role or user
     Value: !Ref AppPolicy
+  ChatWonderReadPolicyArn:
+    Description: Attach to chat-wonder's role or user
+    Value: !Ref ChatWonderReadPolicy

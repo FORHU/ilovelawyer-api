@@ -51,6 +51,8 @@ CREATE TABLE "VideoAnalysisSegment" (
     "cutJobId" TEXT,
     "cutReady" BOOLEAN NOT NULL DEFAULT false,
     "cutAttempts" INTEGER NOT NULL DEFAULT 0,
+    "frameCount" INTEGER NOT NULL DEFAULT 0,
+    "frameFirstIndex" INTEGER NOT NULL DEFAULT 0,
     "timeline" TEXT,
     "tokensIn" INTEGER NOT NULL DEFAULT 0,
     "tokensOut" INTEGER NOT NULL DEFAULT 0,

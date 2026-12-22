@@ -140,8 +140,31 @@ async function callVideoEndpoint<T>(
   }
 }
 
+/** Where one segment's frames and sound are in S3, for chat-wonder to read the ones the model asks
+ * for (chat-wonder reads video-segments/ with its own read-only access: infra ChatWonderReadPolicy).
+ * Frame n (first_index <= n < first_index + count) is
+ * `<frames_key_prefix><n, 7 digits>.jpg`, taken (n - first_index) / fps seconds after start_sec.
+ * No video file is sent: nothing has to decode video. */
+export interface SegmentMedia {
+  bucket: string;
+  framesKeyPrefix: string;
+  frameFirstIndex: number;
+  frameCount: number;
+  fps: number;
+  /** Null when the video has no sound. */
+  audioKey: string | null;
+}
+
+export function mediaBody(m: SegmentMedia) {
+  return {
+    bucket: m.bucket,
+    frames: { key_prefix: m.framesKeyPrefix, first_index: m.frameFirstIndex, count: m.frameCount, fps: m.fps, digits: 7, extension: "jpg" },
+    audio_key: m.audioKey,
+  };
+}
+
 export interface SegmentRequest {
-  segmentUrl: string;
+  media: SegmentMedia;
   index: number;
   startSec: number;
   endSec: number;
@@ -159,7 +182,7 @@ export function analyzeVideoSegment(req: SegmentRequest, owner: VideoUsageOwner)
   return callVideoEndpoint(
     "/api/legal/analyze-video-segment",
     {
-      segment_url: req.segmentUrl,
+      media: mediaBody(req.media),
       index: req.index,
       start_sec: req.startSec,
       end_sec: req.endSec,
@@ -178,7 +201,8 @@ export interface FinalAnalysisRequest {
   timelines: { index: number; startSec: number; endSec: number; timeline: string }[];
   transcript: string;
   caseContext: string;
-  segmentUrls: string[];
+  /** Each segment's frames and sound, in segment order, for the second look at key moments. */
+  media: SegmentMedia[];
   filename: string;
   /** `<jobId>:final`, as for a segment. */
   idempotencyKey?: string;
@@ -194,7 +218,7 @@ export function finalVideoAnalysis(req: FinalAnalysisRequest, owner: VideoUsageO
       timelines,
       transcript: req.transcript,
       case_context: req.caseContext,
-      segment_urls: req.segmentUrls,
+      segments_media: req.media.map(mediaBody),
       filename: req.filename,
       ...(req.idempotencyKey ? { idempotency_key: req.idempotencyKey } : {}),
     },

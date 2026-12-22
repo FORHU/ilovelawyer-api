@@ -33,8 +33,9 @@ export default class DocumentChunkCtrl {
   }
 
   /** GET /api/v1/case-document/:caseDocumentId/video-segments — for chat-wonder's
-   * analyze_case_video tool: the video's segment time ranges and timelines, with a short-lived URL
-   * for each segment file, so a follow-up question reads only the one or two segments it is about.
+   * analyze_case_video tool: the video's segment time ranges and timelines, with where each
+   * segment's still frames and sound are in S3, so a follow-up question reads only the frames of
+   * the one or two segments it is about.
    * Same scope rule as the by-id route. A video with no analysis (a KR video, or one not analyzed
    * yet) has no segments, and the tool tells the model only the transcript is available. */
   static async videoSegments(req: Request, res: Response) {

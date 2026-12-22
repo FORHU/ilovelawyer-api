@@ -32,15 +32,30 @@ export interface SegmentCut {
   startSec: number;
   /** Null for the last segment: to the end of the video. */
   endSec: number | null;
-  /** s3:// address of the output without its extension: MediaConvert adds ".mp4". */
-  outputUriBase: string;
+  /** s3:// addresses without extensions: MediaConvert adds them. The video becomes
+   * `<videoUriBase>.mp4`, the frames `<framesUriBase>.0000000.jpg` and on, and the sound
+   * `<audioUriBase>.m4a`. */
+  videoUriBase: string;
+  framesUriBase: string;
+  audioUriBase: string;
   hasAudio: boolean;
   /** The original's picture height, when known: taller pictures are scaled down to 720. */
   videoHeight: number | null;
+  /** Still frames a second. */
+  fps: number;
+  /** JPEG quality, 1 to 100. */
+  frameQuality: number;
 }
 
-/** One segment of a video, cut exactly at its start and end and converted to H.264/AAC in MP4,
- * whatever the original's container or codec. */
+const AAC = { Codec: "AAC" as const, AacSettings: { Bitrate: 96_000, CodingMode: "CODING_MODE_2_0" as const, SampleRate: 48_000 } };
+
+function fileGroup(name: string, destination: string, output: NonNullable<NonNullable<JobSettings["OutputGroups"]>[number]["Outputs"]>[number]) {
+  return { Name: name, OutputGroupSettings: { Type: "FILE_GROUP_SETTINGS" as const, FileGroupSettings: { Destination: destination } }, Outputs: [output] };
+}
+
+/** One segment of a video, cut exactly at its start and end, as three outputs in S3: the segment
+ * as H.264/AAC MP4 (for people and the chat tool), still JPEG frames at `fps` (what the model
+ * reads), and its sound as .m4a (what the model hears). Whatever the original's container or codec. */
 export function segmentJobSettings(cut: SegmentCut): JobSettings {
   const scale = cut.videoHeight != null && cut.videoHeight > SEGMENT_MAX_HEIGHT ? { Height: SEGMENT_MAX_HEIGHT } : {};
   return {
@@ -55,32 +70,31 @@ export function segmentJobSettings(cut: SegmentCut): JobSettings {
       },
     ],
     OutputGroups: [
-      {
-        Name: "File Group",
-        OutputGroupSettings: { Type: "FILE_GROUP_SETTINGS", FileGroupSettings: { Destination: cut.outputUriBase } },
-        Outputs: [
-          {
-            ContainerSettings: { Container: "MP4", Mp4Settings: {} },
-            VideoDescription: {
-              ...scale,
-              CodecSettings: {
-                Codec: "H_264",
-                H264Settings: { RateControlMode: "QVBR", QvbrSettings: { QvbrQualityLevel: 7 }, MaxBitrate: 5_000_000, SceneChangeDetect: "ENABLED" },
-              },
-            },
-            ...(cut.hasAudio
-              ? {
-                  AudioDescriptions: [
-                    {
-                      AudioSourceName: "Audio Selector 1",
-                      CodecSettings: { Codec: "AAC", AacSettings: { Bitrate: 96_000, CodingMode: "CODING_MODE_2_0", SampleRate: 48_000 } },
-                    },
-                  ],
-                }
-              : {}),
+      fileGroup("Video", cut.videoUriBase, {
+        ContainerSettings: { Container: "MP4", Mp4Settings: {} },
+        VideoDescription: {
+          ...scale,
+          CodecSettings: {
+            Codec: "H_264",
+            H264Settings: { RateControlMode: "QVBR", QvbrSettings: { QvbrQualityLevel: 7 }, MaxBitrate: 5_000_000, SceneChangeDetect: "ENABLED" },
           },
-        ],
-      },
+        },
+        ...(cut.hasAudio ? { AudioDescriptions: [{ AudioSourceName: "Audio Selector 1", CodecSettings: AAC }] } : {}),
+      }),
+      // Frame capture must share a job with a regular output (MediaConvert's rule): the MP4 above.
+      fileGroup("Frames", cut.framesUriBase, {
+        ContainerSettings: { Container: "RAW" },
+        VideoDescription: {
+          ...scale,
+          CodecSettings: {
+            Codec: "FRAME_CAPTURE",
+            FrameCaptureSettings: { FramerateNumerator: cut.fps, FramerateDenominator: 1, MaxCaptures: 10_000_000, Quality: cut.frameQuality },
+          },
+        },
+      }),
+      ...(cut.hasAudio
+        ? [fileGroup("Audio", cut.audioUriBase, { Extension: "m4a", ContainerSettings: { Container: "MP4", Mp4Settings: {} }, AudioDescriptions: [{ AudioSourceName: "Audio Selector 1", CodecSettings: AAC }] })]
+        : []),
     ],
   };
 }

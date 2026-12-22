@@ -20,6 +20,13 @@ export const VIDEO_SEGMENT_CONCURRENCY = Number(process.env.VIDEO_SEGMENT_CONCUR
  * them in S3), so a run is mostly waiting on chat-wonder. */
 export const VIDEO_JOB_CONCURRENCY = Number(process.env.VIDEO_JOB_CONCURRENCY) || 3;
 
+/** Still frames MediaConvert saves of each segment, a second, when it cuts it. gpt-6.3-astra reads
+ * the frames (and the segment's audio) for the time ranges it asks about; chat-wonder only picks
+ * the files, so no server decodes video. To tune in Step 0. */
+export const VIDEO_FRAME_FPS = Number(process.env.VIDEO_FRAME_FPS) || 2;
+/** JPEG quality of those frames (1 to 100). */
+export const VIDEO_FRAME_QUALITY = 80;
+
 /** Tries at cutting one segment with MediaConvert before the job fails for good. */
 export const VIDEO_CUT_MAX_ATTEMPTS = 3;
 /** How often a run checks on MediaConvert while it waits for segments to be cut. */
@@ -53,8 +60,6 @@ export const VIDEO_COST_PER_MINUTE_USD = Number(process.env.VIDEO_COST_PER_MINUT
  * (the "Allow big videos" setting in ilovelawyer-admin). About an hour of footage. */
 export const VIDEO_BIG_COST_USD = Number(process.env.VIDEO_BIG_COST_USD) || 25;
 
-/** How long a presigned segment URL handed to chat-wonder lasts. */
-export const VIDEO_SEGMENT_URL_TTL_S = 60 * 60;
 /** One segment call: a segment is a few minutes, read through video_read, retried inside chat-wonder. */
 export const VIDEO_SEGMENT_TIMEOUT_MS = 15 * 60_000;
 /** The final analysis makes several calls (chapters, draft, second looks, timestamp check). */

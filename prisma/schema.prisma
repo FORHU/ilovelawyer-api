@@ -5473,26 +5473,30 @@ model VideoAnalysisJob {
 
 /// One segment of a split video: written when the video is split, filled in as it finishes.
 model VideoAnalysisSegment {
-  id           String    @id @default(uuid())
-  jobId        String
-  segmentIndex Int
+  id              String    @id @default(uuid())
+  jobId           String
+  segmentIndex    Int
   /// The segment's start and end in the full video. AWS Elemental MediaConvert cuts it there
   /// exactly (it re-encodes, so cuts needn't fall on keyframes).
-  startSec     Float
-  endSec       Float
+  startSec        Float
+  endSec          Float
   /// video-segments/<documentId>/<index>.mp4, written by MediaConvert straight from the original in S3.
-  s3Key        String
+  s3Key           String
   /// The MediaConvert job cutting this segment; cutReady once it finished. A failed cut is
   /// submitted again, up to VIDEO_CUT_MAX_ATTEMPTS times.
-  cutJobId     String?
-  cutReady     Boolean   @default(false)
-  cutAttempts  Int       @default(0)
-  timeline     String?   @db.Text
-  tokensIn     Int       @default(0)
-  tokensOut    Int       @default(0)
-  costUsd      Float     @default(0)
-  finishedAt   DateTime?
-  createdAt    DateTime  @default(now())
+  cutJobId        String?
+  cutReady        Boolean   @default(false)
+  cutAttempts     Int       @default(0)
+  /// The still frames MediaConvert saved (video-segments/<documentId>/<index>/frames/frame.NNNNNNN.jpg,
+  /// VIDEO_FRAME_FPS a second): how many, and the number of the first. Read from S3 once the cut finished.
+  frameCount      Int       @default(0)
+  frameFirstIndex Int       @default(0)
+  timeline        String?   @db.Text
+  tokensIn        Int       @default(0)
+  tokensOut       Int       @default(0)
+  costUsd         Float     @default(0)
+  finishedAt      DateTime?
+  createdAt       DateTime  @default(now())
 
   job VideoAnalysisJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
 
