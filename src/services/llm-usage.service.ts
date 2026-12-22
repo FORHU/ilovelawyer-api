@@ -37,6 +37,14 @@ export interface LlmUsageEntry {
   /** False to record a call without charging it to the user (LlmUsage.chargedToUser): a
    * video-analysis retry caused by an empty or cut-off model output. Defaults to true. */
   chargedToUser?: boolean;
+  /** The tenant to file the row under when its user, organization, case and consultation name none (the
+   * database's tenant stamp goes by those first). */
+  tenantId?: string | null;
+}
+
+/** A graphify usage report, recorded once per `graphifyUsageId` however often graphify sends it. */
+export interface GraphifyUsageEntry extends LlmUsageEntry {
+  graphifyUsageId: string;
 }
 
 interface UsageTotals {
@@ -104,6 +112,16 @@ export default class LlmUsageSvc {
     }
   }
 
+  /** Records a graphify usage report once. Unlike record() it is awaited and throws when the row can't be
+   * written, so the callback fails and graphify sends the report again; a resent report whose id is already
+   * recorded writes nothing. True when this call wrote the row, false when the id was already recorded. */
+  static async recordGraphifyReport(entry: GraphifyUsageEntry): Promise<boolean> {
+    const row = { ...LlmUsageSvc.buildRow(entry), graphifyUsageId: entry.graphifyUsageId };
+    const written = await LlmUsageRepo.createOnce(row);
+    if (written && row.caseId) void EngagementAiBudgetSvc.checkThresholds(row.caseId, row.estimatedCostUsd ?? 0);
+    return written;
+  }
+
   /** Records one Jev call, as reported by jevAsk's usage hook (#403, #407). Rows are named
    * `jev:<feature>` so a Jev check never shares a feature name with a Chat Wonder generation
    * (`mind-map` vs `mindMap`) in the admin breakdown. Attribution comes from the usage scope and
@@ -161,6 +179,7 @@ export default class LlmUsageSvc {
       durationMs: entry.durationMs ?? null,
       success: entry.success ?? true,
       chargedToUser: entry.chargedToUser ?? true,
+      tenantId: entry.tenantId ?? null,
     };
   }
 

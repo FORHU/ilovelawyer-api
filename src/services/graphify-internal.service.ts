@@ -50,15 +50,20 @@ export default class GraphifyInternalSvc {
     return DocumentChunkRepo.findTextPage(id, after, limit);
   }
 
-  /** Graphify finished a change to a case's graph: tells the client's open app to fetch it again.
-   * `rawBody` is already signature-checked. False for a body that isn't a graph.updated callback. */
+  /** Graphify finished a change to a case's graph: tells the client's open app to fetch it again, and records
+   * luna's tokens when the callback carries them. `rawBody` is already signature-checked. False for a body that
+   * isn't a graph.updated callback. A report with a `usageId` is recorded once however often graphify resends it,
+   * and a failed write throws (the callback answers 500, so graphify sends it again). A report without one, from
+   * an older graphify, is recorded as before, without waiting. */
   static async graphUpdated(rawBody: string): Promise<boolean> {
     const value = parseGraphifyCallback(rawBody);
     if (!value) return false;
     const owner = await prisma.case.findUnique({ where: { id: value.caseId }, select: { userId: true, organizationId: true } });
+    if (owner?.userId) emitToUser(owner.userId, GRAPHIFY_CASE_EVENT, { caseId: value.caseId, documentId: value.documentId ?? null });
+    else logger.info("Graphify: callback for a case with no owner", { caseId: value.caseId });
     if (value.usage) {
       // Graphify calls OpenAI directly (not through Chat Wonder), so these are the provider's own numbers.
-      LlmUsageSvc.record({
+      const entry = {
         provider: LlmProvider.OPENAI,
         via: value.usage.batch ? "batch" : "direct",
         source: LlmUsageSource.REPORTED,
@@ -70,10 +75,22 @@ export default class GraphifyInternalSvc {
         userId: owner?.userId ?? null,
         organizationId: owner?.organizationId ?? null,
         caseId: owner ? value.caseId : null,
-      });
+        // The database files the row under its case's tenant; this one counts when the case is gone.
+        tenantId: await GraphifyInternalSvc.tenantIdOf(value.tenantCode),
+      };
+      if (!value.usageId) LlmUsageSvc.record(entry);
+      else if (!(await LlmUsageSvc.recordGraphifyReport({ ...entry, graphifyUsageId: value.usageId }))) {
+        logger.info("Graphify: usage report already recorded", { caseId: value.caseId, usageId: value.usageId });
+      }
     }
-    if (owner?.userId) emitToUser(owner.userId, GRAPHIFY_CASE_EVENT, { caseId: value.caseId, documentId: value.documentId ?? null });
-    else logger.info("Graphify: callback for a case with no owner", { caseId: value.caseId });
     return true;
+  }
+
+  /** The Tenant.id for graphify's tenant code; null when it sent none or names no tenant. */
+  private static async tenantIdOf(code: string | undefined): Promise<string | null> {
+    if (!code) return null;
+    const tenant = await prisma.tenant.findUnique({ where: { code }, select: { id: true } });
+    if (!tenant) logger.warn("Graphify: usage report names an unknown tenant", { tenantCode: code });
+    return tenant?.id ?? null;
   }
 }
