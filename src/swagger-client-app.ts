@@ -1354,7 +1354,7 @@ export const clientAppPaths: Paths = {
         },
         403: err("CLIENT_AI_NOT_OPEN or CONSENT_REQUIRED"),
         404: err("Case not found"),
-        429: err("Too many tries in a short time"),
+        429: err("EVIDENCE_RATE_LIMITED: too many starts in a short time (30 in ten minutes per account)"),
         502: err("EVIDENCE_FAILED: suggestions couldn't be written just now (nothing is saved; try again)"),
       },
     },
