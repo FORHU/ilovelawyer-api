@@ -9,6 +9,7 @@ import { CHAT_WONDER_API_URL, CHAT_WONDER_WS_URL } from "../config";
 import HttpError from "./http-error";
 import logger from "./logger";
 import TraceCollectorSvc, { TraceRun } from "../services/trace-collector.service";
+import { traceRunAnalysisLanguage } from "./case-analysis-language";
 import prisma from "../lib/prisma";
 import { isTenantCode, TenantCode } from "../types/tenant-code";
 import { ChatWonderUsageOptions, ChatWonderUsageProbe, ReportedUsage, parseReportedUsage, recordChatWonderUsage } from "./chat-wonder-usage";
@@ -138,6 +139,9 @@ export async function callChatWonderRest(
   opts?: {
     audience?: "clients" | "lawyers";
     replyLanguage?: string;
+    /** Sent as `analysis_language` (see streamChatWonderMessage's). Omitted on a traced run, a
+     * KR case's own language is sent, so the AI Reasoning pane follows the workspace language. */
+    analysisLanguage?: string;
     trace?: TraceRun;
     /** Who the usage row for this call is for (LlmUsage, epic #399). Defaults to `trace`'s source,
      * case and user, then "unknown". */
@@ -158,6 +162,7 @@ export async function callChatWonderRest(
     // process_persona), unrelated to our internal TenantCode rename.
     jurisdiction?: TenantCode;
     reply_language?: string;
+    analysis_language?: string;
     trace_turn_id?: string;
   } = {
     client_app: opts?.audience === "clients",
@@ -166,6 +171,8 @@ export async function callChatWonderRest(
   };
   if (tenantCode) payload.jurisdiction = tenantCode;
   if (opts?.replyLanguage) payload.reply_language = opts.replyLanguage;
+  const analysisLanguage = opts?.analysisLanguage ?? (await traceRunAnalysisLanguage(opts?.trace, tenantCode));
+  if (analysisLanguage) payload.analysis_language = analysisLanguage;
   const caseId = opts?.usage?.caseId ?? opts?.trace?.caseId;
   if (caseId) payload.case_id = caseId;
   if (opts?.trace) payload.trace_turn_id = opts.trace.turnId;
@@ -670,12 +677,14 @@ async function streamChatWonderMessageTraced(...args: Parameters<typeof streamCh
   const run = opts?.trace;
   if (!run) return streamChatWonderMessageOnce(...args);
 
+  // A pane's run has no UI language of its own: on a KR case its trace follows the case language.
+  const analysisLanguage = opts?.analysisLanguage ?? (await traceRunAnalysisLanguage(run, args[6]));
   const collector = await TraceCollectorSvc.startRun(run, sessionId);
   // Set only on a successful attempt, so a failed attempt that is retried does not close the run.
   let reasoning: ReasoningExplanation | undefined;
   try {
     const traced = [...args] as typeof args;
-    traced[10] = { ...opts, traceTurnId: run.turnId };
+    traced[10] = { ...opts, traceTurnId: run.turnId, ...(analysisLanguage ? { analysisLanguage } : {}) };
     const result = await streamChatWonderMessageOnce(...traced);
     reasoning = result.reasoning;
     return result;
