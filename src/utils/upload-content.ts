@@ -12,6 +12,12 @@ const HEIF_BRANDS = ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "ms
 const MP4_FAMILY_BRANDS = ["isom", "iso2", "mp41", "mp42", "avc1", "dash", "M4V ", "MSNV"];
 
 const isIso = (head: Buffer, brands: string[]) => ascii(head, 4, 8) === "ftyp" && brands.includes(ascii(head, 8, 12));
+const QUICKTIME_FIRST_ATOMS = ["moov", "mdat", "wide", "free", "skip", "pnot"];
+const isQuickTimeAtom = (head: Buffer) => {
+  if (head.length < 8 || !QUICKTIME_FIRST_ATOMS.includes(ascii(head, 4, 8))) return false;
+  const size = head.readUInt32BE(0);
+  return size === 1 || size >= 8;
+};
 const isRiff = (head: Buffer, form: string) => ascii(head, 0, 4) === "RIFF" && ascii(head, 8, 12) === form;
 const isMp3 = (head: Buffer) =>
   ascii(head, 0, 3) === "ID3" || (head.length >= 2 && head[0] === 0xff && (head[1] & 0xe0) === 0xe0);
@@ -27,6 +33,12 @@ const SIGNATURES: Record<string, (head: Buffer) => boolean> = {
   mp3: isMp3,
   m4a: (h) => isIso(h, [...MP4_FAMILY_BRANDS, "M4A ", "M4B "]),
   mp4: (h) => isIso(h, [...MP4_FAMILY_BRANDS, "M4A ", "qt  "]),
+  // QuickTime: an ftyp box with the "qt  " brand, or (older files) a first atom with no ftyp at all,
+  // whose size field is sane (8 bytes or more, or 1 for a 64-bit size).
+  mov: (h) => isIso(h, [...MP4_FAMILY_BRANDS, "qt  "]) || isQuickTimeAtom(h),
+  avi: (h) => isRiff(h, "AVI "),
+  // Matroska is EBML.
+  mkv: (h) => startsWith(h, [0x1a, 0x45, 0xdf, 0xa3]),
   // OOXML files are zip containers; legacy .doc is an OLE compound file.
   docx: (h) => startsWith(h, [0x50, 0x4b]),
   xlsx: (h) => startsWith(h, [0x50, 0x4b]),

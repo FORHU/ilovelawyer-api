@@ -2417,6 +2417,7 @@ model Document {
   folder             Folder?             @relation(fields: [folderId], references: [id], onDelete: SetNull)
   file               File?               @relation(fields: [fileId], references: [id])
   chunks             CaseDocumentChunk[]
+  videoAnalysisJob   VideoAnalysisJob?
   extractedWitnesses Witness[]
   crossExamQuestions CrossExamQuestion[]
   extractedDamages   DamageClaim[]
@@ -4257,6 +4258,10 @@ model Organization {
   createdById                String
   tenantId                   String
   status                     OrganizationStatus @default(ACTIVE)
+  /// Monthly ceiling, in USD, on this organization's video analysis (gpt-6.3-astra), summed from
+  /// the LlmUsage ledger's charged documentVideoAnalyze rows. Null = no cap. Only enforced while
+  /// VIDEO_ORG_MONTHLY_CAP_ENABLED is on (off for now): see VideoAnalysisSvc.
+  videoMonthlyCapUsd         Float?
   archivedAt                 DateTime?
   archivedById               String?
   deletionScheduledAt        DateTime?
@@ -4977,6 +4982,10 @@ model LlmUsage {
   consultationId String?
   durationMs     Int?
   success        Boolean @default(true)
+  /// False for a call that is recorded but not charged to the user: today, a video-analysis
+  /// retry caused by an empty or cut-off model output. Its cost still shows in the ledger; the
+  /// readers that charge a user (account allowance, tier budget, free credit, case budgets) skip it.
+  chargedToUser  Boolean @default(true)
 
   @@index([createdAt])
   @@index([organizationId, createdAt])
@@ -5430,4 +5439,101 @@ model ClientConversationUpload {
   conversation   ClientConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   document       Document? @relation(fields: [documentId], references: [id], onDelete: Cascade)
   @@index([conversationId])
+}
+
+/// Where a video's analysis by gpt-6.3-astra stands (VideoAnalysisSvc). There is no FAILED: every
+/// path returns to RUNNING or ends in DONE, and a job that keeps failing waits in DEAD_LETTER for a
+/// re-drive. The document stays READY on its transcript the whole time.
+enum VideoAnalysisStatus {
+  /// Queued, or held: the owner hasn't consented to AI processing, a big video in a tenant that
+  /// doesn't allow them, a user's or tenant's monthly limit, or the organization's monthly cap
+  /// (see holdReason).
+  PENDING
+  RUNNING
+  /// Re-queued with a growing delay after retry_later or an error (nextAttemptAt).
+  RETRY_WAIT
+  DEAD_LETTER
+  DONE
+}
+
+/// One per video document (video analysis plan, Data model). All state lives here so chat-wonder
+/// stays stateless.
+model VideoAnalysisJob {
+  id               String              @id @default(uuid())
+  documentId       String              @unique
+  status           VideoAnalysisStatus @default(PENDING)
+  /// Why a PENDING job is held: "CONSENT" | "BIG_VIDEO" | "USER_MONTHLY_LIMIT" | "TENANT_MONTHLY_LIMIT" |
+  /// "ORG_MONTHLY_CAP". Null when just queued.
+  holdReason       String?
+  attempts         Int                 @default(0)
+  nextAttemptAt    DateTime?
+  lastError        String?
+  /// Always gpt-6.3-astra: video analysis has no model fallback.
+  model            String              @default("gpt-6.3-astra")
+  /// S3 ETag of the original, so every analysis is tied to the exact file it came from (read from
+  /// S3's own record: the video is never downloaded).
+  sourceEtag       String?
+  /// Read from the file's header in S3 (mediainfo.js): length, whether it has sound, picture height.
+  durationSec      Float?
+  hasAudio         Boolean?
+  videoHeight      Int?
+  /// Up-front estimate (VIDEO_COST_PER_MINUTE_USD), checked against VIDEO_BIG_COST_USD and the ledger.
+  estimatedCostUsd Float?
+  segmentCount     Int                 @default(0)
+  segmentsDone     Int                 @default(0)
+  /// Running totals of every gpt-6.3-astra call for this video, retries included.
+  tokensIn         Int                 @default(0)
+  tokensOut        Int                 @default(0)
+  costUsd          Float               @default(0)
+  /// The final analysis (the text put at the top of the document), kept so a re-extraction of the
+  /// transcript can put it back without paying for it again.
+  analysisText     String?             @db.Text
+  /// How many of the document's chunks (from chunkIndex 0) are the analysis or segment timelines
+  /// rather than the transcript.
+  prefixChunkCount Int                 @default(0)
+  /// Row lease: the worker holding the job, and until when. Keeps a second worker off the same video.
+  lockedBy         String?
+  lockedUntil      DateTime?
+  finishedAt       DateTime?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  document Document               @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  segments VideoAnalysisSegment[]
+
+  @@index([status, nextAttemptAt])
+}
+
+/// One segment of a split video: written when the video is split, filled in as it finishes.
+model VideoAnalysisSegment {
+  id              String    @id @default(uuid())
+  jobId           String
+  segmentIndex    Int
+  /// The segment's start and end in the full video. AWS Elemental MediaConvert cuts it there
+  /// exactly (it re-encodes, so cuts needn't fall on keyframes).
+  startSec        Float
+  endSec          Float
+  /// video-segments/<documentId>/<index>.mp4, written by MediaConvert straight from the original in S3.
+  s3Key           String
+  /// The MediaConvert job cutting this segment; cutReady once it finished. A failed cut is
+  /// submitted again, up to VIDEO_CUT_MAX_ATTEMPTS times. A re-drive starts a new round of tries
+  /// (cutRound, part of the request token so a new round never gets an old round's job back).
+  cutJobId        String?
+  cutReady        Boolean   @default(false)
+  cutAttempts     Int       @default(0)
+  cutRound        Int       @default(0)
+  /// The still frames MediaConvert saved (video-segments/<documentId>/<index>/frames/frame.NNNNNNN.jpg,
+  /// VIDEO_FRAME_FPS a second): how many, and the number of the first. Read from S3 once the cut finished.
+  frameCount      Int       @default(0)
+  frameFirstIndex Int       @default(0)
+  timeline        String?   @db.Text
+  tokensIn        Int       @default(0)
+  tokensOut       Int       @default(0)
+  costUsd         Float     @default(0)
+  finishedAt      DateTime?
+  createdAt       DateTime  @default(now())
+
+  job VideoAnalysisJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, segmentIndex])
 }

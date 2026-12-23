@@ -21,6 +21,8 @@ export interface LlmUsageEntry {
   outputTokens: number;
   /** A subset of inputTokens, when the provider reports it. */
   cachedInputTokens?: number | null;
+  /** The price tier of this row's calls, when the provider reports it (TokenCounts longContext). */
+  longContext?: boolean | null;
   passCount?: number | null;
   /** chat-wonder-v2-api#150 (CW-9): routing_overrides.py's mode and model_router.py's decision
    * for this call, when reported. Null for every provider/path that doesn't report it. */
@@ -34,6 +36,9 @@ export interface LlmUsageEntry {
   consultationId?: string | null;
   durationMs?: number | null;
   success?: boolean;
+  /** False to record a call without charging it to the user (LlmUsage.chargedToUser): a
+   * video-analysis retry caused by an empty or cut-off model output. Defaults to true. */
+  chargedToUser?: boolean;
   /** The tenant to file the row under when its user, organization, case and consultation name none (the
    * database's tenant stamp goes by those first). */
   tenantId?: string | null;
@@ -101,7 +106,7 @@ export default class LlmUsageSvc {
         .then(() => {
           // An engagement's AI budget is only ever metered on a case (its lawyer's workspace
           // copy): nothing to check for usage scoped to a consultation alone.
-          if (row.caseId) void EngagementAiBudgetSvc.checkThresholds(row.caseId, row.estimatedCostUsd ?? 0);
+          if (row.caseId && row.chargedToUser !== false) void EngagementAiBudgetSvc.checkThresholds(row.caseId, row.estimatedCostUsd ?? 0);
         })
         .catch((err) => logger.warn("LLM usage: failed to write row", { err, feature: entry.feature }));
     } catch (err) {
@@ -151,7 +156,7 @@ export default class LlmUsageSvc {
     const outputTokens = Math.max(0, Math.round(entry.outputTokens));
     const cachedInputTokens = entry.cachedInputTokens == null ? null : Math.max(0, Math.round(entry.cachedInputTokens));
     // An OpenAI Batch API call (graphify's backfill, via "batch") costs half the listed price.
-    const estimatedCostUsd = billedCostUsd(entry.model, { inputTokens, outputTokens, cachedInputTokens }, entry.via);
+    const estimatedCostUsd = billedCostUsd(entry.model, { inputTokens, outputTokens, cachedInputTokens, longContext: entry.longContext }, entry.via);
     return {
       provider: entry.provider,
       via: entry.via ?? null,
@@ -175,6 +180,7 @@ export default class LlmUsageSvc {
       consultationId: entry.consultationId ?? scope?.consultationId ?? null,
       durationMs: entry.durationMs ?? null,
       success: entry.success ?? true,
+      chargedToUser: entry.chargedToUser ?? true,
       tenantId: entry.tenantId ?? null,
     };
   }

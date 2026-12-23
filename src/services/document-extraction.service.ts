@@ -5,10 +5,14 @@ import { emitToUser, type DocumentSocketEvent, type DocumentSocketPayload } from
 import DocumentRepo from "../repositories/document.repository";
 import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import OrganizationRepo from "../repositories/organization.repository";
-import { downloadObjectToTempFile } from "../utils/s3";
+import { deleteFromS3, downloadObjectToTempFile, s3UriForKey } from "../utils/s3";
 import { extractPagesFromFile, isImageDocument, type ExtractedPage } from "../utils/document-text-extraction";
 import { TRANSCRIBE_JOB_FAILED, transcribeS3Media } from "./transcription.service";
-import { MEDIA_DOCUMENT_EXTENSIONS, MEDIA_DOCUMENT_MIME_TYPES } from "../constants";
+import { MEDIA_DOCUMENT_EXTENSIONS, MEDIA_DOCUMENT_MIME_TYPES, VIDEO_AUDIO_EXTRACT_EXTENSIONS, VIDEO_AUDIO_PULL_MAX_MS } from "../constants";
+import { probeS3Video } from "../utils/video-split";
+import { audioJobSettings, createMediaConvertJob, getMediaConvertJob, isMediaConvertConfigured, requestTokenFor } from "../lib/mediaconvert";
+import VideoAnalysisSvc from "./video-analysis.service";
+import VideoAnalysisRepo from "../repositories/video-analysis.repository";
 import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
 import { embedTexts, isRateLimit } from "../utils/embedding";
 import { categorizeDocument, describeImage, extractEvidenceFacts } from "../utils/chatWonder";
@@ -45,8 +49,55 @@ export function failureReasonOf(err: unknown, stage: "read" | "transcribe"): Doc
   return "CORRUPTED";
 }
 
+/** mov, avi and mkv: AWS Transcribe doesn't take these containers, so AWS Elemental MediaConvert
+ * pulls their audio track out to M4A in S3, next to the upload, for the job to read; it is
+ * removed after. Nothing is downloaded: the track is found from the file's header in S3, and
+ * MediaConvert reads and writes S3 itself. A file with no audio track has no transcript to make.
+ * Returns null for any other file. */
+export async function transcribeExtractedAudio(s3Key: string, documentId: string, filename: string): Promise<string | null> {
+  const ext = filename.split(".").pop()?.toLowerCase() ?? "";
+  if (!VIDEO_AUDIO_EXTRACT_EXTENSIONS.includes(ext)) return null;
+  if (!isMediaConvertConfigured()) {
+    // Our setup, not the file: PROCESSING_FAILED (failureReasonOf), so the client isn't told it's broken.
+    throw Object.assign(new Error(`MEDIACONVERT_ROLE_ARN is not set, so the audio of a .${ext} file can't be pulled out for transcription`), { code: "EMEDIACONVERT" });
+  }
+  const probe = await probeS3Video(s3Key);
+  if (!probe.hasAudio) return `[Video file "${filename}" has no audio track, so there is no transcript to index.]`;
+
+  // Named from the file's ETag, not the time: a retry of the same pull gets MediaConvert's earlier
+  // job back (same request token), and that job wrote to this same key.
+  const version = requestTokenFor(`${documentId}:audio:${probe.etag ?? s3Key}`).slice(0, 16);
+  const audioBase = `transcribe-audio/${documentId}-${version}`;
+  const audioKey = `${audioBase}.m4a`;
+  const jobId = await createMediaConvertJob(audioJobSettings(s3UriForKey(s3Key), s3UriForKey(audioBase)), `${documentId}:audio:${probe.etag ?? s3Key}`, { documentId });
+  try {
+    await waitForMediaConvert(jobId, documentId);
+    return (await transcribeS3Media(audioKey, `document-${documentId}`)).trim();
+  } finally {
+    await deleteFromS3(audioKey).catch((err) => logger.warn("Document extraction: could not remove extracted audio", { err, documentId }));
+  }
+}
+
+/** Waits for a MediaConvert job, checking every AUDIO_PULL_POLL_MS. Throws when it fails or takes
+ * longer than VIDEO_AUDIO_PULL_MAX_MS. */
+async function waitForMediaConvert(jobId: string, documentId: string): Promise<void> {
+  const deadline = Date.now() + VIDEO_AUDIO_PULL_MAX_MS;
+  for (;;) {
+    const job = await getMediaConvertJob(jobId);
+    if (job.status === "COMPLETE") return;
+    if (job.status === "ERROR" || job.status === "CANCELED") {
+      throw Object.assign(new Error(`MediaConvert could not pull the audio out: ${job.error ?? job.status}`), { code: "EMEDIACONVERT" });
+    }
+    if (Date.now() > deadline) throw Object.assign(new Error("MediaConvert took too long to pull the audio out"), { code: "EMEDIACONVERT" });
+    logger.debug("Document extraction: waiting on MediaConvert", { documentId, jobId, status: job.status });
+    await new Promise((resolve) => setTimeout(resolve, AUDIO_PULL_POLL_MS));
+  }
+}
+
+const AUDIO_PULL_POLL_MS = 10_000;
+
 async function transcribeMedia(s3Key: string, documentId: string, filename: string): Promise<string> {
-  const transcript = (await transcribeS3Media(s3Key, `document-${documentId}`)).trim();
+  const transcript = ((await transcribeExtractedAudio(s3Key, documentId, filename)) ?? (await transcribeS3Media(s3Key, `document-${documentId}`))).trim();
   if (transcript) return transcript;
   logger.info("Document extraction: media has no recognizable speech", { documentId, name: filename });
   return `[Audio/video file "${filename}" — no speech was detected, so there is no transcript to index.]`;
@@ -222,7 +273,7 @@ export default class DocumentExtractionSvc {
       // the Transcription page uses, reading straight from S3 so the file is never buffered here)
       // and index the transcript through the normal pipeline below. A failed/timed-out job throws,
       // which the catch at the bottom resolves to ragStatus FAILED.
-      // Everything else is streamed to a temp file rather than buffered (uploads go up to 1 GB),
+      // Everything else is streamed to a temp file rather than buffered (uploads have no size limit),
       // and the file is removed as soon as extraction is done with it.
       const isMedia = isMediaDocument(doc.mimeType, doc.name);
       const download = isMedia ? null : await downloadObjectToTempFile(doc.file.s3Key);
@@ -367,7 +418,15 @@ export default class DocumentExtractionSvc {
       const singleRound = chunks.length <= EMBED_ROUND_CHUNKS;
       if (!singleRound) {
         partialChunksWritten = true;
-        await DocumentChunkRepo.deleteByDocument(documentId);
+        if (isMedia) {
+          // Under the video job's row lock, as in the single-round path (VideoAnalysisRepo.resetPrefix).
+          await prisma.$transaction(async (tx) => {
+            await DocumentChunkRepo.deleteByDocument(documentId, tx);
+            await VideoAnalysisRepo.resetPrefix(documentId, tx);
+          });
+        } else {
+          await DocumentChunkRepo.deleteByDocument(documentId);
+        }
       }
       let embedMs = 0;
       let storeMs = 0;
@@ -412,6 +471,8 @@ export default class DocumentExtractionSvc {
             async (tx) => {
               await DocumentChunkRepo.deleteByDocument(documentId, tx);
               await DocumentChunkRepo.insertMany(rows, tx);
+              // The video analysis chunks went with the old chunks (VideoAnalysisRepo.resetPrefix).
+              if (isMedia) await VideoAnalysisRepo.resetPrefix(documentId, tx);
             },
             { timeout: Math.min(600_000, Math.max(120_000, rows.length * 40)) },
           );
@@ -493,6 +554,10 @@ export default class DocumentExtractionSvc {
         // The client is told their evidence was read (client cases only; batched per case, never throws).
         void ClientJobNoticesSvc.evidenceRead(doc.caseId);
       }
+      // A video is READY on its transcript; gpt-6.3-astra's analysis of the picture is queued now
+      // and goes on top of the text when it's done (VideoAnalysisSvc). Never for KR, like photos.
+      // Never throws.
+      if (isMedia) void VideoAnalysisSvc.enqueueForDocument(doc, tenantCode);
     } catch (err) {
       logger.error("Document extraction failed", { err, documentId });
       if (partialChunksWritten) {

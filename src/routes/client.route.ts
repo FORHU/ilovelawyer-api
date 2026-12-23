@@ -234,6 +234,7 @@ router.post("/cases/:caseId/documents", asyncHandler(ClientCaseCtrl.addDocument)
 // an upload it needs no AI-processing consent.
 router.delete("/cases/:caseId/documents/:documentId", asyncHandler(ClientCaseCtrl.removeDocument));
 router.get("/cases/:caseId/documents/:documentId/url", asyncHandler(ClientCaseCtrl.documentUrl));
+router.get("/cases/:caseId/documents/:documentId/video-analysis", asyncHandler(ClientCaseCtrl.videoAnalysisStatus));
 
 // The same uploads and nested folders as the lawyer app (ClientUploadSvc): batch presign/confirm,
 // large files in parts, no size limit. The single-file routes above stay for the mobile app.

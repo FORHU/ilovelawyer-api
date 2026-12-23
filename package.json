@@ -22,6 +22,7 @@
     "seed": "ts-node prisma/seed.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-mediaconvert": "^3.1195.0",
     "@aws-sdk/client-polly": "^3.1085.0",
     "@aws-sdk/client-s3": "^3.1075.0",
     "@aws-sdk/client-sqs": "^3.1127.0",
@@ -51,6 +52,7 @@
     "joi": "^17.11.0",
     "jsonwebtoken": "^9.0.2",
     "mammoth": "^1.12.0",
+    "mediainfo.js": "^0.3.9",
     "mjml": "^5.3.0",
     "mp3-duration": "^1.1.0",
     "multer": "^2.2.0",

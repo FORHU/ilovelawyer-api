@@ -350,8 +350,8 @@ describe("Chat Wonder LlmUsage rows", () => {
           ],
         };
         expect(parseReportedUsage(withByModel)?.byModel).to.deep.equal([
-          { model: "gpt-5.6-luna", inputTokens: 3000, cachedInputTokens: null, outputTokens: 300, calls: 2, routingMode: "MANUAL", decisionSource: "manual" },
-          { model: "deepseek-reasoner", inputTokens: 2000, cachedInputTokens: null, outputTokens: 100, calls: 1, routingMode: "MANUAL", decisionSource: "tool_override" },
+          { model: "gpt-5.6-luna", inputTokens: 3000, cachedInputTokens: null, outputTokens: 300, calls: 2, longContext: null, routingMode: "MANUAL", decisionSource: "manual" },
+          { model: "deepseek-reasoner", inputTokens: 2000, cachedInputTokens: null, outputTokens: 100, calls: 1, longContext: null, routingMode: "MANUAL", decisionSource: "tool_override" },
         ]);
       });
 

@@ -19,7 +19,7 @@ const VISIBILITY_TIMEOUT_SECONDS = 600;
 // MAX_POLL_ATTEMPTS * TEXTRACT_ASYNC_POLL_INTERVAL_MS) so a legitimately slow scanned PDF is
 // never mistaken for a hang.
 const JOB_HARD_TIMEOUT_MS = 15 * 60_000;
-// That ceiling was sized for uploads of at most 25 MB; uploads now go up to 1 GB, and download,
+// That ceiling was sized for uploads of at most 25 MB; uploads now have no size limit, and download,
 // extraction, embedding and storage all grow with size. Each MB past 25 adds this much, so a
 // 1 GB file gets ~2.8 hours. A file's size is reported by DocumentExtractionSvc.process once
 // known (see jobHardTimeoutMs / runOne). Note PENDING_SWEEP_MIN_AGE_MS below: the sweep skips

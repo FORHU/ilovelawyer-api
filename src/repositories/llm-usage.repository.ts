@@ -123,7 +123,7 @@ export default class LlmUsageRepo {
   /** What one case has cost in AI so far, in USD — the engagement AI budget (#515) reads this of
    * a lawyer's workspace copy, same aggregate CaseLimitsSvc reads of the internal allowance. */
   static async sumCostUsd(caseId: string): Promise<number> {
-    const { _sum } = await prisma.llmUsage.aggregate({ where: { caseId }, _sum: { estimatedCostUsd: true } });
+    const { _sum } = await prisma.llmUsage.aggregate({ where: { caseId, chargedToUser: true }, _sum: { estimatedCostUsd: true } });
     return _sum.estimatedCostUsd ?? 0;
   }
 
@@ -190,7 +190,7 @@ export default class LlmUsageRepo {
   /** One user's OpenAI usage through Chat Wonder: the cost of the priced rows, and the token totals
    * of the rows with no cost (no model reported, or a model with no price), for the caller to price. */
   static async chatWonderSpend(userId: string) {
-    const where = { userId, provider: LlmProvider.OPENAI, via: "chat-wonder" };
+    const where = { userId, provider: LlmProvider.OPENAI, via: "chat-wonder", chargedToUser: true };
     const [priced, unpriced] = await Promise.all([
       prisma.llmUsage.aggregate({ where: { ...where, estimatedCostUsd: { not: null } }, _sum: { estimatedCostUsd: true } }),
       prisma.llmUsage.aggregate({ where: { ...where, estimatedCostUsd: null }, _sum: { inputTokens: true, cachedInputTokens: true, outputTokens: true } }),
