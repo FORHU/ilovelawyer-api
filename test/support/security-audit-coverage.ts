@@ -86,6 +86,11 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /chat/consultations/:consultationId/mind-map/expand": AI_RUN,
   "POST /chat/consultations/:consultationId/mind-map/revert": CASE_FEED,
   "PATCH /chat/consultations/:consultationId/mind-map": CASE_FEED,
+  // A chat-proposed Terminal edit. Apply and Undo can delete a case item (a removal, or undoing an
+  // add); ChatTerminalEditSvc records each such deletion itself, as the /my-cases DELETE routes do.
+  "POST /chat/consultations/:consultationId/messages/:messageId/proposed-edit/apply": ["case.item_deleted"],
+  "POST /chat/consultations/:consultationId/messages/:messageId/proposed-edit/dismiss": CASE_FEED,
+  "POST /chat/consultations/:consultationId/messages/:messageId/proposed-edit/undo": ["case.item_deleted"],
   "POST /chat/consultations/:consultationId/invites": ["consultation.invite_created"],
   "POST /chat/invites/:id/accept": ["consultation.invite_accepted"],
   "DELETE /chat/invites/:id": ["consultation.invite_deleted"],

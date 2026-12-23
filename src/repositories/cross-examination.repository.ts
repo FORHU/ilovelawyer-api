@@ -27,6 +27,11 @@ export default class CrossExamRepo {
     return prisma.crossExamQuestion.findFirst({ where: { id, caseId } });
   }
 
+  /** Every witness's questions on the case, witness by witness in asking order. */
+  static async listByCase(caseId: string) {
+    return prisma.crossExamQuestion.findMany({ where: { caseId }, orderBy: [{ witnessId: "asc" }, { position: "asc" }] });
+  }
+
   /** In the order they would be asked, with the source document's name for the citation line. */
   static async listByWitness(caseId: string, witnessId: string) {
     return prisma.crossExamQuestion.findMany({

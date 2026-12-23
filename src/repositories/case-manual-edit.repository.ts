@@ -17,15 +17,16 @@ export default class CaseManualEditRepo {
         action: entry.action,
         label: entry.label,
         changes: entry.changes ? (entry.changes as unknown as Prisma.InputJsonValue) : Prisma.JsonNull,
+        sourceMessageId: entry.sourceMessageId ?? null,
       },
     });
   }
 
-  /** The same person's latest "edited" row for this item and kind since `since` — what a new edit
-   * of the same field collapses into. */
-  static async findRecentEdit(caseId: string, actorId: string, kind: string, itemId: string, since: Date) {
+  /** The same person's latest "edited" row for this item and kind since `since`, made the same way
+   * (in the pane, or from the same chat reply) — what a new edit of the same field collapses into. */
+  static async findRecentEdit(caseId: string, actorId: string, kind: string, itemId: string, since: Date, sourceMessageId: string | null = null) {
     return prisma.caseManualEdit.findFirst({
-      where: { caseId, actorId, kind, itemId, action: "edited", createdAt: { gte: since } },
+      where: { caseId, actorId, kind, itemId, action: "edited", sourceMessageId, createdAt: { gte: since } },
       orderBy: { createdAt: "desc" },
     });
   }

@@ -335,6 +335,15 @@ export default class CaseRepo {
     });
   }
 
+  /** The case details a chat edit may change, with what CaseSvc.update needs to scope the write.
+   * No access check: ChatTerminalEditSvc has resolved the case and CaseSvc.update checks it. */
+  static async findDetailsForChatEdit(id: string) {
+    return prisma.case.findUnique({
+      where: { id },
+      select: { id: true, caseName: true, actionType: true, jurisdiction: true, notes: true, organizationId: true, userId: true },
+    });
+  }
+
   static async update(id: string, scope: WorkspaceScope, data: CaseData) {
     const { parties, intakeToolParties, ...caseFields } = data;
 
