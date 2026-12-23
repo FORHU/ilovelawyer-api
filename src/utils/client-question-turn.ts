@@ -465,7 +465,7 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
             // reviewed withdrawal removes only its exact sentence from the original client's record.
             const sentences = sourceSentences(f.text);
             if (!sentences.includes(previous.quote) || sentences.filter(s => s === previous.quote).length !== 1) return [f];
-            return sentences.filter(s => s !== previous.quote).map(text => ({ ...f, text,
+            return sentences.filter(s => s !== previous.quote).map(text => ({ ...f, text, display: undefined,
               id: createHash("sha256").update(JSON.stringify([previous.messageId, text])).digest("hex").slice(0, 20),
               sources: f.sources.map(s => ({ ...s, quote: text })) }));
           });
@@ -531,8 +531,11 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
             const changed = old.text !== corrected(old.text) || (display !== undefined && display !== (old as IntakeItem).display);
             if (identifies(old) && !fromLaterMessage(old) && !describesCorrection(old.text, old.sources) && changed) {
               removed.add(old);
+              const reworded = old.text !== corrected(old.text);
               old.text = corrected(old.text);
-              if (display !== undefined) (old as IntakeItem).display = display;
+              // A wording that gives the old detail in another form ("20,000,000원" for "2천만 원") can't be corrected.
+              if (display !== undefined) (old as IntakeItem).display =
+                reworded && display === (old as IntakeItem).display && !mentionsLiteral(display, after) ? undefined : display;
               old.sources = [...old.sources.filter((s) => s.messageId !== source.messageId), source];
             }
           }

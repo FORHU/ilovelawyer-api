@@ -19,6 +19,7 @@ import ClientFolders from "../services/client-document-folder.service";
 import ClientEvidenceSvc from "../services/client-evidence.service";
 import HttpError from "../utils/http-error";
 import ClientCaseDeletionSvc from "../services/client-case-deletion.service";
+import { shownIntake } from "../utils/intake-people";
 import { contentDisposition } from "../utils/content-disposition";
 import { CLIENT_DOCUMENT_EXTENSIONS } from "../constants";
 import {
@@ -329,7 +330,7 @@ export default class ClientCaseCtrl {
   }
 
   static async intake(req: Request, res: Response) {
-    res.status(200).json(await ClientIntakeSvc.get(clientWorkspaceOf(req), req.params.caseId, req.user.userId));
+    res.status(200).json(shownIntake(await ClientIntakeSvc.get(clientWorkspaceOf(req), req.params.caseId, req.user.userId)));
   }
 
   /** The client's Case summary PDF, sent as the download itself (ClientCaseSummarySvc). */
@@ -383,7 +384,7 @@ export default class ClientCaseCtrl {
   }
 
   static async refreshIntake(req: Request, res: Response) {
-    res.status(202).json(await ClientIntakeSvc.beginQueued(clientWorkspaceOf(req), req.user.userId, req.params.caseId));
+    res.status(202).json(shownIntake(await ClientIntakeSvc.beginQueued(clientWorkspaceOf(req), req.user.userId, req.params.caseId)));
   }
 
   static async lawyerReadiness(req: Request, res: Response) {

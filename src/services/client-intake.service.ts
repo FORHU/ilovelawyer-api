@@ -29,6 +29,8 @@ import { withoutSuggestedReplies } from "../utils/client-conversation-turn";
 import { buildIntakePrompt, parseIntakeReply, withoutMisfitLanguage, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, mergeCaseParticipants, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
+import { withoutKnownYears } from "../utils/intake-known-dates";
+import { withoutUnnamedTwins } from "../utils/intake-people";
 import { isPersonName, isRecording } from "../utils/recording";
 import type { CaseIntake, IntakeCompleteness, IntakeFormFields, IntakeItem } from "../types/client-intake";
 import logger from "../utils/logger";
@@ -381,7 +383,7 @@ export default class ClientIntakeSvc {
         logger.warn("Client intake: could not fill the case location from the story", { err, caseId });
       }
     }
-    const people = mergeCaseParticipants([
+    const people = withoutUnnamedTwins(mergeCaseParticipants([
       ...caseDetailsPeople(source.parties, parsed.people).map((p) => ({
         id: crypto.createHash("sha1").update(`caseDetailsPerson:${p.name.toLowerCase()}`).digest("hex").slice(0, 16),
         name: p.name,
@@ -390,7 +392,7 @@ export default class ClientIntakeSvc {
         sources: [{ kind: "CASE_DETAILS" as const, messageId: null, documentId: null, documentName: null, page: null }],
       })),
       ...parsed.people,
-    ]);
+    ]));
 
     const intake: CaseIntake = {
       generatedAt: new Date().toISOString(),
@@ -406,7 +408,7 @@ export default class ClientIntakeSvc {
       concerns: parsed.concerns,
       questionsForLawyer: parsed.questionsForLawyer,
       deadlines: parsed.deadlines,
-      missing: parsed.missing,
+      missing: withoutKnownYears(parsed.missing, [...parsed.timeline, ...parsed.deadlines]),
       conflicts: parsed.conflicts,
       storySoFar: parsed.storySoFar,
       completeness: completenessOf(source.lawyerReadiness, tenantCode),
