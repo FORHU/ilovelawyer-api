@@ -19,6 +19,7 @@ import { LANGUAGE_NAME, fitsLanguage, languageOf, type PlanLanguage } from "./cl
 import type { TenantCode } from "../types/tenant-code";
 import type { Passage } from "./case-document-excerpts";
 import { containsSourceQuote } from "./intake-document-provenance";
+import { mergeSameEvents } from "./intake-timeline-merge";
 
 export interface IntakeMessageInput {
   id: string;
@@ -414,7 +415,7 @@ From the conversation and the documents only — never invent or infer anything 
 - ${incidentTownInstruction((input.tenantCode ?? "UK") === "UK", true)}
 - Apply the client's latest explicit correction to their own account across all fields, including storySoFar. A chat correction replaces the earlier detail. Describe the underlying event once with the corrected facts. Editing the case file is not an event in the dispute or an unresolved conflict. Preserve disagreements with independent sources. An assistant question repeating an earlier assumption is not evidence. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
 - people: include every named person, company or organisation from the conversation and documents, even when their role is unclear. All names are needed for redaction. List each person or organisation once: if the same entity is written differently (for example with or without "Co., Ltd."), give one entry with its full name and cite all its sources. Give each their name as written without an attached grammatical particle, their role in ${language}, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
-- timeline: dated events, each with a date (YYYY-MM-DD if a full date is given, or null if not), datePrecision ("DAY"/"MONTH"/"YEAR"/"UNKNOWN"), and its source handle(s). Never work out a date yourself — only use one that is actually stated or computable from a stated relative date ("last Tuesday") against today's date.
+- timeline: dated events, one entry per real-world event. When the client repeats, rephrases or adds detail to an event they already described, give it once and cite all its sources; two different things that happened on the same day stay separate entries. Give each event a date (YYYY-MM-DD if a full date is given, or null if not), datePrecision ("DAY"/"MONTH"/"YEAR"/"UNKNOWN"), and its source handle(s). Never work out a date yourself — only use one that is actually stated or computable from a stated relative date ("last Tuesday") against today's date.
 - facts: other important factual statements, each with its source handle(s).
 - goals: what the client said they want to happen. Keep the other side's offer or demand in attributed facts, even when it concerns money the client wants to recover.
 - concerns: what the client said they are worried about.
@@ -502,7 +503,7 @@ function stableId(kind: string, text: string): string {
   return crypto.createHash("sha1").update(`${kind}:${text.trim().toLowerCase()}`).digest("hex").slice(0, 16);
 }
 
-const MAX_LIST = 40;
+export const MAX_LIST = 40;
 
 /** Localities can include a district and city as one source-grounded place. */
 export function isLocalityName(value: unknown): value is string {
@@ -703,7 +704,8 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
       return { id: stableId("event", text), text, date, datePrecision: date ? precision : "UNKNOWN", sources };
     })
     .filter((x): x is CaseIntake["timeline"][number] => x !== null);
-  const timeline = dedupe(timelineAll)
+  // One event in different words from the same source is still one event.
+  const timeline = mergeSameEvents(dedupe(timelineAll))
     .sort((a, b) => (a.date && b.date ? a.date.localeCompare(b.date) : a.date ? -1 : b.date ? 1 : 0))
     .slice(0, MAX_LIST);
 
