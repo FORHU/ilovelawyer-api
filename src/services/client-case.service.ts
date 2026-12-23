@@ -469,7 +469,8 @@ export default class ClientCaseSvc {
    * to set a case aside, never a step the client has to take first, so Delete works on an active
    * case and an archived one alike. */
   static async remove(workspace: ClientWorkspace, userId: string, caseId: string, now = false) {
-    return now ? ClientCaseDeletionSvc.deleteNow(workspace.id, userId, caseId) : ClientCaseDeletionSvc.schedule(workspace.id, userId, caseId);
+    if (now) await ClientCaseDeletionSvc.deleteNow(workspace.id, userId, caseId);
+    else await ClientCaseDeletionSvc.schedule(workspace.id, userId, caseId);
   }
 
   /** Undo a failed creation before the client has been given the case. */
