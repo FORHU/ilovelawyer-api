@@ -1,12 +1,15 @@
 import type { IntakeSource } from "../types/client-intake";
 import type { IntakeDocumentInput, IntakeMessageInput, ParsedIntake } from "../utils/client-intake-extract";
+import { formNoteText, isClientAccount, isFormNote } from "../utils/intake-form-note";
 
 type ReviewRow = { id: string; group: string; claim: string; date?: string | null; kind?: string; sources: { author: string; quote: string; passage: string }[] };
 
 /** Check meaning independently of locating the citation. A full, verbatim factual passage
  * needs no paraphrase review. All proposed roles, dates and conflicts involving a file do. */
 export async function reviewDocumentClaims(read: ParsedIntake, docs: IntakeDocumentInput[], messages: IntakeMessageInput[],
-  review: (prompt: string) => Promise<string>) {
+  review: (prompt: string) => Promise<string>, notes: string | null = null) {
+  const note = formNoteText(notes);
+  const accountOf = (source: IntakeSource) => isFormNote(source) ? note : messages.find(m => m.id === source.messageId)?.text;
   const rows: ReviewRow[] = [];
   const unchecked = new Map<object, string>();
   const passageFor = (source: IntakeSource) => {
@@ -21,9 +24,9 @@ export async function reviewDocumentClaims(read: ParsedIntake, docs: IntakeDocum
       const claim = "description" in item ? item.description : "name" in item ? `${item.name} · ${item.role}` : item.text;
       const id = String(rows.length + 1);
       const sources = item.sources.map(s => ({
-        author: s.kind === "CLIENT" ? "Client" : s.documentName!,
-        quote: s.quote ?? messages.find(m => m.id === s.messageId)?.text ?? "",
-        passage: (s.kind === "CLIENT" ? messages.find(m => m.id === s.messageId)?.text : passageFor(s)) ?? "",
+        author: isClientAccount(s) ? "Client" : s.documentName!,
+        quote: s.quote ?? accountOf(s) ?? "",
+        passage: (isClientAccount(s) ? accountOf(s) : passageFor(s)) ?? "",
       }));
       if (group === "facts" && sources.length === 1 && claim === sources[0]!.passage && claim === sources[0]!.quote) continue;
       unchecked.set(item, id);
@@ -37,6 +40,7 @@ export async function reviewDocumentClaims(read: ParsedIntake, docs: IntakeDocum
     rows.push({ id, group: "missing", claim: JSON.stringify({ question: gap.question, why: gap.why }), sources: [] });
   }
   const gapSources = read.missing.length ? [
+    ...(note ? [{ author: "Client", passage: note }] : []),
     ...messages.filter(m => m.role === "user").map(m => ({ author: "Client", passage: m.text })),
     ...docs.flatMap(d => (d.passages ?? []).map(p => ({ author: d.name, passage: p.text }))),
   ] : [];
@@ -55,10 +59,17 @@ export async function reviewDocumentClaims(read: ParsedIntake, docs: IntakeDocum
   }
 }
 
-/** Build the overview only from current verified statements, after correction and retention. */
+/** Build the overview only from current statements, after correction and retention: verified ones, and
+ * those from the case form, which the client can check against what they typed. */
 export function sourcedOverview(read: ParsedIntake, messages: IntakeMessageInput[]) {
   const entries = [...read.facts, ...read.timeline, ...read.goals];
-  return Array.from(new Set(entries.filter(row => row.sources.some(source => source.kind === "DOCUMENT" ||
+  // What the client wrote on the form can be all there is, so its items are shown as the file words them.
+  const line = (row: ParsedIntake["facts"][number]) => {
+    if (!row.sources.some(isFormNote)) return row.text;
+    const text = row.display ?? row.text;
+    return /[.!?。！？]$/u.test(text) ? text : text + ".";
+  };
+  return Array.from(new Set(entries.filter(row => row.sources.some(source => source.kind === "DOCUMENT" || isFormNote(source) ||
     messages.some(m => m.role === "user" && m.id === source.messageId && m.text === row.text) ||
-    (source.quote && source.quote === row.text))).map(row => row.text))).slice(0, 3).join(" ") || null;
+    (source.quote && source.quote === row.text))).map(line))).slice(0, 3).join(" ") || null;
 }

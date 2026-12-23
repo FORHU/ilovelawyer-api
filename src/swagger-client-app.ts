@@ -57,6 +57,7 @@ const intakeSource = {
     quote: { type: "string" },
     extractionRevision: { type: "string" },
     chunkIds: { type: "array", items: { type: "string" } },
+    noteRevision: { type: "string", description: "CASE_DETAILS only: set when the item comes from the note on the case form" },
   },
 };
 const intakeItem = { type: "object", properties: { id: { type: "string" }, text: { type: "string" }, sources: { type: "array", items: intakeSource } } };

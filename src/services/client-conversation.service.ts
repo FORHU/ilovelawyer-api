@@ -15,6 +15,8 @@ import type { FactEdit } from "../utils/client-question-turn";
 import { chooseScopedFiling, filedContent, filingPassage, refersToEarlierPassage, requestsSeparateCase, reviewedFilingPassage, storedScope } from "../utils/conversation-filing";
 import { assertCaseFilingReviewed, caseFilingReviews } from "./client-filing-audit.service";
 import { intakeFacts, storyTitle } from "../utils/client-intake-extract";
+import { FORM_NOTE_ID, formNoteText } from "../utils/intake-form-note";
+import ClientIntakeRepo from "../repositories/client-intake.repository";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { defaultCaseLanguage } from "../utils/case-analysis-language";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
@@ -292,7 +294,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   const sourceTime = prior ? prior.createdAt : (await prisma.$queryRaw<{ at: Date }[]>`SELECT
     (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3) AS at`)[0]!.at;
   const version = state.caseId ? await prisma.case.findFirstOrThrow({
-    where: { id: state.caseId, ...owner(scope), status: "ACTIVE", clientPurgeAt: null }, select: { updatedAt: true },
+    where: { id: state.caseId, ...owner(scope), status: "ACTIVE", clientPurgeAt: null }, select: { updatedAt: true, notes: true },
   }) : null;
   async function checkCaseVersion(tx: Db) {
     if (!version || !state.caseId) return;
@@ -327,7 +329,15 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   const caseView = state.caseId ? await conversationState(scope, id, state.caseId, true) : null;
   const history = (caseView?.messages ?? candidateHistory).filter(m => m.id !== input.id && (m.text || m.documentIds.length)).slice(-80)
     .map(m => ({ id: m.id, role: m.role, text: m.text, draft: m.draft, documentIds: m.documentIds }));
-  const known = state.caseId ? intakeFacts(await ClientIntakeSvc.get(scope.workspace, state.caseId)) : undefined;
+  const intake = state.caseId ? await ClientIntakeSvc.get(scope.workspace, state.caseId) : null;
+  const facts = intake ? intakeFacts(intake) : undefined;
+  // Until the form is read, the facts don't have what the client wrote on it. Once they do, only they
+  // are given: they carry the client's later corrections and the form's own words don't.
+  const formNote = formNoteText(version?.notes);
+  const formRead = !formNote || !state.caseId || facts?.provenance.some(p => p.sources.some(s => s.messageId === FORM_NOTE_ID)) ||
+    (intake?.status === "READY" && await ClientIntakeRepo.hasReadFormNote(state.caseId, formNote));
+  const unreadForm = formRead ? "" : formNote;
+  const known = facts && { ...facts, ...(unreadForm && { clientWroteOnCaseForm: unreadForm }) };
   const evidence = await conversationEvidence(state.caseId, available, text, docIds, {
     ...owner(scope),
     conversationId: id,

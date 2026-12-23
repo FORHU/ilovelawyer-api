@@ -2,7 +2,7 @@ import { siteDay } from "../utils/client-site-day";
 import { isGapChoice } from "../utils/intake-reply-choices";
 import crypto from "crypto";
 import type { ClientWorkspace } from "./client-case.service";
-import ClientIntakeRepo, { INTAKE_WORDING, type ClientIntakeCaseSource } from "../repositories/client-intake.repository";
+import ClientIntakeRepo, { isOldWording, lacksFormNote, type ClientIntakeCaseSource } from "../repositories/client-intake.repository";
 import ClientCaseRepo, { type ClientCaseRow } from "../repositories/client-case.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import LlmUsageRepo from "../repositories/llm-usage.repository";
@@ -20,6 +20,7 @@ import { assessedBasics, caseBasics } from "../utils/client-intake-basics";
 import { intakeReaderEvidence } from "./intake-document-context";
 import { reviewDocumentClaims, sourcedOverview } from "./intake-claim-review";
 import { INTAKE_SOURCE_VALIDATION_VERSION } from "../utils/intake-document-provenance";
+import { formNoteRevision, formNoteText, withOneFormSource } from "../utils/intake-form-note";
 import { assertCaseFilingReviewed } from "./client-filing-audit.service";
 import { reviewPartyRoles } from "./intake-party-review";
 import { supersededAccountItems } from "./intake-account-review";
@@ -110,7 +111,8 @@ export default class ClientIntakeSvc {
       const { latestMessageId, messageDigests } = await ClientIntakeSvc.conversationOf(source);
       const fp = await fingerprintOf(source, latestMessageId);
       const stored = await ClientIntakeRepo.find(caseId);
-      if (stored?.fingerprint === fp && !stored.needsValidation && !messagesChanged(stored.messageDigests, messageDigests) && !snapshotState(stored, source.documents, fp).stale) return false;
+      const { stale, readAgain } = snapshotState(stored, source.documents, fp, source.notes);
+      if (stored?.fingerprint === fp && !stored.needsValidation && !messagesChanged(stored.messageDigests, messageDigests) && !stale && !readAgain) return false;
 
       if (!clientAiUnlimited(source.organization?.tenant.code)) {
         const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
@@ -217,7 +219,7 @@ export default class ClientIntakeSvc {
     // One language for every client-visible field: the one chosen in the app; when a run has none
     // (a document finished reading), the one the last run used, else the language of the story.
     const priorFile = prior?.data as unknown as CaseIntake | null | undefined;
-    const outputLanguage: PlanLanguage = appLanguage ?? priorFile?.storyLanguage ?? languageOf(firstMessage ?? source.notes ?? "", tenantCode);
+    const outputLanguage: PlanLanguage = appLanguage ?? priorFile?.storyLanguage ?? languageOf(firstMessage ?? formNoteText(source.notes), tenantCode);
     const corrections = openPlan(source.clientQuestions?.plan ?? null)?.turns?.filter(turn => turn.messageId && turn.edits?.length) ?? [];
     let parsed: ReturnType<typeof parseIntakeReply> = null;
     try {
@@ -257,7 +259,7 @@ export default class ClientIntakeSvc {
         const reply = await callChatWonderRest(prompt + instructions + retry, await getChatWonderSessionId(), undefined, tenantCode, {
           audience: "clients", usage: { feature: "clientIntake", userId, caseId },
         });
-        const candidate = parseIntakeReply(String(reply.response ?? reply.intermediate_response ?? ""), documents, messages, suggestion?.areas.map((a) => a.code));
+        const candidate = parseIntakeReply(String(reply.response ?? reply.intermediate_response ?? ""), documents, messages, suggestion?.areas.map((a) => a.code), source.notes);
         if (!candidate) continue;
         // A line in another language than the rest of the file: ask once more, then drop those lines
         // rather than show a mix (a wrong-language title is never applied).
@@ -275,11 +277,11 @@ export default class ClientIntakeSvc {
         const reply = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, tenantCode,
           { audience: "clients", usage: { feature: "clientIntake", userId, caseId } });
         return String(reply.response ?? reply.intermediate_response ?? "");
-      });
+      }, source.notes);
       const candidates = parsed?.people.filter(p => !["client", "witness"].includes(participantKind(p))) ?? [];
       if (parsed && prior?.data && (prior.data as unknown as CaseIntake).sourceValidationVersion === INTAKE_SOURCE_VALIDATION_VERSION) {
         const unchanged = userIds.filter(id => !prior.messageDigests || prior.messageDigests[id] === messageDigests[id]);
-        retainSourcedIntake(parsed, prior.data as unknown as CaseIntake, new Set(unchanged), ready, userIds);
+        retainSourcedIntake(parsed, prior.data as unknown as CaseIntake, new Set(unchanged), ready, userIds, formNoteRevision(source.notes));
       }
       const clientMessages = messages.filter(m => m.role === "user").map(m => m.text);
       const priorOpponents = source.parties.filter(p => p.designation === "Opposing party" &&
@@ -483,11 +485,11 @@ export default class ClientIntakeSvc {
     const assessment = completenessOf(source.lawyerReadiness, workspace.tenantCode, [latestMessageId, messages.at(-1)?.id]);
     const currentFp = await fingerprintOf(source, latestMessageId);
     const documents = source.documents;
-    const { inventoryChanged, oldWording, stale: snapshotStale } = snapshotState(stored, documents, currentFp);
+    const { inventoryChanged, readAgain, stale: snapshotStale } = snapshotState(stored, documents, currentFp, source.notes);
     const stale = !!stored?.needsValidation || snapshotStale || (!!data && messagesChanged(stored?.messageDigests, messageDigests));
     // Nothing else may happen on an old case for a long time, so opening it starts the one re-read.
     // Reported as running so the page follows the run and shows the re-read file when it lands.
-    const rereading = oldWording && !!openedBy && !liveJob && await ClientIntakeSvc.scheduleAuto(caseId, openedBy, "wording");
+    const rereading = readAgain && !!openedBy && !liveJob && await ClientIntakeSvc.scheduleAuto(caseId, openedBy, "wording");
     const lastRunFailed = !liveJob && !!job && (job.status === "FAILED" || job.status === "IN_PROGRESS");
     // A KR case is never capped, so it always has the full day's count left.
     const leftToday = clientAiUnlimited(workspace.tenantCode) ? CLIENT_INTAKE_DAILY_CAP : Math.max(0, CLIENT_INTAKE_DAILY_CAP - ClientIntakeRepo.usedToday(stored));
@@ -498,7 +500,7 @@ export default class ClientIntakeSvc {
       const basics = assessedBasics(caseBasics(source, file, workspace.tenantCode), file.completeness?.criteria);
       const superseded = !file.summary && openPlan(source.clientQuestions?.plan ?? null)?.turns?.some(t => t.messageId && t.edits?.length);
       if (!documents.length && !inventoryChanged && !superseded) return { ...file, basics };
-      const language = file.storyLanguage ?? languageOf(messages.find(m => m.role === "user")?.text ?? source.notes ?? file.summary ?? "", workspace.tenantCode);
+      const language = file.storyLanguage ?? languageOf(messages.find(m => m.role === "user")?.text || formNoteText(source.notes) || file.summary || "", workspace.tenantCode);
       const paragraph = file.summary && !inventoryChanged ? file.summary : provisionalSummary(file, language);
       const count = documents.length;
       const attached = !count && !inventoryChanged ? null
@@ -543,7 +545,7 @@ export default class ClientIntakeSvc {
       }, openPlan(source.clientQuestions?.plan ?? null)?.turns ?? [], undefined, source.caseName));
     }
 
-    const people = mergeCaseParticipants(data.people ?? []);
+    const people = withOneFormSource(mergeCaseParticipants(data.people ?? []));
     return withBasics({
       ...data,
       people,
@@ -555,7 +557,8 @@ export default class ClientIntakeSvc {
       // on the next regeneration (any chat reply, document going READY, or case-details edit).
       formFields:
         data.formFields && "relationship" in data.formFields
-          ? { ...data.formFields, parties: mergeCaseParticipants(data.formFields.parties ?? []), witnesses: mergeCaseParticipants(data.formFields.witnesses ?? []) }
+          ? { ...data.formFields, parties: withOneFormSource(mergeCaseParticipants(data.formFields.parties ?? [])), witnesses: withOneFormSource(mergeCaseParticipants(data.formFields.witnesses ?? [])),
+              ...(data.formFields.opponents && { opponents: withOneFormSource(data.formFields.opponents) }) }
           : deriveFormFields({ people, timeline: data.timeline, goals: data.goals, relationship: [], roleAndTerms: [], reasonGiven: [], typeOfAction: [], venue: null }),
       status,
       updates: { allowed: !liveJob, leftToday },
@@ -733,15 +736,15 @@ function ukDay(at: Date): string {
 /** Whether a saved overview still matches the case. The fingerprint counts READY files only, so the
  * files the summary was written with are compared too. Older snapshots didn't record them. */
 function snapshotState(stored: { data?: unknown; fingerprint?: string | null; summaryDocumentIds?: string[]; wording?: number } | null,
-  documents: { id: string; ragStatus: string }[], currentFp: string) {
+  documents: { id: string; ragStatus: string }[], currentFp: string, notes: string | null) {
   const data = !!stored?.data;
   const changedDocuments = stored?.summaryDocumentIds && diffDocumentIds(stored.summaryDocumentIds, documents.map(d => d.id));
   const inputsChanged = stored?.fingerprint !== currentFp;
   const inventoryChanged = changedDocuments ? !!(changedDocuments.added.length || changedDocuments.removed.length)
     : data && (inputsChanged || documents.some(d => d.ragStatus !== "READY"));
   // A file saved before facts were worded for the case file shows the client's raw words until it is read again.
-  const oldWording = data && (stored?.wording ?? 0) < INTAKE_WORDING;
-  return { inventoryChanged, oldWording, stale: data && (inputsChanged || inventoryChanged || oldWording) };
+  const oldWording = data && isOldWording(stored?.wording);
+  return { inventoryChanged, readAgain: oldWording || (data && lacksFormNote(stored?.wording, notes)), stale: data && (inputsChanged || inventoryChanged || oldWording) };
 }
 
 export async function fingerprintOf(source: ClientIntakeCaseSource, latestMessageId: string | null): Promise<string> {

@@ -2,6 +2,7 @@ import { distinctReplies, gapReply, isGapChoice, offeredAnswers, replyLabels, st
 import { LANGUAGE_NAME, fitsLanguage, QUESTION_DETAILS, type PlanLanguage, type QuestionDetail, type QuestionPrompt } from "./client-questions-plan";
 import type { CaseIntake, IntakeFormFields, IntakeItem, IntakePerson } from "../types/client-intake";
 import { deriveFormFields, introducesSelf, isIntakeAside, isLocalityName, participantKind, sourceSentences, INTAKE_FILE_TAG } from "./client-intake-extract";
+import { accountId, isClientAccount } from "./intake-form-note";
 import { createHash } from "crypto";
 import { CASE_FACT_WORDING, correctedTermsValue, currentTerms, MONEY_LITERAL, moneyKey, rewordingOf } from "./intake-money";
 
@@ -25,7 +26,7 @@ export interface FactEdit {
  * Keep that quotation in the evidence and transcript. Only the current terms go in the field. */
 function resolveTermsEdit(edit: FactEdit, terms: IntakeFormFields["roleAndTerms"], messageId?: string): FactEdit {
   if (edit.detail !== "terms") return edit;
-  const prior = currentTerms(terms ?? []).filter(item => item.sources.length && item.sources.every(s => s.kind === "CLIENT"));
+  const prior = currentTerms(terms ?? []).filter(item => item.sources.length && item.sources.every(isClientAccount));
   const alreadyApplied = new Set(prior.filter(item => messageId && item.sources.some(s => s.messageId === messageId)).map(item => item.text));
   const replace = !edit.evidence || edit.evidence.includes(edit.value) ? edit.replace : undefined;
   const value = correctedTermsValue(edit.value, prior.map(item => item.text), replace, alreadyApplied);
@@ -423,7 +424,7 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
   const describesCorrection = (text: string, sources: CaseIntake["facts"][number]["sources"]) => replacements.some(change =>
     sources.some(s => s.messageId === change.messageId) && mentionsLiteral(text, change.before) && mentionsLiteral(text, change.after));
   // Superseding one's own estimate resolves that discrepancy. Independent evidence can still disagree.
-  intake.conflicts = (intake.conflicts ?? []).filter(c => !c.sources.every(s => s.kind === "CLIENT") || !describesCorrection(c.description, c.sources));
+  intake.conflicts = (intake.conflicts ?? []).filter(c => !c.sources.every(isClientAccount) || !describesCorrection(c.description, c.sources));
   const towns = turns.flatMap(turn => (turn.edits ?? []).flatMap(edit => edit.detail === "place" && edit.town ? [edit.town] : []));
   const townChangedInTitle = towns.slice(0, -1).some(town => town !== towns.at(-1) && caseTitle && mentionsLiteral(caseTitle, town));
   if (caseTitle && (townChangedInTitle || replacements.some(change => mentionsLiteral(caseTitle, change.before)))) {
@@ -458,7 +459,7 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
         if (saved.previous) {
           const previous = saved.previous;
           intake.facts = intake.facts.flatMap(f => {
-            if (!f.sources.length || !f.sources.every(s => s.kind === "CLIENT" && s.messageId === previous.messageId)) return [f];
+            if (!f.sources.length || !f.sources.every(s => accountId(s) === previous.messageId)) return [f];
             if (f.text === previous.quote) return [];
             // Some older statements wrap several independent sentences in a single fact. A
             // reviewed withdrawal removes only its exact sentence from the original client's record.
@@ -494,7 +495,7 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
         // Include the already-corrected item so reopening cannot apply its edit to another fee.
         const readings = new Set<string>();
         if (moneyEdit) for (const list of lists) for (const old of list ?? []) {
-          if (fromLaterMessage(old) || !old.sources.length || !old.sources.every(s => s.kind === "CLIENT")) continue;
+          if (fromLaterMessage(old) || !old.sources.length || !old.sources.every(isClientAccount)) continue;
           if (mentionsLiteral(old.text, before) || (old.sources.some(s => s.messageId === source.messageId) && mentionsLiteral(old.text, after))) {
             readings.add(old.text.toLowerCase());
           }
@@ -508,20 +509,20 @@ export function applyFactEdits(intake: CaseIntake, turns: QuestionTurn[], messag
           return otherUseOfAmount && !edit.value.toLowerCase().includes(updated.toLowerCase()) ? text : updated;
         };
         const legacyMatches = originalField.filter(old => !fromLaterMessage(old) && old.sources.length === 1 &&
-          old.sources[0].kind === "CLIENT" && old.sources[0].messageId && corrected(old.text) !== old.text);
+          accountId(old.sources[0]) && corrected(old.text) !== old.text);
         const prior = edit.previous === undefined && legacyMatches.length === 1
-          ? { messageId: legacyMatches[0]!.sources[0].messageId, quote: legacyMatches[0]!.text } : edit.previous;
+          ? { messageId: accountId(legacyMatches[0]!.sources[0])!, quote: legacyMatches[0]!.text } : edit.previous;
         const formerSources = rename ? intake.people.filter(p => p.name.toLowerCase() === before.toLowerCase())
-          .flatMap(person => person.sources.filter(s => s.kind === "CLIENT").map(s => s.messageId)) : [];
+          .flatMap(person => person.sources.filter(isClientAccount).map(accountId)) : [];
         // A reviewed correction names the claim it replaces. A single source message may describe
         // multiple expenses or events, so match its claim as well as its owner. An older correction
         // without that quote replaces the earlier client account wherever it appears.
         const identifies = (old: CaseIntake["facts"][number]) =>
-          !!prior && old.sources.length > 0 && old.sources.every(s => s.kind === "CLIENT" && s.messageId === prior.messageId) &&
+          !!prior && old.sources.length > 0 && old.sources.every(s => accountId(s) === prior.messageId) &&
             (old.text === prior.quote || old.sources.every(s => s.quote === prior.quote)) ||
           rename && old.text.toLowerCase() === before.toLowerCase() && old.sources.length > 0 &&
-            old.sources.every(s => s.kind === "CLIENT" && formerSources.includes(s.messageId)) ||
-          !prior && old.sources.length > 0 && old.sources.every(s => s.kind === "CLIENT");
+            old.sources.every(s => isClientAccount(s) && formerSources.includes(accountId(s))) ||
+          !prior && old.sources.length > 0 && old.sources.every(isClientAccount);
         // Only replace an earlier client account. A document keeps the wording it supplied.
         for (const list of lists) {
           for (const old of list ?? []) {

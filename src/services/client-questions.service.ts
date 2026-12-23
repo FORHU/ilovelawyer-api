@@ -17,6 +17,7 @@ import { CLIENT_INTAKE_AI_BUDGET_USD } from "../config";
 import { randomUUID } from "crypto";
 import { reviewPartyRoles } from "./intake-party-review";
 import { caseBasics } from "../utils/client-intake-basics";
+import { isClientAccount } from "../utils/intake-form-note";
 import { answerPrompt, applyFactEdits, correctionPromptMatches, FOLLOW_UP_RULES, SUGGESTED_REPLIES, conversationPrompt, parseConversationReview, reviewConversationPrompt, parseTurn, resolveCaseEdit, resolveParticipantEdit, type FactEdit, type QuestionTurn, type InterpretedAnswer } from "../utils/client-question-turn";
 import { CASE_FACT_WORDING, correctedTermsValue, rewordingOf } from "../utils/intake-money";
 import {
@@ -259,7 +260,7 @@ async function currentFactRows(workspace: ClientWorkspace, caseId: string, state
     if (detail === "witnesses" && formFields.witnesses) corrected.witnesses = formFields.witnesses.map(p => p.name).join(", ");
     if (detail in textFields) {
       const items = textFields[detail as keyof typeof textFields];
-      if (items) corrected[detail] = items.filter(i => i.sources.every(s => s.kind === "CLIENT")).map(i => i.text).join(" · ");
+      if (items) corrected[detail] = items.filter(i => i.sources.every(isClientAccount)).map(i => i.text).join(" · ");
     }
   }
   return state;
@@ -629,7 +630,7 @@ Do not describe a person as an opponent unless the reviewed file supports it.\n$
         missing: intake.formFields.missing,
         knownOpponent: !!intake.formFields.opponents?.length,
         knownStatus: !!intake.formFields.currentStatus?.length,
-        knownGoal: !!intake.formFields.clientGoals?.some((goal) => goal.sources.some((s) => s.kind === "CLIENT")),
+        knownGoal: !!intake.formFields.clientGoals?.some((goal) => goal.sources.some(isClientAccount)),
         unmetReadiness: intake.completeness ? intake.completeness.criteria.filter((c) => !c.met).map((c) => c.key) : null,
       });
       const plan = await ClientQuestionsSvc.write(workspace, userId, caseRow, details, intake);

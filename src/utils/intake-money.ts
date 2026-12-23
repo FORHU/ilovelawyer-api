@@ -1,4 +1,5 @@
 import type { IntakeItem } from "../types/client-intake";
+import { isClientAccount, isFormNote } from "./intake-form-note";
 
 // Keep the source spelling for literal corrections. Compare won by value because both
 // "2천만 원" and "20,000,000원" are ordinary ways of writing the same amount.
@@ -162,7 +163,7 @@ export function currentTerms(items: IntakeItem[], messageOrder?: Map<string, num
   const pieces = new Map<IntakeItem, IntakeItem[]>();
   for (const item of items) {
     const sentences = item.text.split(/(?<=[.!?。！？])\s+/u);
-    if (!item.sources.every(s => s.kind === "CLIENT") || sentences.filter(sentence => amountCorrection(sentence)).length < 2) continue;
+    if (!item.sources.every(isClientAccount) || sentences.filter(sentence => amountCorrection(sentence)).length < 2) continue;
     pieces.set(item, sentences.map((text, i) => ({ id: `${item.id}:${i}`, text, sources: item.sources })));
   }
   if (pieces.size) {
@@ -177,14 +178,15 @@ export function currentTerms(items: IntakeItem[], messageOrder?: Map<string, num
   }
   const result = items.slice();
   const position = (item: IntakeItem) => Math.max(-1, ...item.sources.map(s => messageOrder?.get(s.messageId ?? "") ?? -1));
-  const byDate = items.filter(item => item.sources.length && item.sources.every(s => s.kind === "CLIENT")).sort((a, b) => position(a) - position(b));
+  const byDate = items.filter(item => item.sources.length && item.sources.every(isClientAccount)).sort((a, b) => position(a) - position(b));
   for (const item of byDate) {
     const correction = amountCorrection(item.text);
     if (!correction) continue;
     const index = result.indexOf(item);
     if (index < 0) continue;
-    const earlier = result.filter((other, i) => other !== item && other.sources.length && other.sources.every(s => s.kind === "CLIENT") &&
-      (position(item) >= 0 ? position(other) < position(item) : i < index));
+    const earlier = result.filter((other, i) => other !== item && other.sources.length && other.sources.every(isClientAccount) &&
+      // The form was written before anything said in the Interview, so it only corrects itself.
+      (!item.sources.every(isFormNote) || other.sources.every(isFormNote)) && (position(item) >= 0 ? position(other) < position(item) : i < index));
     const current = projectTermCorrection(correction, earlier.map(term => term.text));
     const previous = earlier[current.index];
     const sources = [...(previous?.sources ?? []).filter(s => !item.sources.some(source => s.messageId === source.messageId)), ...item.sources];
