@@ -107,7 +107,7 @@ const caseIntake = {
     deadlines: { type: "array", items: { type: "object", properties: { ...intakeItem.properties, date: { type: "string", nullable: true } } } },
     missing: {
       type: "array",
-      items: { type: "object", properties: { id: { type: "string" }, question: { type: "string" }, why: { type: "string" } } },
+      items: { type: "object", properties: { id: { type: "string" }, question: { type: "string" }, why: { type: "string" }, recording: { type: "boolean", description: "Asks to check what a recording says" } } },
       description: "Open gaps the AI found in the conversation/documents — not sourced the way other items are",
     },
     conflicts: { type: "array", items: { type: "object", properties: { id: { type: "string" }, description: { type: "string" }, sources: { type: "array", items: intakeSource } } } },

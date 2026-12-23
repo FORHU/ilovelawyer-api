@@ -4,6 +4,7 @@ import type { IntakeDocumentInput } from "../utils/client-intake-extract";
 import { documentHandles, excerptsWithHandles } from "../utils/case-document-handles";
 import logger from "../utils/logger";
 import { GRAPH_LINK_KINDS } from "../utils/graphify-graph";
+import { isRecording, nameForPrompt } from "../utils/recording";
 import { currentDocumentEdges } from "../utils/intake-document-provenance";
 import { verifiedIntakeMentions } from "./intake-graph-mentions";
 
@@ -74,13 +75,14 @@ export async function intakeDocumentContext(
   const text = mode === "chat" ? pack.text.slice(0, CHAT_EXCERPT_CHARS) : pack.text;
   const index = links ? `\nDocument index (possible connections only): ${links}` : "";
   const handles = documentHandles(ready);
-  const documents = Array.from(handles, ([handle, doc]) => `${handle}: ${doc.name}`).join("\n");
+  const documents = Array.from(handles, ([handle, doc]) => `${handle}: ${nameForPrompt(doc)}`).join("\n");
   const handleOf = new Map(Array.from(handles, ([handle, doc]) => [doc.id, handle]));
   const attachedBlock = attachedText
     ? `\nAttached to this message: ${attached.map((doc) => handleOf.get(doc.id)).join(", ")}. Their text:\n${excerptsWithHandles(attachedText, ready)}\n\nExcerpts from the case's documents:`
     : "";
   return wrapExtractedText(
-    "Check the excerpts before asking the client to repeat a detail. When the client attaches a document to their message, answer about that document from its text first. Use the document index to locate evidence. Verify each claim in the source text. A shared name or link alone establishes no role, event or amount. Preserve a contrary document as its own account when the client corrects theirs.",
+    "Check the excerpts before asking the client to repeat a detail. When the client attaches a document to their message, answer about that document from its text first. Use the document index to locate evidence. Verify each claim in the source text. A shared name or link alone establishes no role, event or amount. Preserve a contrary document as its own account when the client corrects theirs." +
+      (ready.some(isRecording) ? " Call a transcript of a recording \"the recording\". When a name or number in it is close to what the client typed or another document shows, use theirs and don't treat it as a disagreement." : ""),
     `${documents}${attachedBlock}\n${excerptsWithHandles(text, ready)}${index}`
   );
 }

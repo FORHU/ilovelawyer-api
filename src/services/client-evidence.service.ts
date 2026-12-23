@@ -8,6 +8,7 @@ import { assertClientIntakeOpen } from "../constants/client-sites.constants";
 import { caseDetailsBlock } from "../utils/client-intake-extract";
 import { conversationLines, languageOf } from "../utils/client-questions-plan";
 import { buildEvidencePrompt, buildNotePrompt, evidenceStateOf as stateOf, parseEvidenceReply, readNoteReply, type EvidenceState } from "../utils/client-evidence-plan";
+import { isRecording } from "../utils/recording";
 import prisma from "../lib/prisma";
 import ConsentSvc from "./consent.service";
 import { reviewDocumentNote } from "./client-note-review.service";
@@ -148,6 +149,7 @@ export default class ClientEvidenceSvc {
             fills: suggestions.find((s) => s.filledByDocumentId === doc.id)?.label ?? null,
             story: story.slice(0, NOTE_STORY_MAX_CHARS),
             language,
+            recording: isRecording(doc),
           });
           // A JSON-writing task, routed as the intake reading's is; the language is named in the prompt.
           const answer = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, tenantCode, {

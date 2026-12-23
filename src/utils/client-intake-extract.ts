@@ -19,6 +19,7 @@ import { LANGUAGE_NAME, fitsLanguage, languageOf, type PlanLanguage } from "./cl
 import type { TenantCode } from "../types/tenant-code";
 import type { Passage } from "./case-document-excerpts";
 import { containsSourceQuote } from "./intake-document-provenance";
+import { isPersonName, isRecording, nameForPrompt } from "./recording";
 import { FORM_NOTE_HANDLE, formNoteSource, formNoteText, isFormNote, isFormParty, accountId } from "./intake-form-note";
 
 export interface IntakeMessageInput {
@@ -57,6 +58,7 @@ export function incidentTownInstruction(uk: boolean, numbered = false): string {
 export interface IntakeDocumentInput {
   id: string;
   name: string;
+  mimeType?: string | null;
   extractionRevision?: string | null;
   passages?: (Passage & { handle: string })[];
   /** The client's note on it (the evidence step), opened; shown beside its name. */
@@ -400,8 +402,10 @@ suggestedTitle and suggestedAreas need no sources.`
   // Handles follow the input order, so each one's note is the input's at the same place.
   const docList =
     docsForPrompt(input.documents)
-      .map((d, i) => `${d.id}: ${d.name}${input.documents[i]?.note ? ` (the client's note: ${input.documents[i]!.note})` : ""}`)
+      .map((d, i) => `${d.id}: ${nameForPrompt(input.documents[i]!)}${input.documents[i]?.note ? ` (the client's note: ${input.documents[i]!.note})` : ""}`)
       .join("\n") || "(none available to cite)";
+  const recordingRules = input.documents.some(isRecording) ? `
+- A document marked as an automatic transcript is a recording that a machine wrote down. Call it "the recording", never "the document" or "the uploaded document". Its names and numbers may be misheard. When a name in it sounds like one the client typed, the case details give or another document shows, it is the same one: use that spelling in every field and do not list the misheard one. List the recording's own spelling of each misheard name in misheardNames: only names, never a number, a date or a word like "landlord". When a number in it differs from what the client typed or another document shows, use the other source's. A misheard name or number is never a conflict. When a name's spelling or an amount comes only from a recording, use it as heard, include the person in people, and also add a question to missing with "recording": true asking to check it in the recording. A different date or a different account of what happened can still be a conflict.` : "";
 
   return `${INTAKE_FILE_TAG} You are organising a client's intake conversation for ${input.tenantCode === "KR" ? "a Korean lawyer" : input.tenantCode === "PH" ? "a Philippine lawyer" : "a UK solicitor"} who has not read it yet. Write every client-visible field (summary,${suggest ? " suggestedTitle," : ""} storySoFar, timeline, facts, goals, concerns, questions, people roles and missing) in ${language}, whatever language the client or the documents use, and never mix languages between fields. Preserve names, source quotations, and JSON keys and enum values as written. You are not giving legal advice and must not propose a legal strategy, predict an outcome, or recommend a course of action.
 
@@ -434,7 +438,7 @@ From the conversation${formNote ? `, the client's case form (${FORM_NOTE_HANDLE}
 - reasonGiven: the reason the OTHER side gave for the action being disputed (why they say they dismissed, evicted, refused, terminated, etc.) — the reason as stated, never a reason you infer must be true. Give it once, however many messages repeat it.
 - For relationship, goals and reasonGiven items also give "display" in the same form as accountDetails.
 - missing: open questions a solicitor would need answered that nothing above covers yet (no sources needed). When the client was asked something and said they don't know or aren't sure, never guess the answer: list it here as a question for the lawyer to ask them.
-- conflicts: unresolved disagreements about the case, with one source handle from each side. Omit superseded estimates when the client has already clarified which figure is correct.
+- conflicts: unresolved disagreements about the case, with one source handle from each side. Omit superseded estimates when the client has already clarified which figure is correct.${recordingRules}
 - storySoFar: up to ${STORY_SO_FAR_MAX} short lines that tell the client back the most important things they told us, so they can check we understood. Write each line to the client ("You…", "Your manager…"), in ${language}, in plain everyday words with no legal terms. Put the one key detail of each line — a date, an amount, or the key fact — between ** and ** (e.g. "Your manager let you go on **3 March 2026**, effective immediately."), and use no other formatting. Each line has a kind: "DEADLINE" for a date by which something must be done that the client or a document actually stated, "FACT" for anything else. Never add advice, a legal view, or anything the client didn't say.${suggestInstructions}
 
 Put citations in the structured sources arrays. Cite client messages as "M1".${formNote ? ` Cite the client's case form as "${FORM_NOTE_HANDLE}".` : ""} Cite each document passage as {"passage":"P1","quote":"exact wording from that passage, with qualifications"}. Use only passage handles printed below. The API resolves the document, revision and page. Do not repeat the known case details above as if you'd found them in the conversation.${formNote ? ` ${FORM_NOTE_HANDLE} is not one of them: extract what it says.` : ""}
@@ -444,7 +448,7 @@ ${input.documentExcerpts}
 The API composes the overview from verified statements. Return null for summary.
 
 Reply with only this JSON and nothing else, omitting a list entirely (as []) when there's nothing to put in it:
-{"summary": null, "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sentence": 1, "sources": ["M1"]${(input.tenantCode ?? "UK") === "UK" ? ', "ukJurisdiction": null' : ""}}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "display": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "display": "", "sources": ["M1"]}], "accountDetails": [{"kind":"originalTerms|actualPayment|amountInDispute|offer|laterDevelopment","text":"exact source clause","display":"","sources":["M1"]}], "reasonGiven": [{"text": "", "display": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", {"passage":"P1","quote":"exact document wording"}]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${suggestJson}}`;
+{"summary": null, "people": [{"name": "", "role": "", "kind": "unknown", "sources": ["M1"]}], "incidentTown": [{"text": "", "sentence": 1, "sources": ["M1"]${(input.tenantCode ?? "UK") === "UK" ? ', "ukJurisdiction": null' : ""}}], "timeline": [{"text": "", "date": null, "datePrecision": "UNKNOWN", "sources": ["M2"]}], "facts": [{"text": "", "sources": ["M1"]}], "goals": [{"text": "", "display": "", "sources": ["M1"]}], "concerns": [{"text": "", "sources": ["M1"]}], "questionsForLawyer": [{"text": "", "sources": ["M1"]}], "deadlines": [{"text": "", "date": null, "sources": ["M1"]}], "relationship": [{"text": "", "display": "", "sources": ["M1"]}], "accountDetails": [{"kind":"originalTerms|actualPayment|amountInDispute|offer|laterDevelopment","text":"exact source clause","display":"","sources":["M1"]}], "reasonGiven": [{"text": "", "display": "", "sources": ["M1"]}], "missing": [{"question": "", "why": ""}], "conflicts": [{"description": "", "sources": ["M1", {"passage":"P1","quote":"exact document wording"}]}], "storySoFar": [{"kind": "FACT", "text": "", "sources": ["M1"]}]${recordingRules ? ', "misheardNames": [""]' : ""}${suggestJson}}`;
 }
 
 interface RawSourced {
@@ -638,6 +642,8 @@ export interface ParsedIntake {
   reasonGiven: IntakeItem[];
   currentStatus: IntakeItem[];
   missing: CaseIntake["missing"];
+  /** A recording's own spellings of names used in their right spelling here, kept to be redacted. */
+  misheardNames: string[];
   conflicts: CaseIntake["conflicts"];
   storySoFar: IntakeStoryLine[];
   /** Only when the prompt asked for it (buildIntakePrompt's suggestFrom); null otherwise. */
@@ -801,11 +807,18 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
     .filter((x): x is CaseIntake["deadlines"][number] => x !== null);
   const deadlines = dedupe(deadlinesAll).slice(0, MAX_LIST);
 
+  const heardText = docs.filter(isRecording).flatMap(d => d.passages ?? []).map(p => p.text);
+  // These are redacted, so only names, and only ones the recording has.
+  const misheardNames = (Array.isArray(parsed.misheardNames) ? parsed.misheardNames : []).map(str)
+    .filter(name => isPersonName(name) && heardText.some(t => t.toLowerCase().includes(name.toLowerCase())));
+
   const missingAll = arr(parsed.missing)
     .map((raw): CaseIntake["missing"][number] | null => {
       const question = str(raw.question);
       if (!question) return null;
-      return { id: stableId("gap", question), question, why: str(raw.why) };
+      const why = str(raw.why);
+      const recording = heardText.length > 0 && (raw.recording === true || misheardNames.some(name => `${question} ${why}`.toLowerCase().includes(name.toLowerCase())));
+      return { id: stableId("gap", question), question, why, ...(recording && { recording }) };
     })
     .filter((x): x is CaseIntake["missing"][number] => x !== null);
   const missing = dedupe(missingAll).slice(0, MAX_LIST);
@@ -858,6 +871,7 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
     reasonGiven,
     currentStatus,
     missing,
+    misheardNames,
     conflicts,
     storySoFar,
     suggestedTitle,
