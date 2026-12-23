@@ -2,6 +2,7 @@ import { filedPartyWhere } from "../constants/case-party.constants";
 import { CaseStatus, Prisma } from "@prisma/client";
 import { noteFields } from "./document-note.repository";
 import prisma from "../lib/prisma";
+import ClientRequestRepo from "./client-request.repository";
 
 /** What the client app shows of a case: its details, the people in it, its documents, and the
  * one consultation its chat runs in. */
@@ -17,6 +18,21 @@ const CLIENT_CASE_INCLUDE = {
     select: { id: true },
     orderBy: { createdAt: "asc" },
     take: 1,
+  },
+  // The lawyer chosen first, with what the client app checks they take the case on.
+  chosenLawyer: {
+    select: {
+      id: true,
+      name: true,
+      clientRequestProfile: {
+        select: {
+          country: true,
+          verificationStatus: true,
+          practiceAreas: { select: { practiceArea: { select: { caseArea: true, isActive: true } } } },
+          ukRegistration: { select: { qualifiedJurisdictions: true } },
+        },
+      },
+    },
   },
 } satisfies Prisma.CaseInclude;
 
@@ -39,6 +55,29 @@ export default class ClientCaseRepo {
   /** Active or archived: for restoring and deleting an archived case. */
   static async findAnyById(id: string, organizationId: string) {
     return prisma.case.findFirst({ where: { id, organizationId, clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
+  }
+
+  /** Keeps the lawyer the client chose on the case, or clears it (null). Not kept once a request is
+   * open: false then. `onlyIfNone` leaves a choice the case already has.
+   *
+   * In SQL, here and in clearChosenLawyer, so updatedAt stays: the case itself didn't change, and a
+   * chat answer being written is refused when it moves (client-conversation.service.ts). */
+  static async setChosenLawyer(id: string, organizationId: string, lawyerId: string | null, { onlyIfNone = false } = {}): Promise<boolean> {
+    return prisma.$transaction(async (tx) => {
+      // The lock a request is created under (ClientRequestRepo.create), so neither misses the other.
+      await tx.$queryRaw`SELECT id FROM "Case" WHERE id = ${id} FOR UPDATE`;
+      if (lawyerId && (await ClientRequestRepo.findOpenForCase(id, tx))) return false;
+      await tx.$executeRaw`UPDATE "Case" SET "chosenLawyerId" = ${lawyerId}
+        WHERE id = ${id} AND "organizationId" = ${organizationId} AND status = 'ACTIVE' AND "clientPurgeAt" IS NULL
+          AND (NOT ${onlyIfNone}::boolean OR "chosenLawyerId" IS NULL)`;
+      return true;
+    });
+  }
+
+  /** A request was made for the case: the lawyer chosen first has had their turn. Inside the
+   * transaction that makes the request. */
+  static async clearChosenLawyer(id: string, tx: Prisma.TransactionClient) {
+    await tx.$executeRaw`UPDATE "Case" SET "chosenLawyerId" = NULL WHERE id = ${id} AND "chosenLawyerId" IS NOT NULL`;
   }
 
   /** Forgets the stored check, so the next read asks Jev again (the case's details changed). */

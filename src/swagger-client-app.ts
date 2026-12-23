@@ -153,6 +153,17 @@ const clientCase = {
       items: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, role: { type: "string", enum: [...CLIENT_PARTY_ROLES] } } },
     },
     documents: { type: "array", items: clientDocument },
+    chosenLawyer: {
+      type: "object",
+      nullable: true,
+      description: "The lawyer the client chose for the case before sending a request; the lawyer isn't told. Null when there's none, they're no longer listed, or a request has been sent",
+      properties: {
+        id: { type: "string" },
+        name: { type: "string" },
+        caseAreas: { type: "array", items: { type: "string" }, description: "Case area codes they take" },
+        qualifiedJurisdictions: { type: "array", items: { type: "string" }, description: "Parts of the UK; empty on other sites" },
+      },
+    },
     createdAt: { type: "string", format: "date-time" },
     updatedAt: { type: "string", format: "date-time" },
   },
@@ -461,6 +472,7 @@ export const clientAppPaths: Paths = {
             side: { type: "string", enum: ["CLAIMANT", "RESPONDENT"], nullable: true },
             others: { type: "array", items: { type: "object", properties: { name: { type: "string" }, role: { type: "string", enum: [...CLIENT_PARTY_ROLES] } } } },
             notes: { type: "string", maxLength: 12000, description: "What happened and what the client wants. Limit: 12000 characters for KR, 2000 elsewhere." },
+            chosenLawyerId: { type: "string", format: "uuid", nullable: true, description: "The lawyer the client chose before the case existed (Find a lawyer). Ignored when they aren't listed on this site" },
           },
         }),
       },
@@ -655,6 +667,25 @@ export const clientAppPaths: Paths = {
         204: { description: "Deleted" },
         404: err("Not one of this client's cases"),
         409: err("CASE_HAS_ACTIVE_ENGAGEMENT: a lawyer is confirmed or engaged; end the engagement first"),
+      },
+    },
+  },
+  "/client/cases/{caseId}/chosen-lawyer": {
+    put: {
+      tags: [TAG],
+      summary: "Set or clear the lawyer the client chose for the case",
+      description: "Null clears it: the client went another way. Nothing is sent to the lawyer. Sending a lawyer request clears it too.",
+      security,
+      parameters: [caseId],
+      requestBody: {
+        required: true,
+        content: json({ type: "object", required: ["lawyerId"], properties: { lawyerId: { type: "string", format: "uuid", nullable: true } } }),
+      },
+      responses: {
+        200: { description: "The updated case", content: json(clientCase) },
+        400: err("Validation error"),
+        404: err("Not one of this client's cases; LAWYER_NOT_FOUND: that lawyer isn't listed on this site"),
+        409: err("REQUEST_ALREADY_OPEN: a request is open, so a lawyer can't be chosen"),
       },
     },
   },
@@ -1274,7 +1305,10 @@ export const clientAppPaths: Paths = {
         content: json({
           type: "object",
           required: ["text"],
-          properties: { text: { type: "string", minLength: CLIENT_STORY_MIN_LENGTH, maxLength: CLIENT_STORY_MAX_LENGTH, description: "What happened, typed or dictated" } },
+          properties: {
+            text: { type: "string", minLength: CLIENT_STORY_MIN_LENGTH, maxLength: CLIENT_STORY_MAX_LENGTH, description: "What happened, typed or dictated" },
+            chosenLawyerId: { type: "string", format: "uuid", nullable: true, description: "The lawyer the client chose before the case existed (Find a lawyer). Ignored when they aren't listed on this site" },
+          },
         }),
       },
       responses: {

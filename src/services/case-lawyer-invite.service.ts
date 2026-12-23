@@ -5,6 +5,7 @@ import prisma from "../lib/prisma";
 import HttpError from "../utils/http-error";
 import CaseLawyerInviteRepo from "../repositories/case-lawyer-invite.repository";
 import ClientRequestRepo from "../repositories/client-request.repository";
+import ClientCaseRepo from "../repositories/client-case.repository";
 import AuthRepo from "../repositories/auth.repository";
 import TenantRepo from "../repositories/tenant.repository";
 import PaymentPlanSvc from "./payment-plan.service";
@@ -483,6 +484,7 @@ export default class CaseLawyerInviteSvc {
       const stillOpen = await ClientRequestRepo.findOpenForCase(invite.caseId, tx);
       if (stillOpen) throw new HttpError("This case already has a lawyer.", 409, "CASE_ALREADY_HAS_LAWYER");
 
+      await ClientCaseRepo.clearChosenLawyer(invite.caseId, tx);
       const request = await tx.clientRequest.create({
         data: {
           caseId: invite.caseId,

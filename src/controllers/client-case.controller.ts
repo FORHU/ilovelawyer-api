@@ -38,6 +38,7 @@ import {
   presignVoiceMessageSchema,
   sendClientMessageSchema,
   sendVoiceMessageSchema,
+  chooseLawyerSchema,
   startClientStorySchema,
   updateClientCaseSchema,
 } from "../validation/client-case.validation";
@@ -86,8 +87,8 @@ export default class ClientCaseCtrl {
   /** The story-first way in: makes the case from the client's story and starts reading it. 202, as
    * the reading finishes in the background (poll GET .../intake). */
   static async startStory(req: Request, res: Response) {
-    const { text } = validate<{ text: string }>(startClientStorySchema, req.body);
-    res.status(202).json(await LegacyConversationSvc.story(clientWorkspaceOf(req), req.user.userId, text, undefined, req.get("Idempotency-Key")));
+    const { text, chosenLawyerId } = validate<{ text: string; chosenLawyerId?: string | null }>(startClientStorySchema, req.body);
+    res.status(202).json(await LegacyConversationSvc.story(clientWorkspaceOf(req), req.user.userId, text, undefined, req.get("Idempotency-Key"), chosenLawyerId));
   }
 
   /** The story's key facts, as chips for the screen while it's read. */
@@ -198,6 +199,12 @@ export default class ClientCaseCtrl {
     const workspace = clientWorkspaceOf(req);
     const input = withAreas(validate<ClientCaseChanges & { area?: string }>(updateClientCaseSchema, req.body, workspace.tenantCode));
     res.status(200).json(await ClientCaseSvc.update(workspace, req.user.userId, req.params.caseId, input));
+  }
+
+  /** Sets the lawyer the client chose for the case, or clears it (null). */
+  static async chooseLawyer(req: Request, res: Response) {
+    const { lawyerId } = validate<{ lawyerId: string | null }>(chooseLawyerSchema, req.body);
+    res.status(200).json(await ClientCaseSvc.chooseLawyer(clientWorkspaceOf(req), req.params.caseId, lawyerId));
   }
 
   static async archive(req: Request, res: Response) {

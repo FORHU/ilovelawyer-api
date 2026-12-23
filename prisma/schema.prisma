@@ -210,6 +210,8 @@ model User {
   clientRequests              ClientRequest[]                  @relation("ClientRequestClient")
   // Requests a client sent to this lawyer by name, from the marketplace (ClientRequest.requestedLawyerId).
   requestedClientRequests     ClientRequest[]                  @relation("ClientRequestRequestedLawyer")
+  // Client cases that chose this lawyer before any request was sent (Case.chosenLawyerId).
+  chosenOnCases               Case[]                           @relation("CaseChosenLawyer")
   engagementMessages          EngagementMessage[]
   clientRequestClaims         ClientRequestClaim[]
   clientRequestPasses         ClientRequestPass[]
@@ -1168,11 +1170,16 @@ model Case {
   readySetFingerprint   String?
   findingsFormatVersion Int?
   clientSide            ClientSide?
+  /// Client app only: the lawyer the client chose before the case existed (Find a lawyer), offered by
+  /// name until a request is sent or they go another way (ilovelawyer-client#394). The lawyer isn't
+  /// told. ClientRequest.requestedLawyerId is who a request was sent to.
+  chosenLawyerId        String?
   createdAt             DateTime                 @default(now())
   updatedAt             DateTime                 @updatedAt
 
   user                        User?                        @relation(fields: [userId], references: [id], onDelete: SetNull)
   organization                Organization?                @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  chosenLawyer                User?                        @relation("CaseChosenLawyer", fields: [chosenLawyerId], references: [id], onDelete: SetNull)
   documents                   Document[]
   parties                     Party[]
   consultations               Consultation[]
@@ -1233,6 +1240,7 @@ model Case {
   @@index([organizationId])
   @@index([organizationId, status])
   @@index([copiedFromCaseId])
+  @@index([chosenLawyerId])
 }
 
 enum AudioOverviewLanguage {

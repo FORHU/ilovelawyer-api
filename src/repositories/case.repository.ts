@@ -71,6 +71,8 @@ export interface CaseData {
    * `caseAreas` once the case is ready. */
   clientCaseAreas?: string[];
   clientSide?: ClientSide | null;
+  /** Client app only, on create: the lawyer chosen before the case existed (Case.chosenLawyerId). */
+  chosenLawyerId?: string | null;
   notes?: string | null;
   parties?: PartyInput[];
   /** The service-to-service intake tool can replace only its own proposed participants. */
