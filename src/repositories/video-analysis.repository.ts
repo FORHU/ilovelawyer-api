@@ -53,10 +53,11 @@ export default class VideoAnalysisRepo {
     return prisma.document.findUnique({ where: { id: documentId }, select: DOCUMENT_SELECT });
   }
 
-  /** Takes the job's lease for `owner` until `until`, if nobody else holds a live one. */
+  /** Takes the job's lease for `owner` (one run) until `until`, if no live lease is held, by
+   * anyone, this process included. */
   static async acquireLease(jobId: string, owner: string, until: Date, now = new Date()): Promise<boolean> {
     const { count } = await prisma.videoAnalysisJob.updateMany({
-      where: { id: jobId, OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }, { lockedBy: owner }] },
+      where: { id: jobId, OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }] },
       data: { lockedBy: owner, lockedUntil: until },
     });
     return count === 1;
@@ -94,6 +95,14 @@ export default class VideoAnalysisRepo {
   }
 
   /** A segment's MediaConvert cut: its job, tries and whether it finished. */
+  /** A re-drive: every part not cut yet gets a fresh round of MediaConvert tries. */
+  static async resetFailedCuts(jobId: string) {
+    await prisma.videoAnalysisSegment.updateMany({
+      where: { jobId, cutReady: false, timeline: null },
+      data: { cutJobId: null, cutAttempts: 0, cutRound: { increment: 1 } },
+    });
+  }
+
   static async updateSegment(segmentId: string, data: Prisma.VideoAnalysisSegmentUpdateInput) {
     return prisma.videoAnalysisSegment.update({ where: { id: segmentId }, data });
   }

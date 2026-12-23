@@ -5483,10 +5483,12 @@ model VideoAnalysisSegment {
   /// video-segments/<documentId>/<index>.mp4, written by MediaConvert straight from the original in S3.
   s3Key           String
   /// The MediaConvert job cutting this segment; cutReady once it finished. A failed cut is
-  /// submitted again, up to VIDEO_CUT_MAX_ATTEMPTS times.
+  /// submitted again, up to VIDEO_CUT_MAX_ATTEMPTS times. A re-drive starts a new round of tries
+  /// (cutRound, part of the request token so a new round never gets an old round's job back).
   cutJobId        String?
   cutReady        Boolean   @default(false)
   cutAttempts     Int       @default(0)
+  cutRound        Int       @default(0)
   /// The still frames MediaConvert saved (video-segments/<documentId>/<index>/frames/frame.NNNNNNN.jpg,
   /// VIDEO_FRAME_FPS a second): how many, and the number of the first. Read from S3 once the cut finished.
   frameCount      Int       @default(0)

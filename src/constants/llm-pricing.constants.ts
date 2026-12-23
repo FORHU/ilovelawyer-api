@@ -53,9 +53,10 @@ export interface ModelPrice {
   /** Per 1M output tokens. */
   output: number;
   /** A dearer tier for a request over `aboveInputTokens` input tokens, which then bills whole
-   * (input and output) at these rates. Applied to a ledger row's input count: a row that sums
-   * several requests can cross the line when no single request did, so it can overcount but never
-   * undercounts. */
+   * (input and output) at these rates. A row that says which tier its calls were (TokenCounts
+   * longContext, from chat-wonder's by_model) is priced at that tier. A row that doesn't is judged
+   * by its own input count, which is right for one call; for a row summing several calls it can
+   * overcount, never undercount. */
   longContext?: { aboveInputTokens: number; input: number; cachedInput?: number; output: number };
 }
 
@@ -93,6 +94,9 @@ export interface TokenCounts {
   outputTokens: number;
   /** A subset of inputTokens. */
   cachedInputTokens?: number | null;
+  /** Whether these calls were each over the model's long-context line (ModelPrice.longContext):
+   * true or false when the caller knows, null to judge by inputTokens. */
+  longContext?: boolean | null;
 }
 
 /** The price for a reported model name: an exact key, then the name without a trailing snapshot
@@ -123,7 +127,8 @@ export function estimateCostUsd(
   if (!model) return null;
   const listed = findPrice(model, prices);
   if (!listed) return null;
-  const price = listed.longContext && tokens.inputTokens > listed.longContext.aboveInputTokens ? listed.longContext : listed;
+  const long = tokens.longContext ?? (listed.longContext ? tokens.inputTokens > listed.longContext.aboveInputTokens : false);
+  const price = listed.longContext && long ? listed.longContext : listed;
   const cached = Math.min(Math.max(tokens.cachedInputTokens ?? 0, 0), tokens.inputTokens);
   const uncached = tokens.inputTokens - cached;
   const cachedRate = price.cachedInput ?? price.input;

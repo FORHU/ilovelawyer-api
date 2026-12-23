@@ -77,6 +77,8 @@ export const VIDEO_HOLD_REASONS = {
   orgMonthlyCap: "ORG_MONTHLY_CAP",
   userMonthlyLimit: "USER_MONTHLY_LIMIT",
   tenantMonthlyLimit: "TENANT_MONTHLY_LIMIT",
+  /** Set aside: no file, a KR video, or a failed transcript. Extraction queues it again. */
+  notAnalyzable: "NOT_ANALYZABLE",
 } as const;
 /** Holds that end with the month: the sweep re-queues them once a new month starts. */
 export const VIDEO_MONTHLY_HOLD_REASONS: string[] = [

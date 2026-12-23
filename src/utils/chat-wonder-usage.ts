@@ -38,6 +38,9 @@ export interface ReportedUsageByModel {
   cachedInputTokens: number | null;
   outputTokens: number;
   calls: number;
+  /** Whether this row's calls were each over the model's long-context line (`long_context`); null
+   * when not reported, and the row is then priced by its own input count. */
+  longContext?: boolean | null;
   routingMode: string | null;
   decisionSource: string | null;
 }
@@ -98,6 +101,7 @@ function parseByModelRow(raw: unknown): ReportedUsageByModel | undefined {
     cachedInputTokens: cached !== null && cached <= inputTokens ? cached : null,
     outputTokens,
     calls: count(row.calls) ?? 1,
+    longContext: typeof row.long_context === "boolean" ? row.long_context : null,
     routingMode: str(row.routing_mode),
     decisionSource: str(row.decision_source),
   };
@@ -197,6 +201,7 @@ export function recordChatWonderUsage(call: FinishedCall): void {
         inputTokens: row.inputTokens,
         outputTokens: row.outputTokens,
         cachedInputTokens: row.cachedInputTokens,
+        longContext: row.longContext,
         // passCount is a whole-turn count (research-loop iterations), not per-model -- it stays
         // on the dominant row (reported.model) only, so it isn't duplicated across every model's row.
         passCount: row.model === reported.model ? (reported.passCount ?? passCount) : null,

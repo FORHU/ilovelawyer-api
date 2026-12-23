@@ -21,6 +21,8 @@ export interface LlmUsageEntry {
   outputTokens: number;
   /** A subset of inputTokens, when the provider reports it. */
   cachedInputTokens?: number | null;
+  /** The price tier of this row's calls, when the provider reports it (TokenCounts longContext). */
+  longContext?: boolean | null;
   passCount?: number | null;
   /** chat-wonder-v2-api#150 (CW-9): routing_overrides.py's mode and model_router.py's decision
    * for this call, when reported. Null for every provider/path that doesn't report it. */
@@ -154,7 +156,7 @@ export default class LlmUsageSvc {
     const outputTokens = Math.max(0, Math.round(entry.outputTokens));
     const cachedInputTokens = entry.cachedInputTokens == null ? null : Math.max(0, Math.round(entry.cachedInputTokens));
     // An OpenAI Batch API call (graphify's backfill, via "batch") costs half the listed price.
-    const estimatedCostUsd = billedCostUsd(entry.model, { inputTokens, outputTokens, cachedInputTokens }, entry.via);
+    const estimatedCostUsd = billedCostUsd(entry.model, { inputTokens, outputTokens, cachedInputTokens, longContext: entry.longContext }, entry.via);
     return {
       provider: entry.provider,
       via: entry.via ?? null,

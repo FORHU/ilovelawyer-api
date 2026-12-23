@@ -71,6 +71,21 @@ describeDb("video analysis chunks and charging (database)", function () {
     expect(await DocumentChunkRepo.findTextFrom(documentId, updated.prefixChunkCount, 10_000)).to.equal("transcript one\ntranscript two\ntranscript three");
   });
 
+  it("splices nothing in while the transcript is being rewritten", async () => {
+    const before = await texts();
+    const { prefixChunkCount } = await prisma.videoAnalysisJob.findUniqueOrThrow({ where: { id: jobId } });
+    await prisma.document.update({ where: { id: documentId }, data: { ragStatus: "PENDING" } });
+    try {
+      await (VideoAnalysisSvc as any).appendSegmentChunks(jobId, documentId, "segment C text");
+      const job = await prisma.videoAnalysisJob.findUniqueOrThrow({ where: { id: jobId } });
+      expect(await (VideoAnalysisSvc as any).writePrefix(job, { id: documentId }, [])).to.equal(false);
+      expect(await texts()).to.deep.equal(before);
+      expect(job.prefixChunkCount).to.equal(prefixChunkCount);
+    } finally {
+      await prisma.document.update({ where: { id: documentId }, data: { ragStatus: "READY" } });
+    }
+  });
+
   it("leaves a call recorded as not charged out of what the case and the user are charged", async () => {
     const row = { userId, caseId, provider: "OPENAI" as const, via: "chat-wonder", feature: "documentVideoAnalyze", source: "REPORTED" as const, inputTokens: 1, outputTokens: 1, totalTokens: 2 };
     await prisma.llmUsage.create({ data: { ...row, estimatedCostUsd: 2 } });

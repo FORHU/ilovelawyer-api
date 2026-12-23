@@ -96,9 +96,27 @@ export async function purgeOrphanVideoSegments(remove = deleteFromS3, list = lis
   return removed;
 }
 
+/** transcribe-audio/ holds MediaConvert's audio copy of a mov, avi or mkv only while Transcribe
+ * reads it, and extraction removes it after. One older than a day was left by a worker that
+ * stopped mid-way: it's no one's file, in any environment, so this runs whatever the purge flag. */
+export async function purgeLeftoverTranscribeAudio(remove = deleteFromS3, list = listS3Objects, now = new Date()) {
+  const before = now.getTime() - 24 * 60 * 60 * 1000;
+  let removed = 0;
+  for (const { key, lastModified } of await list("transcribe-audio/")) {
+    if (lastModified.getTime() >= before) continue;
+    try {
+      await remove(key);
+      removed += 1;
+    } catch (err) { logger.warn("Leftover transcription audio purge will retry", { key, err }); }
+  }
+  if (removed) logger.info("Removed leftover transcription audio", { removed });
+  return removed;
+}
+
 export function scheduleFileCleanup() {
   cron.schedule("15 3 * * *", () => withCronLock("file-cleanup", async () => {
     await purgeExpiredUploadGrants();
+    await purgeLeftoverTranscribeAudio().catch(err => logger.error("Transcription audio purge failed", { err }));
     if (process.env.PURGE_FLAGGED_S3_FILES === "true") {
       await purgeFlaggedFiles();
       // Same switch: a bucket another environment also writes to must not lose its segments to a

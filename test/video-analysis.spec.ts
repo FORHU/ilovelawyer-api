@@ -32,7 +32,7 @@ import { estimateCostUsd } from "../src/constants/llm-pricing.constants";
 import { VIDEO_USAGE_FEATURE, VIDEO_MAX_ATTEMPTS } from "../src/constants/video-analysis.constants";
 import { updateTenantSettingsSchema } from "../src/validation/admin.validation";
 import { validatePolicy, OPENAI_MODELS } from "../src/services/ai-model-policy.service";
-import { purgeOrphanVideoSegments } from "../src/queues/file-cleanup.queue";
+import { purgeLeftoverTranscribeAudio, purgeOrphanVideoSegments } from "../src/queues/file-cleanup.queue";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -54,6 +54,12 @@ describe("video analysis: pricing and estimates", () => {
     const cost = estimateCostUsd("gpt-6.3-astra", { inputTokens: 300_000, outputTokens: 10_000, cachedInputTokens: 100_000 });
     // 200k uncached at $16, 100k cached at $0.80, 10k out at $60.
     expect(cost).to.be.closeTo(3.2 + 0.08 + 0.6, 1e-9);
+  });
+
+  it("prices each reported row at its own tier, not by a sum of several calls", () => {
+    // Three calls of 120k each: under the line one by one, though 360k together.
+    expect(estimateCostUsd("gpt-6.3-astra", { inputTokens: 360_000, outputTokens: 0, longContext: false })).to.be.closeTo(2.88, 1e-9);
+    expect(estimateCostUsd("gpt-6.3-astra", { inputTokens: 100_000, outputTokens: 0, longContext: true })).to.be.closeTo(1.6, 1e-9);
   });
 
   it("estimates about $0.40 a minute and calls a video over the threshold big", () => {
@@ -113,6 +119,29 @@ describe("video analysis: LLM usage", () => {
     expect(rows).to.have.length(1);
     expect(rows[0]).to.include({ feature: VIDEO_USAGE_FEATURE, model: "gpt-6.3-astra", chargedToUser: true, organizationId: "org-1", caseId: "case-1", source: "REPORTED" });
     expect(result.totals.tokensIn).to.equal(50_000);
+  });
+
+  it("prices a call's usage row by row, as chat-wonder splits it by tier, in the totals and the ledger", async () => {
+    (axios as any).post = async () => ({
+      data: {
+        status: "ok", timeline: "t",
+        usage: {
+          model: "gpt-6.3-astra", prompt_tokens: 400_000, completion_tokens: 0,
+          by_model: [
+            { model: "gpt-6.3-astra", prompt_tokens: 300_000, completion_tokens: 0, calls: 1, long_context: true },
+            { model: "gpt-6.3-astra", prompt_tokens: 100_000, completion_tokens: 0, calls: 2, long_context: false },
+          ],
+        },
+      },
+    });
+    const result = await cwVideo.analyzeVideoSegment(
+      { media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 1, fps: 2, hasAudio: false }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" },
+      { organizationId: "org-1", caseId: "case-1" },
+    );
+    await tick();
+    // 300k at $16 plus 100k at $8, never all 400k at the long-context rate.
+    expect(result.totals.costUsd).to.be.closeTo(4.8 + 0.8, 1e-9);
+    expect(rows.map((r) => r.estimatedCostUsd)).to.deep.equal([4.8, 0.8]);
   });
 
   it("records retries after a bad model output too, but not charged to the user", async () => {
@@ -248,7 +277,7 @@ describe("video analysis: the worker", () => {
 
   beforeEach(() => {
     restore = stashAll([
-      [VideoAnalysisRepo, ["findByDocument", "findDocument", "acquireLease", "renewLease", "releaseLease", "update", "addTotals", "listSegments", "createSegments", "finishSegment", "findById", "upsertForDocument", "findCaseForContext", "userVideoSpendSince", "tenantVideoSpendSince", "updateSegment"]],
+      [VideoAnalysisRepo, ["findByDocument", "findDocument", "acquireLease", "renewLease", "releaseLease", "update", "addTotals", "listSegments", "createSegments", "finishSegment", "findById", "upsertForDocument", "findCaseForContext", "userVideoSpendSince", "tenantVideoSpendSince", "updateSegment", "resetFailedCuts"]],
       [cwVideo, ["analyzeVideoSegment", "finalVideoAnalysis"]],
       [s3, ["getPresignedGetUrl", "downloadObjectToTempFile", "s3UriForKey"]],
       [videoSplit, ["probeS3Video"]],
@@ -267,9 +296,9 @@ describe("video analysis: the worker", () => {
       estimatedCostUsd: 4, segmentCount: 3, segmentsDone: 1, prefixChunkCount: 0, analysisText: null, costUsd: 0, hasAudio: true, videoHeight: 480,
     };
     segments = [
-      { id: "s0", segmentIndex: 0, startSec: 0, endSec: 240, s3Key: "video-segments/doc-1/0.mp4", timeline: "already done", cutJobId: "mc-0", cutReady: true, cutAttempts: 1 },
-      { id: "s1", segmentIndex: 1, startSec: 235, endSec: 475, s3Key: "video-segments/doc-1/1.mp4", timeline: null, cutJobId: "mc-a", cutReady: true, cutAttempts: 1 },
-      { id: "s2", segmentIndex: 2, startSec: 470, endSec: 600, s3Key: "video-segments/doc-1/2.mp4", timeline: null, cutJobId: "mc-b", cutReady: true, cutAttempts: 1 },
+      { id: "s0", segmentIndex: 0, startSec: 0, endSec: 240, s3Key: "video-segments/doc-1/0.mp4", timeline: "already done", cutJobId: "mc-0", cutReady: true, cutAttempts: 1, cutRound: 0 },
+      { id: "s1", segmentIndex: 1, startSec: 235, endSec: 475, s3Key: "video-segments/doc-1/1.mp4", timeline: null, cutJobId: "mc-a", cutReady: true, cutAttempts: 1, cutRound: 0 },
+      { id: "s2", segmentIndex: 2, startSec: 470, endSec: 600, s3Key: "video-segments/doc-1/2.mp4", timeline: null, cutJobId: "mc-b", cutReady: true, cutAttempts: 1, cutRound: 0 },
     ];
     doc = {
       id: "doc-1", name: "cctv.mp4", userId: "user-1", organizationId: "org-1", caseId: "case-1", consultationId: null, mimeType: "video/mp4",
@@ -306,7 +335,7 @@ describe("video analysis: the worker", () => {
       upsertForDocument: async (id: string) => void enqueued.push(`upsert ${id}`),
       findCaseForContext: async () => null,
       createSegments: async (_j: string, rows: any[]) => {
-        segments = rows.map((r, i) => ({ id: `n${i}`, timeline: null, cutJobId: null, cutReady: false, cutAttempts: 0, ...r }));
+        segments = rows.map((r, i) => ({ id: `n${i}`, timeline: null, cutJobId: null, cutReady: false, cutAttempts: 0, cutRound: 0, ...r }));
         job.segmentCount = rows.length;
         job.segmentsDone = 0;
       },
@@ -317,6 +346,9 @@ describe("video analysis: the worker", () => {
       },
       userVideoSpendSince: async () => userSpent,
       tenantVideoSpendSince: async () => tenantSpent,
+      resetFailedCuts: async () => {
+        for (const seg of segments) if (!seg.cutReady && !seg.timeline) Object.assign(seg, { cutJobId: null, cutAttempts: 0, cutRound: seg.cutRound + 1 });
+      },
     });
     Object.assign(cwVideo as any, {
       analyzeVideoSegment: async (req: { index: number }) => {
@@ -481,7 +513,7 @@ describe("video analysis: the worker", () => {
       [235, 475, "video-segments/doc-1/1.mp4"],
       [470, 500, "video-segments/doc-1/2.mp4"],
     ]);
-    expect(cutJobs.map((c) => c.token)).to.deep.equal(["job-1:0:1", "job-1:1:1", "job-1:2:1"]);
+    expect(cutJobs.map((c) => c.token)).to.deep.equal(["job-1:0:0:1", "job-1:1:0:1", "job-1:2:0:1"]);
     const clip = (i: number) => cutJobs[i].settings.Inputs[0].InputClippings[0];
     expect(clip(0)).to.deep.equal({ StartTimecode: "00:00:00:00", EndTimecode: "00:04:00:00" });
     // The last part runs to the end of the video.
@@ -518,7 +550,7 @@ describe("video analysis: the worker", () => {
     (VideoAnalysisSvc as any).listKeys = async (prefix: string) =>
       ++lists === 1 ? [] : [{ key: `${prefix}0000000.jpg`, lastModified: new Date() }];
     expect((await VideoAnalysisSvc.run("doc-1", ctx)).kind).to.equal("done");
-    expect(cutJobs.map((c) => c.token)).to.deep.equal(["job-1:2:2"]);
+    expect(cutJobs.map((c) => c.token)).to.deep.equal(["job-1:2:0:2"]);
   });
 
   it("waits for MediaConvert, then analyzes each part once it is cut", async () => {
@@ -535,7 +567,7 @@ describe("video analysis: the worker", () => {
     cutStatus = () => "ERROR";
     const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
     expect(outcome.kind).to.equal("dead_letter");
-    expect(cutJobs.map((c) => c.token)).to.deep.equal(["job-1:2:2", "job-1:2:3"]);
+    expect(cutJobs.map((c) => c.token)).to.deep.equal(["job-1:2:0:2", "job-1:2:0:3"]);
     expect(job.lastError).to.match(/could not cut segment 3 after 3 tries/);
   });
 
@@ -557,10 +589,64 @@ describe("video analysis: the worker", () => {
     expect(job.attempts).to.equal(0);
   });
 
-  it("never analyzes a KR video", async () => {
+  it("never analyzes a KR video, and sets its job aside so the sweep stops sending it", async () => {
     doc.organization.tenant.code = "KR";
     expect((await VideoAnalysisSvc.run("doc-1", ctx)).kind).to.equal("gone");
     expect(segmentCalls).to.deep.equal([]);
+    expect(job.holdReason).to.equal("NOT_ANALYZABLE");
+  });
+
+  it("sets aside a video whose transcript failed, until extraction queues it again", async () => {
+    doc.ragStatus = "FAILED";
+    expect((await VideoAnalysisSvc.run("doc-1", ctx)).kind).to.equal("gone");
+    expect(job).to.include({ holdReason: "NOT_ANALYZABLE", lastError: "The video's transcript failed" });
+  });
+
+  it("gives each run its own lease, so two copies of a message in one process can't both run", async () => {
+    const owners: string[] = [];
+    (VideoAnalysisRepo as any).acquireLease = async (_id: string, owner: string) => {
+      owners.push(owner);
+      return owners.length === 1;
+    };
+    const [a, b] = await Promise.all([VideoAnalysisSvc.run("doc-1", ctx), VideoAnalysisSvc.run("doc-1", ctx)]);
+    expect(owners[0]).not.to.equal(owners[1]);
+    expect([a.kind, b.kind]).to.include("busy");
+  });
+
+  it("waits for every part being analyzed before giving up the run when one part throws", async () => {
+    let finished = 0;
+    Object.assign(cwVideo as any, {
+      analyzeVideoSegment: async (req: { index: number }) => {
+        segmentCalls.push(req.index);
+        await new Promise((r) => setTimeout(r, req.index === 2 ? 30 : 1));
+        finished += 1;
+        return ok(`timeline ${req.index}`);
+      },
+    });
+    (VideoAnalysisSvc as any).appendSegmentChunks = async (_j: string, _d: string, text: string) => {
+      if (text.includes("timeline 1")) throw new Error("429 from embeddings");
+    };
+    const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
+    expect(outcome.kind).to.equal("retry");
+    // Part 3 was still being analyzed when part 2 threw: the run waited for it.
+    expect(finished).to.equal(2);
+    expect(segments[2].timeline).to.equal("timeline 2");
+  });
+
+  it("gives a re-driven job's failed cuts a fresh round of tries", async () => {
+    segments[2] = { ...segments[2], cutReady: false, cutJobId: "mc-old", cutAttempts: 3 };
+    job.status = "DEAD_LETTER";
+    cutStatus = (id) => (id === "mc-old" ? "ERROR" : "COMPLETE");
+    const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
+    expect(outcome.kind).to.equal("done");
+    expect(cutJobs.map((c) => c.token)).to.deep.equal(["job-1:2:1:1"]);
+  });
+
+  it("doesn't write the final analysis from a transcript that is being rewritten", async () => {
+    let reads = 0;
+    (VideoAnalysisRepo as any).findDocument = async () => (reads++ === 0 ? doc : { ...doc, ragStatus: "PENDING" });
+    expect(await VideoAnalysisSvc.run("doc-1", ctx)).to.deep.equal({ kind: "retry", inSeconds: 60 });
+    expect(prefixWrites).to.equal(0);
   });
 
   it("waits for the transcript while the document is still indexing (not counted as an attempt)", async () => {
@@ -608,6 +694,21 @@ describe("video analysis: settings and housekeeping", () => {
     expect(OPENAI_MODELS).to.not.include("gpt-6.3-astra");
     const input = { clients: ["gpt-5.6-luna"], lawyers: ["gpt-5.6-luna", "gpt-6.3-astra"] };
     expect(validatePolicy("UK", input).lawyers).to.include("gpt-6.3-astra");
+  });
+
+  it("removes transcription audio copies left over a day, whatever the purge flag", async () => {
+    const now = new Date("2026-12-23T00:00:00Z");
+    const removed: string[] = [];
+    const count = await purgeLeftoverTranscribeAudio(
+      async (key: string) => void removed.push(key),
+      async () => [
+        { key: "transcribe-audio/a-1.m4a", lastModified: new Date("2026-12-21T00:00:00Z") },
+        { key: "transcribe-audio/b-1.m4a", lastModified: new Date("2026-12-22T23:00:00Z") },
+      ],
+      now,
+    );
+    expect(count).to.equal(1);
+    expect(removed).to.deep.equal(["transcribe-audio/a-1.m4a"]);
   });
 
   it("removes the segment files of deleted documents only", async () => {
@@ -771,9 +872,21 @@ describe("video analysis: mov, avi and mkv audio for transcription", () => {
   it("has MediaConvert pull the sound out in S3, transcribes it, then removes it", async () => {
     const text = await transcribeExtractedAudio("docs/clip.mov", "doc-9", "clip.mov");
     expect(text).to.equal("hello there");
-    expect(calls[0]).to.match(/^job s3:\/\/bucket\/transcribe-audio\/doc-9-\d+$/);
-    expect(calls[1]).to.match(/^transcribe transcribe-audio\/doc-9-\d+\.m4a$/);
+    expect(calls[0]).to.match(/^job s3:\/\/bucket\/transcribe-audio\/doc-9-[0-9a-f]{16}$/);
+    expect(calls[1]).to.match(/^transcribe transcribe-audio\/doc-9-[0-9a-f]{16}\.m4a$/);
+    // Named from the file, not the time: a retry writes (and reads) the same key.
+    const first = calls[1];
+    calls.length = 0;
+    await transcribeExtractedAudio("docs/clip.mov", "doc-9", "clip.mov");
+    expect(calls[1]).to.equal(first);
     expect(calls[2]).to.equal(calls[1].replace("transcribe ", "delete "));
+  });
+
+  it("keeps MediaConvert request tokens short and the same for the same request", () => {
+    const long = `${"9b2f6c1e-1111-2222-3333-444455556666"}:audio:${"\"" + "a".repeat(32) + "-12\""}`;
+    expect(mediaconvert.requestTokenFor(long)).to.have.length(40);
+    expect(mediaconvert.requestTokenFor(long)).to.equal(mediaconvert.requestTokenFor(long));
+    expect(mediaconvert.requestTokenFor(long)).not.to.equal(mediaconvert.requestTokenFor(`${long}x`));
   });
 
   it("indexes a placeholder for a video with no sound, without a MediaConvert job", async () => {

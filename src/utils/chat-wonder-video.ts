@@ -22,10 +22,15 @@ import logger from "./logger";
  * (or final pass), so a call that finished after our timeout can be answered from its result.
  *
  * plus `timeline` (a segment) or `analysis` (the final pass). `usage` is chat-wonder's usual usage
- * block for every gpt-6.3-astra call the request made; `uncharged_usage`, same shape, is the part
- * spent on retries after an empty or cut-off model output, which is recorded but not charged to
- * the user. chat-wonder retries 429s, 5xx and timeouts itself and answers retry_later only when
- * its own budget runs out.
+ * block for the gpt-6.3-astra calls the user is charged for. `uncharged_usage`, same shape, is
+ * only the calls retried after an empty or cut-off model output: recorded, not charged to the
+ * user, and never also counted in `usage`. The job's totals add the two. A request answered from
+ * a stored result (the same idempotency_key) made no calls and reports no usage.
+ *
+ * Both blocks give one `by_model` row per model and price tier: calls whose own input passed
+ * gpt-6.3-astra's 272,000-token line in a row with `long_context: true`, the rest with
+ * `long_context: false`, so each call is priced at its own tier (estimateCostUsd). chat-wonder
+ * retries 429s, 5xx and timeouts itself and answers retry_later only when its own budget runs out.
  */
 
 export type VideoCallStatus = "ok" | "retry_later" | "permanent_failure";
@@ -50,11 +55,17 @@ export type VideoUsageOwner = Omit<ChatWonderUsageOptions, "feature">;
 
 function totalsOf(usage: ReportedUsage | undefined): VideoCallTotals {
   if (!usage) return { tokensIn: 0, tokensOut: 0, costUsd: 0 };
-  const tokens = { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cachedInputTokens: usage.cachedInputTokens };
+  // Priced row by row, each at its own tier, the same way the ledger rows are.
+  const rows = usage.byModel.length
+    ? usage.byModel
+    : [{ model: usage.model, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cachedInputTokens: usage.cachedInputTokens, longContext: null }];
   return {
     tokensIn: usage.inputTokens,
     tokensOut: usage.outputTokens,
-    costUsd: billedCostUsd(usage.model ?? VIDEO_MODEL, tokens) ?? 0,
+    costUsd: rows.reduce(
+      (sum, r) => sum + (billedCostUsd(r.model ?? VIDEO_MODEL, { inputTokens: r.inputTokens, outputTokens: r.outputTokens, cachedInputTokens: r.cachedInputTokens, longContext: r.longContext }) ?? 0),
+      0,
+    ),
   };
 }
 

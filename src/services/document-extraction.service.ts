@@ -10,7 +10,7 @@ import { extractPagesFromFile, isImageDocument, type ExtractedPage } from "../ut
 import { TRANSCRIBE_JOB_FAILED, transcribeS3Media } from "./transcription.service";
 import { MEDIA_DOCUMENT_EXTENSIONS, MEDIA_DOCUMENT_MIME_TYPES, VIDEO_AUDIO_EXTRACT_EXTENSIONS, VIDEO_AUDIO_PULL_MAX_MS } from "../constants";
 import { probeS3Video } from "../utils/video-split";
-import { audioJobSettings, createMediaConvertJob, getMediaConvertJob, isMediaConvertConfigured } from "../lib/mediaconvert";
+import { audioJobSettings, createMediaConvertJob, getMediaConvertJob, isMediaConvertConfigured, requestTokenFor } from "../lib/mediaconvert";
 import VideoAnalysisSvc from "./video-analysis.service";
 import VideoAnalysisRepo from "../repositories/video-analysis.repository";
 import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
@@ -64,9 +64,12 @@ export async function transcribeExtractedAudio(s3Key: string, documentId: string
   const probe = await probeS3Video(s3Key);
   if (!probe.hasAudio) return `[Video file "${filename}" has no audio track, so there is no transcript to index.]`;
 
-  const audioBase = `transcribe-audio/${documentId}-${Date.now()}`;
+  // Named from the file's ETag, not the time: a retry of the same pull gets MediaConvert's earlier
+  // job back (same request token), and that job wrote to this same key.
+  const version = requestTokenFor(`${documentId}:audio:${probe.etag ?? s3Key}`).slice(0, 16);
+  const audioBase = `transcribe-audio/${documentId}-${version}`;
   const audioKey = `${audioBase}.m4a`;
-  const jobId = await createMediaConvertJob(audioJobSettings(s3UriForKey(s3Key), s3UriForKey(audioBase)), `${documentId}:audio:${probe.etag ?? Date.now()}`, { documentId });
+  const jobId = await createMediaConvertJob(audioJobSettings(s3UriForKey(s3Key), s3UriForKey(audioBase)), `${documentId}:audio:${probe.etag ?? s3Key}`, { documentId });
   try {
     await waitForMediaConvert(jobId, documentId);
     return (await transcribeS3Media(audioKey, `document-${documentId}`)).trim();

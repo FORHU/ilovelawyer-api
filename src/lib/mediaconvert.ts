@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { CreateJobCommand, GetJobCommand, MediaConvertClient, type CreateJobCommandInput, type JobSettings } from "@aws-sdk/client-mediaconvert";
 import { awsCredentials } from "./aws-client-config";
 import { AWS_S3_REGION, MEDIACONVERT_QUEUE_ARN, MEDIACONVERT_ROLE_ARN } from "../config";
@@ -129,14 +130,20 @@ export function isMediaConvertConfigured(): boolean {
   return !!MEDIACONVERT_ROLE_ARN;
 }
 
-/** Submits a job. `requestToken` makes a repeat of the same request return the same job instead
- * of starting (and paying for) a second one. */
+/** A request token that fits MediaConvert's: the same text always gives the same token, at a
+ * fixed 40 characters, whatever the length of the ids and ETag it is made from. */
+export function requestTokenFor(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 40);
+}
+
+/** Submits a job. `requestToken` (any text; it is hashed with requestTokenFor) makes a repeat of
+ * the same request return the same job instead of starting (and paying for) a second one. */
 export async function createMediaConvertJob(settings: JobSettings, requestToken: string, tags: Record<string, string> = {}): Promise<string> {
   if (!MEDIACONVERT_ROLE_ARN) throw new Error("MEDIACONVERT_ROLE_ARN is not configured");
   const input: CreateJobCommandInput = {
     Role: MEDIACONVERT_ROLE_ARN,
     Settings: settings,
-    ClientRequestToken: requestToken,
+    ClientRequestToken: requestTokenFor(requestToken),
     UserMetadata: tags,
     ...(MEDIACONVERT_QUEUE_ARN ? { Queue: MEDIACONVERT_QUEUE_ARN } : {}),
   };

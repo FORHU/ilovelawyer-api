@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import { hostname } from "os";
-import { VideoAnalysisJob, VideoAnalysisSegment, VideoAnalysisStatus } from "@prisma/client";
+import { type Prisma, VideoAnalysisJob, VideoAnalysisSegment, VideoAnalysisStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { sendMessage } from "../lib/sqs";
 import { emitToUser, type VideoProgressPayload } from "../lib/socket";
@@ -283,6 +283,8 @@ export default class VideoAnalysisSvc {
     const job = await VideoAnalysisRepo.findById(jobId);
     if (!job) return null;
     const updated = await VideoAnalysisRepo.update(jobId, { status: VideoAnalysisStatus.PENDING, attempts: 0, nextAttemptAt: null, holdReason: null });
+    // A cut that failed its tries (a missing permission, say) is tried afresh once it's fixed.
+    await VideoAnalysisRepo.resetFailedCuts(jobId);
     if (VIDEO_ANALYSIS_QUEUE_URL) await sendMessage(VIDEO_ANALYSIS_QUEUE_URL, job.documentId);
     return updated;
   }
@@ -362,13 +364,16 @@ export default class VideoAnalysisSvc {
     if (job.status === VideoAnalysisStatus.RETRY_WAIT && job.nextAttemptAt && job.nextAttemptAt > now) {
       return { kind: "retry", inSeconds: Math.ceil((job.nextAttemptAt.getTime() - now.getTime()) / 1000) };
     }
-    if (!(await VideoAnalysisRepo.acquireLease(job.id, WORKER_ID, new Date(now.getTime() + VIDEO_JOB_LEASE_MS), now))) return { kind: "busy" };
+    // Each run holds the lease under its own name: two copies of the same message reaching one
+    // process (the stale sweep sends one again) must not both run the video and pay twice.
+    const leaseOwner = `${WORKER_ID}:${randomUUID().slice(0, 8)}`;
+    if (!(await VideoAnalysisRepo.acquireLease(job.id, leaseOwner, new Date(now.getTime() + VIDEO_JOB_LEASE_MS), now))) return { kind: "busy" };
 
     // chat-wonder fetches this video's frames back through the media route while a call runs, and
     // that route answers only for documents handed to chat-wonder recently: keep this one handed.
     await registerTurnDocuments([documentId]);
     const heartbeat = setInterval(() => {
-      VideoAnalysisRepo.renewLease(job.id, WORKER_ID, new Date(Date.now() + VIDEO_JOB_LEASE_MS)).catch(() => {});
+      VideoAnalysisRepo.renewLease(job.id, leaseOwner, new Date(Date.now() + VIDEO_JOB_LEASE_MS)).catch(() => {});
       void registerTurnDocuments([documentId]);
     }, VIDEO_JOB_LEASE_MS / 3);
     try {
@@ -380,20 +385,21 @@ export default class VideoAnalysisSvc {
       return VideoAnalysisSvc.failAttempt(job.id, null, (err as Error).message ?? String(err), null);
     } finally {
       clearInterval(heartbeat);
-      await VideoAnalysisRepo.releaseLease(job.id, WORKER_ID).catch(() => {});
+      await VideoAnalysisRepo.releaseLease(job.id, leaseOwner).catch(() => {});
     }
   }
 
   private static async runLeased(startJob: VideoAnalysisJob, ctx: VideoRunContext): Promise<VideoRunOutcome> {
     let job = startJob;
     const doc = await VideoAnalysisRepo.findDocument(job.documentId);
-    if (!doc?.file?.s3Key) return { kind: "gone" };
+    if (!doc?.file?.s3Key) return VideoAnalysisSvc.park(job.id, "The video's file is gone");
     const tenantCode = doc.organization?.tenant?.code ?? doc.user?.tenant?.code;
-    if (tenantCode === "KR") return { kind: "gone" };
+    if (tenantCode === "KR") return VideoAnalysisSvc.park(job.id, "KR videos are transcribed only");
     // The analysis goes on top of the transcript: wait for it. A failed transcript is queued
     // again when the document is (extraction calls enqueueForDocument once it is READY).
     if (doc.ragStatus === "PENDING") return { kind: "retry", inSeconds: TRANSCRIPT_WAIT_S };
-    if (doc.ragStatus !== "READY") return { kind: "gone" };
+    // Queued again by extraction (enqueueForDocument) once a new transcript is READY.
+    if (doc.ragStatus !== "READY") return VideoAnalysisSvc.park(job.id, "The video's transcript failed");
 
     if (job.status === VideoAnalysisStatus.DONE) {
       // The transcript was indexed again, which cleared the analysis chunks: put them back.
@@ -403,7 +409,10 @@ export default class VideoAnalysisSvc {
       return { kind: "done" };
     }
     // A message for a dead-lettered job is a re-drive: count attempts from zero again.
-    if (job.status === VideoAnalysisStatus.DEAD_LETTER) job = await VideoAnalysisRepo.update(job.id, { attempts: 0, nextAttemptAt: null });
+    if (job.status === VideoAnalysisStatus.DEAD_LETTER) {
+      job = await VideoAnalysisRepo.update(job.id, { attempts: 0, nextAttemptAt: null });
+      await VideoAnalysisRepo.resetFailedCuts(job.id);
+    }
 
     if (doc.userId && !(await ConsentSvc.mayRunAi(doc.userId))) {
       job = await VideoAnalysisRepo.update(job.id, { status: VideoAnalysisStatus.PENDING, holdReason: VIDEO_HOLD_REASONS.consent });
@@ -550,7 +559,7 @@ export default class VideoAnalysisSvc {
         fps: VIDEO_FRAME_FPS,
         frameQuality: VIDEO_FRAME_QUALITY,
       }),
-      `${job.id}:${seg.segmentIndex}:${attempt}`,
+      `${job.id}:${seg.segmentIndex}:${seg.cutRound}:${attempt}`,
       { documentId: doc.id, videoAnalysisJobId: job.id, segmentIndex: String(seg.segmentIndex) },
     );
     const updated = await VideoAnalysisRepo.updateSegment(seg.id, { cutJobId, cutAttempts: attempt, cutReady: false });
@@ -645,35 +654,47 @@ export default class VideoAnalysisSvc {
         }
         const seg = pending[next++];
         if (!seg) return;
-        // Consent can be withdrawn mid-run: no further part of the video goes to the model then.
-        if (doc.userId && !(await ConsentSvc.mayRunAi(doc.userId))) {
-          consentWithdrawn = true;
-          return;
-        }
-        const result = await analyzeVideoSegment(
-          {
-            media: segmentMedia(doc, job, seg),
-            index: seg.segmentIndex,
-            startSec: seg.startSec,
-            endSec: seg.endSec,
-            filename: doc.name,
-            idempotencyKey: `${job.id}:${seg.segmentIndex}`,
-          },
-          owner,
-        );
-        await VideoAnalysisRepo.addTotals(job.id, result.totals, seg.id);
-        if (result.status === "ok" && result.value) {
-          const updated = await VideoAnalysisRepo.finishSegment(job.id, seg.id, result.value);
-          seg.timeline = result.value;
-          await VideoAnalysisSvc.appendSegmentChunks(job.id, doc.id, segmentPageText(seg, segments.length, result.value));
-          emitProgress(doc, updated, {
-            stage: "segments",
-            segment: { index: seg.segmentIndex, startSec: seg.startSec, endSec: seg.endSec, timeline: result.value },
-          });
-        } else {
-          failure ??= { permanent: result.status === "permanent_failure", retryAfterS: result.retryAfterS, error: result.error ?? "segment failed" };
+        try {
+          if (!(await analyzeOne(seg))) return;
+        } catch (err) {
+          // Caught here, not by Promise.all: the run must wait for the other parts still being
+          // analyzed before it lets the lease go, or a retry would pay for them again.
+          logger.error("Video analysis: a segment failed", { err, documentId: doc.id, segmentIndex: seg.segmentIndex });
+          failure ??= { permanent: false, retryAfterS: null, error: (err as Error).message ?? String(err) };
         }
       }
+    };
+    /** One part. False when consent was withdrawn. */
+    const analyzeOne = async (seg: VideoAnalysisSegment): Promise<boolean> => {
+      // Consent can be withdrawn mid-run: no further part of the video goes to the model then.
+      if (doc.userId && !(await ConsentSvc.mayRunAi(doc.userId))) {
+        consentWithdrawn = true;
+        return false;
+      }
+      const result = await analyzeVideoSegment(
+        {
+          media: segmentMedia(doc, job, seg),
+          index: seg.segmentIndex,
+          startSec: seg.startSec,
+          endSec: seg.endSec,
+          filename: doc.name,
+          idempotencyKey: `${job.id}:${seg.segmentIndex}`,
+        },
+        owner,
+      );
+      await VideoAnalysisRepo.addTotals(job.id, result.totals, seg.id);
+      if (result.status === "ok" && result.value) {
+        const updated = await VideoAnalysisRepo.finishSegment(job.id, seg.id, result.value);
+        seg.timeline = result.value;
+        await VideoAnalysisSvc.appendSegmentChunks(job.id, doc.id, segmentPageText(seg, segments.length, result.value));
+        emitProgress(doc, updated, {
+          stage: "segments",
+          segment: { index: seg.segmentIndex, startSec: seg.startSec, endSec: seg.endSec, timeline: result.value },
+        });
+      } else {
+        failure ??= { permanent: result.status === "permanent_failure", retryAfterS: result.retryAfterS, error: result.error ?? "segment failed" };
+      }
+      return true;
     };
     await Promise.all(Array.from({ length: Math.max(1, Math.min(VIDEO_SEGMENT_CONCURRENCY, pending.length)) }, worker));
 
@@ -698,6 +719,9 @@ export default class VideoAnalysisSvc {
     let job = await VideoAnalysisRepo.update(jobId, {});
     emitProgress(doc, job, { stage: "final" });
     const segments = await VideoAnalysisRepo.listSegments(jobId);
+    // Not from a transcript that is being rewritten: wait for it to be READY again.
+    const fresh = await VideoAnalysisRepo.findDocument(doc.id);
+    if (fresh?.ragStatus !== "READY") return { kind: "retry", inSeconds: TRANSCRIPT_WAIT_S };
     const transcript = await DocumentChunkRepo.findTextFrom(doc.id, job.prefixChunkCount, FINAL_TRANSCRIPT_MAX_CHARS);
     const result: VideoCallResult<string> = await finalVideoAnalysis(
       {
@@ -740,9 +764,19 @@ export default class VideoAnalysisSvc {
 
   /** Indexes one finished segment's timeline at the end of the analysis chunks, ahead of the
    * transcript, so the chat can answer about it while the rest is running. */
+  /** Whether the document's transcript is in place (READY), read under a share lock so extraction
+   * can't start rewriting it until this transaction ends. While it is being rewritten, nothing is
+   * spliced in: the transcript's later rounds are written at fixed positions outside any lock.
+   * The timeline is kept on its segment row, and the final pass writes every timeline. */
+  private static async transcriptReady(documentId: string, tx: Prisma.TransactionClient): Promise<boolean> {
+    const [row] = await tx.$queryRaw<{ ragStatus: string }[]>`SELECT "ragStatus" FROM "Document" WHERE id = ${documentId} FOR SHARE`;
+    return row?.ragStatus === "READY";
+  }
+
   private static async appendSegmentChunks(jobId: string, documentId: string, text: string) {
     const rows = await embedPages(documentId, [{ pageNumber: 1, text }]);
     await prisma.$transaction(async (tx) => {
+      if (!(await VideoAnalysisSvc.transcriptReady(documentId, tx))) return;
       const [locked] = await tx.$queryRaw<{ prefixChunkCount: number }[]>`SELECT "prefixChunkCount" FROM "VideoAnalysisJob" WHERE id = ${jobId} FOR UPDATE`;
       if (!locked) return;
       await DocumentChunkRepo.spliceChunks(documentId, locked.prefixChunkCount, 0, rows, tx);
@@ -752,14 +786,25 @@ export default class VideoAnalysisSvc {
 
   /** Puts the final analysis at the top of the document's text, with every timeline below it,
    * replacing whatever analysis chunks were there. */
-  private static async writePrefix(job: VideoAnalysisJob, doc: VideoDocument, segments: VideoAnalysisSegment[]) {
+  /** False when the transcript was being rewritten, so nothing was written: the job's next run
+   * (extraction queues it again when the transcript is READY) writes it. */
+  private static async writePrefix(job: VideoAnalysisJob, doc: VideoDocument, segments: VideoAnalysisSegment[]): Promise<boolean> {
     const rows = await embedPages(doc.id, prefixPages(job.analysisText, segments));
-    await prisma.$transaction(async (tx) => {
+    return prisma.$transaction(async (tx) => {
+      if (!(await VideoAnalysisSvc.transcriptReady(doc.id, tx))) return false;
       const [locked] = await tx.$queryRaw<{ prefixChunkCount: number }[]>`SELECT "prefixChunkCount" FROM "VideoAnalysisJob" WHERE id = ${job.id} FOR UPDATE`;
-      if (!locked) return;
+      if (!locked) return false;
       await DocumentChunkRepo.spliceChunks(doc.id, 0, locked.prefixChunkCount, rows, tx);
       await tx.videoAnalysisJob.update({ where: { id: job.id }, data: { prefixChunkCount: rows.length } });
+      return true;
     }, { timeout: 120_000 });
+  }
+
+  /** Sets a job aside that can't run as things stand (no file, a KR video, a failed transcript), so
+   * the stale sweep stops sending it again. A new message (extraction, a re-drive) runs it again. */
+  private static async park(jobId: string, why: string): Promise<VideoRunOutcome> {
+    await VideoAnalysisRepo.update(jobId, { status: VideoAnalysisStatus.PENDING, holdReason: VIDEO_HOLD_REASONS.notAnalyzable, lastError: why });
+    return { kind: "gone" };
   }
 
   /** A failed attempt: wait VIDEO_RETRY_DELAYS_S (or longer, when chat-wonder asked), or after
