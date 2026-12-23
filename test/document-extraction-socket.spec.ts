@@ -21,6 +21,7 @@ import DocumentRepo from "../src/repositories/document.repository";
 import DocumentChunkRepo from "../src/repositories/document-chunk.repository";
 import ConsentSvc from "../src/services/consent.service";
 import DocumentExtractionSvc, { EMBED_ROUND_CHUNKS, failureReasonOf, imageWithoutTextPlaceholder } from "../src/services/document-extraction.service";
+import * as transcription from "../src/services/transcription.service";
 import { TRANSCRIBE_JOB_FAILED } from "../src/services/transcription.service";
 
 interface Emitted {
@@ -179,6 +180,30 @@ describe("DocumentExtractionSvc socket events", () => {
 
     expect(emitted[1].event).to.equal("document:ready");
     expect(emitted[1].payload.category).to.equal("Evidence");
+  });
+
+  it("files a recording under Recordings without asking the AI, in the site's languages (#919)", async () => {
+    const original = transcription.transcribeS3Media;
+    const languages: unknown[] = [];
+    let asked = false;
+    (transcription as any).transcribeS3Media = async (_key: string, _label: string, options: { languageOptions?: string[] }) => {
+      languages.push(options.languageOptions);
+      return "My certified demand letter tells my landlord I will not renew.";
+    };
+    (chatWonder as any).categorizeDocument = async () => { asked = true; return "Demand Letter"; };
+    try {
+      const memo = { ...baseDoc, name: "story.mp3", mimeType: "audio/mpeg" };
+      doc = { ...memo, organization: { tenant: { code: "KR" } } } as any;
+      await DocumentExtractionSvc.process("doc1");
+      expect(emitted.at(-1)!.payload.category).to.equal("Recordings");
+      doc = { ...memo, category: "My folder", organization: { tenant: { code: "UK" } } } as any;
+      await DocumentExtractionSvc.process("doc1");
+      expect(emitted.at(-1)!.payload.category).to.equal("My folder");
+      expect(languages).to.deep.equal([["ko-KR", "en-US"], ["en-GB"]]);
+      expect(asked).to.equal(false);
+    } finally {
+      (transcription as any).transcribeS3Media = original;
+    }
   });
 
   it("emits document:failed when the document has no file", async () => {

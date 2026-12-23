@@ -454,6 +454,13 @@ describe("Client evidence", () => {
         ]);
       });
 
+      it("asks for a recording's note in the third person (#919)", async () => {
+        docs = [{ id: "doc-1", name: "memo", mimeType: "audio/mpeg", category: "Recordings" } as any, { id: "doc-2", name: "lease.pdf", category: null }];
+        await ClientEvidenceSvc.draftNotes(CASE_ID, "user-1");
+        expect(prompts[0]).to.include("in the third person");
+        expect(prompts[1]).to.include("in the first person as the client");
+      });
+
       it("does not send evidence or save a suggestion after consent is withdrawn", async () => {
         ConsentSvc.mayRunAi = async () => false;
         expect(await ClientEvidenceSvc.draftNotes(CASE_ID, "user-1")).to.equal(0);

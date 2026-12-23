@@ -64,6 +64,8 @@ export interface IntakeGap {
   id: string;
   question: string;
   why: string;
+  /** Asks to check what a recording says, so it can quote a name nobody else gave. */
+  recording?: boolean;
 }
 
 /** Two or more sources disagreeing on a fact, date or detail. Never resolved silently: surfaced

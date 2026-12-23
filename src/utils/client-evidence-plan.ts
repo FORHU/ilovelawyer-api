@@ -102,17 +102,25 @@ export function buildNotePrompt(input: {
   /** The client's story, for who's who and the dates. */
   story: string;
   language: PlanLanguage;
+  /** Its content is an automatic transcript of someone speaking. */
+  recording?: boolean;
 }): string {
   const language = LANGUAGE_NAME[input.language];
-  return `A client has added a document to their legal case. Write the short note they'd write about it: what it is and what it shows about their case, so their lawyer understands it at a glance.
+  const task = input.recording
+    ? "A client has added a recording to their legal case. Write a short note about it: that it is a recording and what is said in it, so their lawyer understands it at a glance. Its text is an automatic transcript, so names and numbers may be misheard: use the story's spelling and amounts for the same person or payment. A document someone talks about in it is not what the file is."
+    : "A client has added a document to their legal case. Write the short note they'd write about it: what it is and what it shows about their case, so their lawyer understands it at a glance.";
+  const voice = input.recording
+    ? 'in the third person ("The client says they sent a certified letter on 5 November."), naming the client as the speaker only when the recording or the story makes that clear, otherwise "the speaker"'
+    : 'in the first person as the client ("My last payslip, for December 2025.")';
+  return `${task}
 
 Their story: ${input.story || "(none)"}
 
-The document: ${input.name}${input.category ? ` (${input.category})` : ""}${input.fills ? `, added as: ${input.fills}` : ""}
+${input.recording ? "The recording" : "The document"}: ${input.name}${input.category ? ` (${input.category})` : ""}${input.fills ? `, added as: ${input.fills}` : ""}
 What it says:
 ${input.content || "(nothing could be read from it)"}
 
-Write one or two short sentences, ${NOTE_TARGET_CHARS} characters at most, in ${language} only, in the first person as the client ("My last payslip, for December 2025."), in plain everyday words with no legal terms, saying only what the document itself shows. Never a legal conclusion, an outcome, or advice. When nothing could be read from it, give an empty note.
+Write one or two short sentences, ${NOTE_TARGET_CHARS} characters at most, in ${language} only, ${voice}, in plain everyday words with no legal terms, saying only what the ${input.recording ? "recording" : "document"} itself shows. Never a legal conclusion, an outcome, or advice. When nothing could be read from it, give an empty note.
 
 Reply with only this JSON and nothing else:
 {"note": ""}`;

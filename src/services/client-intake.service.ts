@@ -2,7 +2,7 @@ import { siteDay } from "../utils/client-site-day";
 import { isGapChoice } from "../utils/intake-reply-choices";
 import crypto from "crypto";
 import type { ClientWorkspace } from "./client-case.service";
-import ClientIntakeRepo, { isOldWording, lacksFormNote, type ClientIntakeCaseSource } from "../repositories/client-intake.repository";
+import ClientIntakeRepo, { isOldWording, knewRecordings, lacksFormNote, type ClientIntakeCaseSource } from "../repositories/client-intake.repository";
 import ClientCaseRepo, { type ClientCaseRow } from "../repositories/client-case.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import LlmUsageRepo from "../repositories/llm-usage.repository";
@@ -29,6 +29,7 @@ import { withoutSuggestedReplies } from "../utils/client-conversation-turn";
 import { buildIntakePrompt, parseIntakeReply, withoutMisfitLanguage, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, mergeCaseParticipants, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
+import { isPersonName, isRecording } from "../utils/recording";
 import type { CaseIntake, IntakeCompleteness, IntakeFormFields, IntakeItem } from "../types/client-intake";
 import logger from "../utils/logger";
 import { openPlan } from "../repositories/case-questions.repository";
@@ -222,6 +223,7 @@ export default class ClientIntakeSvc {
     const outputLanguage: PlanLanguage = appLanguage ?? priorFile?.storyLanguage ?? languageOf(firstMessage ?? formNoteText(source.notes), tenantCode);
     const corrections = openPlan(source.clientQuestions?.plan ?? null)?.turns?.filter(turn => turn.messageId && turn.edits?.length) ?? [];
     let parsed: ReturnType<typeof parseIntakeReply> = null;
+    let misheardNames: string[] = [];
     try {
       const { documents, context: documentExcerpts } = await intakeReaderEvidence(caseId, ready);
       const prompt = buildIntakePrompt({
@@ -273,15 +275,20 @@ export default class ClientIntakeSvc {
       }
       // The retry failed outright: use the first run with its wrong-language lines taken out.
       parsed ??= withLinesDropped;
+      const recordings = new Set(documents.filter(isRecording).map(d => d.id));
+      const recordingPeople = parsed?.people.filter(p => p.sources.some(s => recordings.has(s.documentId ?? ""))).map(p => p.name) ?? [];
       if (parsed) await reviewDocumentClaims(parsed, documents, messages, async prompt => {
         const reply = await callChatWonderRest(prompt, await getChatWonderSessionId(), undefined, tenantCode,
           { audience: "clients", usage: { feature: "clientIntake", userId, caseId } });
         return String(reply.response ?? reply.intermediate_response ?? "");
-      }, source.notes);
+      }, source.notes, { language: outputLanguage, parties: source.parties.filter(p => !p.intakeToolDraft && p.intakeToolDraft !== null).map(p => p.name) });
       const candidates = parsed?.people.filter(p => !["client", "witness"].includes(participantKind(p))) ?? [];
+      // Nothing here shows these names, but the recording goes on saying them: they stay redacted.
+      misheardNames = [...new Set([...prior?.misheardNames ?? [], ...parsed?.misheardNames ?? [], ...recordingPeople.filter(name => isPersonName(name) && !parsed?.people.some(p => p.name === name))])];
       if (parsed && prior?.data && (prior.data as unknown as CaseIntake).sourceValidationVersion === INTAKE_SOURCE_VALIDATION_VERSION) {
         const unchanged = userIds.filter(id => !prior.messageDigests || prior.messageDigests[id] === messageDigests[id]);
-        retainSourcedIntake(parsed, prior.data as unknown as CaseIntake, new Set(unchanged), ready, userIds, formNoteRevision(source.notes));
+        retainSourcedIntake(parsed, prior.data as unknown as CaseIntake, new Set(unchanged), ready, userIds, formNoteRevision(source.notes),
+          knewRecordings(prior.wording));
       }
       const clientMessages = messages.filter(m => m.role === "user").map(m => m.text);
       const priorOpponents = source.parties.filter(p => p.designation === "Opposing party" &&
@@ -418,7 +425,7 @@ export default class ClientIntakeSvc {
 
     if (parsed.incidentTown !== undefined) intake.formFields.incidentTown = parsed.incidentTown;
     if (await sourceStillMatches()) {
-      await ClientIntakeRepo.saveResult(caseId, { data: intake, fingerprint, messageDigests, lastCorrectionMessageId: corrections.at(-1)?.messageId,
+      await ClientIntakeRepo.saveResult(caseId, { data: intake, fingerprint, messageDigests, misheardNames, lastCorrectionMessageId: corrections.at(-1)?.messageId,
         summaryDocumentIds: source.documents.map(d => d.id) }, prior, source.documents, owner);
     }
   }
@@ -507,7 +514,8 @@ export default class ClientIntakeSvc {
         : language === "ko" ? `첨부된 파일은 ${count}개입니다.`
         : language === "tl" ? `May ${count} naka-attach na file.`
         : `${count} ${count === 1 ? "file" : "files"} attached.`;
-      return { ...file, basics, summary: [paragraph, attached].filter(Boolean).join(" ") || null };
+      const ended = paragraph && attached && !/[.!?。！？]["'”’)]*$/u.test(paragraph) ? paragraph + "." : paragraph;
+      return { ...file, basics, summary: [ended, attached].filter(Boolean).join(" ") || null };
     };
     const withBasics = (file: CaseIntake) => ({ source, intake: currentFile(file) });
     if (!data) {

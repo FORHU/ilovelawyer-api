@@ -10,7 +10,7 @@ const CLIENT_CASE_INCLUDE = {
   parties: { where: filedPartyWhere, orderBy: { id: "asc" } },
   documents: {
     where: { status: "ACTIVE" },
-    select: { id: true, name: true, category: true, folderId: true, folder: { select: { name: true } }, documentType: true, failureReason: true, evidenceSuggestionId: true, evidenceSource: true, ragStatus: true, fileSize: true, createdAt: true, ...noteFields },
+    select: { id: true, name: true, mimeType: true, category: true, folderId: true, folder: { select: { name: true } }, documentType: true, failureReason: true, evidenceSuggestionId: true, evidenceSource: true, ragStatus: true, fileSize: true, createdAt: true, ...noteFields },
     orderBy: { createdAt: "asc" },
   },
   consultations: {

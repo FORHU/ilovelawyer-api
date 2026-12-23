@@ -11,7 +11,7 @@ import DocumentChunkRepo from "./document-chunk.repository";
 import { createHash } from "crypto";
 
 /** Bumped when the case file's shown wording changes: a file saved before reads as out of date and is read again. */
-export const INTAKE_WORDING = 3;
+export const INTAKE_WORDING = 4;
 
 /** Whether a saved file shows the client's raw words rather than the case file's. */
 export function isOldWording(wording: number | undefined): boolean {
@@ -22,6 +22,11 @@ export function isOldWording(wording: number | undefined): boolean {
  * it says still holds, so it's worth reading again but isn't out of date. */
 export function lacksFormNote(wording: number | undefined, notes: string | null | undefined): boolean {
   return (wording ?? 0) < 3 && !!formNoteText(notes);
+}
+
+/** Whether a saved file's reader knew which documents were transcripts of recordings (version 4). */
+export function knewRecordings(wording: number | undefined): boolean {
+  return (wording ?? 0) >= 4;
 }
 
 /** What ClientIntakeSvc.generateInner reads to build the prompt: the case's own fields, its
@@ -45,7 +50,7 @@ export interface ClientIntakeCaseSource {
   clientQuestions?: { plan: string | null } | null;
   parties: { name: string; designation: string; intakeToolDraft?: boolean | null }[];
   /** clientNote is sealed: open with openDocumentNote. */
-  documents: { id: string; name: string; ragStatus: string; extractionRevision?: string | null; clientNote: string | null; clientNoteBy?: "AI" | "CLIENT" | null; noteDisposition?: string | null;
+  documents: { id: string; name: string; mimeType?: string | null; ragStatus: string; extractionRevision?: string | null; clientNote: string | null; clientNoteBy?: "AI" | "CLIENT" | null; noteDisposition?: string | null;
     file?: { s3Key: string | null; filename: string | null } | null }[];
 }
 
@@ -117,7 +122,7 @@ export default class ClientIntakeRepo {
         lawyerReadiness: true,
         clientQuestions: { select: { plan: true } },
         parties: { select: { name: true, designation: true, intakeToolDraft: true }, orderBy: { id: "asc" } },
-        documents: { where: { status: "ACTIVE", organizationId }, select: { id: true, name: true, ragStatus: true, extractionRevision: true, clientNote: true, clientNoteBy: true, noteDisposition: true,
+        documents: { where: { status: "ACTIVE", organizationId }, select: { id: true, name: true, mimeType: true, ragStatus: true, extractionRevision: true, clientNote: true, clientNoteBy: true, noteDisposition: true,
           ...(includeFiles && { file: { select: { s3Key: true, filename: true } } }) }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
       },
     });
@@ -138,17 +143,20 @@ export default class ClientIntakeRepo {
     const redactionAliases = new Set<string>();
     let summaryDocumentIds: string[] | undefined;
     let wording: number | undefined;
+    let misheardNames: string[] | undefined;
     let messageDigests: Record<string, string> | undefined;
     if (stored.data) {
-      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string; messageDigests?: Record<string, string>; summaryDocumentIds?: string[]; wording?: number };
+      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string; messageDigests?: Record<string, string>; summaryDocumentIds?: string[]; wording?: number; misheardNames?: string[] };
       summaryDocumentIds = data.summaryDocumentIds;
       wording = data.wording;
       delete data.summaryDocumentIds;
       delete data.wording;
+      misheardNames = data.misheardNames;
+      delete data.misheardNames;
       messageDigests = data.messageDigests;
       delete data.messageDigests;
       if (data.sourceValidationVersion !== INTAKE_SOURCE_VALIDATION_VERSION) {
-        return { ...stored, data: null, needsValidation: true, messageDigests, redactionAliases: (data.people ?? []).map(p => p.name) };
+        return { ...stored, data: null, needsValidation: true, messageDigests, misheardNames, redactionAliases: [...(data.people ?? []).map(p => p.name), ...(misheardNames ?? [])] };
       }
       const docs = basis?.documents ?? await withDocumentRevisions(linked?.documents ?? [], db);
       const messages = openIntakeMessages(linked?.intakeMessages ?? []);
@@ -168,7 +176,7 @@ export default class ClientIntakeRepo {
         for (const p of source.parties) if (p.intakeToolDraft) redactionAliases.add(p.name);
       }
       // A name taken off the form can still be in the client's messages. A filed party keeps its own entry.
-      for (const name of readNames) if (![...(data.people ?? []), ...(source?.parties ?? [])].some(p => p.name.toLowerCase() === name.toLowerCase())) redactionAliases.add(name);
+      for (const name of [...readNames, ...(misheardNames ?? [])]) if (![...(data.people ?? []), ...(source?.parties ?? [])].some(p => p.name.toLowerCase() === name.toLowerCase())) redactionAliases.add(name);
       const turns = openPlan(source?.clientQuestions?.plan ?? null)?.turns ?? [];
       // A spelling that left the active people list can still occur in old messages or a document.
       for (const turn of turns) for (const edit of turn.edits ?? []) {
@@ -197,7 +205,7 @@ export default class ClientIntakeRepo {
       applyFactEdits(data, turns, new Map(messages.map((message, index) => [message.id, index])), source?.caseName);
       for (const name of previousNames) if (!data.people.some(p => p.name === name)) redactionAliases.add(name);
     }
-    return { ...stored, summaryDocumentIds, wording, messageDigests, needsValidation: (stored.data as unknown as CaseIntake | null)?.status === "STALE", redactionAliases: [...redactionAliases] };
+    return { ...stored, summaryDocumentIds, wording, misheardNames, messageDigests, needsValidation: (stored.data as unknown as CaseIntake | null)?.status === "STALE", redactionAliases: [...redactionAliases] };
   }
 
   /** Whether the saved file was made by a reader that was given the case form's note. */
@@ -208,12 +216,12 @@ export default class ClientIntakeRepo {
 
   /** A delayed or redelivered run may replace only the snapshot it read. The
    * unique case ID also arbitrates two workers racing to publish the first file. */
-  static async saveResult(caseId: string, data: { data: CaseIntake; fingerprint: string; lastCorrectionMessageId?: string; messageDigests?: Record<string, string>; summaryDocumentIds?: string[] },
+  static async saveResult(caseId: string, data: { data: CaseIntake; fingerprint: string; lastCorrectionMessageId?: string; messageDigests?: Record<string, string>; summaryDocumentIds?: string[]; misheardNames?: string[] },
     expected: { generatedAt: Date | null; fingerprint: string | null } | null,
     documents?: ClientIntakeCaseSource["documents"], owner?: Date) {
     const generatedAt = new Date(Math.max(Date.now(), (expected?.generatedAt?.getTime() ?? 0) + 1));
     const snapshot = { ...data.data, generatedAt: generatedAt.toISOString(), lastCorrectionMessageId: data.lastCorrectionMessageId, messageDigests: data.messageDigests,
-      summaryDocumentIds: data.summaryDocumentIds, wording: INTAKE_WORDING };
+      summaryDocumentIds: data.summaryDocumentIds, wording: INTAKE_WORDING, ...(data.misheardNames?.length && { misheardNames: data.misheardNames }) };
     const write = { generatedAt, data: snapshot as object, fingerprint: data.fingerprint };
     try {
       return await prisma.$transaction(async db => {

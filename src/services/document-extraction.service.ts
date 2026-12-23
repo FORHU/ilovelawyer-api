@@ -8,7 +8,8 @@ import OrganizationRepo from "../repositories/organization.repository";
 import { downloadObjectToTempFile } from "../utils/s3";
 import { extractPagesFromFile, isImageDocument, type ExtractedPage } from "../utils/document-text-extraction";
 import { TRANSCRIBE_JOB_FAILED, transcribeS3Media } from "./transcription.service";
-import { MEDIA_DOCUMENT_EXTENSIONS, MEDIA_DOCUMENT_MIME_TYPES } from "../constants";
+import { isRecording, RECORDING_LANGUAGES, RECORDINGS_CATEGORY } from "../utils/recording";
+import { isTenantCode } from "../types/tenant-code";
 import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
 import { embedTexts, isRateLimit } from "../utils/embedding";
 import { categorizeDocument, describeImage, extractEvidenceFacts } from "../utils/chatWonder";
@@ -19,13 +20,6 @@ import LlmUsageSvc from "./llm-usage.service";
 import ConsentSvc from "./consent.service";
 import GraphifyEventsSvc from "./graphify-events.service";
 import ClientJobNoticesSvc from "./client-job-notices.service";
-
-/** mp3/mp4 evidence — transcribed via AWS Transcribe rather than text-extracted. */
-function isMediaDocument(mimeType?: string | null, filename?: string): boolean {
-  if (mimeType && MEDIA_DOCUMENT_MIME_TYPES.includes(mimeType)) return true;
-  const ext = filename?.split(".").pop()?.toLowerCase();
-  return !!ext && MEDIA_DOCUMENT_EXTENSIONS.includes(ext);
-}
 
 /**
  * Transcribes mp3/mp4 evidence. Music, sound effects and silent screen recordings complete
@@ -45,8 +39,9 @@ export function failureReasonOf(err: unknown, stage: "read" | "transcribe"): Doc
   return "CORRUPTED";
 }
 
-async function transcribeMedia(s3Key: string, documentId: string, filename: string): Promise<string> {
-  const transcript = (await transcribeS3Media(s3Key, `document-${documentId}`)).trim();
+async function transcribeMedia(s3Key: string, documentId: string, filename: string, tenantCode: string | undefined): Promise<string> {
+  const languageOptions = isTenantCode(tenantCode) ? RECORDING_LANGUAGES[tenantCode] : undefined;
+  const transcript = (await transcribeS3Media(s3Key, `document-${documentId}`, { languageOptions })).trim();
   if (transcript) return transcript;
   logger.info("Document extraction: media has no recognizable speech", { documentId, name: filename });
   return `[Audio/video file "${filename}" — no speech was detected, so there is no transcript to index.]`;
@@ -224,7 +219,7 @@ export default class DocumentExtractionSvc {
       // which the catch at the bottom resolves to ragStatus FAILED.
       // Everything else is streamed to a temp file rather than buffered (uploads go up to 1 GB),
       // and the file is removed as soon as extraction is done with it.
-      const isMedia = isMediaDocument(doc.mimeType, doc.name);
+      const isMedia = isRecording(doc);
       const download = isMedia ? null : await downloadObjectToTempFile(doc.file.s3Key);
       const tDownloaded = Date.now();
       let extracted: Awaited<ReturnType<typeof extractPagesFromFile>>;
@@ -241,7 +236,7 @@ export default class DocumentExtractionSvc {
       } else {
         let text: string;
         try {
-          text = await transcribeMedia(doc.file.s3Key, documentId, doc.name);
+          text = await transcribeMedia(doc.file.s3Key, documentId, doc.name, tenantCode);
         } catch (err) {
           failureReason = failureReasonOf(err, "transcribe");
           throw err;
@@ -320,6 +315,9 @@ export default class DocumentExtractionSvc {
           category: doc.category,
         });
         categoryPromise = Promise.resolve(null);
+      } else if (isMedia) {
+        // Its text is what someone talks about ("my demand letter"), not what the file is.
+        categoryPromise = Promise.resolve(RECORDINGS_CATEGORY);
       } else {
         categoryPromise = categorizeDocument(leadingText(trimmedPages, 3000), doc.name, {
           userId: doc.userId,

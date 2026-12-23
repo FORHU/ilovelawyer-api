@@ -49,7 +49,7 @@ export default class DocumentNoteRepo {
   static async listNeedingDraft(caseId: string) {
     return prisma.document.findMany({
       where: { caseId, status: "ACTIVE", ragStatus: RagStatus.READY, clientNoteBy: null, clientNote: null },
-      select: { id: true, name: true, category: true },
+      select: { id: true, name: true, mimeType: true, category: true },
       orderBy: { createdAt: "desc" },
       take: DRAFT_BATCH,
     });
