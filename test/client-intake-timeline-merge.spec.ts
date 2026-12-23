@@ -57,6 +57,22 @@ describe("one timeline event in different words (#916)", () => {
       expect(similarEventWording("The client was paid for May.", "The client was not paid for May.")).to.equal(false);
     });
 
+    it("matches an event the client told again in a later message only when the words mostly match", () => {
+      const joined = event("a", "The client joined the design agency.", "2023-06-01", "m1");
+      expect(sameTimelineEvent(joined, event("b", "The client joined on 1 June 2023.", "2023-06-01", "m3"))).to.equal(true);
+      expect(sameTimelineEvent(joined, event("b", "The client left the design agency.", "2023-06-01", "m3"))).to.equal(false);
+      const told = event("c", "The CEO told the client by text not to come in from next week.", null, "m1");
+      expect(sameTimelineEvent(told, event("d", "The CEO told the client by text not to come in next week.", null, "m3"))).to.equal(true);
+      expect(sameTimelineEvent(told, event("d", "The client received a text in the evening.", null, "m3"))).to.equal(false);
+    });
+
+    it("leaves Filipino particles out, so only the words that carry the event count", () => {
+      const borrowed = event("a", "Nangutang ang kliyente sa barangay.", "2025-12-01", "m1");
+      expect(sameTimelineEvent(borrowed, event("b", "Nangutang ang kliyente ng ₱20,000 noong 1 Disyembre 2025.", "2025-12-01", "m1"))).to.equal(true);
+      expect(sameTimelineEvent(borrowed, event("b", "Pumirma ang kliyente ng kasunduan.", "2025-12-01", "m1"))).to.equal(false);
+      expect(similarEventWording("Nagbayad ang kliyente sa barangay.", "Hindi nagbayad ang kliyente sa barangay.")).to.equal(false);
+    });
+
     it("compares Korean wordings by syllable pairs, ignoring the client and the date", () => {
       expect(similarEventWording("의뢰인은 디자인 회사에 입사했다.", "의뢰인은 2023년 6월 1일에 입사했다.")).to.equal(true);
       expect(similarEventWording("의뢰인은 디자인 회사에 입사했다.", "의뢰인은 근로계약서에 서명했다.")).to.equal(false);
@@ -101,6 +117,13 @@ describe("one timeline event in different words (#916)", () => {
         stored = retain([event(String(i), text, "2023-06-01", "m1")], stored);
       }
       expect(stored).to.have.length(1);
+    });
+
+    it("folds an event the client repeated in a later message into this read", () => {
+      const timeline = retain([event("new", "The client joined on 1 June 2023.", "2023-06-01", "m3")],
+        [event("old", "The client joined the design agency.", "2023-06-01", "m1")]);
+      expect(timeline.map(e => e.text)).to.deep.equal(["The client joined on 1 June 2023."]);
+      expect(timeline[0]!.sources.map(s => s.messageId)).to.deep.equal(["m3", "m1"]);
     });
 
     it("keeps a different event on the same date from the same message", () => {
