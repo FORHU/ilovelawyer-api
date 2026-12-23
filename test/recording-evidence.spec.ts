@@ -7,6 +7,7 @@ import { TranscribeClient } from "@aws-sdk/client-transcribe";
 import prisma from "../src/lib/prisma";
 import type { CaseIntake, IntakeSource } from "../src/types/client-intake";
 import ClientCaseSvc, { type ClientWorkspace } from "../src/services/client-case.service";
+import ClientCaseCtrl from "../src/controllers/client-case.controller";
 import ClientIntakeSvc from "../src/services/client-intake.service";
 import ConsentSvc from "../src/services/consent.service";
 import DocumentChunkRepo from "../src/repositories/document-chunk.repository";
@@ -232,6 +233,27 @@ describe("recordings as evidence (#919)", () => {
       output = { conflicts: [{ description: "이름이 다릅니다.", sources: ["M1", P1] }] };
       expect((await run()).missing[0]!.question).to.equal("녹음에서 확인해 주세요: 이름이 다릅니다.");
       expect(prompts.find(p => p.includes("Verify each proposed claim"))).to.include('"passage":"Typed Name"').and.not.include("Drafted Name");
+    });
+
+    it("lists a named landlord once, asks no known year, and shows facts in case wording (#921)", async () => {
+      output = { people: [{ name: "landlord", role: "landlord", kind: "opponent", sources: ["M1"] }, { name: "Kang Man-ho", role: "landlord", kind: "opponent", sources: ["M1"] }],
+        timeline: [{ text: "Notice", date: "2026-09-15", datePrecision: "DAY", sources: ["M1"] }], missing: [{ question: "What year was 15 September?", why: "" }],
+        facts: [{ text: typed.text, display: "The client's landlord is Kang Man-ho.", sources: ["M1"] }] };
+      const intake = await run();
+      expect(intake.people.map(p => p.name)).to.deep.equal(["Kang Man-ho"]);
+      expect(intake.missing).to.be.empty;
+      expect(intake.facts[0]!.text).to.equal(typed.text);
+      let sent: any;
+      await ClientCaseCtrl.intake({ params: { caseId }, user: { userId }, workspace: { organizationId: workspace.id, role: workspace.role, tenantCode: "KR" } } as any, { status: () => ({ json: (body: any) => { sent = body; } }) } as any);
+      expect(sent.facts[0].text).to.equal("The client's landlord is Kang Man-ho.");
+      // The Interview can file the other side by role again.
+      const row = await prisma.caseClientIntake.findUniqueOrThrow({ where: { caseId } });
+      const data = row.data as any, role = { ...data.people[0], id: "role", name: "landlord" };
+      data.people.push(role); data.formFields.parties.push(role); data.formFields.opponents?.push(role);
+      await prisma.caseClientIntake.update({ where: { caseId }, data: { data } });
+      const { data: file, redactionAliases } = (await ClientIntakeRepo.find(caseId))! as any;
+      expect([file.people, file.formFields.parties, file.formFields.opponents ?? file.people].map(list => list.map((p: any) => p.name))).to.deep.equal([["Kang Man-ho"], ["Kang Man-ho"], ["Kang Man-ho"]]);
+      expect(redactionAliases).not.to.include("landlord");
     });
 
     it("a conflict saved before this goes with the next reading", async () => {

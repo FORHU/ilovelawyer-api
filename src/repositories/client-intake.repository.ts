@@ -1,9 +1,10 @@
+import { withoutUnnamedTwins } from "../utils/intake-people";
 import prisma from "../lib/prisma";
 import { Prisma } from "@prisma/client";
 import type { CaseIntake, IntakeSource } from "../types/client-intake";
 import { applyFactEdits, participantNameReplacement } from "../utils/client-question-turn";
 import { openPlan } from "./case-questions.repository";
-import { caseDetailsPeople, introducesSelf, normaliseEntityName, participantKind, plainIntakeSummary } from "../utils/client-intake-extract";
+import { caseDetailsPeople, deriveFormFields, introducesSelf, normaliseEntityName, participantKind, plainIntakeSummary } from "../utils/client-intake-extract";
 import { openIntakeMessages } from "../utils/intake-message-content";
 import { containsSourceQuote, currentDocumentSource, INTAKE_SOURCE_VALIDATION_VERSION, type DocumentRevision } from "../utils/intake-document-provenance";
 import { formNoteRevision, formNoteText, isFormNote, isFormParty } from "../utils/intake-form-note";
@@ -204,6 +205,15 @@ export default class ClientIntakeRepo {
       const previousNames = (data.people ?? []).map(p => p.name);
       applyFactEdits(data, turns, new Map(messages.map((message, index) => [message.id, index])), source?.caseName);
       for (const name of previousNames) if (!data.people.some(p => p.name === name)) redactionAliases.add(name);
+      // A detail the client gave in the Interview can add "landlord" beside the landlord's name.
+      const people = withoutUnnamedTwins(data.people ?? []), fields = data.formFields;
+      if (people.length < (data.people?.length ?? 0)) {
+        data.people = people;
+        if (fields) data.formFields = { ...fields, ...deriveFormFields({
+          people, timeline: fields.timeline ?? [], goals: fields.clientGoals ?? [], typeOfAction: fields.typeOfAction ?? [], venue: fields.venue ?? null,
+          relationship: fields.relationship ?? [], roleAndTerms: fields.roleAndTerms ?? [], reasonGiven: fields.reasonGiven ?? [], currentStatus: fields.currentStatus,
+        }) };
+      }
     }
     return { ...stored, summaryDocumentIds, wording, misheardNames, messageDigests, needsValidation: (stored.data as unknown as CaseIntake | null)?.status === "STALE", redactionAliases: [...redactionAliases] };
   }

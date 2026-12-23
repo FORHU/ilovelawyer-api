@@ -103,9 +103,9 @@ export async function caseIntakeMap(workspace:ClientWorkspace,caseId:string) {
       }
     }
   }
-  for (const p of intake.people) statement("person",{...p,id:p.id || p.name.toLowerCase()+"-"+p.role},p.name+(p.role ? " · "+p.role : ""));
+  for (const p of intake.people) statement("person",{...p,id:p.id || p.name.toLowerCase()+"-"+p.role},p.name+(p.role && p.role.toLowerCase() !== p.name.toLowerCase() ? " · "+p.role : ""));
   for (const e of intake.timeline) statement("event",e,e.text);
-  for (const f of intake.facts) statement("fact",f,f.text);
+  for (const f of intake.facts) statement("fact",f,f.display ?? f.text);
   for (const g of intake.goals) statement("goal",g,g.text);
   for (const d of intake.deadlines) statement("deadline",d,d.text);
   for (const f of intake.conflicts) statement("conflict",f,f.description);

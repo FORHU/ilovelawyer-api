@@ -161,6 +161,23 @@ describe("Client story", () => {
       expect(parseStoryFactsReply("{not json", "en")).to.deep.equal([]);
     });
 
+    it("leaves out a chip that repeats its label or gives no detail (#921)", () => {
+      const facts = parseStoryFactsReply(
+        reply([
+          { label: "Landlord", value: "Landlord" },
+          { label: "Location", value: "New place" },
+          { label: "Issue", value: "issue" },
+          { label: "Other side", value: "My landlord" },
+          { label: "Tenant", value: "Lee Su-jin" },
+          { label: "Place", value: "Company House" },
+        ]),
+        "en",
+      );
+      expect(facts).to.deep.equal([{ label: "Tenant", value: "Lee Su-jin" }, { label: "Place", value: "Company House" }]);
+      const korean = [{ label: "장소", value: "새 집" }, { label: "상대방", value: "집주인" }, { label: "회사", value: "회사" }, { label: "임대인", value: "강만호" }];
+      expect(parseStoryFactsReply(reply(korean), "ko")).to.deep.equal([{ label: "임대인", value: "강만호" }]);
+    });
+
     it("lets a Korean story's fact keep a name as it was told, never Chinese", () => {
       const facts = parseStoryFactsReply(
         reply([

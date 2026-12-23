@@ -203,7 +203,7 @@ describe("The lawyer chosen before the case", function () {
         openConversation: async () => ({ id: "thread", messages: [] }),
         sendConversationTurn: async () => ({ id: "thread", caseId: filedTo, messages: [], accountMessages: [] }),
       });
-      (ClientIntakeSvc as any).get = async () => null;
+      (ClientIntakeSvc as any).get = async () => ({ people: [], facts: [], formFields: { parties: [], witnesses: [] } });
     });
     afterEach(() => {
       Object.assign(conversations, { sendConversationTurn, openConversation });

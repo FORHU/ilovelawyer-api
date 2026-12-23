@@ -1,5 +1,5 @@
 import GraphifyClient, { graphifyEnabled } from "../lib/graphify-client";
-import { attachedDocumentText, buildFactExcerptPack, wrapExtractedText, type ReadyDoc } from "../utils/case-document-excerpts";
+import { attachedDocumentText, buildFactExcerptPack, PASSAGE_CHARS, TOTAL_PASSAGE_BUDGET, wrapExtractedText, type ReadyDoc } from "../utils/case-document-excerpts";
 import type { IntakeDocumentInput } from "../utils/client-intake-extract";
 import { documentHandles, excerptsWithHandles } from "../utils/case-document-handles";
 import logger from "../utils/logger";
@@ -9,6 +9,8 @@ import { currentDocumentEdges } from "../utils/intake-document-provenance";
 import { verifiedIntakeMentions } from "./intake-graph-mentions";
 
 const CHAT_EXCERPT_CHARS = 12_000;
+/** Filling the rest of the chat's room must not push a later document out of it. */
+const CHAT_FILL_PASSAGES = Math.floor(CHAT_EXCERPT_CHARS / (PASSAGE_CHARS + 60));
 /** The text of the documents attached to a chat message, shared between them, ahead of the excerpts. */
 const ATTACHED_CHARS = 8_000;
 const MAX_ATTACHED = 4;
@@ -40,7 +42,7 @@ async function documentLinks(caseId: string, ready: IntakeDocumentInput[]): Prom
 
 /** The same bounded passages are used both to instruct the reader and to resolve its citations. */
 export async function intakeReaderEvidence(caseId: string, ready: IntakeDocumentInput[]) {
-  const [pack, links, mentions] = await Promise.all([buildFactExcerptPack(ready), documentLinks(caseId, ready), verifiedIntakeMentions(caseId, ready, "")]);
+  const [pack, links, mentions] = await Promise.all([buildFactExcerptPack(ready, TOTAL_PASSAGE_BUDGET), documentLinks(caseId, ready), verifiedIntakeMentions(caseId, ready, "")]);
   const included = [...pack.passages];
   const extra = mentions.flatMap(m => {
     if (included.some(p => p.chunkIds.includes(m.chunkId) && p.text.includes(m.quote))) return [];
@@ -68,7 +70,7 @@ export async function intakeDocumentContext(
   // Only documents of this case that are read: an id the client sent for anything else adds nothing.
   const attached = mode === "chat" ? ready.filter((doc) => attachedIds.includes(doc.id)).slice(0, MAX_ATTACHED) : [];
   const [pack, links, attachedText] = await Promise.all([
-    buildFactExcerptPack(ready),
+    buildFactExcerptPack(ready, mode === "chat" ? CHAT_FILL_PASSAGES : TOTAL_PASSAGE_BUDGET),
     documentLinks(caseId, ready),
     attached.length ? attachedDocumentText(attached, Math.floor(ATTACHED_CHARS / attached.length)) : Promise.resolve(""),
   ]);

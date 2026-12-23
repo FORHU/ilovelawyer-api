@@ -10,6 +10,7 @@ import HttpError from "../utils/http-error";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
 import ClientIntakeSvc from "./client-intake.service";
+import { shownIntake } from "../utils/intake-people";
 import { openConversation, sendConversationTurn } from "./client-conversation.service";
 import ClientQuestionsSvc, { stateOf, type AnswerVia } from "./client-questions.service";
 
@@ -145,7 +146,7 @@ export default class LegacyConversationSvc {
     if (target && !caseId && chosenLawyerId) await ClientCaseSvc.keepChosenLawyer(workspace, target, chosenLawyerId);
     const current = next.messages.filter(m => m.id === messageId || "replyToId" in m && m.replyToId === messageId);
     return { case: target ? await ClientCaseSvc.get(workspace, target) : null, messageId,
-      intake: target ? await ClientIntakeSvc.get(workspace, target) : null,
+      intake: target ? shownIntake(await ClientIntakeSvc.get(workspace, target)) : null,
       conversationId: thread.id, accountMessages: caseId ? next.accountMessages : current };
   }
 }
