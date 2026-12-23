@@ -19,6 +19,7 @@ import { LANGUAGE_NAME, fitsLanguage, languageOf, type PlanLanguage } from "./cl
 import type { TenantCode } from "../types/tenant-code";
 import type { Passage } from "./case-document-excerpts";
 import { containsSourceQuote } from "./intake-document-provenance";
+import { FORM_NOTE_HANDLE, formNoteSource, formNoteText, isFormNote, isFormParty, accountId } from "./intake-form-note";
 
 export interface IntakeMessageInput {
   id: string;
@@ -197,7 +198,8 @@ export function mergeSameEntities<T extends IntakePerson>(people: T[]): T[] {
 /** Combine the case-form and sourced description of one participant. A shared name alone is
  * insufficient when the speaker, a witness or another party has a different role. */
 export function mergeCaseParticipants(people: IntakePerson[]): IntakePerson[] {
-  const formOnly = (p: IntakePerson) => p.sources.length > 0 && p.sources.every(s => s.kind === "CASE_DETAILS");
+  // A person the client only wrote about in the form's note is sourced, unlike one entered as a party.
+  const formOnly = (p: IntakePerson) => p.sources.length > 0 && p.sources.every(isFormParty);
   const name = (p: IntakePerson) => normaliseEntityName(p.name);
   const result = people.slice();
   for (const form of people.filter(formOnly)) {
@@ -205,7 +207,8 @@ export function mergeCaseParticipants(people: IntakePerson[]): IntakePerson[] {
     if (matches.length !== 1) continue;
     const person = matches[0]!;
     const index = result.indexOf(person);
-    result[index] = person.sources.some(s => s.kind === "CASE_DETAILS") ? person : { ...person, sources: [...person.sources, ...form.sources] };
+    // Being entered as a party and being named in the form's note are separate: either can be edited away.
+    result[index] = person.sources.some(isFormParty) ? person : { ...person, sources: [...person.sources, ...form.sources] };
     result.splice(result.indexOf(form), 1);
   }
   return result;
@@ -333,7 +336,7 @@ export function intakeFacts(intake: CaseIntake) {
     provenance: claims.filter(c => c.sources?.length).map(c => ({
       claim: "description" in c ? c.description : "name" in c && "role" in c ? `${c.name} · ${c.role}` : c.text,
       ...(participants.has(c.id) && { participant: participants.get(c.id) }),
-      sources: c.sources.map(s => ({ author: s.kind, ...(s.messageId && { messageId: s.messageId }),
+      sources: c.sources.map(s => ({ author: s.kind, ...(accountId(s) && { messageId: accountId(s)! }),
         ...(s.documentId && { documentId: s.documentId, name: s.documentName, page: s.page,
           extractionRevision: s.extractionRevision, chunkIds: s.chunkIds }), ...(s.quote && { quote: s.quote }) })),
     })),
@@ -367,7 +370,8 @@ export function buildIntakePrompt(input: {
 }): string {
   const msgs = input.messages.slice(-MAX_MESSAGES);
   // Named, not left to the model: "the client's language" alone has been read as Spanish.
-  const firstClientText = input.messages.find((m) => m.role === "user")?.text ?? input.caseDetails.notes ?? "";
+  const firstClientText = input.messages.find((m) => m.role === "user")?.text ?? formNoteText(input.caseDetails.notes);
+  const formNote = formNoteText(input.caseDetails.notes) ? input.caseDetails.notes!.trim() : null;
   const language = LANGUAGE_NAME[input.language ?? languageOf(firstClientText, input.tenantCode as TenantCode | undefined)];
   const msgHandles = messageHandles(msgs);
   // The client's first message is where they told what happened (a whole story, on the story-first
@@ -380,6 +384,10 @@ export function buildIntakePrompt(input: {
       return `${handle} (${siteDay(m.at, input.tenantCode)}, ${m.role === "user" ? "client" : "AI"}): ${text}${index ? `\nSentence starts in ${handle}: ${index}` : ""}`;
     })
     .join("\n\n");
+  const formNoteBlock = formNote ? `
+The client's case form (${FORM_NOTE_HANDLE}). The client's own account, written before the conversation, and evidence like their messages. "What happened:" and "What I want:" are the form's headings, not the client's words:
+${formNote}
+` : "";
   const suggest = input.suggestFrom?.length ? input.suggestFrom : null;
   const suggestInstructions = suggest
     ? `
@@ -399,21 +407,21 @@ suggestedTitle and suggestedAreas need no sources.`
 
 Today's date is ${input.today}.
 
-${caseDetailsBlock(input.caseDetails, input.parties, (input.tenantCode ?? "UK") === "UK")}
-
+${caseDetailsBlock({ ...input.caseDetails, notes: formNote && `given below as ${FORM_NOTE_HANDLE}` }, input.parties, (input.tenantCode ?? "UK") === "UK")}
+${formNoteBlock}
 Attached files: ${input.attachedDocumentCount ?? input.documents.length}. Documents on this case (use the passage identifiers below for citations):
 ${docList}
 
-Conversation (M1, M2, …). Only the client's messages are evidence. The AI's questions, suggestions and drafts supply context and cannot substantiate a case detail:
+Conversation (M1, M2, …). Only the client's messages${formNote ? " and case form" : ""} are evidence. The AI's questions, suggestions and drafts supply context and cannot substantiate a case detail:
 ${chatLines || "(no conversation yet)"}
 
-From the conversation and the documents only — never invent or infer anything not stated — extract:
+From the conversation${formNote ? `, the client's case form (${FORM_NOTE_HANDLE})` : ""} and the documents only — never invent or infer anything not stated — extract:
 - For every person add "kind": "client", "opponent", "witness", "other" or "unknown". "client" means the person whose job, property, money, injury or dispute is at issue. When a speaker helps someone else, mark the helper "other" and the affected person "client" if the source identifies them. Merely introducing oneself does not establish who owns the claim. An organisation can be the other side. People named only as its employees, representatives or contacts are other, even when they communicated for it. Only mark an individual opponent if the client or a document identifies a distinct personal dispute with them. Preserve separately alleged individual conduct and actual co-parties. Keep all names for redaction even when their role is unknown.
 - A building or street named only as an address is a location, not a participant.
 - Distinguish what has happened from what the client anticipates, who made each allegation, and what they want to prepare for. A threatened claim, hearing or complaint is not filed or scheduled unless the source says so.
 - ${incidentTownInstruction((input.tenantCode ?? "UK") === "UK", true)}
-- Apply the client's latest explicit correction to their own account across all fields, including storySoFar. A chat correction replaces the earlier detail. Describe the underlying event once with the corrected facts. Editing the case file is not an event in the dispute or an unresolved conflict. Preserve disagreements with independent sources. An assistant question repeating an earlier assumption is not evidence. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
-- people: include every named person, company or organisation from the conversation and documents, even when their role is unclear. All names are needed for redaction. List each person or organisation once: if the same entity is written differently (for example with or without "Co., Ltd."), give one entry with its full name and cite all its sources. Give each their name as written without an attached grammatical particle, their role in ${language}, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
+- Apply the client's latest explicit correction to their own account across all fields, including storySoFar. A chat correction replaces the earlier detail${formNote ? `, including one in ${FORM_NOTE_HANDLE}` : ""}. Describe the underlying event once with the corrected facts. Editing the case file is not an event in the dispute or an unresolved conflict. Preserve disagreements with independent sources. An assistant question repeating an earlier assumption is not evidence. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
+- people: include every named person, company or organisation from the conversation${formNote ? ", case form" : ""} and documents, even when their role is unclear. All names are needed for redaction. List each person or organisation once: if the same entity is written differently (for example with or without "Co., Ltd."), give one entry with its full name and cite all its sources. Give each their name as written without an attached grammatical particle, their role in ${language}, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
 - timeline: dated events, each with a date (YYYY-MM-DD if a full date is given, or null if not), datePrecision ("DAY"/"MONTH"/"YEAR"/"UNKNOWN"), and its source handle(s). Never work out a date yourself — only use one that is actually stated or computable from a stated relative date ("last Tuesday") against today's date.
 - facts: other important factual statements, each with its source handle(s).
 - goals: what the client said they want to happen. Keep the other side's offer or demand in attributed facts, even when it concerns money the client wants to recover.
@@ -429,7 +437,7 @@ From the conversation and the documents only — never invent or infer anything 
 - conflicts: unresolved disagreements about the case, with one source handle from each side. Omit superseded estimates when the client has already clarified which figure is correct.
 - storySoFar: up to ${STORY_SO_FAR_MAX} short lines that tell the client back the most important things they told us, so they can check we understood. Write each line to the client ("You…", "Your manager…"), in ${language}, in plain everyday words with no legal terms. Put the one key detail of each line — a date, an amount, or the key fact — between ** and ** (e.g. "Your manager let you go on **3 March 2026**, effective immediately."), and use no other formatting. Each line has a kind: "DEADLINE" for a date by which something must be done that the client or a document actually stated, "FACT" for anything else. Never add advice, a legal view, or anything the client didn't say.${suggestInstructions}
 
-Put citations in the structured sources arrays. Cite client messages as "M1". Cite each document passage as {"passage":"P1","quote":"exact wording from that passage, with qualifications"}. Use only passage handles printed below. The API resolves the document, revision and page. Do not repeat the known case details above as if you'd found them in the conversation.
+Put citations in the structured sources arrays. Cite client messages as "M1".${formNote ? ` Cite the client's case form as "${FORM_NOTE_HANDLE}".` : ""} Cite each document passage as {"passage":"P1","quote":"exact wording from that passage, with qualifications"}. Use only passage handles printed below. The API resolves the document, revision and page. Do not repeat the known case details above as if you'd found them in the conversation.${formNote ? ` ${FORM_NOTE_HANDLE} is not one of them: extract what it says.` : ""}
 
 ${input.documentExcerpts}
 
@@ -443,8 +451,15 @@ interface RawSourced {
   sources?: unknown;
 }
 
-function parseSourceHandle(raw: unknown, docs: IntakeDocumentInput[], messages: IntakeMessageInput[]): IntakeSource | null {
+function isNoteHandle(raw: unknown): boolean {
+  if (raw && typeof raw === "object" && "passage" in raw) return isNoteHandle(raw.passage);
+  return typeof raw === "string" && raw.trim().replace(/^\[|\]$/gu, "").toUpperCase() === FORM_NOTE_HANDLE;
+}
+
+function parseSourceHandle(raw: unknown, docs: IntakeDocumentInput[], messages: IntakeMessageInput[], notes: string | null): IntakeSource | null {
   let passageHandle: string | undefined, quote: unknown, suppliedPage: unknown;
+  // The form is cited like a message, but a reader can use a passage's shape for it.
+  if (isNoteHandle(raw)) return formNoteSource(notes);
   if (raw && typeof raw === "object" && "passage" in raw && typeof raw.passage === "string") {
     passageHandle = raw.passage.trim().toUpperCase();
     quote = "quote" in raw ? raw.quote : null;
@@ -474,16 +489,15 @@ function parseSourceHandle(raw: unknown, docs: IntakeDocumentInput[], messages: 
   return null;
 }
 
-function parseSources(raw: RawSourced, docs: IntakeDocumentInput[], messages: IntakeMessageInput[]): IntakeSource[] {
+function parseSources(raw: RawSourced, docs: IntakeDocumentInput[], messages: IntakeMessageInput[], notes: string | null = null): IntakeSource[] {
   const list = Array.isArray(raw.sources) ? raw.sources : [];
-  const found = list.map((s) => parseSourceHandle(s, docs, messages));
+  const found = list.map((s) => parseSourceHandle(s, docs, messages, notes));
   // The text of a claim relying on several records cannot survive the loss of one of them.
   if (found.some((s, i) => !s && !/^\[?m\d+\]?$/i.test(String(list[i]).trim()))) return [];
   const resolved = found.filter((s): s is IntakeSource => s !== null);
   const claim = "text" in raw ? str(raw.text).replace(/\*\*/gu, "") : "";
-  for (const source of resolved) if (claim && source.kind === "CLIENT") {
-    const message = messages.find(m => m.id === source.messageId && m.role === "user");
-    const sentence = message && sourceSentences(message.text).find(s => s === claim);
+  for (const source of resolved) if (claim) {
+    const sentence = sourceSentences(accountText(source, messages, notes)).find(s => s === claim);
     if (sentence) source.quote = sentence;
   }
   const seen = new Set<string>();
@@ -493,6 +507,12 @@ function parseSources(raw: RawSourced, docs: IntakeDocumentInput[], messages: In
     seen.add(key);
     return true;
   });
+}
+
+/** What the client wrote in the message or form note a source cites; empty for a document. */
+function accountText(source: IntakeSource, messages: IntakeMessageInput[], notes: string | null): string {
+  if (isFormNote(source)) return formNoteText(notes);
+  return source.kind === "CLIENT" ? messages.find(m => m.id === source.messageId && m.role === "user")?.text ?? "" : "";
 }
 
 /** A stable id for one extracted item: the same text and kind always gets the same id, so a
@@ -526,7 +546,9 @@ export function parseIncidentTown(value: unknown, messages: IntakeMessageInput[]
   const named = new RegExp(`(?<![\\p{L}\\p{M}])${literal}${suffix}(?![\\p{L}\\p{M}])`, "iu");
   const homeMention = korean ? new RegExp(`(?<![\\p{L}\\p{M}])${literal}${district}에(?:서|는)?\\s*(?:살(?:아요|고|지만|았어요)|삽니다|거주(?:해요|합니다|하고|하지만))|(?:거주지|집\\s*주소|사는\\s*곳)(?:은|는|가|이)?\\s*${literal}${district}`, "gu") : null;
   const evidence = str(raw.evidence);
-  const sources = parseSources(raw, [], messages).filter((s) => messages.some((m) => {
+  // The form has its own field for the town: only a message can place the incident.
+  const cited = { ...raw, sources: Array.isArray(raw.sources) ? raw.sources.filter(s => !isNoteHandle(s)) : [] };
+  const sources = parseSources(cited, [], messages).filter((s) => messages.some((m) => {
     if (m.id !== s.messageId || m.role !== "user") return false;
     let source = m.text;
     if (raw.sentence !== undefined) {
@@ -658,8 +680,9 @@ export function plainIntakeSummary(raw: unknown): string | null {
  * dropped. An item left with no sources is dropped too, except `missing` (never sourced) and the
  * top-level `summary`. A conflict needs at least two surviving sources, or it's dropped: a single
  * source can't itself be a disagreement. A story line needs a source like any other item.
- * `areaCodes` are the site's case-area codes a suggestedAreas entry must be one of. */
-export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], messages: IntakeMessageInput[], areaCodes: string[] = []): ParsedIntake | null {
+ * `areaCodes` are the site's case-area codes a suggestedAreas entry must be one of. `notes` is the
+ * case form's note, cited as F1; without one an item citing it is dropped. */
+export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], messages: IntakeMessageInput[], areaCodes: string[] = [], notes: string | null = null): ParsedIntake | null {
   const start = reply.indexOf("{");
   const end = reply.lastIndexOf("}");
   if (start < 0 || end <= start) return null;
@@ -676,14 +699,14 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
     .map((raw): CaseIntake["people"][number] | null => {
       const name = str(raw.name);
       if (!name) return null;
-      const sources = parseSources(raw, docs, messages);
+      const sources = parseSources(raw, docs, messages, notes);
       if (!sources.length) return null;
       const role = str(raw.role) || "involved";
       const opposing = raw.kind === "opponent" || (raw.kind == null && participantKind({ role }) === "opponent");
       const nameInSource = sources.some((source) => source.kind === "DOCUMENT" ||
-        messages.some((m) => m.id === source.messageId && m.text.toLowerCase().includes(name.toLowerCase())));
+        accountText(source, messages, notes).toLowerCase().includes(name.toLowerCase()));
       if (!nameInSource) return null;
-      const self = opposing && messages.some((m) => m.role === "user" && introducesSelf(m.text, name));
+      const self = opposing && (messages.some((m) => m.role === "user" && introducesSelf(m.text, name)) || introducesSelf(formNoteText(notes), name));
       const kind = self ? "unknown" : raw.kind;
       const supportedRole = self && participantKind({ role }) === "opponent" ? "unknown" : role;
       const person = { id: stableId("person", name), name, role: supportedRole, text: supportedRole, sources };
@@ -696,7 +719,7 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
     .map((raw): CaseIntake["timeline"][number] | null => {
       const text = str(raw.text);
       if (!text) return null;
-      const sources = parseSources(raw, docs, messages);
+      const sources = parseSources(raw, docs, messages, notes);
       if (!sources.length) return null;
       const date = plausibleIsoDate(raw.date);
       const precision = (["DAY", "MONTH", "YEAR", "UNKNOWN"] as const).includes(raw.datePrecision as never) ? (raw.datePrecision as CaseIntake["timeline"][number]["datePrecision"]) : "UNKNOWN";
@@ -712,25 +735,24 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
       .map((raw): CaseIntake["facts"][number] | null => {
         const text = str(raw.text);
         if (!text) return null;
-        const cited = parseSources(raw, docs, messages);
+        const cited = parseSources(raw, docs, messages, notes);
         const sources = accepts ? cited.filter((source) => accepts(source, text)) : cited;
         if (!sources.length) return null;
         // A clause can be a fragment of its sentence; the sentence still sources its amounts.
-        const sentences = sources.flatMap((source) => sourceSentences(messages.find((m) => m.id === source.messageId)?.text ?? "").filter((x) => x.includes(text)));
+        const sentences = sources.flatMap((source) => sourceSentences(accountText(source, messages, notes)).filter((x) => x.includes(text)));
         const display = rewordingOf(raw.display, text, sentences.join("\n"));
         return { id: stableId(kind, text), text, ...(display && display !== text && { display }), sources };
       })
       .filter((x): x is CaseIntake["facts"][number] => x !== null))
       .slice(0, MAX_LIST);
 
-  const facts = simpleList("facts", "fact", undefined, (source, text) => source.kind !== "CLIENT" || !isIntakeAside(text));
+  const facts = simpleList("facts", "fact", undefined, (source, text) => source.kind === "DOCUMENT" || !isIntakeAside(text));
   const goals = simpleList("goals", "goal");
   const concerns = simpleList("concerns", "concern");
   const questionsForLawyer = simpleList("questionsForLawyer", "question");
   const relationship = simpleList("relationship", "relationship");
   const reasonGiven = simpleList("reasonGiven", "reasonGiven");
-  const quotedByClient = (source: IntakeSource, text: string) => source.kind === "CLIENT" &&
-    messages.some((message) => message.id === source.messageId && message.text.includes(text));
+  const quotedByClient = (source: IntakeSource, text: string) => accountText(source, messages, notes).includes(text);
   const details = Array.isArray(parsed.accountDetails) ? arr(parsed.accountDetails) : null;
   const statedStatus = simpleList("currentStatus", "currentStatus",
     details?.filter((item) => item.kind === "offer" || item.kind === "laterDevelopment"), (source, text) => quotedByClient(source, text) && !isIntakeAside(text));
@@ -740,8 +762,8 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
   // Complete it only from the same source sentence as the verified quotation.
   const completed = new Set<IntakeItem>();
   for (const offer of offers) {
-    const message = messages.find((m) => m.id === offer.sources[0]?.messageId);
-    const sentence = message && sourceSentences(message.text).find((s) => s.includes(offer.text));
+    const source = offer.sources[0];
+    const sentence = source && sourceSentences(accountText(source, messages, notes)).find((s) => s.includes(offer.text));
     if (!sentence) continue;
     const start = sentence.indexOf(offer.text);
     const tail = sentence.slice(start + offer.text.length);
@@ -772,7 +794,7 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
     .map((raw): CaseIntake["deadlines"][number] | null => {
       const text = str(raw.text);
       if (!text) return null;
-      const sources = parseSources(raw, docs, messages);
+      const sources = parseSources(raw, docs, messages, notes);
       if (!sources.length) return null;
       return { id: stableId("deadline", text), text, date: plausibleIsoDate(raw.date), sources };
     })
@@ -792,7 +814,7 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
     .map((raw): CaseIntake["conflicts"][number] | null => {
       const description = str(raw.description);
       if (!description) return null;
-      const sources = parseSources(raw, docs, messages);
+      const sources = parseSources(raw, docs, messages, notes);
       if (sources.length < 2) return null;
       return { id: stableId("conflict", description), description, sources };
     })
@@ -803,7 +825,7 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
     .map((raw): IntakeStoryLine | null => {
       const text = storyLineText(raw.text);
       if (!text) return null;
-      const sources = parseSources(raw, docs, messages);
+      const sources = parseSources(raw, docs, messages, notes);
       if (!sources.length) return null;
       const kind = raw.kind === "DEADLINE" ? "DEADLINE" : "FACT";
       return { id: stableId(`story-${kind}`, text), kind, text, sources };

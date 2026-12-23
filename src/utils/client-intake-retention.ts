@@ -1,12 +1,13 @@
 import type { CaseIntake, IntakeSource } from "../types/client-intake";
 import { participantKind, STORY_SO_FAR_MAX, type ParsedIntake } from "./client-intake-extract";
+import { isFormNote } from "./intake-form-note";
 import { currentDocumentSource, type DocumentRevision } from "./intake-document-provenance";
 
 type Sourced = { id: string; sources: IntakeSource[] };
 
 /** An omission is not a withdrawal. Keep earlier citations that still resolve in
  * this case, including messages outside the reader's 60-message context window. */
-export function retainSourcedIntake(read: ParsedIntake, prior: CaseIntake, userIds: Set<string>, documents: (DocumentRevision & { name: string })[], messageOrder: string[]) {
+export function retainSourcedIntake(read: ParsedIntake, prior: CaseIntake, userIds: Set<string>, documents: (DocumentRevision & { name: string })[], messageOrder: string[], noteRevision: string | null = null) {
   const names = new Map(documents.map(d => [d.id, d.name]));
   const order = new Map(messageOrder.map((id, index) => [id, index]));
   const latestClient = (item: Sourced) => Math.max(-1, ...item.sources.map(s => order.get(s.messageId ?? "") ?? -1));
@@ -15,6 +16,7 @@ export function retainSourcedIntake(read: ParsedIntake, prior: CaseIntake, userI
     for (const old of previous ?? []) {
       const sources = (old.sources ?? []).flatMap(source => {
         if (source.kind === "CLIENT" && source.messageId && userIds.has(source.messageId)) return [source];
+        if (isFormNote(source)) return source.noteRevision === noteRevision ? [source] : [];
         const name = currentDocumentSource(source, documents) && names.get(source.documentId!);
         return name ? [{ ...source, documentName: name }] : [];
       });
@@ -22,6 +24,7 @@ export function retainSourcedIntake(read: ParsedIntake, prior: CaseIntake, userI
       const next = byId.get(old.id);
       if (!next) byId.set(old.id, { ...old, sources });
       else for (const source of sources) {
+        if (isFormNote(source) && next.sources.some(isFormNote)) continue;
         if (!next.sources.some(s => s.kind === source.kind && s.messageId === source.messageId && s.documentId === source.documentId && s.quote === source.quote && s.page === source.page)) next.sources.push(source);
       }
     }

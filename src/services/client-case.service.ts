@@ -35,8 +35,9 @@ import CaseTimelineRepo from "../repositories/case-timeline.repository";
 import CaseQuestionsRepo from "../repositories/case-questions.repository";
 import { caseProgress } from "../utils/client-case-progress";
 import ClientIntakeSvc from "./client-intake.service";
+import ConsentSvc from "./consent.service";
 import { DEFAULT_CLIENT_TENANT_CODE } from "../constants/auth.constants";
-import { assertClientIntakeOpen } from "../constants/client-sites.constants";
+import { assertClientIntakeOpen, CLIENT_INTAKE_OPEN_TENANTS } from "../constants/client-sites.constants";
 import AuthRepo from "../repositories/auth.repository";
 import { CLIENT_DOCUMENT_LINK_SECONDS } from "../constants/client-case.constants";
 import CaseAreaSvc, { type CaseAreaRef } from "./case-area.service";
@@ -394,10 +395,22 @@ export default class ClientCaseSvc {
       ...(chosenLawyerId ? { chosenLawyerId } : {}),
       ...(language ? { language } : {}),
     });
+    if (input.notes?.trim()) await ClientCaseSvc.readFormNote(workspace, userId, created.id);
     // No Consultation pre-created here anymore — the intake pipeline has no thread/session
     // concept of its own (IntakeMessage keys straight to Case.id), so there is nothing for one to
     // back. See the 2026-10-28 intake-pipeline separation.
     return ClientCaseSvc.get(workspace, created.id);
+  }
+
+  /** Reads what the client wrote on the form, so the Overview and the Interview have it from the start.
+   * Making a case needs no AI consent, so it's checked here; the case is made whatever happens. */
+  private static async readFormNote(workspace: ClientWorkspace, userId: string, caseId: string) {
+    try {
+      if (!CLIENT_INTAKE_OPEN_TENANTS.has(workspace.tenantCode) || !(await ConsentSvc.mayRunAi(userId))) return;
+      await ClientIntakeSvc.scheduleAuto(caseId, userId, "case-details");
+    } catch (err) {
+      logger.warn("Client intake: couldn't start reading the case form", { err, caseId });
+    }
   }
 
   /** Whether the client could ask this lawyer: verified, on the client's own site. */
