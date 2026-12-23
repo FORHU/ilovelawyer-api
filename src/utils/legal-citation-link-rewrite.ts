@@ -8,6 +8,7 @@ import { normalizeUkLegislationUrl, resolveUkCitationToLaw, resolveUkLegislation
 import logger from "./logger";
 import { HTML_LINK_RE, MD_LINK_RE, stripCitationSuffix } from "./legal-citation-link-syntax";
 import { hasLibrary, libraryHref as buildLibraryHref, legislationSection } from "./law-library-href";
+import { krCitationLinksEnabled, rewriteKrCitationLinks } from "./kr-citation-links";
 
 export { stripCitationSuffix };
 
@@ -22,8 +23,12 @@ export interface CitationRewriteResult {
   /** Every citation href in the original content -> the Library href it was rewritten to, or null
    * when it was stripped to plain text. Absent when nothing was rewritten (no links, or the
    * whole rewrite failed and the original links were kept). Lets callers re-point other data
-   * keyed by the original href — Confidence view's citation spans — at the link as saved. */
+   * keyed by the original href — Confidence view's citation spans — at the link as saved. For KR
+   * the keys are chat-wonder's `kr:` citation keys (see kr-citation-links.ts), not hrefs. */
   hrefMap?: Map<string, string | null>;
+  /** KR only: citation labels that became links, to remove from Confidence view's sentence quotes
+   * (stripLinkedCitationsFromQuotes). */
+  linkedLabels?: string[];
 }
 
 
@@ -177,8 +182,14 @@ export async function rewriteLegalCitationLinks(
   tenantCode: TenantCode,
 ): Promise<CitationRewriteResult> {
   try {
-    // Korean authority resolution requires an exact identifier through the Korean Library.
-    if (tenantCode === "KR" || !hasLibrary(tenantCode)) return { content, rewrittenCount: 0, attemptedCount: 0, strippedCount: 0 };
+    // KR answers cite by name, not by link: a separate pass resolves those names through the KR
+    // Library (exact statute name / case number only), behind its own flag.
+    if (tenantCode === "KR") {
+      return krCitationLinksEnabled()
+        ? await rewriteKrCitationLinks(content, undefined, REWRITE_TIMEOUT_MS)
+        : { content, rewrittenCount: 0, attemptedCount: 0, strippedCount: 0 };
+    }
+    if (!hasLibrary(tenantCode)) return { content, rewrittenCount: 0, attemptedCount: 0, strippedCount: 0 };
     const mdMatches = [...content.matchAll(MD_LINK_RE)];
     const htmlMatches = [...content.matchAll(HTML_LINK_RE)];
     if (mdMatches.length === 0 && htmlMatches.length === 0) {

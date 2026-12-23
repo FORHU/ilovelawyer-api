@@ -596,10 +596,10 @@ export interface ChatWonderStreamResult {
    * Absent whenever the turn produced no legal-analysis conclusions worth recording, or
    * generation failed silently. Absence is the normal case for many turns, not an error. */
   decisions?: DecisionRecordsPayload;
-  /** From Chat Wonder's post-`__END__` `{"type":"confidence","v":1,...}` typed message (legal/
-   * legal_uk only; see confidence.py) — Confidence view's per-sentence provenance. Citation `ref`s
-   * are still chat-wonder's original hrefs here; persistAssistantTurn remaps them to the Library
-   * hrefs rewriteLegalCitationLinks writes. Absent from older chat-wonder builds, when its
+  /** From Chat Wonder's post-`__END__` `{"type":"confidence","v":1,...}` typed message (legal,
+   * legal_uk and legal_kr; see confidence.py) — Confidence view's per-sentence provenance. Citation
+   * `ref`s are still chat-wonder's original hrefs (KR: its `kr:` citation keys) here;
+   * persistAssistantTurn remaps them to the Library hrefs rewriteLegalCitationLinks writes. Absent from older chat-wonder builds, when its
    * CONFIDENCE_SPANS flag is off, or for any other persona — the normal case, not an error. */
   confidence?: ConfidencePayload;
   /** From Chat Wonder's pre-`__END__` `[GENERATED_FILE_DATA]` frame (legal persona only) — the

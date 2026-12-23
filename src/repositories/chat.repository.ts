@@ -5,7 +5,7 @@ import { RelatedCase } from "../utils/chatWonder";
 import type { MarkTiming } from "../utils/audio-overview-render";
 import { consultationDeletionDueAt } from "../constants/consultation-deletion.constants";
 import { openMessage, openMessages, sealMessageContent, sealPendingReply } from "../utils/message-content";
-import { confidenceViewEnabled, openConfidencePayload, sealConfidencePayload } from "../utils/message-confidence";
+import { confidenceViewEnabled, confidenceViewEnabledForPersona, openConfidencePayload, sealConfidencePayload } from "../utils/message-confidence";
 import type { ConfidencePayload } from "../utils/response-parser";
 import logger from "../utils/logger";
 
@@ -247,7 +247,10 @@ export default class ChatRepo {
     }
     const showConfidence = confidenceViewEnabled();
     return openMessages(rows).map(({ confidence, proposedEdit, ...row }) => {
-      const payload = showConfidence ? openConfidencePayload(confidence?.payload) : null;
+      const opened = showConfidence ? openConfidencePayload(confidence?.payload) : null;
+      // Per tenant too (by the payload's persona): a KR payload saved while KR was on stays
+      // hidden once KR is taken out of CONFIDENCE_VIEW_TENANTS.
+      const payload = opened && confidenceViewEnabledForPersona(opened.persona) ? opened : null;
       return {
         ...row,
         confidence: payload ? { payload } : null,

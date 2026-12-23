@@ -25,6 +25,7 @@ import logger from "../utils/logger";
 import { runInLlmUsageScope } from "../lib/llm-usage-scope";
 import { extractTimeline, extractMindMap, stripStructuredBlocks, splitIntoTopics, MindMapItem, TimelineItem, AudioOverviewTurn, ReasoningExplanation, DecisionRecordsPayload, TraceStep, ConfidencePayload } from "../utils/response-parser";
 import { confidenceViewEnabled, remapConfidenceCitations } from "../utils/message-confidence";
+import { stripLinkedCitationsFromQuotes } from "../utils/kr-citation-links";
 import { DocumentRef, redactDocumentIds, sanitizeDecisionRecords, decisionRecordsNeedSanitizing } from "../utils/document-references";
 import DecisionRecordSvc from "./decision-record.service";
 import GeneratedDocumentExportSvc from "./generated-document-export.service";
@@ -1529,17 +1530,22 @@ export default class ChatSvc {
       attemptedCount,
       strippedCount,
       hrefMap,
-    } = await rewriteLegalCitationLinks(cleanedContent, p.tenantCode).catch((err) => {
+      linkedLabels,
+    } = await rewriteLegalCitationLinks(cleanedContent, p.tenantCode).catch((err): Awaited<ReturnType<typeof rewriteLegalCitationLinks>> => {
       logger.warn("Message persistence: citation link rewrite failed, keeping original links", {
         err,
         parentMessageId: p.parentMessageId,
       });
       return { content: cleanedContent, rewrittenCount: 0, attemptedCount: 0, strippedCount: 0, hrefMap: undefined };
     });
-    // Confidence view's citation spans point at chat-wonder's original hrefs; re-point them at the
-    // links as saved (or drop them where a link was stripped). Off entirely without the flag.
-    const confidence =
-      p.confidence && confidenceViewEnabled() ? remapConfidenceCitations(p.confidence, hrefMap) : undefined;
+    // Confidence view's citation spans point at chat-wonder's original hrefs (KR: its `kr:` keys);
+    // re-point them at the links as saved (or drop them where a link was stripped). Off entirely
+    // without the flag, or when this tenant isn't in CONFIDENCE_VIEW_TENANTS.
+    let confidence =
+      p.confidence && confidenceViewEnabled(p.tenantCode) ? remapConfidenceCitations(p.confidence, hrefMap) : undefined;
+    // KR citations became links just now, and the app skips link text when shading: take them out
+    // of the sentence quotes too, so the prose around each link still matches.
+    if (confidence && linkedLabels?.length) confidence = stripLinkedCitationsFromQuotes(confidence, linkedLabels);
     cleanedContent = rewrittenContent;
     if (attemptedCount > 0 || strippedCount > 0) {
       logger.info("Message persistence: legal citation links rewritten", {
