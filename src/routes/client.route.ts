@@ -216,6 +216,7 @@ router.post("/cases/:caseId/questions/conversation", requireClientIntake, requir
 router.post("/cases/:caseId/questions/skip", requireClientIntake, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.skipQuestion));
 router.get("/cases/:caseId", asyncHandler(ClientCaseCtrl.get));
 router.patch("/cases/:caseId", asyncHandler(ClientCaseCtrl.update));
+router.put("/cases/:caseId/chosen-lawyer", asyncHandler(ClientCaseCtrl.chooseLawyer));
 router.delete("/cases/:caseId", asyncHandler(ClientCaseCtrl.remove));
 router.post("/cases/:caseId/archive", asyncHandler(ClientCaseCtrl.archive));
 router.post("/cases/:caseId/unarchive", asyncHandler(ClientCaseCtrl.unarchive));

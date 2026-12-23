@@ -61,6 +61,11 @@ const outsideUk = Joi.boolean()
   .valid(false)
   .messages({ "any.only": "Pick England and Wales, Scotland or Northern Ireland." });
 
+/** The lawyer chosen before the case existed (Find a lawyer). */
+const chosenLawyerId = Joi.string().uuid().allow(null).optional();
+
+export const chooseLawyerSchema = Joi.object({ lawyerId: Joi.string().uuid().allow(null).required() });
+
 export const createClientCaseSchema = Joi.object({
   title: Joi.string().trim().min(1).max(CLIENT_CASE_TITLE_MAX_LENGTH).required(),
   areas,
@@ -78,6 +83,7 @@ export const createClientCaseSchema = Joi.object({
     .optional(),
   others: otherParties.optional(),
   notes: notes.optional(),
+  chosenLawyerId,
 }).xor("areas", "area");
 
 /** Editing a case: any of the details the wizard asked for, but at least one. */
@@ -111,6 +117,7 @@ export const startClientStorySchema = Joi.object({
     .min(CLIENT_STORY_MIN_LENGTH)
     .max(CLIENT_STORY_MAX_LENGTH)
     .required(),
+  chosenLawyerId,
 });
 
 export const correctClientStorySchema = Joi.object({

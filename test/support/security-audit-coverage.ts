@@ -303,6 +303,7 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /client/dictations": { exempt: "Sends a short spoken clip to be turned into text; the clip is deleted once the text is returned and no record is kept" },
   "POST /client/cases": CASE_FEED,
   "PATCH /client/cases/:caseId": CASE_FEED,
+  "PUT /client/cases/:caseId/chosen-lawyer": CASE_FEED,
   "DELETE /client/cases/:caseId": ["case.deleted", "document.deleted"],
   "POST /client/cases/:caseId/archive": CASE_FEED,
   "POST /client/cases/:caseId/unarchive": CASE_FEED,

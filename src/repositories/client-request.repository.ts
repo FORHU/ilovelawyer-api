@@ -4,6 +4,7 @@ import { isKrConsultationVersion, KR_SCOPED_CONSENT, KR_CONSULTATION_VERSIONS, k
 import HttpError from "../utils/http-error";
 import { ClaimOutcome, ClientRequestStatus, PassReason, Prisma, type CompletionConfirmedBy, type LawyerExit } from "@prisma/client";
 import prisma from "../lib/prisma";
+import ClientCaseRepo from "./client-case.repository";
 import { shownStatus } from "../utils/client-request-status";
 import { PRACTICE_AREAS_INCLUDE } from "./practice-area.repository";
 import { closeOpenQuotations } from "./quotation.repository";
@@ -94,6 +95,7 @@ export default class ClientRequestRepo {
       const rows = await tx.$queryRaw<{id: string}[]>`SELECT id FROM "Case" WHERE id = ${data.caseId} AND "clientPurgeAt" IS NULL FOR UPDATE`;
       if (!rows.length) throw new HttpError("Case not found", 404);
       const snapshot = freeze ? await freeze(tx) : null;
+      await ClientCaseRepo.clearChosenLawyer(data.caseId, tx);
       const scoped = snapshot ? { disclosure:snapshot.stored, briefGeneratedAt:new Date(), brief: { summary:snapshot.summary, caseAreas:snapshot.caseAreas, ukJurisdiction:null, urgency:"ROUTINE", knownDeadline:null, clientNote:"", generatedAt:new Date().toISOString(), intake:null } } : {};
       if (isKrConsultationVersion(data.consentVersion)) {
         if (await ClientRequestRepo.findOpenForCase(data.caseId, tx)) throw new HttpError("이미 진행 중인 요청이 있습니다.", 409, "REQUEST_ALREADY_OPEN");

@@ -133,7 +133,7 @@ export default class LegacyConversationSvc {
     return LegacyConversationSvc.questions(workspace, userId, caseId);
   }
 
-  static async story(workspace: ClientWorkspace, userId: string, text: string, caseId?: string, key?: string) {
+  static async story(workspace: ClientWorkspace, userId: string, text: string, caseId?: string, key?: string, chosenLawyerId?: string | null) {
     assertClientIntakeOpen(workspace.tenantCode);
     const scope = { workspace, userId };
     if (caseId) { await ClientCaseSvc.load(workspace, caseId); await checkWrite(workspace, caseId); }
@@ -142,6 +142,7 @@ export default class LegacyConversationSvc {
     const messageId = key ? requestId(thread.id, "story", key, "") : randomUUID();
     const next = await sendConversationTurn(scope, thread.id, { id: messageId, text }, caseId);
     const target = next.caseId;
+    if (target && !caseId && chosenLawyerId) await ClientCaseSvc.keepChosenLawyer(workspace, target, chosenLawyerId);
     const current = next.messages.filter(m => m.id === messageId || "replyToId" in m && m.replyToId === messageId);
     return { case: target ? await ClientCaseSvc.get(workspace, target) : null, messageId,
       intake: target ? await ClientIntakeSvc.get(workspace, target) : null,

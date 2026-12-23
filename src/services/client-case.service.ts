@@ -6,11 +6,13 @@ import type { CaseData } from "../repositories/case.repository";
 import ClientPaymentRepo from "../repositories/client-payment.repository";
 import ClientRequestRepo from "../repositories/client-request.repository";
 import DocumentRepo from "../repositories/document.repository";
+import LawyerProfileRepo from "../repositories/lawyer-profile.repository";
 import OrganizationMemberRepo from "../repositories/organization-member.repository";
 import ClientBillingSvc from "./client-billing.service";
 import CaseSvc from "./case.service";
 import IntakeChatSvc from "./intake-chat.service";
 import ClientRequestSvc from "./client-request.service";
+import { caseAreasOf } from "./client-request-matching.service";
 import ClientRequestNotifySvc from "./client-request-notify.service";
 import ClientCaseDeletionSvc from "./client-case-deletion.service";
 import DocumentSvc, { documentFileUrl, type EvidenceDraftFields } from "./document.service";
@@ -75,6 +77,8 @@ export interface NewClientCase {
   others?: { name: string; role: string }[];
   /** What happened and what the client wants, as one block of text. */
   notes?: string;
+  /** The lawyer the client chose before the case existed (Find a lawyer). */
+  chosenLawyerId?: string | null;
 }
 
 /** What the client may change on a case they've made. Anything left out stays as it is. */
@@ -169,6 +173,19 @@ export function toDocumentDto(d: {
   };
 }
 
+/** The lawyer the client chose first, with what the app checks they take the case on. Null for one
+ * no longer listed on the client's site: they can't be asked, so there's nobody to offer. */
+function chosenLawyerDto(row: ClientCaseRow, tenantCode: TenantCode) {
+  const profile = row.chosenLawyer?.clientRequestProfile;
+  if (!row.chosenLawyer || profile?.verificationStatus !== "VERIFIED" || profile.country !== tenantCode) return null;
+  return {
+    id: row.chosenLawyer.id,
+    name: row.chosenLawyer.name ?? "",
+    caseAreas: caseAreasOf(profile.practiceAreas.map((a) => a.practiceArea)),
+    qualifiedJurisdictions: profile.ukRegistration?.qualifiedJurisdictions ?? [],
+  };
+}
+
 /** `label` names the case's areas (CaseAreaSvc.labeller). */
 function toDto(row: ClientCaseRow, label: (codes: string[]) => CaseAreaRef[], tenantCode: TenantCode) {
   return {
@@ -187,6 +204,7 @@ function toDto(row: ClientCaseRow, label: (codes: string[]) => CaseAreaRef[], te
     side: row.clientSide,
     others: row.parties.map((p) => ({ id: p.id, name: p.name, role: p.designation })),
     documents: row.documents.map(d => toDocumentDto(d, tenantCode)),
+    chosenLawyer: chosenLawyerDto(row, tenantCode),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -361,6 +379,8 @@ export default class ClientCaseSvc {
     const caseAreas = await CaseAreaSvc.forCase(input.areas, [], workspace.tenantCode);
     const region = (workspace.tenantCode === "UK" ? regionOf(input) : undefined) ?? { ukJurisdiction: null, outsideUk: false };
     const language = defaultCaseLanguage(workspace.tenantCode);
+    // One who isn't listed any more never stops the case being made.
+    const chosenLawyerId = input.chosenLawyerId && (await ClientCaseSvc.isListed(workspace, input.chosenLawyerId)) ? input.chosenLawyerId : null;
     const created = await CaseSvc.create(firmScope(workspace.id), userId, workspace.role, {
       caseName: input.title,
       caseAreas,
@@ -371,12 +391,40 @@ export default class ClientCaseSvc {
       clientSide: input.side ?? null,
       parties: (input.others ?? []).map((o) => ({ name: o.name, designation: o.role })),
       ...(input.notes ? { notes: input.notes } : {}),
+      ...(chosenLawyerId ? { chosenLawyerId } : {}),
       ...(language ? { language } : {}),
     });
     // No Consultation pre-created here anymore — the intake pipeline has no thread/session
     // concept of its own (IntakeMessage keys straight to Case.id), so there is nothing for one to
     // back. See the 2026-10-28 intake-pipeline separation.
     return ClientCaseSvc.get(workspace, created.id);
+  }
+
+  /** Whether the client could ask this lawyer: verified, on the client's own site. */
+  private static async isListed(workspace: ClientWorkspace, lawyerId: string) {
+    const lawyer = await LawyerProfileRepo.findVerifiedById(lawyerId);
+    return lawyer?.country === workspace.tenantCode;
+  }
+
+  /** The client's choice of lawyer for the case, or null when they go another way. Nothing is sent to
+   * the lawyer. 404 LAWYER_NOT_FOUND; 409 REQUEST_ALREADY_OPEN once a request is. */
+  static async chooseLawyer(workspace: ClientWorkspace, caseId: string, lawyerId: string | null) {
+    await ClientCaseSvc.load(workspace, caseId);
+    if (lawyerId && !(await ClientCaseSvc.isListed(workspace, lawyerId))) throw new HttpError("That lawyer isn't listed.", 404, "LAWYER_NOT_FOUND");
+    if (!(await ClientCaseRepo.setChosenLawyer(caseId, workspace.id, lawyerId))) {
+      throw new HttpError("This case already has a lawyer request open.", 409, "REQUEST_ALREADY_OPEN");
+    }
+    return ClientCaseSvc.get(workspace, caseId);
+  }
+
+  /** The lawyer chosen before a story became this case. A story sent again keeps what the case has,
+   * and nothing here stops the story: its case is already made. */
+  static async keepChosenLawyer(workspace: ClientWorkspace, caseId: string, lawyerId: string) {
+    try {
+      if (await ClientCaseSvc.isListed(workspace, lawyerId)) await ClientCaseRepo.setChosenLawyer(caseId, workspace.id, lawyerId, { onlyIfNone: true });
+    } catch (err) {
+      logger.warn("Client case: couldn't keep the chosen lawyer", { err, caseId });
+    }
   }
 
   /**

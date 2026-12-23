@@ -5,6 +5,7 @@ import type { ClientWorkspace } from "../../services/client-case.service";
 import type { NewClientRequest } from "../../services/client-request.service";
 import { consultationPreview, freezeDisclosure, readDisclosure } from "../../services/consultation-disclosure.service";
 import LawyerProfileRepo from "../../repositories/lawyer-profile.repository";
+import ClientCaseRepo from "../../repositories/client-case.repository";
 import ClientRequestRepo from "../../repositories/client-request.repository";
 import Matching from "../../services/client-request-matching.service";
 import { CLIENT_REQUEST_DIRECT_WINDOW_MS } from "../../constants/client-request.constants";
@@ -307,6 +308,7 @@ export async function sendScoped(ws: ClientWorkspace, clientId: string, input: N
     const value = await accept(db, b, input, input.approvalConsent, names);
     if (await ClientRequestRepo.findOpenForCase(input.caseId, db))
       throw new HttpError("A request is already open.", 409, "REQUEST_ALREADY_OPEN");
+    await ClientCaseRepo.clearChosenLawyer(b.caseId, db);
     const now = new Date();
     const request = await db.clientRequest.create({
       data: {
