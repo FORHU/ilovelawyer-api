@@ -140,26 +140,31 @@ async function callVideoEndpoint<T>(
   }
 }
 
-/** Where one segment's frames and sound are in S3, for chat-wonder to read the ones the model asks
- * for (chat-wonder reads video-segments/ with its own read-only access: infra ChatWonderReadPolicy).
- * Frame n (first_index <= n < first_index + count) is
- * `<frames_key_prefix><n, 7 digits>.jpg`, taken (n - first_index) / fps seconds after start_sec.
- * No video file is sent: nothing has to decode video. */
+/** What chat-wonder needs to fetch one segment's frames and sound. It never gets S3 access or a
+ * video file: as everywhere else (the apps' uploads, a document's image), the API hands out
+ * short-lived presigned links. For each range the model asks about, chat-wonder calls
+ * GET /api/v1/case-document/:caseDocumentId/video-segments/:segmentIndex/media?from=&to=
+ * (API key; seconds in the full video) and gets back the frames in that range and the segment's
+ * sound, each as a presigned GET link (VideoAnalysisSvc.mediaForRange). */
 export interface SegmentMedia {
-  bucket: string;
-  framesKeyPrefix: string;
-  frameFirstIndex: number;
+  caseDocumentId: string;
+  segmentIndex: number;
+  startSec: number;
+  endSec: number;
   frameCount: number;
   fps: number;
-  /** Null when the video has no sound. */
-  audioKey: string | null;
+  hasAudio: boolean;
 }
 
 export function mediaBody(m: SegmentMedia) {
   return {
-    bucket: m.bucket,
-    frames: { key_prefix: m.framesKeyPrefix, first_index: m.frameFirstIndex, count: m.frameCount, fps: m.fps, digits: 7, extension: "jpg" },
-    audio_key: m.audioKey,
+    case_document_id: m.caseDocumentId,
+    segment_index: m.segmentIndex,
+    start_sec: m.startSec,
+    end_sec: m.endSec,
+    frame_count: m.frameCount,
+    fps: m.fps,
+    has_audio: m.hasAudio,
   };
 }
 

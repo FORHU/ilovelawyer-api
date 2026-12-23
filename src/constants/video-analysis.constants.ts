@@ -26,6 +26,11 @@ export const VIDEO_JOB_CONCURRENCY = Number(process.env.VIDEO_JOB_CONCURRENCY) |
 export const VIDEO_FRAME_FPS = Number(process.env.VIDEO_FRAME_FPS) || 2;
 /** JPEG quality of those frames (1 to 100). */
 export const VIDEO_FRAME_QUALITY = 80;
+/** Most frame links one media request returns (5 minutes at 2 a second); a longer range is
+ * spread evenly over its frames. */
+export const VIDEO_MEDIA_MAX_FRAMES = 600;
+/** How long the presigned frame and sound links handed to chat-wonder last. */
+export const VIDEO_MEDIA_URL_TTL_S = 30 * 60;
 
 /** Tries at cutting one segment with MediaConvert before the job fails for good. */
 export const VIDEO_CUT_MAX_ATTEMPTS = 3;

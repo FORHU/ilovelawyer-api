@@ -4,7 +4,7 @@ import { VideoAnalysisJob, VideoAnalysisSegment, VideoAnalysisStatus } from "@pr
 import prisma from "../lib/prisma";
 import { sendMessage } from "../lib/sqs";
 import { emitToUser, type VideoProgressPayload } from "../lib/socket";
-import { AWS_S3_BUCKET, VIDEO_ANALYSIS_QUEUE_URL, VIDEO_ORG_MONTHLY_CAP_ENABLED, VIDEO_TENANT_MONTHLY_LIMIT_USD, VIDEO_USER_MONTHLY_LIMIT_USD } from "../config";
+import { VIDEO_ANALYSIS_QUEUE_URL, VIDEO_ORG_MONTHLY_CAP_ENABLED, VIDEO_TENANT_MONTHLY_LIMIT_USD, VIDEO_USER_MONTHLY_LIMIT_USD } from "../config";
 import {
   VIDEO_BIG_COST_USD,
   VIDEO_CUT_MAX_ATTEMPTS,
@@ -12,6 +12,8 @@ import {
   VIDEO_CUT_WAIT_MAX_MS,
   VIDEO_FRAME_FPS,
   VIDEO_FRAME_QUALITY,
+  VIDEO_MEDIA_MAX_FRAMES,
+  VIDEO_MEDIA_URL_TTL_S,
   VIDEO_COST_PER_MINUTE_USD,
   VIDEO_DOCUMENT_EXTENSIONS,
   VIDEO_DOCUMENT_MIME_TYPES,
@@ -27,7 +29,8 @@ import {
 } from "../constants";
 import VideoAnalysisRepo, { type VideoDocument } from "../repositories/video-analysis.repository";
 import DocumentChunkRepo, { type NewChunk } from "../repositories/document-chunk.repository";
-import { listS3Objects, s3UriForKey } from "../utils/s3";
+import { getPresignedGetUrl, listS3Objects, s3UriForKey } from "../utils/s3";
+import { registerTurnDocuments } from "./case-document-callback-scope.service";
 import { createMediaConvertJob, getMediaConvertJob, isMediaConvertConfigured, segmentJobSettings } from "../lib/mediaconvert";
 import { UnreadableVideoError, formatClock, planSegments, probeS3Video } from "../utils/video-split";
 import { analyzeVideoSegment, finalVideoAnalysis, mediaBody, type SegmentMedia, type VideoCallResult, type VideoUsageOwner } from "../utils/chat-wonder-video";
@@ -162,17 +165,47 @@ export function frameRange(keys: string[], framesPrefix: string): { first: numbe
   return { first: numbers[0] ?? 0, count: numbers.length };
 }
 
-/** One segment's frames and sound, as chat-wonder is told where to read them. */
-export function segmentMedia(doc: { id: string }, job: Pick<VideoAnalysisJob, "hasAudio">, seg: Pick<VideoAnalysisSegment, "segmentIndex" | "frameFirstIndex" | "frameCount">): SegmentMedia {
-  const keys = segmentKeys(doc.id, seg.segmentIndex);
+/** What chat-wonder is told about one segment's frames and sound (it fetches them through the
+ * media route, as presigned links). */
+export function segmentMedia(
+  doc: { id: string },
+  job: Pick<VideoAnalysisJob, "hasAudio">,
+  seg: Pick<VideoAnalysisSegment, "segmentIndex" | "startSec" | "endSec" | "frameCount">,
+): SegmentMedia {
   return {
-    bucket: AWS_S3_BUCKET,
-    framesKeyPrefix: keys.framesPrefix,
-    frameFirstIndex: seg.frameFirstIndex,
+    caseDocumentId: doc.id,
+    segmentIndex: seg.segmentIndex,
+    startSec: seg.startSec,
+    endSec: seg.endSec,
     frameCount: seg.frameCount,
     fps: VIDEO_FRAME_FPS,
-    audioKey: job.hasAudio ? keys.audio : null,
+    hasAudio: !!job.hasAudio,
   };
+}
+
+/** The frames of a segment that fall between `fromSec` and `toSec` (seconds in the full video,
+ * clamped to the segment), at most `max` of them, evenly spread when there are more. */
+export function framesInRange(
+  seg: Pick<VideoAnalysisSegment, "startSec" | "endSec" | "frameCount" | "frameFirstIndex">,
+  fps: number,
+  fromSec: number,
+  toSec: number,
+  max: number,
+): { number: number; atSec: number }[] {
+  const from = Math.max(fromSec, seg.startSec);
+  const to = Math.min(toSec, seg.endSec);
+  if (!(to >= from) || seg.frameCount <= 0) return [];
+  const firstOffset = Math.max(0, Math.ceil((from - seg.startSec) * fps - 1e-9));
+  const lastOffset = Math.min(seg.frameCount - 1, Math.floor((to - seg.startSec) * fps + 1e-9));
+  if (lastOffset < firstOffset) return [];
+  const total = lastOffset - firstOffset + 1;
+  const step = total > max ? total / max : 1;
+  const picked: { number: number; atSec: number }[] = [];
+  for (let i = 0; i < Math.min(total, max); i += 1) {
+    const offset = firstOffset + Math.floor(i * step);
+    picked.push({ number: seg.frameFirstIndex + offset, atSec: Math.round((seg.startSec + offset / fps) * 1000) / 1000 });
+  }
+  return picked;
 }
 
 /** Whether `spent` plus this video's remaining estimate goes over `limitUsd` (0 = no limit). */
@@ -296,6 +329,30 @@ export default class VideoAnalysisSvc {
     };
   }
 
+  /** GET .../video-segments/:segmentIndex/media: the frames of one segment between `fromSec` and
+   * `toSec` (seconds in the full video) and the segment's sound, each as a short-lived presigned
+   * GET link, the way the API hands out every file. Null when the segment isn't cut yet. */
+  static async mediaForRange(documentId: string, segmentIndex: number, fromSec: number, toSec: number) {
+    const job = await VideoAnalysisRepo.findByDocument(documentId);
+    if (!job) return null;
+    const seg = (await VideoAnalysisRepo.listSegments(job.id)).find((s) => s.segmentIndex === segmentIndex);
+    if (!seg || !seg.cutReady) return null;
+    const keys = segmentKeys(documentId, segmentIndex);
+    const picked = framesInRange(seg, VIDEO_FRAME_FPS, fromSec, toSec, VIDEO_MEDIA_MAX_FRAMES);
+    const frames = await Promise.all(
+      picked.map(async (f) => ({ atSec: f.atSec, url: await getPresignedGetUrl(`${keys.framesPrefix}${String(f.number).padStart(7, "0")}.jpg`, VIDEO_MEDIA_URL_TTL_S) })),
+    );
+    return {
+      segmentIndex,
+      startSec: seg.startSec,
+      endSec: seg.endSec,
+      fps: VIDEO_FRAME_FPS,
+      frames,
+      audioUrl: job.hasAudio ? await getPresignedGetUrl(keys.audio, VIDEO_MEDIA_URL_TTL_S) : null,
+      expiresInS: VIDEO_MEDIA_URL_TTL_S,
+    };
+  }
+
   /** One pass at a video's job, holding its lease. The queue acts on the outcome. */
   static async run(documentId: string, ctx: VideoRunContext): Promise<VideoRunOutcome> {
     const job = await VideoAnalysisRepo.findByDocument(documentId);
@@ -307,8 +364,12 @@ export default class VideoAnalysisSvc {
     }
     if (!(await VideoAnalysisRepo.acquireLease(job.id, WORKER_ID, new Date(now.getTime() + VIDEO_JOB_LEASE_MS), now))) return { kind: "busy" };
 
+    // chat-wonder fetches this video's frames back through the media route while a call runs, and
+    // that route answers only for documents handed to chat-wonder recently: keep this one handed.
+    await registerTurnDocuments([documentId]);
     const heartbeat = setInterval(() => {
       VideoAnalysisRepo.renewLease(job.id, WORKER_ID, new Date(Date.now() + VIDEO_JOB_LEASE_MS)).catch(() => {});
+      void registerTurnDocuments([documentId]);
     }, VIDEO_JOB_LEASE_MS / 3);
     try {
       // Every gpt-6.3-astra call, and the embeddings, are charged to the document's owner.

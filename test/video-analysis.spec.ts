@@ -6,6 +6,7 @@ import * as sqs from "../src/lib/sqs";
 import * as s3 from "../src/utils/s3";
 import * as videoSplit from "../src/utils/video-split";
 import * as mediaconvert from "../src/lib/mediaconvert";
+import * as callbackScope from "../src/services/case-document-callback-scope.service";
 import * as transcription from "../src/services/transcription.service";
 import { failureReasonOf, transcribeExtractedAudio } from "../src/services/document-extraction.service";
 import * as cwVideo from "../src/utils/chat-wonder-video";
@@ -15,6 +16,7 @@ import VideoAnalysisRepo from "../src/repositories/video-analysis.repository";
 import VideoAnalysisSvc, {
   estimateVideoCostUsd,
   isBigVideo,
+  framesInRange,
   isVideoDocument,
   overMonthlyLimit,
   prefixPages,
@@ -102,7 +104,7 @@ describe("video analysis: LLM usage", () => {
   it("records a segment call under documentVideoAnalyze, charged to the document's owner", async () => {
     (axios as any).post = async () => ({ data: { status: "ok", timeline: "00:00:05 a car stops", usage: usage(50_000, 2_000) } });
     const result = await cwVideo.analyzeVideoSegment(
-      { media: { bucket: "b", framesKeyPrefix: "video-segments/d/0/frames/frame.", frameFirstIndex: 0, frameCount: 480, fps: 2, audioKey: null }, index: 0, startSec: 0, endSec: 240, filename: "cctv.mp4" },
+      { media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true }, index: 0, startSec: 0, endSec: 240, filename: "cctv.mp4" },
       { organizationId: "org-1", caseId: "case-1" },
     );
     await tick();
@@ -117,7 +119,7 @@ describe("video analysis: LLM usage", () => {
     (axios as any).post = async () => ({
       data: { status: "ok", timeline: "t", usage: usage(50_000, 2_000), uncharged_usage: usage(40_000, 100) },
     });
-    const result = await cwVideo.analyzeVideoSegment({ media: { bucket: "b", framesKeyPrefix: "video-segments/d/0/frames/frame.", frameFirstIndex: 0, frameCount: 480, fps: 2, audioKey: null }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
+    const result = await cwVideo.analyzeVideoSegment({ media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
     await tick();
     expect(rows).to.have.length(2);
     expect(rows.map((r) => r.chargedToUser)).to.deep.equal([true, false]);
@@ -130,7 +132,7 @@ describe("video analysis: LLM usage", () => {
     (axios as any).post = async () => {
       throw Object.assign(new Error("503"), { response: { headers: { "retry-after": "120" } } });
     };
-    const result = await cwVideo.analyzeVideoSegment({ media: { bucket: "b", framesKeyPrefix: "video-segments/d/0/frames/frame.", frameFirstIndex: 0, frameCount: 480, fps: 2, audioKey: null }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
+    const result = await cwVideo.analyzeVideoSegment({ media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
     await tick();
     expect(result.status).to.equal("retry_later");
     expect(result.retryAfterS).to.equal(120);
@@ -140,7 +142,7 @@ describe("video analysis: LLM usage", () => {
 
   it("treats an empty timeline as a bad answer to retry, not a result", async () => {
     (axios as any).post = async () => ({ data: { status: "ok", timeline: "  ", usage: usage(1, 1) } });
-    const result = await cwVideo.analyzeVideoSegment({ media: { bucket: "b", framesKeyPrefix: "video-segments/d/0/frames/frame.", frameFirstIndex: 0, frameCount: 480, fps: 2, audioKey: null }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
+    const result = await cwVideo.analyzeVideoSegment({ media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
     expect(result.status).to.equal("retry_later");
   });
 
@@ -237,6 +239,7 @@ describe("video analysis: the worker", () => {
   let userSpent: number;
   let tenantSpent: number;
   let segmentRequests: any[];
+  let scopeCalls: string[][];
   let cutJobs: { settings: any; token: string }[];
   let cutStatus: (id: string) => string;
 
@@ -255,7 +258,10 @@ describe("video analysis: the worker", () => {
       [DocumentChunkRepo, ["findTextFrom"]],
       [VideoAnalysisSvc as any, ["appendSegmentChunks", "writePrefix", "cutPollMs", "mediaConvertConfigured", "listKeys"]],
       [sqs, ["sendMessage"]],
+      [callbackScope, ["registerTurnDocuments"]],
     ]);
+    scopeCalls = [];
+    (callbackScope as any).registerTurnDocuments = async (ids: string[]) => void scopeCalls.push(ids);
     job = {
       id: "job-1", documentId: "doc-1", status: "PENDING", holdReason: null, attempts: 0, nextAttemptAt: null, durationSec: 600,
       estimatedCostUsd: 4, segmentCount: 3, segmentsDone: 1, prefixChunkCount: 0, analysisText: null, costUsd: 0, hasAudio: true, videoHeight: 480,
@@ -489,11 +495,15 @@ describe("video analysis: the worker", () => {
     expect(segmentCalls.sort()).to.deep.equal([0, 1, 2]);
   });
 
-  it("tells chat-wonder where each part's frames and sound are, not a video to decode", async () => {
+  it("tells chat-wonder which part to fetch frames for, never a video or S3 access", async () => {
+    segments[1].frameCount = 3;
     await VideoAnalysisSvc.run("doc-1", ctx);
     const media = segmentRequests.find((r) => r.index === 1).media;
-    expect(media).to.include({ framesKeyPrefix: "video-segments/doc-1/1/frames/frame.", fps: 2, audioKey: "video-segments/doc-1/1/audio.m4a" });
+    expect(media).to.deep.equal({ caseDocumentId: "doc-1", segmentIndex: 1, startSec: 235, endSec: 475, frameCount: 3, fps: 2, hasAudio: true });
     expect(segmentRequests[0]).not.to.have.property("segmentUrl");
+    // chat-wonder fetches the frames back through the media route, which answers only for
+    // documents handed to it: the run hands this one over first.
+    expect(scopeCalls).to.deep.include(["doc-1"]);
   });
 
   it("counts a part's frames from S3 once MediaConvert has cut it", async () => {
@@ -785,5 +795,50 @@ describe("video analysis: mov, avi and mkv audio for transcription", () => {
       caught = err;
     }
     expect(failureReasonOf(caught, "read")).to.equal("PROCESSING_FAILED");
+  });
+});
+
+describe("video analysis: frames and sound for chat-wonder, as presigned links", () => {
+  let restore: () => void;
+  beforeEach(() => {
+    restore = stashAll([[VideoAnalysisRepo, ["findByDocument", "listSegments"]], [s3, ["getPresignedGetUrl"]]]);
+    (s3 as any).getPresignedGetUrl = async (key: string, ttl: number) => `https://signed/${key}?ttl=${ttl}`;
+    (VideoAnalysisRepo as any).findByDocument = async () => ({ id: "job-1", hasAudio: true });
+    (VideoAnalysisRepo as any).listSegments = async () => [
+      { segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, frameFirstIndex: 1, cutReady: true },
+      { segmentIndex: 1, startSec: 235, endSec: 475, frameCount: 0, frameFirstIndex: 0, cutReady: false },
+    ];
+  });
+  afterEach(() => restore());
+
+  it("picks the frames in a range, by their place in the full video", () => {
+    const seg = { startSec: 235, endSec: 475, frameCount: 480, frameFirstIndex: 1 };
+    expect(framesInRange(seg, 2, 240, 241.5, 600)).to.deep.equal([
+      { number: 11, atSec: 240 },
+      { number: 12, atSec: 240.5 },
+      { number: 13, atSec: 241 },
+      { number: 14, atSec: 241.5 },
+    ]);
+    expect(framesInRange(seg, 2, 0, 10, 600)).to.deep.equal([]);
+    // A long range is spread evenly over its frames, never more than the cap.
+    const spread = framesInRange(seg, 2, 0, 10_000, 10);
+    expect(spread).to.have.length(10);
+    expect(spread[0]).to.deep.equal({ number: 1, atSec: 235 });
+  });
+
+  it("hands out presigned links to the frames and the sound, never keys or a bucket", async () => {
+    const media: any = await VideoAnalysisSvc.mediaForRange("doc-1", 0, 10, 11);
+    expect(media.frames).to.deep.equal([
+      { atSec: 10, url: "https://signed/video-segments/doc-1/0/frames/frame.0000021.jpg?ttl=1800" },
+      { atSec: 10.5, url: "https://signed/video-segments/doc-1/0/frames/frame.0000022.jpg?ttl=1800" },
+      { atSec: 11, url: "https://signed/video-segments/doc-1/0/frames/frame.0000023.jpg?ttl=1800" },
+    ]);
+    expect(media.audioUrl).to.equal("https://signed/video-segments/doc-1/0/audio.m4a?ttl=1800");
+    expect(JSON.stringify(media)).not.to.match(/bucket|s3:\/\//);
+  });
+
+  it("has nothing for a segment that isn't cut yet", async () => {
+    expect(await VideoAnalysisSvc.mediaForRange("doc-1", 1, 240, 250)).to.equal(null);
+    expect(await VideoAnalysisSvc.mediaForRange("doc-1", 7, 0, 10)).to.equal(null);
   });
 });

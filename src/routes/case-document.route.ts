@@ -10,5 +10,6 @@ router.use(apiKeyMiddleware);
 router.get("/", asyncHandler(DocumentChunkCtrl.listByFilter));
 router.get("/:caseDocumentId", asyncHandler(DocumentChunkCtrl.list));
 router.get("/:caseDocumentId/video-segments", asyncHandler(DocumentChunkCtrl.videoSegments));
+router.get("/:caseDocumentId/video-segments/:segmentIndex/media", asyncHandler(DocumentChunkCtrl.videoSegmentMedia));
 
 export default router;
