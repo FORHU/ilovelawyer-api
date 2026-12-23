@@ -310,7 +310,7 @@ export default class VideoAnalysisSvc {
   }
 
   /** What the chat tool (analyze_case_video, through chat-wonder) is given: each segment's time
-   * range and timeline, and a short-lived URL for the segment file. */
+   * range, timeline and frame count; the frames themselves come through the media route. */
   static async segmentsForChat(documentId: string) {
     const job = await VideoAnalysisRepo.findByDocument(documentId);
     if (!job) return { status: null, analysisReady: false, segments: [] };
