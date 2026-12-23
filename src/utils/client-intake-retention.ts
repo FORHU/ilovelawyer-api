@@ -1,6 +1,7 @@
 import type { CaseIntake, IntakeSource } from "../types/client-intake";
-import { participantKind, STORY_SO_FAR_MAX, type ParsedIntake } from "./client-intake-extract";
+import { MAX_LIST, participantKind, STORY_SO_FAR_MAX, type ParsedIntake } from "./client-intake-extract";
 import { currentDocumentSource, type DocumentRevision } from "./intake-document-provenance";
+import { mergeSameEvents, sameIntakeSource, sameTimelineEvent } from "./intake-timeline-merge";
 
 type Sourced = { id: string; sources: IntakeSource[] };
 
@@ -10,7 +11,8 @@ export function retainSourcedIntake(read: ParsedIntake, prior: CaseIntake, userI
   const names = new Map(documents.map(d => [d.id, d.name]));
   const order = new Map(messageOrder.map((id, index) => [id, index]));
   const latestClient = (item: Sourced) => Math.max(-1, ...item.sources.map(s => order.get(s.messageId ?? "") ?? -1));
-  function merge<T extends Sourced>(current: T[], previous: T[] | undefined, minSources = 1): T[] {
+  // `same` also matches an old item to a new one that says the same thing in other words.
+  function merge<T extends Sourced>(current: T[], previous: T[] | undefined, minSources = 1, same?: (a: T, b: T) => boolean): T[] {
     const byId = new Map(current.map(item => [item.id, item]));
     for (const old of previous ?? []) {
       const sources = (old.sources ?? []).flatMap(source => {
@@ -19,10 +21,11 @@ export function retainSourcedIntake(read: ParsedIntake, prior: CaseIntake, userI
         return name ? [{ ...source, documentName: name }] : [];
       });
       if (sources.length < minSources || sources.length !== old.sources.length) continue;
-      const next = byId.get(old.id);
-      if (!next) byId.set(old.id, { ...old, sources });
+      const kept = { ...old, sources };
+      const next = byId.get(old.id) ?? (same && [...byId.values()].find(item => same(item, kept)));
+      if (!next) byId.set(old.id, kept);
       else for (const source of sources) {
-        if (!next.sources.some(s => s.kind === source.kind && s.messageId === source.messageId && s.documentId === source.documentId && s.quote === source.quote && s.page === source.page)) next.sources.push(source);
+        if (!next.sources.some(s => sameIntakeSource(s, source))) next.sources.push(source);
       }
     }
     return [...byId.values()];
@@ -45,7 +48,11 @@ export function retainSourcedIntake(read: ParsedIntake, prior: CaseIntake, userI
   });
   read.people = merge(read.people, oldPeople);
   for (const key of ["facts", "goals", "concerns", "questionsForLawyer"] as const) read[key] = merge(read[key], prior[key]);
-  read.timeline = merge(read.timeline, prior.timeline).sort((a, b) => (a.date ?? "~").localeCompare(b.date ?? "~"));
+  // A reworded event folds into this read's wording rather than coming back as a second row; the
+  // final pass also collapses copies an earlier version stored.
+  read.timeline = mergeSameEvents(merge(read.timeline, prior.timeline, 1, sameTimelineEvent))
+    .sort((a, b) => (a.date ?? "~").localeCompare(b.date ?? "~"))
+    .slice(0, MAX_LIST);
   read.deadlines = merge(read.deadlines, prior.deadlines);
   read.conflicts = merge(read.conflicts, prior.conflicts, 2);
   read.storySoFar = merge(read.storySoFar, prior.storySoFar).slice(0, STORY_SO_FAR_MAX);
