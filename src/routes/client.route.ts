@@ -1,6 +1,7 @@
 import express from "express";
 import { supportTenant } from "../lib/support-tenant";
 import { withAppLanguage } from "../context/app-language";
+import recordCaseAppLanguage from "../middleware/record-case-app-language.middleware";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import multer from "multer";
 import rateLimit from "express-rate-limit";
@@ -116,6 +117,9 @@ const router = express.Router();
 
 router.use(validSession, asyncHandler(requireClientAccount));
 router.use(withAppLanguage);
+// A change to a case keeps the app language on it, for the AI runs the change starts in the
+// background (ilovelawyer-api#920). Routes on this router only; sub-routers have their own params.
+router.param("caseId", (req, res, next, caseId) => void recordCaseAppLanguage(req, res, next, caseId));
 router.use(clientConversations);
 router.use("/support", (req, _res, next) => supportTenant.run(clientWorkspaceOf(req).tenantCode, next));
 

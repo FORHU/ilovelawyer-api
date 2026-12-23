@@ -1157,6 +1157,11 @@ model Case {
   caseAreas             String[]                 @default([])
   clientCaseAreas       String[]                 @default([])
   language              String                   @default("en")
+  /// Client cases only: the language the client last had the app in when they changed this case
+  /// ("en", "ko" or "tl", from X-App-Language). Background runs on the case (the documents' key
+  /// dates, findings, ...) have no request language, so a KR client case writes in this one rather
+  /// than `language`. Null on lawyer cases and on client cases not changed since it was added.
+  clientAppLanguage     String?
   audioOverviewLanguage AudioOverviewLanguage?
   notes                 String?                  @db.Text
   lastRefreshedAt       DateTime?
