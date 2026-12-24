@@ -46,6 +46,11 @@ const isolated = ["localhost", "127.0.0.1"].includes(db.hostname) && /^\/qa_717_
       const [stillPending] = await ClientCaseDeletionSvc.list(workspace.id, userId);
       expect(stillPending.clientPurgeStarted).to.equal(false);
       expect(stillPending.clientPurgeAt!.getTime() - Date.now()).to.be.closeTo(30 * 86_400_000, 10000);
+      // #913: Delete now again from Pending deletion says it's still pending, and the purge date stays put.
+      await assert.rejects(() => ClientCaseDeletionSvc.deleteNow(workspace.id, userId, id), { statusCode: 503, code: "CASE_ERASURE_UNAVAILABLE", message: "We couldn't delete this case right now. It's still pending deletion. Try again later." });
+      const [samePurgeDate] = await ClientCaseDeletionSvc.list(workspace.id, userId);
+      expect(samePurgeDate.clientPurgeAt!.getTime()).to.equal(stillPending.clientPurgeAt!.getTime());
+      expect(samePurgeDate.clientPurgeStarted).to.equal(false);
       // The hold passes; the daily run takes it from here.
       await prisma.case.update({ where: { id }, data: { clientPurgeAt: new Date(Date.now() - 1000) } });
       const workers: string[] = [];

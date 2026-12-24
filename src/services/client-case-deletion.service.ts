@@ -23,6 +23,8 @@ const TRY_LATER = "We couldn't delete this case right now. Try again later.";
 // Delete now has already scheduled the case (and ended any lawyer request) when erasing fails.
 const SCHEDULED_INSTEAD =
   "We couldn't delete this case right now. It's scheduled for deletion in 30 days. You can restore it, or try deleting it again later.";
+// Delete now on a case that was already pending deletion: its purge date stays as it was (#913).
+const STILL_PENDING = "We couldn't delete this case right now. It's still pending deletion. Try again later.";
 
 /** Deployment supplies every independently addressable session-owning worker. */
 async function eraseRuntimeSessions(caseId: string, failure = TRY_LATER) {
@@ -63,15 +65,17 @@ export default class ClientCaseDeletionSvc {
     });
   }
 
-  static async schedule(organizationId: string, userId: string, id: string) {
+  /** Starts the 30-day hold. Resolves false when the case was already pending deletion, whose
+   * purge date then stays as it was. */
+  static async schedule(organizationId: string, userId: string, id: string): Promise<boolean> {
     const now = new Date();
     const purgeAt = new Date(now.getTime() + holdDays * 86_400_000);
-    await prisma.$transaction(async tx => {
+    return prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "Case" WHERE id = ${id} FOR UPDATE`;
       const item = await tx.case.findFirst({ where: { id, organizationId, userId }, select: { clientPurgeAt: true } });
       if (!item) throw missing();
       if (item.clientPurgeAt) {
-        return;
+        return false;
       }
       const live = await ClientRequestRepo.findOpenForCase(id, tx);
       let notice: Notify | undefined;
@@ -89,6 +93,7 @@ export default class ClientCaseDeletionSvc {
         notice = { requestId: live.id, heldBy, matching };
       }
       await tx.case.update({ where: { id }, data: { clientPurgeAt: purgeAt, deletionNotify: notice } });
+      return true;
     });
   }
 
@@ -101,9 +106,9 @@ export default class ClientCaseDeletionSvc {
   }
 
   static async deleteNow(organizationId: string, userId: string, id: string) {
-    await this.schedule(organizationId, userId, id);
+    const scheduledNow = await this.schedule(organizationId, userId, id);
     // Before the case is marked as started: if erasing fails, it stays scheduled and can be restored.
-    await eraseRuntimeSessions(id, SCHEDULED_INSTEAD);
+    await eraseRuntimeSessions(id, scheduledNow ? SCHEDULED_INSTEAD : STILL_PENDING);
     const now = new Date();
     const claim = await prisma.case.updateMany({
       where: { id, userId, organizationId, clientPurgeAt: { not: null } },
