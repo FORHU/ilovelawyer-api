@@ -276,6 +276,8 @@ jobs:
           USE_FULL_CONTRADICTION_SCAN: ${{ vars.USE_FULL_CONTRADICTION_SCAN }}
           USE_GROUNDING_VERIFIER: ${{ vars.USE_GROUNDING_VERIFIER }}
           CONFIDENCE_VIEW_ENABLED: ${{ vars.CONFIDENCE_VIEW_ENABLED }}
+          CONFIDENCE_VIEW_TENANTS: ${{ vars.CONFIDENCE_VIEW_TENANTS }}
+          KR_CITATION_LINKS_ENABLED: ${{ vars.KR_CITATION_LINKS_ENABLED }}
           GROUNDING_MAX_ASSERTIONS: ${{ vars.GROUNDING_MAX_ASSERTIONS }}
           JURIS_PH_API_URL: ${{ secrets.JURIS_PH_API_URL }}
           UK_CASELAW_BASE_URL: ${{ secrets.UK_CASELAW_BASE_URL }}
@@ -397,6 +399,8 @@ jobs:
           add USE_FULL_CONTRADICTION_SCAN              "${USE_FULL_CONTRADICTION_SCAN:-}"
           add USE_GROUNDING_VERIFIER                   "${USE_GROUNDING_VERIFIER:-}"
           add CONFIDENCE_VIEW_ENABLED                  "${CONFIDENCE_VIEW_ENABLED:-}"
+          add CONFIDENCE_VIEW_TENANTS                  "${CONFIDENCE_VIEW_TENANTS:-}"
+          add KR_CITATION_LINKS_ENABLED                "${KR_CITATION_LINKS_ENABLED:-}"
           add GROUNDING_MAX_ASSERTIONS                 "${GROUNDING_MAX_ASSERTIONS:-}"
           add JURIS_PH_API_URL                         "${JURIS_PH_API_URL:-}"
           add UK_CASELAW_BASE_URL                      "${UK_CASELAW_BASE_URL:-}"
