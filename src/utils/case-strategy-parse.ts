@@ -188,3 +188,36 @@ function normalizeIsoDate(value: unknown): string | null {
 export function attachKeyDateDocuments(dates: ParsedKeyDate[], ready: CaseDoc[]): ParsedKeyDate[] {
   return dates.map((item) => ({ ...item, documentId: item.documentId ? resolveDocumentRef(item.documentId, ready) : null }));
 }
+
+const HANGUL_CHARS = /[가-힣ᄀ-ᇿ㄰-㆏]/gu;
+const LATIN_LETTERS = /[A-Za-z]/g;
+
+/** Whether a key date's title is in the language the run asked for (KR cases: "ko" or "en",
+ * ilovelawyer-api#920). An English title may keep a Korean name or a quoted Korean term
+ * ("Notice sent to 김철수"), so it only has to be mostly English: some English words, and no more
+ * Korean letters than English ones. A Korean title has Korean in it. No language asked: anything
+ * goes. */
+export function keyDateTitleFits(title: string, language: string | undefined): boolean {
+  if (language !== "en" && language !== "ko") return true;
+  const hangul = title.match(HANGUL_CHARS)?.length ?? 0;
+  if (language === "ko") return hangul > 0;
+  const latin = title.match(LATIN_LETTERS)?.length ?? 0;
+  return /[A-Za-z]{2,}/.test(title) && latin >= hangul;
+}
+
+/** How many of a reply's key dates have a title in another language than the one asked for. */
+export function wrongLanguageKeyDates(dates: ParsedKeyDate[] | undefined, language: string | undefined): number {
+  return (dates ?? []).filter((d) => !keyDateTitleFits(d.title, language)).length;
+}
+
+/** The key dates to keep after a retry: whichever reply has them, and when both do, the one with
+ * fewer titles in the wrong language (the first reply on a tie). */
+export function pickKeyDates(
+  first: ParsedKeyDate[] | undefined,
+  retry: ParsedKeyDate[] | undefined,
+  language: string | undefined,
+): ParsedKeyDate[] | undefined {
+  if (first === undefined) return retry;
+  if (retry === undefined) return first;
+  return wrongLanguageKeyDates(retry, language) < wrongLanguageKeyDates(first, language) ? retry : first;
+}

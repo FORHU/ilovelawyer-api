@@ -52,6 +52,16 @@ export default class ClientCaseRepo {
     return db.case.findFirst({ where: { id, organizationId, status: "ACTIVE", clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
   }
 
+  /** Keeps the language the client has the app in on their case (Case.clientAppLanguage), so the
+   * case's background AI runs write in it. Writes only when it changed. Scoped to the client's own
+   * workspace, so a case id from someone else's workspace changes nothing. */
+  static async recordAppLanguage(id: string, organizationId: string, language: string): Promise<void> {
+    await prisma.case.updateMany({
+      where: { id, organizationId, OR: [{ clientAppLanguage: null }, { clientAppLanguage: { not: language } }] },
+      data: { clientAppLanguage: language },
+    });
+  }
+
   /** Active or archived: for restoring and deleting an archived case. */
   static async findAnyById(id: string, organizationId: string) {
     return prisma.case.findFirst({ where: { id, organizationId, clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
