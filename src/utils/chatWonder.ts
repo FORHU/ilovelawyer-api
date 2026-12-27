@@ -1,4 +1,5 @@
 import type { AudioOverviewLanguage } from "@prisma/client";
+import type { DraftRequest } from "../types/draft-request";
 import { maskResidentNumbers } from "./kr-resident-number";
 import type { CaseDamagesChatContext } from "../services/damage-claim.service";
 import axios from "axios";
@@ -778,6 +779,9 @@ function streamChatWonderMessageOnce(
      * whose extra runs reliably longer than the generic budget (AudioOverviewSvc's
      * AUDIO_OVERVIEW_WAIT_MS; see its comment for the measured timings behind that number). */
     structuredDataWaitMs?: number;
+    /** Sent as `draft_request`: the "Draft a document" menu's request (DraftingSvc.request). chat-wonder
+     * forces its tool on the first model call. A chat-wonder build that doesn't know the field drops it. */
+    draftRequest?: DraftRequest;
   },
 ): Promise<ChatWonderStreamResult> {
   userInput = maskResidentNumbers(userInput, tenantCode);
@@ -943,6 +947,7 @@ function streamChatWonderMessageOnce(
             mind_map_requested?: boolean;
             case_mind_map_context?: string;
             skip_legal_verify?: boolean;
+            draft_request?: Omit<DraftRequest, "templateKey">;
             case_damages?: unknown;
             trace_turn_id?: string;
           } = {
@@ -976,6 +981,10 @@ function streamChatWonderMessageOnce(
           }
           if (opts?.skipLegalVerify) {
             payload.skip_legal_verify = true;
+          }
+          if (opts?.draftRequest) {
+            const { templateKey: _templateKey, ...draftRequest } = opts.draftRequest;
+            payload.draft_request = draftRequest;
           }
           if (opts?.caseDamages) {
             const damages = opts.caseDamages;

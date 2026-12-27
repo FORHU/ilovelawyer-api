@@ -61,6 +61,7 @@ import { chatWonderSessionKey, chatWonderRecapKey, trialSampleKey, titleCacheKey
 import { resolveRelatedCaseLibraryLinks, rewriteLegalCitationLinks } from "../utils/legal-citation-link-rewrite";
 import SecurityAuditSvc from "./security-audit.service";
 import { caseScope, firmScope, ownScope, type WorkspaceScope } from "../utils/workspace";
+import type { DraftRequest } from "../types/draft-request";
 
 /** How a running chat turn is stopped — see ChatSvc.processChatGenerationJob/cancelChatGeneration. */
 interface GenerationControl {
@@ -115,6 +116,8 @@ export interface AssistantTurnPayload {
    * hrefs; remapped to the saved links in persistAssistantTurn. */
   confidence?: ConfidencePayload;
   draftedDocument?: { content: string; format: "docx" | "pdf"; documentType?: string; documentName?: string };
+  /** The "Draft a document" template this turn was asked for, kept on the stored draft. */
+  draftTemplateKey?: string;
   researchSteps?: TraceStep[];
   /** A Terminal edit this turn offers on a confirm card (ChatTerminalEditSvc), and the case it is for. */
   proposedEdit?: { caseId: string; proposal: ProposedEdit };
@@ -481,7 +484,7 @@ export default class ChatSvc {
     caseDocumentId?: string,
     caseId?: string,
     documentIds?: string[],
-    { source = "lawyer", uiLanguage }: { source?: ChatGenerationSource; uiLanguage?: string } = {},
+    { source = "lawyer", uiLanguage, draftRequest }: { source?: ChatGenerationSource; uiLanguage?: string; draftRequest?: DraftRequest } = {},
   ): Promise<{ messageId: string; sessionId: string; replyStatus: "PENDING" }> {
     const t0 = Date.now();
     logger.info("Chat: enqueueChatGeneration started", { consultationId });
@@ -555,6 +558,7 @@ export default class ChatSvc {
       caseDocumentId,
       effectiveCaseId: effectiveCaseId ?? null,
       ...(uiLanguage ? { uiLanguage } : {}),
+      ...(draftRequest ? { draftRequest } : {}),
       source,
       enqueuedAt: Date.now(),
     });
@@ -1174,6 +1178,7 @@ export default class ChatSvc {
               mindMapContext: mindMapContext || undefined,
               caseDamages,
               onStage,
+              ...(job.draftRequest ? { draftRequest: job.draftRequest } : {}),
               // A question is traced as "chat"; the mind map and audio overview triggers, which go
               // through this same path, are traced under their own names.
               trace: {
@@ -1291,6 +1296,7 @@ export default class ChatSvc {
       decisions: streamedDecisions,
       confidence: streamedConfidence,
       draftedDocument: streamedDraftedDocument,
+      ...(job.draftRequest ? { draftTemplateKey: job.draftRequest.templateKey } : {}),
       researchSteps: streamedResearchSteps,
       ...(editCaseId && editOutcome.kind === "proposed" && { proposedEdit: { caseId: editCaseId, proposal: editOutcome.proposal } }),
     };
@@ -1632,6 +1638,11 @@ export default class ChatSvc {
           fileId: file.id,
           documentType: p.draftedDocument.documentType,
           documentName: p.draftedDocument.documentName,
+          // The draft's own text, kept so it can be checked and re-exported later (plan task 11.3):
+          // the rendered file alone can't be read back.
+          content: p.draftedDocument.content,
+          format: p.draftedDocument.format,
+          templateKey: p.draftTemplateKey ?? null,
         });
       } catch (err) {
         logger.error("Failed to render/persist generated document", { err, messageId: assistantMessage.id });
@@ -1732,6 +1743,8 @@ export default class ChatSvc {
       onStage?: (stage: ChatWonderStage) => void;
       /** Set on a real user turn: records its customer-facing trace for the Terminal's trace pane. */
       trace?: TraceTurn;
+      /** The "Draft a document" request, sent as chat-wonder's draft_request. */
+      draftRequest?: DraftRequest;
     },
   ) {
     // Map fields only on a turn that asked for a map; the damages model on any case turn.
@@ -1741,6 +1754,7 @@ export default class ChatSvc {
       ...(extras?.caseDamages ? { caseDamages: extras.caseDamages } : {}),
       ...(extras?.onStage ? { onStage: extras.onStage } : {}),
       ...(extras?.trace ? { traceTurnId: extras.trace.turnId } : {}),
+      ...(extras?.draftRequest ? { draftRequest: extras.draftRequest } : {}),
       // The turn's LlmUsage row (epic #399). A real user turn names its user, organization and case
       // through its trace; the mind map and audio overview triggers are recorded under their own names.
       usage: {
