@@ -1,0 +1,26 @@
+import { AsyncLocalStorage } from "async_hooks";
+import type { PersonalNumberType } from "../utils/personal-number-mask";
+
+/**
+ * What maskForAi needs to know below an entry point that can't pass it down every call: the
+ * tenant, whether the firm has PH ID masking on (OrganizationAiSettings.maskPhIds, default on), and
+ * a tally of what was hidden so the entry point can record the counts (AiRedactionCount). A chat
+ * turn and chat-wonder's /case-document reads set it; anywhere else maskForAi uses its defaults
+ * (PH masking on) and counts nothing.
+ */
+export interface AiMaskScope {
+  tenantCode?: string | null;
+  /** false when the firm switched PH ID masking off. Unset reads as on. */
+  phIdMasking?: boolean;
+  tally?: Map<PersonalNumberType, number>;
+}
+
+const storage = new AsyncLocalStorage<AiMaskScope>();
+
+export function getAiMaskScope(): AiMaskScope | undefined {
+  return storage.getStore();
+}
+
+export function runInAiMaskScope<T>(scope: AiMaskScope, fn: () => T): T {
+  return storage.run({ ...storage.getStore(), ...scope }, fn);
+}

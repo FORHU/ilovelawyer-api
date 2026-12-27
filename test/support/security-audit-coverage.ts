@@ -46,6 +46,7 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /organizations/invites/:id/accept": ["org.invite_accepted", "org.member_left", "org.archived"],
   "POST /organizations/invites/:id/decline": ["org.invite_declined"],
   "PATCH /organizations/:id": ["org.updated"],
+  "PUT /organizations/:id/ai-settings": ["org.ai_settings_updated"],
   "POST /organizations/:id/members": ["org.member_invited"],
   "PATCH /organizations/:id/members/:userId": ["org.member_role_changed"],
   "DELETE /organizations/:id/members/me": ["org.member_left", "org.archived"],

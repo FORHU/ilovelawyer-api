@@ -10,6 +10,7 @@ import CaseRiskSvc from "../services/case-risk.service";
 import CaseRefreshSvc from "../services/case-refresh.service";
 import CaseChangeSvc from "../services/case-change.service";
 import CaseManualEditSvc from "../services/case-manual-edit.service";
+import AiRedactionSvc from "../services/ai-redaction.service";
 import EvidenceIntelligenceSvc from "../services/evidence-intelligence.service";
 import MissingEvidenceAiSvc from "../services/missing-evidence-ai.service";
 import CrossExaminationSvc from "../services/cross-examination.service";
@@ -153,6 +154,12 @@ export default class CaseTerminalCtrl {
   static async listManualEdits(req: Request, res: Response) {
     const result = await CaseManualEditSvc.sessionsOnDay(req.params.caseId, req.user.userId, req.query.day, req.query.tz);
     return res.status(200).json(result);
+  }
+
+  /** How many ID numbers were hidden before the case's text went to an AI model, per chat turn and
+   * in total. Counts only. */
+  static async listAiRedactions(req: Request, res: Response) {
+    return res.status(200).json(await AiRedactionSvc.listForCase(req.params.caseId, req.user.userId));
   }
 
   /** The lawyers' edits made between the previous run and this one. */

@@ -8,6 +8,7 @@ import OrganizationCtrl from "../controllers/organization.controller";
 import SecurityAuditCtrl from "../controllers/security-audit.controller";
 import OrganizationCardCtrl from "../controllers/organization-card.controller";
 import WalletCtrl from "../controllers/wallet.controller";
+import OrganizationAiSettingsCtrl from "../controllers/organization-ai-settings.controller";
 
 const router = express.Router();
 
@@ -90,6 +91,16 @@ router.get(
   asyncHandler(resolveOrganizationFromParam()),
   requireOrgRole(OrganizationRole.ADMIN),
   asyncHandler(SecurityAuditCtrl.exportForOrganization),
+);
+
+// The firm's AI settings (whether PH ID numbers are hidden before text goes to an AI model). Any
+// member can see them; Owners and Admins change them.
+router.get("/:id/ai-settings", asyncHandler(resolveOrganizationFromParam()), asyncHandler(OrganizationAiSettingsCtrl.get));
+router.put(
+  "/:id/ai-settings",
+  asyncHandler(resolveOrganizationFromParam()),
+  requireOrgRole(OrganizationRole.ADMIN),
+  asyncHandler(OrganizationAiSettingsCtrl.update),
 );
 
 // The firm's card on file for the client hand-off's per-case fee (ilovelawyer-api#505): Owners and

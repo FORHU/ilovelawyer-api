@@ -3,6 +3,7 @@ import { OPENAI_API_KEY } from "../config";
 import { EMBEDDING_CHAR_CAP } from "./chunking";
 import logger from "./logger";
 import LlmUsageSvc from "../services/llm-usage.service";
+import { maskForAi } from "./personal-number-mask";
 
 let _client: OpenAI | null = null;
 
@@ -46,7 +47,8 @@ export async function embedText(text: string): Promise<number[]> {
  * tens of thousands of chunks, and issuing that many concurrent HTTP requests exhausts local
  * sockets and OpenAI's rate limit alike. */
 export async function embedTexts(texts: string[]): Promise<number[][]> {
-  const input = texts.map((text) => text.trim().slice(0, EMBEDDING_CHAR_CAP));
+  // PH ID numbers never reach the embedding model (maskForAi); a KR or UK chat turn's scope picks its own rule.
+  const input = texts.map((text) => maskForAi(text.trim().slice(0, EMBEDDING_CHAR_CAP)));
   const maxAttempts = 8;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {

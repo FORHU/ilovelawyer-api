@@ -54,6 +54,7 @@ router.get("/:caseId/change-summaries", asyncHandler(CaseTerminalCtrl.listChange
 router.get("/:caseId/change-summaries/days", asyncHandler(CaseTerminalCtrl.listChangeSummaryDays));
 router.get("/:caseId/change-summaries/:summaryId/edits-before", asyncHandler(CaseTerminalCtrl.listEditsBeforeRun));
 router.get("/:caseId/manual-edits", asyncHandler(CaseTerminalCtrl.listManualEdits));
+router.get("/:caseId/ai-redactions", asyncHandler(CaseTerminalCtrl.listAiRedactions));
 
 router.get("/:caseId/approved-handoff", asyncHandler(CaseTerminalCtrl.approvedHandoff));
 router.get("/:caseId/client-conversation", asyncHandler(ClientRequestLawyerCtrl.clientConversation));
