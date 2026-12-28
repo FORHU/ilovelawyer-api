@@ -28,6 +28,8 @@ import DocumentChunkRepo from "../src/repositories/document-chunk.repository";
 import DocumentChunkSvc from "../src/services/document-chunk.service";
 import TranscriptionChunkSvc from "../src/services/transcription-chunk.service";
 import CaseSvc from "../src/services/case.service";
+import ChatTerminalEditSvc from "../src/services/chat-terminal-edit.service";
+import CaseSnapshotSvc from "../src/services/case-snapshot.service";
 import { redis } from "../src/lib/redis";
 import ChatGenerationQueue, {
   ChatGenerationJob,
@@ -714,6 +716,65 @@ describe("ChatSvc.processChatGenerationJob", () => {
     expect(enqueuedPayload.effectiveCaseId).to.equal("case-1");
     expect(enqueuedPayload.assistantMessageId).to.equal("m-assistant-1");
     expect(enqueuedPayload.timeline).to.have.length(1);
+  });
+
+  it("a case's own chat reads the turn for a Terminal edit, tells the reply about the card, and saves it on the reply", async () => {
+    const caseRecord = { id: "case-1", caseName: "Reyes v. Acme Corp.", caseAreas: [] };
+    ChatRepo.findConsultationWithCase = async () =>
+      ({ id: "c1", organizationId: "org1", caseId: "case-1", case: caseRecord, title: "Witness review" }) as any;
+    const proposal = {
+      version: 1 as const,
+      target: "witness",
+      pane: "witnesses" as const,
+      kind: "witness" as const,
+      action: "edited" as const,
+      itemId: "w-1",
+      label: "M. Reyes",
+      changes: [{ field: "status", from: "OUTSTANDING", to: "ADVERSE" }],
+    };
+    const asked: unknown[] = [];
+    const saved: unknown[] = [];
+    const originalPropose = ChatTerminalEditSvc.propose;
+    const originalSave = ChatTerminalEditSvc.save;
+    const originalDigest = CaseSnapshotSvc.chatDigest;
+    ChatTerminalEditSvc.propose = async (input) => {
+      asked.push(input);
+      return { kind: "proposed", proposal };
+    };
+    ChatTerminalEditSvc.save = async (...args) => {
+      saved.push(args);
+      return {} as any;
+    };
+    CaseSnapshotSvc.chatDigest = async () => "";
+    try {
+      await ChatSvc.processChatGenerationJob({ ...baseJob, effectiveCaseId: "case-1" });
+    } finally {
+      Object.assign(ChatTerminalEditSvc, { propose: originalPropose, save: originalSave });
+      CaseSnapshotSvc.chatDigest = originalDigest;
+    }
+
+    expect(asked).to.have.length(1);
+    expect(asked[0]).to.deep.include({ caseId: "case-1", userId: baseJob.userId, consultationId: baseJob.consultationId });
+    const sent = JSON.stringify(requests);
+    expect(sent).to.include("TERMINAL EDIT PROPOSED").and.include("OUTSTANDING → ADVERSE");
+    expect(saved).to.deep.equal([["m-assistant-1", "case-1", proposal]]);
+  });
+
+  it("a chat that only points at a case (a portfolio chat) is never read for a Terminal edit", async () => {
+    CaseSvc.getById = async () => ({ id: "case-1", caseName: "Test Case" }) as any;
+    let asked = 0;
+    const originalPropose = ChatTerminalEditSvc.propose;
+    ChatTerminalEditSvc.propose = async () => {
+      asked++;
+      return { kind: "none" };
+    };
+    try {
+      await ChatSvc.processChatGenerationJob({ ...baseJob, effectiveCaseId: "case-1" });
+    } finally {
+      ChatTerminalEditSvc.propose = originalPropose;
+    }
+    expect(asked).to.equal(0);
+    expect(JSON.stringify(requests)).to.not.include("TERMINAL EDIT");
   });
 
   it("Test 8 — non-case chat: assistant message is still persisted, but CaseGraphPromotionQueue.enqueue is never called, even if the reply happens to contain a timeline", async () => {

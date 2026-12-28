@@ -32,7 +32,7 @@ Today is ${input.today}.
 Their story:
 ${input.story.slice(0, STORY_FACTS_STORY_MAX_CHARS)}
 
-Give up to ${STORY_FACTS_MAX} facts, the most important first: when it happened, what the problem is, who the other side is, money involved, a deadline, where. Only what the story itself says: never guess, never a legal conclusion or advice. Each label is one or two plain words; each value is a few words, as short as it can be (dates like "Mar 3, 2026"). Write the labels and values in ${language} only (names as the story gives them). No label twice.
+Give up to ${STORY_FACTS_MAX} facts, the most important first: when it happened, what the problem is, who the other side is, money involved, a deadline, where. Only what the story itself says: never guess, never a legal conclusion or advice. Each label is one or two plain words; each value is a few words, as short as it can be (dates like "Mar 3, 2026"). Write the labels and values in ${language} only (names as the story gives them). No label twice. Leave out a fact with no detail: never repeat the label as its value, and never give a value like "new place" or "landlord".
 
 Reply with only this JSON and nothing else, for example:
 ${EXAMPLES[input.language]}`;
@@ -47,6 +47,9 @@ function str(v: unknown): string {
 function valueFits(value: string, language: PlanLanguage): boolean {
   return language !== "ko" ? fitsLanguage(value, "en", "chip") : fitsLanguage(value, "en", "chip") || fitsLanguage(value, "ko");
 }
+
+/** Says who or where only in general: "landlord", "New place". */
+const NO_DETAIL = /^(?:(?:the|my|your|a|new|old|current|other|ang|bagong|새|새로운)\s*)*(?:landlord|landlady|tenant|employer|employee|boss|manager|owner|company|place|home|house|flat|apartment|location|address|lugar|bahay|tirahan|amo|may-ari|집주인|임대인|세입자|임차인|고용주|사장|회사|집|장소|주소)(?:\s+ko)?$/iu;
 
 /** The facts in the AI's order, each short, in the story's language, no label twice: none at all
  * when the reply can't be read (the screen simply shows no chips). */
@@ -66,6 +69,7 @@ export function parseStoryFactsReply(reply: string, language: PlanLanguage): Sto
     const label = str((raw as Record<string, unknown>).label);
     const value = str((raw as Record<string, unknown>).value);
     if (!label || !value || label.length > FACT_LABEL_MAX_CHARS || value.length > FACT_VALUE_MAX_CHARS) continue;
+    if (value.toLowerCase() === label.toLowerCase() || NO_DETAIL.test(value)) continue;
     if (!fitsLanguage(label, language) || !valueFits(value, language)) continue;
     if (facts.some((f) => f.label.toLowerCase() === label.toLowerCase())) continue;
     facts.push({ label, value });

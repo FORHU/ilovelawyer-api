@@ -15,7 +15,7 @@ export type Passage = { id: string; caseDocumentId: string; pageNumber: number |
 // per-document below, not as a flat case-wide top-K — see allocatePerDocumentBudget's docstring.
 // TOTAL_PASSAGE_BUDGET passages of PASSAGE_CHARS plus their `[<documentId> p.N]` headers fit inside
 // TEXT_CAP_CHARS, so the cap never cuts off the last documents' passages.
-const TOTAL_PASSAGE_BUDGET = 48;
+export const TOTAL_PASSAGE_BUDGET = 48;
 export const PASSAGE_CHARS = 800;
 const TEXT_CAP_CHARS = 42000;
 
@@ -30,6 +30,10 @@ const BOILERPLATE_MAX_CHARS = 200;
 const UK_DATE_RE =
   /\b\d{1,2}(?:st|nd|rd|th)?\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}\b/i;
 const OTHER_AMOUNT_RE = /[£$€]\s?\d/;
+// "2024년 5월 3일", "5월 3일", "2024. 5. 3."
+const KOREAN_DATE_RE = /\d{4}\s*년\s*\d{1,2}\s*월|\d{1,2}\s*월\s*\d{1,2}\s*일|\d{4}\.\s*\d{1,2}\.\s*\d{1,2}/;
+// "금 120,000,000원", "2억 원", "금일억이천만원", "₩120,000,000", not "원고" or "1, 2 원심"
+const WON_RE = /(?:₩|KRW)\s?\d|(?:\d[\d,.]*\s*(?:[십백천만억조]\s*)*|[일이삼사오육칠팔구십백천]\s*(?:[십백천만억조]\s*)*[만억]\s*)원(?!고|심|칙|룸|래|본|활)/;
 
 /** Every ready document gets an even floor share of the passage budget before any leftover budget
  * is handed out — a case with many documents no longer lets a few large/fact-dense exhibits
@@ -38,8 +42,9 @@ const OTHER_AMOUNT_RE = /[£$€]\s?\d/;
  * pages). Within each document, passages that mention a date or an amount are preferred over the
  * rest of that SAME document's passages; a document with none still gets sampled from all of its
  * own. Banners and running headers are dropped first (dropBoilerplate), so they can't fill a
- * document's share. */
-export async function buildFactExcerptPack(ready: ReadyDoc[]): Promise<{ chunkIds: string[]; text: string; factCount: number; passages: Passage[] }> {
+ * document's share. With `fillTo`, documents that leave room up to that many passages also get
+ * their pages without a date or an amount. */
+export async function buildFactExcerptPack(ready: ReadyDoc[], fillTo = 0): Promise<{ chunkIds: string[]; text: string; factCount: number; passages: Passage[] }> {
   if (ready.length === 0) return { chunkIds: [], text: "", factCount: 0, passages: [] };
 
   const rowsByDoc: ChunkRow[][] = [];
@@ -51,6 +56,7 @@ export async function buildFactExcerptPack(ready: ReadyDoc[]): Promise<{ chunkId
 
   let factCount = 0;
   const pools: Passage[][] = [];
+  const all: Passage[][] = [];
   for (const rows of rowsByDoc) {
     const kept = rows.filter((row) => !boilerplate.has(boilerplateKey(row.chunkText)));
     // A document that is nothing but repeated header text still gets sampled from what it has.
@@ -58,12 +64,20 @@ export async function buildFactExcerptPack(ready: ReadyDoc[]): Promise<{ chunkId
     const factPassages = passages.filter((p) => mentionsFact(p.text));
     factCount += factPassages.length;
     pools.push(factPassages.length > 0 ? factPassages : passages);
+    all.push(passages);
   }
 
+  const facts = allocatePerDocumentBudget(pools, TOTAL_PASSAGE_BUDGET);
+  const rest = all.map((passages, i) => passages.filter((p) => !pools[i].includes(p)));
+  let room = Math.max(0, fillTo - facts.flat().length);
+  // The allocator gives every document at least one, which here could be more than there is room for.
+  const extra = allocatePerDocumentBudget(rest, room).map((picked) => {
+    const fitting = picked.slice(0, room);
+    room -= fitting.length;
+    return fitting;
+  });
   // Within each document, in reading order.
-  const chosen = allocatePerDocumentBudget(pools, TOTAL_PASSAGE_BUDGET).flatMap((picked, i) =>
-    [...picked].sort((a, b) => pools[i].indexOf(a) - pools[i].indexOf(b)),
-  );
+  const chosen = facts.flatMap((picked, i) => [...picked, ...extra[i]].sort((a, b) => all[i].indexOf(a) - all[i].indexOf(b)));
 
   const text = chosen
     .map((p) => `[${p.caseDocumentId}${p.pageNumber != null ? ` p.${p.pageNumber}` : ""}]\n${p.text}`)
@@ -130,7 +144,7 @@ export function toPassages(rows: ChunkRow[]): Passage[] {
 }
 
 export function mentionsFact(text: string): boolean {
-  return UK_DATE_RE.test(text) || OTHER_AMOUNT_RE.test(text) || extractFacts(text).length > 0;
+  return UK_DATE_RE.test(text) || OTHER_AMOUNT_RE.test(text) || KOREAN_DATE_RE.test(text) || WON_RE.test(text) || extractFacts(text).length > 0;
 }
 
 /** Splits `totalBudget` items across `pools` (one pool per document, in input order) so every

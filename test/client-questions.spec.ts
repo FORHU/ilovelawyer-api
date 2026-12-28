@@ -954,6 +954,12 @@ describe("Client questions", () => {
       expect(state.current!.chips).to.deep.equal([...UK_PLACE_CHIPS]);
     });
 
+    it("doesn't ask what the client wants when they wrote it on the case form", async () => {
+      intake.formFields.clientGoals = [{ id: "g", text: "My job back", sources: [{ kind: "CASE_DETAILS", messageId: null, documentId: null, documentName: null, page: null, noteRevision: "r" }] }];
+      await ClientQuestionsSvc.start(UK, "user-1", CASE_ID);
+      expect(prompts[0]).to.include("- terms:").and.not.include("- goal:");
+    });
+
     it("uses the incident town from the opening story without asking the client for it again", async () => {
       const story = "I'm Priya. My landlord, Mr Whitfield, is keeping £1,120 of my £1,450 deposit after I moved out of 14 Alder Court in Leeds on 12 March 2026. He gave no invoices.";
       (IntakeChatRepo as any).listByCase = async () => [{ id: "m1", role: "user", content: story }];

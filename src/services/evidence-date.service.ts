@@ -40,41 +40,63 @@ export function realDay(value: unknown): value is string {
     Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === value
   );
 }
-export function openSuggestion(stored?: string | null): EvidenceDate | null {
+/** At most this many dates are offered from one file: a long log mustn't flood the page. */
+export const MAX_EVIDENCE_DATES = 10;
+
+/** The most a date's description keeps. */
+const PURPOSE_MAX_CHARS = 180;
+
+/** The dates found in a waiting file, in its order. Stored as the first one with all of them in
+ * `all` when there are several; one alone is stored as itself (as before several were offered). */
+export function openSuggestions(stored?: string | null): EvidenceDate[] {
   const plain = stored && openField(stored, field);
-  return plain ? (JSON.parse(plain) as EvidenceDate) : null;
+  if (!plain) return [];
+  const { all, ...first } = JSON.parse(plain) as EvidenceDate & { all?: EvidenceDate[] };
+  return all ?? [first];
 }
-export function detectEvidenceDate(text: string): EvidenceDate | null {
+/** `dateSuggestion` is for apps that show one date only: a file with several has none there. */
+export function dateSuggestionFields(stored?: string | null) {
+  const dateSuggestions = openSuggestions(stored);
+  return { dateSuggestion: dateSuggestions.length === 1 ? dateSuggestions[0] : null, dateSuggestions };
+}
+
+/** Each day a text names, once, with what its line says about it. A date that could be read two
+ * ways (06/12/2026), isn't a real day, or says nothing about what happened is left out. */
+export function detectEvidenceDates(text: string): EvidenceDate[] {
   const dates = new Map<string, string>();
-  // Numeric day/month order, missing years, and competing event dates need human interpretation.
-  if (/\b\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4}\b/.test(text)) return null;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
+    // Numeric day/month order needs human interpretation.
+    if (/\b\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4}\b/.test(line)) continue;
     const found = [
       ...line.matchAll(
         /\b(\d{4})-(\d{2})-(\d{2})\b|(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일/g,
       ),
-    ].map((m) => [m[1] ?? m[4], m[2] ?? m[5], m[3] ?? m[6], m[0]]);
+    ].map((m) => ({ at: m.index, day: [m[1] ?? m[4], m[2] ?? m[5], m[3] ?? m[6]], matched: m[0] }));
     for (const m of line.matchAll(namedDay)) {
       const month = months.findIndex((v) =>
         v.startsWith((m[2] ?? m[4]).toLowerCase()),
       );
-      found.push([m[3] ?? m[6], String(month + 1), m[1] ?? m[5], m[0]]);
+      found.push({ at: m.index, day: [m[3] ?? m[6], String(month + 1), m[1] ?? m[5]], matched: m[0] });
     }
-    for (const [year, month, day, matched] of found) {
+    for (const { at = 0, day: [year, month, day], matched } of found.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))) {
       const date = `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
-      if (!realDay(date)) return null;
-      const purpose = line
-        .replace(matched, "")
+      if (!realDay(date) || dates.has(date)) continue;
+      // A long line (a paragraph, or a page read as one) keeps only the whole words around the date.
+      const side = line.length > PURPOSE_MAX_CHARS + matched.length ? PURPOSE_MAX_CHARS / 2 : line.length;
+      let before = line.slice(Math.max(0, at - side), at);
+      let after = line.slice(at + matched.length, at + matched.length + side);
+      if (at > side) before = before.replace(/^\S*/, "");
+      if (at + matched.length + side < line.length) after = after.replace(/\S*$/, "");
+      const purpose = (before + after)
+        .replace(/\s+/g, " ")
         .replace(/^[\s,.:;–—-]+|[\s,.:;–—-]+$/g, "")
         .trim();
-      dates.set(date, dates.get(date) || purpose.slice(0, 180));
+      if (purpose) dates.set(date, purpose.slice(0, PURPOSE_MAX_CHARS));
+      if (dates.size === MAX_EVIDENCE_DATES) return [...dates].map(([date, purpose]) => ({ date, purpose }));
     }
   }
-  const first = [...dates][0];
-  return dates.size === 1 && first[1]
-    ? { date: first[0], purpose: first[1] }
-    : null;
+  return [...dates].map(([date, purpose]) => ({ date, purpose }));
 }
 export async function suggestEvidenceDate(
   workspace: ClientWorkspace,
@@ -105,7 +127,8 @@ export async function suggestEvidenceDate(
       grant.contentType,
       grant.filename,
     );
-    const result = detectEvidenceDate(text);
+    const found = detectEvidenceDates(text);
+    const result = found.length > 1 ? { ...found[0], all: found } : found[0];
     if (result && (await ConsentSvc.mayRunAi(userId)))
       await prisma.documentUploadGrant.updateMany({
         where,

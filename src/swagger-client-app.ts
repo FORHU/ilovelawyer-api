@@ -57,6 +57,7 @@ const intakeSource = {
     quote: { type: "string" },
     extractionRevision: { type: "string" },
     chunkIds: { type: "array", items: { type: "string" } },
+    noteRevision: { type: "string", description: "CASE_DETAILS only: set when the item comes from the note on the case form" },
   },
 };
 const intakeItem = { type: "object", properties: { id: { type: "string" }, text: { type: "string" }, sources: { type: "array", items: intakeSource } } };
@@ -106,7 +107,7 @@ const caseIntake = {
     deadlines: { type: "array", items: { type: "object", properties: { ...intakeItem.properties, date: { type: "string", nullable: true } } } },
     missing: {
       type: "array",
-      items: { type: "object", properties: { id: { type: "string" }, question: { type: "string" }, why: { type: "string" } } },
+      items: { type: "object", properties: { id: { type: "string" }, question: { type: "string" }, why: { type: "string" }, recording: { type: "boolean", description: "Asks to check what a recording says" } } },
       description: "Open gaps the AI found in the conversation/documents — not sourced the way other items are",
     },
     conflicts: { type: "array", items: { type: "object", properties: { id: { type: "string" }, description: { type: "string" }, sources: { type: "array", items: intakeSource } } } },
@@ -153,6 +154,17 @@ const clientCase = {
       items: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, role: { type: "string", enum: [...CLIENT_PARTY_ROLES] } } },
     },
     documents: { type: "array", items: clientDocument },
+    chosenLawyer: {
+      type: "object",
+      nullable: true,
+      description: "The lawyer the client chose for the case before sending a request; the lawyer isn't told. Null when there's none, they're no longer listed, or a request has been sent",
+      properties: {
+        id: { type: "string" },
+        name: { type: "string" },
+        caseAreas: { type: "array", items: { type: "string" }, description: "Case area codes they take" },
+        qualifiedJurisdictions: { type: "array", items: { type: "string" }, description: "Parts of the UK; empty on other sites" },
+      },
+    },
     createdAt: { type: "string", format: "date-time" },
     updatedAt: { type: "string", format: "date-time" },
   },
@@ -461,6 +473,7 @@ export const clientAppPaths: Paths = {
             side: { type: "string", enum: ["CLAIMANT", "RESPONDENT"], nullable: true },
             others: { type: "array", items: { type: "object", properties: { name: { type: "string" }, role: { type: "string", enum: [...CLIENT_PARTY_ROLES] } } } },
             notes: { type: "string", maxLength: 12000, description: "What happened and what the client wants. Limit: 12000 characters for KR, 2000 elsewhere." },
+            chosenLawyerId: { type: "string", format: "uuid", nullable: true, description: "The lawyer the client chose before the case existed (Find a lawyer). Ignored when they aren't listed on this site" },
           },
         }),
       },
@@ -658,6 +671,25 @@ export const clientAppPaths: Paths = {
       },
     },
   },
+  "/client/cases/{caseId}/chosen-lawyer": {
+    put: {
+      tags: [TAG],
+      summary: "Set or clear the lawyer the client chose for the case",
+      description: "Null clears it: the client went another way. Nothing is sent to the lawyer. Sending a lawyer request clears it too.",
+      security,
+      parameters: [caseId],
+      requestBody: {
+        required: true,
+        content: json({ type: "object", required: ["lawyerId"], properties: { lawyerId: { type: "string", format: "uuid", nullable: true } } }),
+      },
+      responses: {
+        200: { description: "The updated case", content: json(clientCase) },
+        400: err("Validation error"),
+        404: err("Not one of this client's cases; LAWYER_NOT_FOUND: that lawyer isn't listed on this site"),
+        409: err("REQUEST_ALREADY_OPEN: a request is open, so a lawyer can't be chosen"),
+      },
+    },
+  },
   "/client/cases/{caseId}/archive": {
     post: {
       tags: [TAG],
@@ -682,7 +714,8 @@ export const clientAppPaths: Paths = {
       summary: "The case's AI chat, oldest first",
       description: "Poll while `replying` is true: the answer is generated in the background.",
       security,
-      parameters: [caseId],
+      parameters: [caseId, { in: "query", name: "account", schema: { type: "string", enum: ["true"] },
+        description: "Also return accountMessages: what was said here but not added to the case. For its writer only." }],
       responses: {
         200: {
           description: "Messages",
@@ -711,6 +744,36 @@ export const clientAppPaths: Paths = {
                         "#158: 2-4 short tappable replies to the question this AI message just asked, worded exactly as the client could say them. Empty — never omitted — when CW isn't confident enough to suggest anything; always empty on the client's own message. Tapping one sends it as an ordinary chat message, same as typing or speaking it.",
                     },
                     audioUrl: { type: "string", nullable: true, description: "Playable audio: the client's own recording on a voice-originated user message, or Polly's synthesized reply on its answer" },
+                    createdAt: { type: "string", format: "date-time" },
+                  },
+                },
+              },
+              accountMessages: {
+                type: "array",
+                description:
+                  "Only with account=true. Messages and replies kept in the client's account and never added to the case. A lawyer never sees them.",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string" },
+                    role: { type: "string", enum: ["user", "assistant"] },
+                    text: { type: "string" },
+                    replyToId: { type: "string", description: "On a reply: the client message it answers" },
+                    suggestions: { type: "array", items: { type: "string" } },
+                    documentIds: { type: "array", items: { type: "string" } },
+                    filingPending: { type: "boolean", description: "The client can still choose where this message goes" },
+                    offCaseReason: {
+                      type: "string",
+                      enum: ["general", "private", "unsure", "partial"],
+                      nullable: true,
+                      description:
+                        "Why the client's message isn't on the case: it reads as a general question, they asked to keep it out, or it wasn't clear. `partial` is only on a reply: part of the message it answers is on the case. Null on the reply to a message the client added themselves.",
+                    },
+                    leftOut: {
+                      type: "string",
+                      description: "Only with `partial`: the words of the client's message that aren't on the case. Empty when only a file was left out.",
+                    },
+                    audioUrl: { type: "string", description: "The client's own recording, on a voice message" },
                     createdAt: { type: "string", format: "date-time" },
                   },
                 },
@@ -805,6 +868,23 @@ export const clientAppPaths: Paths = {
           }),
         },
         404: err("Not one of this client's cases, or not one of the client's messages on it"),
+      },
+    },
+  },
+  "/client/cases/{caseId}/messages/{messageId}/add": {
+    post: {
+      tags: [TAG],
+      summary: "Put a message that was kept off the case on it",
+      description:
+        "`messageId` is the client's own message: one from `accountMessages`, or one only part of which was added. The whole message goes on the case, with its files that still exist, and the Overview is refreshed. The AI's reply stays in the client's account. Adding a message that is on the case already changes nothing.",
+      security,
+      parameters: [caseId, messageId],
+      responses: {
+        200: { description: "On the case", content: json({ type: "object", required: ["messageId"], properties: { messageId: { type: "string" } } }) },
+        404: err("Not one of this client's cases, or not one of their messages in its chat (or deleted from it since)"),
+        403: err("CONSENT_REQUIRED: the client hasn't agreed to the AI reading their case"),
+        409: err("TURN_IN_PROGRESS: an answer in this case is still being written. CONVERSATION_CHANGED: nothing of the message is left to add, or the case changed meanwhile. FILING_REVIEW_REQUIRED: this case's older messages need a privacy review first"),
+        429: err("CHAT_RATE_LIMITED: shares the chat's limit"),
       },
     },
   },
@@ -931,7 +1011,7 @@ export const clientAppPaths: Paths = {
                     detail: { type: "string", nullable: true },
                     severity: { type: "string", enum: ["CRITICAL", "MODERATE", "MINOR"] },
                     suggestedSource: { type: "string", nullable: true },
-                    filledByDocumentId: { type: "string", nullable: true, description: "The document attached to this gap. For a client intake suggestion, a filename, uploader-supplied document type, or client-confirmed caption can also identify the matching case document." },
+                    filledByDocumentId: { type: "string", nullable: true, description: "The document attached to this gap. For a client intake suggestion, a filename, uploader-supplied document type, or client-confirmed caption can also identify the matching case document, and so can what the file says once it is read (matched when its note is drafted)." },
                     filledAt: { type: "string", format: "date-time", nullable: true },
                   },
                 },
@@ -1254,7 +1334,10 @@ export const clientAppPaths: Paths = {
         content: json({
           type: "object",
           required: ["text"],
-          properties: { text: { type: "string", minLength: CLIENT_STORY_MIN_LENGTH, maxLength: CLIENT_STORY_MAX_LENGTH, description: "What happened, typed or dictated" } },
+          properties: {
+            text: { type: "string", minLength: CLIENT_STORY_MIN_LENGTH, maxLength: CLIENT_STORY_MAX_LENGTH, description: "What happened, typed or dictated" },
+            chosenLawyerId: { type: "string", format: "uuid", nullable: true, description: "The lawyer the client chose before the case existed (Find a lawyer). Ignored when they aren't listed on this site" },
+          },
         }),
       },
       responses: {
@@ -1334,7 +1417,7 @@ export const clientAppPaths: Paths = {
         },
         403: err("CLIENT_AI_NOT_OPEN or CONSENT_REQUIRED"),
         404: err("Case not found"),
-        429: err("Too many tries in a short time"),
+        429: err("EVIDENCE_RATE_LIMITED: too many starts in a short time (30 in ten minutes per account)"),
         502: err("EVIDENCE_FAILED: suggestions couldn't be written just now (nothing is saved; try again)"),
       },
     },

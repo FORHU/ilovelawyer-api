@@ -4,7 +4,7 @@ import prisma from "../src/lib/prisma";
 import ClientCaseSvc, { type ClientWorkspace } from "../src/services/client-case.service";
 import ClientBillingSvc from "../src/services/client-billing.service";
 import ClientIntakeSvc from "../src/services/client-intake.service";
-import { caseConversationSource, chooseConversationCase, conversationState, openConversation, sendConversationTurn } from "../src/services/client-conversation.service";
+import { addTurnToCase, caseConversationSource, chooseConversationCase, conversationState, openConversation, sendConversationTurn, unfiledCaseMessages } from "../src/services/client-conversation.service";
 import { caseFilingReviews } from "../src/services/client-filing-audit.service";
 import type { ConversationFilingReview } from "../src/services/client-conversation-answer.service";
 
@@ -13,6 +13,7 @@ describe("filing privacy through account and case conversations", () => {
   let scope: { workspace: ClientWorkspace; userId: string }, id: string;
   let reply: string, decision: Partial<ConversationFilingReview>, latest: any;
   let clarify: ((input: any) => unknown) | undefined;
+  let recheck: ((input: any) => unknown) | undefined, connection: string | undefined;
   const restore: Array<() => void> = [];
   function stub(owner: any, field: string, fn: Function) {
     const previous = owner[field]; owner[field] = fn; restore.push(() => { owner[field] = previous; });
@@ -24,17 +25,18 @@ describe("filing privacy through account and case conversations", () => {
     scope = { userId, workspace: await ClientCaseSvc.workspaceFor(userId, "Filing fixture") };
     id = randomUUID();
     await openConversation(scope, id);
-    reply = "I can help."; decision = {}; clarify = undefined;
+    reply = "I can help."; decision = {}; clarify = undefined; recheck = undefined; connection = undefined;
     stub(ClientIntakeSvc, "scheduleAuto", async () => {});
     stub(ClientBillingSvc, "pricing", async () => ({ case: { credits: 0 } }));
     stub(model, "getChatWonderSessionId", async () => "fixture");
     stub(model, "callChatWonderRest", async (prompt: string) => {
       if (prompt.startsWith("[intake conversation]")) {
         latest = JSON.parse(prompt.slice("[intake conversation] ".length));
-        return { response: JSON.stringify({ connection: latest.hasCase ? "current" : "personal", reply, draft: reply }) };
+        return { response: JSON.stringify({ connection: connection ?? (latest.hasCase ? "current" : "personal"), reply, draft: reply }) };
       }
       const p = JSON.parse(prompt.slice(prompt.indexOf("\n") + 1));
       if (p.filingClarification) return { response: JSON.stringify(clarify?.(p) ?? {}) };
+      if (p.caseFilingClarification) return { response: JSON.stringify(recheck?.(p.caseFilingClarification) ?? {}) };
       return { response: JSON.stringify({ reply: "keep", draft: "keep", suggestions: [], missingEdits: [], correctionRequested: false,
         filing: { destination: latest.hasCase ? "current" : "new", evidence: p.clientMessage, duration: "turn", passages: "all",
           documentIds: p.selectedDocumentIds, ...decision } }) };
@@ -191,6 +193,127 @@ describe("filing privacy through account and case conversations", () => {
     const after = await Chat.listMessages(scope.workspace, scope.userId, caseId!);
     expect(JSON.stringify(after)).not.to.include("BIRCH-28");
     expect(await source()).to.equal("Case source not found.");
+  });
+  it("asks once more when the review of a message in an open case can't be used, and files nothing without an answer", async () => {
+    const { caseId } = await send("Please start a case about my manager.");
+    const text = "I saw a psychiatrist and was diagnosed with adjustment disorder.";
+    let calls = 0;
+    recheck = input => { calls++; return { filing: { destination: "current", evidence: input.clientMessage, passages: "all", documentIds: [], duration: "turn" } }; };
+    decision = { evidence: "I was diagnosed by a psychiatrist" };
+    const filed = await send(text, [], caseId!);
+    expect([calls, filed.accountMessages.length]).to.deep.equal([1, 0]);
+    expect((await caseConversationSource(scope, caseId!, filed.turnId)).text).to.equal(text);
+    recheck = () => { calls++; return undefined; };
+    const held = await send(text + " Again.", [], caseId!);
+    expect(calls).to.equal(2);
+    expect(held.accountMessages.map(m => m.offCaseReason)).to.deep.equal(["unsure", "unsure"]);
+    // A file already on the case stays there when its message is kept off: only the words are held back.
+    const certificate = await attachment("certificate.pdf");
+    await prisma.document.update({ where: { id: certificate }, data: { caseId } });
+    const withFile = await send("Keep this private. My diagnosis is in certificate.pdf.", [certificate], caseId!);
+    expect(await prisma.intakeMessage.count({ where: { id: withFile.turnId } })).to.equal(0);
+    expect((await prisma.document.findUniqueOrThrow({ where: { id: certificate } })).caseId).to.equal(caseId);
+    // The client's own refusal, or the writer reading one, is never asked about again.
+    for (const refusal of ["Keep this out of the case. I moved house.", "I moved house."]) {
+      if (refusal === "I moved house.") connection = "private";
+      expect((await send(refusal, [], caseId!)).accountMessages[0].offCaseReason).to.equal("private");
+    }
+    expect(calls).to.equal(2);
+  });
+  it("puts a kept-off message on the case when its owner asks, with its files and without the reply", async () => {
+    const { caseId } = await send("Please start a case about my loan.");
+    const proof = await attachment("receipt.pdf"), gone = await attachment("old.pdf");
+    const goal = "I just want my money back. Is this small claims?";
+    decision = { destination: "general", evidence: null }; reply = "Small claims courts hear money claims.";
+    const kept = await send(goal, [proof, gone], caseId!);
+    expect(kept.accountMessages.map(m => m.offCaseReason)).to.deep.equal(["general", "general"]);
+    expect(await prisma.intakeMessage.count({ where: { id: kept.turnId } })).to.equal(0);
+    await prisma.document.delete({ where: { id: gone } });
+    await addTurnToCase(scope, caseId!, kept.turnId);
+    await addTurnToCase(scope, caseId!, kept.turnId);
+    const source = await caseConversationSource(scope, caseId!, kept.turnId);
+    expect([source.text, source.documentIds]).to.deep.equal([goal, [proof]]);
+    expect((await prisma.document.findUniqueOrThrow({ where: { id: proof } })).caseId).to.equal(caseId);
+    expect((await conversationState(scope, id, caseId!)).messages.map(m => m.text)).not.to.include(reply);
+    expect((await unfiledCaseMessages(scope, caseId!)).map(m => [m.role, m.text, m.offCaseReason])).to.deep.equal([["assistant", reply, null]]);
+    const other = await ClientCaseSvc.workspaceFor(scope.userId, "");
+    let refused: any;
+    await addTurnToCase({ workspace: other, userId: randomUUID() }, caseId!, kept.turnId).catch(e => { refused = e; });
+    expect(refused?.status ?? refused?.statusCode).to.equal(404);
+  });
+  it("adds the rest of a partly filed message, and keeps a pause for what comes next", async () => {
+    const { caseId } = await send("Please start a case about my flat.");
+    const first = "The boiler broke in May.", rest = "My sister lent me a heater.";
+    decision = { evidence: first, passages: [first] };
+    const part = await send(first + " " + rest, [], caseId!);
+    expect(part.accountMessages.map(m => [m.role, m.offCaseReason, m.leftOut])).to.deep.equal([["assistant", "partial", rest]]);
+    expect((await unfiledCaseMessages(scope, caseId!)).at(-1)?.leftOut).to.equal(rest);
+    expect((await caseConversationSource(scope, caseId!, part.turnId)).text).to.equal(first);
+    await addTurnToCase(scope, caseId!, part.turnId);
+    expect((await caseConversationSource(scope, caseId!, part.turnId)).text).to.equal(first + " " + rest);
+    decision = {};
+    const pause = await send("From now on keep this chat out of my case.", [], caseId!);
+    await addTurnToCase(scope, caseId!, pause.turnId);
+    expect((await send("My neighbour is a nurse.", [], caseId!)).accountMessages[0].offCaseReason).to.equal("private");
+    await prisma.intakeMessage.delete({ where: { id: part.turnId } });
+    expect((await unfiledCaseMessages(scope, caseId!)).some(m => m.replyToId === part.turnId)).to.equal(false);
+  });
+  it("never asks again after a reading that limited the message, even one it can't use", async () => {
+    const { caseId } = await send("Please start a case about a fight.");
+    let calls = 0;
+    recheck = input => { calls++; return { filing: { destination: "current", evidence: input.clientMessage, passages: "all", documentIds: [], duration: "turn" } }; };
+    for (const limited of [{ duration: "pause", evidence: "listen only" }, { passages: ["The boiler broke in may."] }, { destination: "unfiled", evidence: null, passages: [] }, { duration: "pause", passages: 4 },
+      { passages: "The boiler broke in May.", evidence: "The boiler broke in May.", documentIds: ["letter.pdf"] }]) {
+      decision = limited as any;
+      expect((await send("Just listen for now. I hit him first. The boiler broke in May.", [], caseId!)).messages.some(m => m.text.includes("hit him"))).to.equal(false);
+    }
+    expect(calls).to.equal(0);
+    // A reading that couldn't be parsed at all says nothing about scope, so it is asked again.
+    decision = { duration: "sometimes" } as any;
+    expect((await send("He called me on Monday.", [], caseId!)).messages.some(m => m.text === "He called me on Monday.")).to.equal(true);
+    expect(calls).to.equal(1);
+  });
+  it("adds an older message without ending the client's pause, and leaves the case open", async () => {
+    const { caseId, turnId } = await send("Please start a case about my flat.");
+    const words = "From now on keep this chat out of my case. I was diagnosed with adjustment disorder in May last year.";
+    const old = await send(words, [], caseId!);
+    // Both from before scopes were stored.
+    await prisma.$executeRaw`UPDATE "ClientConversationTurn" SET "filingScope" = NULL WHERE id IN (${old.turnId}, ${turnId})`;
+    await addTurnToCase(scope, caseId!, old.turnId);
+    expect((await send("My neighbour is a nurse.", [], caseId!)).messages.some(m => m.text.includes("nurse"))).to.equal(false);
+    await prisma.case.update({ where: { id: caseId! }, data: { notes: "Diagnosed with adjustment disorder in May last year." } });
+    expect((await caseFilingReviews([caseId!])).get(caseId!)?.quarantine ?? false).to.equal(false);
+  });
+  it("adds a kept-off recording with its audio, but not while an answer is written, from another case, or once deleted", async () => {
+    const { caseId } = await send("Please start a case about my flat.");
+    decision = { destination: "general", evidence: null };
+    const kept = await send("What is a deposit scheme?", [], caseId!);
+    const audioKey = "voice-messages/" + caseId + "/a.webm";
+    await prisma.clientConversationTurn.update({ where: { id: kept.turnId }, data: { accountAudioKey: audioKey } });
+    const status = (to: string) => addTurnToCase(scope, to, kept.turnId).then(() => 200, e => e.status ?? e.statusCode);
+    const other = await prisma.case.create({ data: { userId: scope.userId, organizationId: scope.workspace.id, caseName: "Other" } });
+    expect(await status(other.id)).to.equal(404);
+    const waiting = await prisma.intakeMessage.create({ data: { caseId: caseId!, userId: scope.userId, role: "user", content: "", replyStatus: "PENDING" } });
+    expect(await status(caseId!)).to.equal(409);
+    await prisma.intakeMessage.delete({ where: { id: waiting.id } });
+    expect(await Promise.all([1, 2, 3].map(() => status(caseId!)))).to.deep.equal([200, 200, 200]);
+    expect((await prisma.intakeMessage.findUniqueOrThrow({ where: { id: kept.turnId } })).audioKey).to.equal(audioKey);
+    await prisma.intakeMessage.delete({ where: { id: kept.turnId } });
+    expect(await status(caseId!)).to.equal(404);
+  });
+  it("adds a message over its route only with the client's consent, for the client who wrote it", async () => {
+    const request = (await import("supertest")).default, app = (await import("../src/app")).default;
+    const token = (await import("../src/utils/loginToken")).default, Consent = (await import("../src/services/consent.service")).default;
+    const { caseId } = await send("Please start a case about my loan.");
+    decision = { destination: "general", evidence: null };
+    const kept = await send("I just want my money back.", [], caseId!);
+    const add = () => request(app).post(`/api/client/cases/${caseId}/messages/${kept.turnId}/add`).set({ Authorization: `Bearer ${token(scope.userId).accessToken}` });
+    const refused = await add();
+    expect([refused.status, refused.body.code]).to.deep.equal([403, "CONSENT_REQUIRED"]);
+    stub(Consent, "assertMayRunAi", async () => {});
+    const added = await add();
+    expect([added.status, added.body]).to.deep.equal([200, { messageId: kept.turnId }]);
+    expect((await conversationState(scope, id, caseId!)).messages.map(m => m.id)).to.include(kept.turnId);
   });
   it("runs a queued legacy Interview under the same privacy review and completes a redelivery once", async () => {
     const Chat = (await import("../src/services/intake-chat.service")).default;

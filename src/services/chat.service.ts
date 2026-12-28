@@ -8,6 +8,8 @@ import DocumentRepo from "../repositories/document.repository";
 import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import CaseSvc from "./case.service";
 import CaseAreaSvc from "./case-area.service";
+import ChatTerminalEditSvc, { type ProposeOutcome } from "./chat-terminal-edit.service";
+import type { ProposedEdit } from "../types/proposed-edit";
 import CaseAccess from "../utils/case-access";
 import DocumentChunkSvc from "./document-chunk.service";
 import TranscriptionChunkSvc from "./transcription-chunk.service";
@@ -21,6 +23,10 @@ import HttpError from "../utils/http-error";
 import { consultationInWorkspace } from "../utils/consultation-scope";
 import logger from "../utils/logger";
 import { runInLlmUsageScope } from "../lib/llm-usage-scope";
+import { runInAiMaskScope } from "../lib/ai-mask-scope";
+import type { PersonalNumberType } from "../utils/personal-number-mask";
+import OrganizationAiSettingsSvc from "./organization-ai-settings.service";
+import AiRedactionSvc from "./ai-redaction.service";
 import { extractTimeline, extractMindMap, stripStructuredBlocks, splitIntoTopics, MindMapItem, TimelineItem, AudioOverviewTurn, ReasoningExplanation, DecisionRecordsPayload, TraceStep, ConfidencePayload } from "../utils/response-parser";
 import { confidenceViewEnabled, remapConfidenceCitations } from "../utils/message-confidence";
 import { DocumentRef, redactDocumentIds, sanitizeDecisionRecords, decisionRecordsNeedSanitizing } from "../utils/document-references";
@@ -48,6 +54,7 @@ import ParticipantRepo from "../repositories/participant.repository";
 import { ChatGenerationJob, ChatGenerationSource, chatGenerationQueueFor } from "../queues/chat-generation.queue";
 import { getProxyFileUrl } from "../utils/s3";
 import CaseMindMapSvc from "./case-mind-map.service";
+import CaseSnapshotSvc from "./case-snapshot.service";
 import DamageClaimSvc, { type CaseDamagesChatContext } from "./damage-claim.service";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
@@ -58,6 +65,7 @@ import { chatWonderSessionKey, chatWonderRecapKey, trialSampleKey, titleCacheKey
 import { resolveRelatedCaseLibraryLinks, rewriteLegalCitationLinks } from "../utils/legal-citation-link-rewrite";
 import SecurityAuditSvc from "./security-audit.service";
 import { caseScope, firmScope, ownScope, type WorkspaceScope } from "../utils/workspace";
+import type { DraftRequest } from "../types/draft-request";
 
 /** How a running chat turn is stopped — see ChatSvc.processChatGenerationJob/cancelChatGeneration. */
 interface GenerationControl {
@@ -112,7 +120,11 @@ export interface AssistantTurnPayload {
    * hrefs; remapped to the saved links in persistAssistantTurn. */
   confidence?: ConfidencePayload;
   draftedDocument?: { content: string; format: "docx" | "pdf"; documentType?: string; documentName?: string };
+  /** The "Draft a document" template this turn was asked for, kept on the stored draft. */
+  draftTemplateKey?: string;
   researchSteps?: TraceStep[];
+  /** A Terminal edit this turn offers on a confirm card (ChatTerminalEditSvc), and the case it is for. */
+  proposedEdit?: { caseId: string; proposal: ProposedEdit };
 }
 
 export default class ChatSvc {
@@ -476,7 +488,19 @@ export default class ChatSvc {
     caseDocumentId?: string,
     caseId?: string,
     documentIds?: string[],
-    { source = "lawyer", uiLanguage }: { source?: ChatGenerationSource; uiLanguage?: string } = {},
+    {
+      source = "lawyer",
+      uiLanguage,
+      draftRequest,
+      displayText,
+    }: {
+      source?: ChatGenerationSource;
+      uiLanguage?: string;
+      draftRequest?: DraftRequest;
+      /** What the chat shows as the user's message, when it differs from what the model reads (the
+       * "Draft a document" menu, whose instruction names the tool to use). The model gets userInput. */
+      displayText?: string;
+    } = {},
   ): Promise<{ messageId: string; sessionId: string; replyStatus: "PENDING" }> {
     const t0 = Date.now();
     logger.info("Chat: enqueueChatGeneration started", { consultationId });
@@ -524,7 +548,7 @@ export default class ChatSvc {
     const userMessage = await ChatRepo.createMessage(
       consultationId,
       "user",
-      userInput,
+      displayText ? maskResidentNumbers(displayText, tenantCode) : userInput,
       userId,
       undefined,
       undefined,
@@ -550,6 +574,7 @@ export default class ChatSvc {
       caseDocumentId,
       effectiveCaseId: effectiveCaseId ?? null,
       ...(uiLanguage ? { uiLanguage } : {}),
+      ...(draftRequest ? { draftRequest } : {}),
       source,
       enqueuedAt: Date.now(),
     });
@@ -615,10 +640,26 @@ export default class ChatSvc {
     try {
       // Every LLM call under the turn (Chat Wonder, Jev, the embeddings that rank its documents) is
       // recorded against the turn's user, organization and consultation: a queue worker has no request.
-      await runInLlmUsageScope(
-        { userId: job.userId, organizationId: job.organizationId, caseId: job.effectiveCaseId ?? undefined, consultationId: job.consultationId },
-        () => ChatSvc.runChatGenerationJob(job, control),
-      );
+      // What is sent to the model has PH ID numbers hidden (unless the firm switched that off);
+      // the tally of what was hidden is kept as counts against this turn (AiRedactionCount).
+      const tally = new Map<PersonalNumberType, number>();
+      const phIdMasking = await OrganizationAiSettingsSvc.phIdMasking(job.organizationId);
+      try {
+        await runInAiMaskScope({ tenantCode: job.tenantCode, phIdMasking, tally }, () =>
+          runInLlmUsageScope(
+            { userId: job.userId, organizationId: job.organizationId, caseId: job.effectiveCaseId ?? undefined, consultationId: job.consultationId },
+            () => ChatSvc.runChatGenerationJob(job, control),
+          ),
+        );
+      } finally {
+        await AiRedactionSvc.recordTurn({
+          tally,
+          userId: job.userId,
+          caseId: job.effectiveCaseId,
+          consultationId: job.consultationId,
+          messageId: job.jobId,
+        });
+      }
     } finally {
       clearInterval(cancelPoll);
       ChatSvc.activeGenerations.delete(job.jobId);
@@ -826,6 +867,18 @@ export default class ChatSvc {
           return "";
         })
       : "";
+    // Every pane of the case's Terminal as it stands now, the lawyer's own edits included, so the
+    // answer works from what they see beside the chat. Best-effort, like the map changes above.
+    const terminalContext = caseRecord
+      ? await CaseSnapshotSvc.chatDigest(caseRecord.id, userId).catch((err) => {
+          logger.warn("Chat: Terminal digest unavailable, sending the turn without it", {
+            err,
+            consultationId,
+            caseId: caseRecord?.id,
+          });
+          return "";
+        })
+      : "";
 
     // Grounding priority:
     // 1. Explicit caseDocumentId on this message (single-doc ranking) — only if it belongs
@@ -902,7 +955,17 @@ export default class ChatSvc {
     // this is a no-op (empty string, no added latency) whenever the flag is off. One Jev call
     // answers both questions — urgency and intent (what the user is asking for: advice, a
     // document, a pleading, document analysis, research, paralegal work).
-    const triage = await triageMessage(userInput);
+    // Read alongside triage, so a turn pays no extra wait for it: whether the message asks to
+    // change one of the case's Terminal panes. Only on the case's own chat (never a chat that just
+    // points at the case), and a no-op unless USE_CHAT_TERMINAL_EDITS is on.
+    const editCaseId = caseRecord && consultation.caseId === caseRecord.id ? caseRecord.id : null;
+    // The read gets a head start of a few seconds; past that the reply starts anyway (told only
+    // that a card may follow), and the card is saved with the reply once the read is done.
+    const editRead: Promise<ProposeOutcome> = editCaseId
+      ? ChatTerminalEditSvc.propose({ caseId: editCaseId, userId, message: userInput, tenantCode, consultationId })
+      : Promise.resolve<ProposeOutcome>({ kind: "none" });
+    const [triage, editEarly] = await Promise.all([triageMessage(userInput), ChatTerminalEditSvc.headStart(editRead)]);
+    const editContext = ChatTerminalEditSvc.contextFor(editEarly);
     // "Is anything actually attached?" for the missing-attachment guard: documents sent with this
     // message, ranked case/consultation chunks, pasted document_context, or transcript chunks all
     // count. Only looked up when Jev says the message depends on a document, so the routine path
@@ -920,10 +983,12 @@ export default class ChatSvc {
     // problem this replaces. The sender's own preferredLanguage is the tie-breaker when Jev is
     // unsure, so an uncertain read never silently forces English on a non-English speaker; it is
     // only looked up on turns that were actually triaged.
-    const senderPreferredLanguage = triage
+    // The sender's UI language, when the client sent one, decides outright: the reply is written in
+    // the language the lawyer is reading the app in, whatever language this message was typed in.
+    const senderPreferredLanguage = triage && !job.uiLanguage
       ? await AuthRepo.findPreferredLanguage(userId).catch(() => null)
       : undefined;
-    const replyLanguage = resolveReplyLanguage(triage, senderPreferredLanguage);
+    const replyLanguage = job.uiLanguage ?? resolveReplyLanguage(triage, senderPreferredLanguage);
     // Separate from replyLanguage: decisions and reasoning follow the UI language, not the language
     // this one message happened to be typed in.
     const analysisLanguage = await resolveAnalysisLanguage({ uiLanguage: job.uiLanguage, caseId: effectiveCaseId, tenantCode });
@@ -978,7 +1043,7 @@ export default class ChatSvc {
       return undefined;
     });
 
-    const resolvedContext = [trialRecap, caseContext, mindMapChangesContext, documentContext, groundingContext, transcriptContext, triageContext]
+    const resolvedContext = [trialRecap, caseContext, terminalContext, mindMapChangesContext, documentContext, groundingContext, transcriptContext, triageContext, editContext]
       .filter(Boolean)
       .join("\n\n");
     logger.info("Chat: grounding/RAG context resolved", {
@@ -987,6 +1052,8 @@ export default class ChatSvc {
       caseDocumentChunks: grounding?.caseDocumentIds.length ?? 0,
       transcriptChunks: transcriptGrounding?.transcriptionIds.length ?? 0,
       mindMapChangesChars: mindMapChangesContext.length,
+      terminalChars: terminalContext.length,
+      terminalEdit: editEarly.kind,
       urgent: triage?.urgent ?? false,
       intent: triage?.intent ?? null,
       contextChars: resolvedContext.length,
@@ -1143,6 +1210,7 @@ export default class ChatSvc {
               mindMapContext: mindMapContext || undefined,
               caseDamages,
               onStage,
+              ...(job.draftRequest ? { draftRequest: job.draftRequest } : {}),
               // A question is traced as "chat"; the mind map and audio overview triggers, which go
               // through this same path, are traced under their own names.
               trace: {
@@ -1242,6 +1310,9 @@ export default class ChatSvc {
       );
     }
 
+    // Done by now unless the read is slower than the whole reply; it never rejects and gives up on
+    // its own (ChatTerminalEditSvc.proposeTimeoutMs).
+    const editOutcome = await editRead;
     const assistantTurnPayload: AssistantTurnPayload = {
       consultationId,
       parentMessageId,
@@ -1257,7 +1328,9 @@ export default class ChatSvc {
       decisions: streamedDecisions,
       confidence: streamedConfidence,
       draftedDocument: streamedDraftedDocument,
+      ...(job.draftRequest ? { draftTemplateKey: job.draftRequest.templateKey } : {}),
       researchSteps: streamedResearchSteps,
+      ...(editCaseId && editOutcome.kind === "proposed" && { proposedEdit: { caseId: editCaseId, proposal: editOutcome.proposal } }),
     };
 
     // A Stop on another instance may not have reached this job's abort signal yet (the poll runs
@@ -1597,6 +1670,11 @@ export default class ChatSvc {
           fileId: file.id,
           documentType: p.draftedDocument.documentType,
           documentName: p.draftedDocument.documentName,
+          // The draft's own text, kept so it can be checked and re-exported later (plan task 11.3):
+          // the rendered file alone can't be read back.
+          content: p.draftedDocument.content,
+          format: p.draftedDocument.format,
+          templateKey: p.draftTemplateKey ?? null,
         });
       } catch (err) {
         logger.error("Failed to render/persist generated document", { err, messageId: assistantMessage.id });
@@ -1608,6 +1686,12 @@ export default class ChatSvc {
       });
     }
     if (p.relatedCases.length) await ChatRepo.saveRelatedCases(assistantMessage.id, p.relatedCases);
+    // The confirm card for a Terminal edit this turn offered. Same anchor as the other extras.
+    if (p.proposedEdit) {
+      await ChatTerminalEditSvc.save(assistantMessage.id, p.proposedEdit.caseId, p.proposedEdit.proposal).catch((err) => {
+        logger.error("Failed to persist proposed Terminal edit", { err, messageId: assistantMessage.id });
+      });
+    }
 
     await ChatRepo.setReplyStatus(p.parentMessageId, "DONE", { clearPendingContent: true }).catch((err) => {
       logger.error("Message persistence: failed to mark parent message DONE", {
@@ -1691,6 +1775,8 @@ export default class ChatSvc {
       onStage?: (stage: ChatWonderStage) => void;
       /** Set on a real user turn: records its customer-facing trace for the Terminal's trace pane. */
       trace?: TraceTurn;
+      /** The "Draft a document" request, sent as chat-wonder's draft_request. */
+      draftRequest?: DraftRequest;
     },
   ) {
     // Map fields only on a turn that asked for a map; the damages model on any case turn.
@@ -1700,6 +1786,7 @@ export default class ChatSvc {
       ...(extras?.caseDamages ? { caseDamages: extras.caseDamages } : {}),
       ...(extras?.onStage ? { onStage: extras.onStage } : {}),
       ...(extras?.trace ? { traceTurnId: extras.trace.turnId } : {}),
+      ...(extras?.draftRequest ? { draftRequest: extras.draftRequest } : {}),
       // The turn's LlmUsage row (epic #399). A real user turn names its user, organization and case
       // through its trace; the mind map and audio overview triggers are recorded under their own names.
       usage: {

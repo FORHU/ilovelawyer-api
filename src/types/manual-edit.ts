@@ -40,7 +40,8 @@ export type ManualEditKind =
   | "theoryAssumption"
   | "theoryQuestion"
   | "narrative"
-  | "mapPoint";
+  | "mapPoint"
+  | "caseDetails";
 
 export type ManualEditAction =
   | "added"
@@ -62,7 +63,8 @@ export type ManualEditAction =
   | "unconfirmed"
   | "recomputed"
   | "expanded"
-  | "reverted";
+  | "reverted"
+  | "restored";
 
 export type ManualEditValue = string | number | boolean | null;
 
@@ -81,4 +83,6 @@ export interface ManualEditEntry {
   action: ManualEditAction;
   label: string;
   changes?: ManualEditChange[];
+  /** The chat reply that proposed this edit, when it was applied from the case chat. */
+  sourceMessageId?: string | null;
 }

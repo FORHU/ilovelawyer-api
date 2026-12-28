@@ -67,6 +67,16 @@ const questionsLimiter = rateLimit({
   message: { message: "That's a lot of tries just now. Wait a few minutes, then carry on with your questions." },
 });
 
+// Starting a case's proof suggestions writes them with the AI once; after that a start is a plain
+// read. Its own budget, apart from the questions', so a client who just went through the questions
+// isn't refused here, and a code so the app can say why (client#412). Rate limits keyed per account.
+export const evidenceLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 30,
+  keyGenerator: (req) => req.user.userId,
+  message: { message: "You've asked for suggestions a lot just now. Wait a few minutes and try again.", code: "EVIDENCE_RATE_LIMITED" },
+});
+
 // A typed or spoken answer can ask the AI whether it's complete. Generous: a case has at most six
 // questions and their follow-ups.
 const answersLimiter = rateLimit({
@@ -176,7 +186,7 @@ router.patch("/cases/:caseId/evidence/drafts/:draftId/note", asyncHandler(Client
 router.post("/cases/:caseId/evidence/drafts/:draftId/confirm", asyncHandler(ClientCaseCtrl.confirmEvidenceDraft));
 router.delete("/cases/:caseId/evidence/drafts/:draftId", asyncHandler(ClientCaseCtrl.removeEvidenceDraft));
 router.get("/cases/:caseId/evidence-suggestions", asyncHandler(ClientCaseCtrl.evidence));
-router.post("/cases/:caseId/evidence-suggestions", requireClientIntake, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.startEvidence));
+router.post("/cases/:caseId/evidence-suggestions", requireClientIntake, requireConsent("AI_PROCESSING"), evidenceLimiter, asyncHandler(ClientCaseCtrl.startEvidence));
 router.patch("/cases/:caseId/evidence-suggestions/:suggestionId", asyncHandler(ClientCaseCtrl.dismissEvidence));
 // Done reads the case again (the intake reading), so it needs AI-processing consent.
 router.post("/cases/:caseId/evidence/done", requireClientIntake, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.evidenceDone));
@@ -206,6 +216,7 @@ router.post("/cases/:caseId/questions/conversation", requireClientIntake, requir
 router.post("/cases/:caseId/questions/skip", requireClientIntake, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.skipQuestion));
 router.get("/cases/:caseId", asyncHandler(ClientCaseCtrl.get));
 router.patch("/cases/:caseId", asyncHandler(ClientCaseCtrl.update));
+router.put("/cases/:caseId/chosen-lawyer", asyncHandler(ClientCaseCtrl.chooseLawyer));
 router.delete("/cases/:caseId", asyncHandler(ClientCaseCtrl.remove));
 router.post("/cases/:caseId/archive", asyncHandler(ClientCaseCtrl.archive));
 router.post("/cases/:caseId/unarchive", asyncHandler(ClientCaseCtrl.unarchive));
@@ -214,6 +225,7 @@ router.post("/cases/:caseId/messages", requireClientIntake, chatLimiter, require
 // Stop an answer and delete a message (#568). Neither asks the AI anything,
 // so neither needs AI-processing consent.
 router.post("/cases/:caseId/messages/:messageId/cancel", asyncHandler(ClientCaseCtrl.cancelMessage));
+router.post("/cases/:caseId/messages/:messageId/add", requireClientIntake, chatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.addMessage));
 router.delete("/cases/:caseId/messages/:messageId", asyncHandler(ClientCaseCtrl.deleteMessage));
 router.post("/cases/:caseId/voice-messages/presign", requireClientIntake, asyncHandler(ClientCaseCtrl.presignVoiceMessage));
 router.post("/cases/:caseId/voice-messages", requireClientIntake, chatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendVoiceMessage));

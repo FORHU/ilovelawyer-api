@@ -43,8 +43,8 @@ export async function startTranscribeJob(
   const mediaFormat = getMediaFormat(s3Key);
   const params: any = {
     TranscriptionJobName: jobName,
-    IdentifyLanguage: true,
-    LanguageOptions: languageOptions,
+    // AWS identifies a language among two or more; a single one is simply stated.
+    ...(languageOptions.length === 1 ? { LanguageCode: languageOptions[0] } : { IdentifyLanguage: true, LanguageOptions: languageOptions }),
     Media: { MediaFileUri: `s3://${AWS_S3_BUCKET}/${s3Key}` },
     ...(speakerLabels ? { Settings: { ShowSpeakerLabels: true, MaxSpeakerLabels: 10 } } : {}),
   };

@@ -79,6 +79,11 @@ export default class DamageClaimRepo {
     await prisma.damageClaimDismissal.upsert({ where: { caseId_key: { caseId, key } }, create: { caseId, key }, update: {} });
   }
 
+  /** Forgets a dismissal — the item it was made for has been put back. */
+  static async undismiss(caseId: string, key: string) {
+    await prisma.damageClaimDismissal.deleteMany({ where: { caseId, key } });
+  }
+
   static async listDismissedKeys(caseId: string): Promise<Set<string>> {
     const rows = await prisma.damageClaimDismissal.findMany({ where: { caseId }, select: { key: true } });
     return new Set(rows.map((r) => r.key));

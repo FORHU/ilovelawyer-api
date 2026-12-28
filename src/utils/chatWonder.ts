@@ -1,9 +1,11 @@
 import type { AudioOverviewLanguage } from "@prisma/client";
-import { maskResidentNumbers } from "./kr-resident-number";
+import type { DraftRequest } from "../types/draft-request";
+import { maskForAi } from "./personal-number-mask";
 import type { CaseDamagesChatContext } from "../services/damage-claim.service";
 import axios from "axios";
 import WebSocket from "ws";
 import { routingTenantHeaders } from "./routing-tenant-headers";
+import { runInAiMaskScope } from "../lib/ai-mask-scope";
 import { resolveLawyerTierPin } from "../lib/lawyer-tier-action";
 import { CHAT_WONDER_API_URL, CHAT_WONDER_WS_URL } from "../config";
 import HttpError from "./http-error";
@@ -80,7 +82,7 @@ async function manifestFor(caseDocumentIds: string[], tenantCode?: TenantCode): 
   if (!caseDocumentIds.length) return [];
   try {
     const docs = await DocumentRepo.findManifestByIds(caseDocumentIds);
-    return docs.map((d) => ({ id: d.id, name: maskResidentNumbers(d.name, tenantCode), category: d.category ? maskResidentNumbers(d.category, tenantCode) : null }));
+    return docs.map((d) => ({ id: d.id, name: maskForAi(d.name, tenantCode), category: d.category ? maskForAi(d.category, tenantCode) : null }));
   } catch (err) {
     logger.warn("Chat Wonder case document manifest lookup failed", { err });
     return [];
@@ -148,7 +150,7 @@ export async function callChatWonderRest(
     usage?: ChatWonderUsageOptions;
   },
 ): Promise<{ response?: string; intermediate_response?: string; source_metadata?: unknown; reasoning?: ReasoningExplanation }> {
-  prompt = maskResidentNumbers(prompt, tenantCode);
+  prompt = maskForAi(prompt, tenantCode);
   const resolved = normalizeGrounding(grounding);
   const payload: {
     client_app: boolean;
@@ -278,7 +280,7 @@ export async function categorizeDocument(
   try {
     const route = await documentRouting(usage?.userId);
     const { data } = await axios.post(`${CHAT_WONDER_API_URL}/api/legal/categorize-document`, {
-      text, filename, ...route.fields,
+      text: maskForAi(text, route.fields.jurisdiction ?? null), filename: maskForAi(filename, route.fields.jurisdiction ?? null), ...route.fields,
     }, { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS });
     category = typeof data?.category === "string" ? data.category.trim() : "";
     success = true;
@@ -425,7 +427,7 @@ export async function suggestNextEvidence(
     const route = await documentRouting(usage?.userId);
     const { data } = await axios.post(
       `${CHAT_WONDER_API_URL}/api/legal/suggest-next-evidence`,
-      { ...route.fields, gaps: gaps.map((g) => ({ id: g.id, label: g.label, detail: g.detail ?? null })) },
+      { ...route.fields, gaps: gaps.map((g) => ({ id: g.id, label: maskForAi(g.label, route.fields.jurisdiction ?? null), detail: g.detail ? maskForAi(g.detail, route.fields.jurisdiction ?? null) : null })) },
       { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS },
     );
     if (!data?.success || !data.suggestion) return null;
@@ -533,7 +535,9 @@ export async function generateTitleViaWs(
     ws.onopen = () => {
       ws.send(JSON.stringify({
         type: "chat",
-        user_input: prompt,
+        // Masked but not counted: the title prompt repeats earlier messages, so counting it would
+        // show numbers from past turns under this turn's reply.
+        user_input: runInAiMaskScope({ tally: undefined }, () => maskForAi(prompt)),
         session_id: sessionId,
         use_full_legal_chain: false,
       }));
@@ -778,9 +782,12 @@ function streamChatWonderMessageOnce(
      * whose extra runs reliably longer than the generic budget (AudioOverviewSvc's
      * AUDIO_OVERVIEW_WAIT_MS; see its comment for the measured timings behind that number). */
     structuredDataWaitMs?: number;
+    /** Sent as `draft_request`: the "Draft a document" menu's request (DraftingSvc.request). chat-wonder
+     * forces its tool on the first model call. A chat-wonder build that doesn't know the field drops it. */
+    draftRequest?: DraftRequest;
   },
 ): Promise<ChatWonderStreamResult> {
-  userInput = maskResidentNumbers(userInput, tenantCode);
+  userInput = maskForAi(userInput, tenantCode);
   if (signal?.aborted) return Promise.reject(new GenerationCancelledError());
   return new Promise((resolve, reject) => {
     const streamStartedAt = Date.now();
@@ -943,6 +950,7 @@ function streamChatWonderMessageOnce(
             mind_map_requested?: boolean;
             case_mind_map_context?: string;
             skip_legal_verify?: boolean;
+            draft_request?: Pick<DraftRequest, "tool" | "document_type" | "pleading_type">;
             case_damages?: unknown;
             trace_turn_id?: string;
           } = {
@@ -953,7 +961,7 @@ function streamChatWonderMessageOnce(
             ...(caseId && { case_id: caseId }),
           };
           if (documentContext) {
-            payload.document_context = maskResidentNumbers(documentContext, tenantCode);
+            payload.document_context = maskForAi(documentContext, tenantCode);
           }
           if (replyLanguage) {
             payload.reply_language = replyLanguage;
@@ -977,21 +985,28 @@ function streamChatWonderMessageOnce(
           if (opts?.skipLegalVerify) {
             payload.skip_legal_verify = true;
           }
+          if (opts?.draftRequest) {
+            // Only which tool to force: chat-wonder reads nothing else, and the form's values are
+            // already in user_input, where they are masked like the rest of the message. Sending
+            // them here as well would carry them past that masking.
+            const { tool, document_type, pleading_type } = opts.draftRequest;
+            payload.draft_request = { tool, ...(document_type && { document_type }), ...(pleading_type && { pleading_type }) };
+          }
           if (opts?.caseDamages) {
             const damages = opts.caseDamages;
             payload.case_damages = tenantCode === "KR" ? {
               ...damages,
-              pendingEvidence: damages.pendingEvidence.map(text => maskResidentNumbers(text, tenantCode)),
-              heads: damages.heads.map(head => ({ ...head, category: maskResidentNumbers(head.category, tenantCode),
-                label: maskResidentNumbers(head.label, tenantCode), basis: head.basis && maskResidentNumbers(head.basis, tenantCode),
-                pendingEvidence: head.pendingEvidence && maskResidentNumbers(head.pendingEvidence, tenantCode) })),
+              pendingEvidence: damages.pendingEvidence.map(text => maskForAi(text, tenantCode)),
+              heads: damages.heads.map(head => ({ ...head, category: maskForAi(head.category, tenantCode),
+                label: maskForAi(head.label, tenantCode), basis: head.basis && maskForAi(head.basis, tenantCode),
+                pendingEvidence: head.pendingEvidence && maskForAi(head.pendingEvidence, tenantCode) })),
             } : damages;
           }
           if (opts?.traceTurnId) {
             payload.trace_turn_id = opts.traceTurnId;
           }
           if (opts?.mindMapContext) {
-            payload.case_mind_map_context = maskResidentNumbers(opts.mindMapContext, tenantCode);
+            payload.case_mind_map_context = maskForAi(opts.mindMapContext, tenantCode);
           }
           // Always send case_document_ids (including []) so chat-wonder replaces
           // session-scoped active_case_documents instead of keeping prior-case docs.
@@ -1000,7 +1015,7 @@ function streamChatWonderMessageOnce(
           if (resolved) {
             if (chunkIds.length) payload.case_document_chunk_ids = chunkIds;
             payload.case_document_manifest = manifest;
-            if (fullTexts.length) payload.case_document_texts = fullTexts.map(doc => ({ ...doc, name: maskResidentNumbers(doc.name, tenantCode), text: maskResidentNumbers(doc.text, tenantCode) }));
+            if (fullTexts.length) payload.case_document_texts = fullTexts.map(doc => ({ ...doc, name: maskForAi(doc.name, tenantCode), text: maskForAi(doc.text, tenantCode) }));
           }
           // What this call sent the model, for its usage row (LlmUsage): the text fields, not the ids.
           if (opts?.usageProbe) {

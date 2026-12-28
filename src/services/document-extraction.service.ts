@@ -13,6 +13,8 @@ import { probeS3Video } from "../utils/video-split";
 import { audioJobSettings, createMediaConvertJob, getMediaConvertJob, isMediaConvertConfigured, requestTokenFor } from "../lib/mediaconvert";
 import VideoAnalysisSvc from "./video-analysis.service";
 import VideoAnalysisRepo from "../repositories/video-analysis.repository";
+import { isRecording, RECORDING_LANGUAGES, RECORDINGS_CATEGORY } from "../utils/recording";
+import { isTenantCode } from "../types/tenant-code";
 import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
 import { embedTexts, isRateLimit } from "../utils/embedding";
 import { categorizeDocument, describeImage, extractEvidenceFacts } from "../utils/chatWonder";
@@ -23,13 +25,6 @@ import LlmUsageSvc from "./llm-usage.service";
 import ConsentSvc from "./consent.service";
 import GraphifyEventsSvc from "./graphify-events.service";
 import ClientJobNoticesSvc from "./client-job-notices.service";
-
-/** mp3/mp4 evidence — transcribed via AWS Transcribe rather than text-extracted. */
-function isMediaDocument(mimeType?: string | null, filename?: string): boolean {
-  if (mimeType && MEDIA_DOCUMENT_MIME_TYPES.includes(mimeType)) return true;
-  const ext = filename?.split(".").pop()?.toLowerCase();
-  return !!ext && MEDIA_DOCUMENT_EXTENSIONS.includes(ext);
-}
 
 /**
  * Transcribes mp3/mp4 evidence. Music, sound effects and silent screen recordings complete
@@ -54,7 +49,12 @@ export function failureReasonOf(err: unknown, stage: "read" | "transcribe"): Doc
  * removed after. Nothing is downloaded: the track is found from the file's header in S3, and
  * MediaConvert reads and writes S3 itself. A file with no audio track has no transcript to make.
  * Returns null for any other file. */
-export async function transcribeExtractedAudio(s3Key: string, documentId: string, filename: string): Promise<string | null> {
+export async function transcribeExtractedAudio(
+  s3Key: string,
+  documentId: string,
+  filename: string,
+  languageOptions?: string[],
+): Promise<string | null> {
   const ext = filename.split(".").pop()?.toLowerCase() ?? "";
   if (!VIDEO_AUDIO_EXTRACT_EXTENSIONS.includes(ext)) return null;
   if (!isMediaConvertConfigured()) {
@@ -72,7 +72,7 @@ export async function transcribeExtractedAudio(s3Key: string, documentId: string
   const jobId = await createMediaConvertJob(audioJobSettings(s3UriForKey(s3Key), s3UriForKey(audioBase)), `${documentId}:audio:${probe.etag ?? s3Key}`, { documentId });
   try {
     await waitForMediaConvert(jobId, documentId);
-    return (await transcribeS3Media(audioKey, `document-${documentId}`)).trim();
+    return (await transcribeS3Media(audioKey, `document-${documentId}`, { languageOptions })).trim();
   } finally {
     await deleteFromS3(audioKey).catch((err) => logger.warn("Document extraction: could not remove extracted audio", { err, documentId }));
   }
@@ -96,8 +96,12 @@ async function waitForMediaConvert(jobId: string, documentId: string): Promise<v
 
 const AUDIO_PULL_POLL_MS = 10_000;
 
-async function transcribeMedia(s3Key: string, documentId: string, filename: string): Promise<string> {
-  const transcript = ((await transcribeExtractedAudio(s3Key, documentId, filename)) ?? (await transcribeS3Media(s3Key, `document-${documentId}`))).trim();
+async function transcribeMedia(s3Key: string, documentId: string, filename: string, tenantCode: string | undefined): Promise<string> {
+  const languageOptions = isTenantCode(tenantCode) ? RECORDING_LANGUAGES[tenantCode] : undefined;
+  const transcript = (
+    (await transcribeExtractedAudio(s3Key, documentId, filename, languageOptions)) ??
+    (await transcribeS3Media(s3Key, `document-${documentId}`, { languageOptions }))
+  ).trim();
   if (transcript) return transcript;
   logger.info("Document extraction: media has no recognizable speech", { documentId, name: filename });
   return `[Audio/video file "${filename}" — no speech was detected, so there is no transcript to index.]`;
@@ -275,7 +279,7 @@ export default class DocumentExtractionSvc {
       // which the catch at the bottom resolves to ragStatus FAILED.
       // Everything else is streamed to a temp file rather than buffered (uploads have no size limit),
       // and the file is removed as soon as extraction is done with it.
-      const isMedia = isMediaDocument(doc.mimeType, doc.name);
+      const isMedia = isRecording(doc);
       const download = isMedia ? null : await downloadObjectToTempFile(doc.file.s3Key);
       const tDownloaded = Date.now();
       let extracted: Awaited<ReturnType<typeof extractPagesFromFile>>;
@@ -292,7 +296,7 @@ export default class DocumentExtractionSvc {
       } else {
         let text: string;
         try {
-          text = await transcribeMedia(doc.file.s3Key, documentId, doc.name);
+          text = await transcribeMedia(doc.file.s3Key, documentId, doc.name, tenantCode);
         } catch (err) {
           failureReason = failureReasonOf(err, "transcribe");
           throw err;
@@ -371,6 +375,9 @@ export default class DocumentExtractionSvc {
           category: doc.category,
         });
         categoryPromise = Promise.resolve(null);
+      } else if (isMedia) {
+        // Its text is what someone talks about ("my demand letter"), not what the file is.
+        categoryPromise = Promise.resolve(RECORDINGS_CATEGORY);
       } else {
         categoryPromise = categorizeDocument(leadingText(trimmedPages, 3000), doc.name, {
           userId: doc.userId,

@@ -358,7 +358,7 @@ describe("Client app cases", () => {
         };
       };
       const result = await ClientCaseSvc.listMessages(workspace, "u1", "case-1");
-      expect(calls.listMessages).to.deep.equal([workspace, "u1", "case-1"]);
+      expect(calls.listMessages).to.deep.equal([workspace, "u1", "case-1", false]);
       expect(result.replying).to.equal(true);
       expect(result.messages.map((m) => [m.id, m.role, m.replyStatus])).to.deep.equal([
         ["m1", "user", "DONE"],
@@ -836,12 +836,14 @@ describe("Client app cases", () => {
       "POST /cases/:caseId/questions/skip",
       "GET /cases/:caseId",
       "PATCH /cases/:caseId",
+      "PUT /cases/:caseId/chosen-lawyer",
       "DELETE /cases/:caseId",
       "POST /cases/:caseId/archive",
       "POST /cases/:caseId/unarchive",
       "GET /cases/:caseId/messages",
       "POST /cases/:caseId/messages",
       "POST /cases/:caseId/messages/:messageId/cancel",
+      "POST /cases/:caseId/messages/:messageId/add",
       "DELETE /cases/:caseId/messages/:messageId",
       "POST /cases/:caseId/voice-messages/presign",
       "POST /cases/:caseId/voice-messages",

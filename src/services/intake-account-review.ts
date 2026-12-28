@@ -1,14 +1,19 @@
-import type { IntakeItem } from "../types/client-intake";
+import type { IntakeItem, IntakeSource } from "../types/client-intake";
 import { INTAKE_FILE_TAG, type IntakeMessageInput } from "../utils/client-intake-extract";
+import { isClientAccount, isFormNote } from "../utils/intake-form-note";
+
+/** The case form's note was written first, so any message is later than it. */
+const FORM_NOTE_POSITION = -1;
 
 /** A verbatim clause can be accurately quoted and still be out of date. Only a later
  * client message can withdraw the client's own attribution. Documents keep their account. */
 export async function supersededAccountItems(items: IntakeItem[], messages: IntakeMessageInput[], generate: (prompt: string) => Promise<string>, messageOrder?: Map<string, number>) {
   const accounts = messages.filter(m => m.role === "user");
   const positions = messageOrder ?? new Map(accounts.map((m, i) => [m.id, i]));
-  const candidates = items.filter(item => item.sources.length && item.sources.every(s => s.kind === "CLIENT" && positions.has(s.messageId!)));
+  const positionOf = (source: IntakeSource) => isFormNote(source) ? FORM_NOTE_POSITION : positions.get(source.messageId!);
+  const candidates = items.filter(item => item.sources.length && item.sources.every(s => isClientAccount(s) && positionOf(s) !== undefined));
   const later = new Map(candidates.map(item => {
-    const index = Math.max(...item.sources.map(s => positions.get(s.messageId!)!));
+    const index = Math.max(...item.sources.map(s => positionOf(s)!));
     return [item.id, accounts.filter(m => (positions.get(m.id) ?? -1) > index)];
   }));
   const earlier = candidates.filter(item => later.get(item.id)!.length);

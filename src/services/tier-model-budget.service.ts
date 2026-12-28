@@ -4,7 +4,7 @@ import prisma from "../lib/prisma";
 import { signTierClaim, type TierModelClaim } from "../lib/tier-model-claim";
 import { requireTierModel, supportsLawyerTierModel, TIER_ACTION_LIMIT_MICROS, TIER_ACTION_TTL_SECONDS } from "../constants/tier-model.constants";
 import { LIVE_SUBSCRIPTION_STATUSES } from "../constants/plan-trial.constants";
-import { isDeepSeekModel } from "../constants/ai-model-policy.constants";
+import { isBedrockModel, isDeepSeekModel } from "../constants/ai-model-policy.constants";
 import { isTenantCode } from "../types/tenant-code";
 import HttpError from "../utils/http-error";
 import { inviteTrialRunning } from "../constants/lawyer-invite.constants";
@@ -172,7 +172,9 @@ export default class TierModelBudgetSvc {
         return { costMicros: call.settledMicros };
       }
       await tx.tierModelCall.update({ where: { id: call.id }, data: { settledMicros: costMicros, providerCostMicros } });
-      await tx.llmUsage.update({ where: { tierCallId: call.id }, data: { model: reportedModel, inputTokens: usage.inputTokens, cachedInputTokens: cached,
+      await tx.llmUsage.update({ where: { tierCallId: call.id }, data: { model: reportedModel,
+        // Chat Wonder's Bedrock backup served it (OpenAI out of credits): the same model, billed by Bedrock.
+        ...(isBedrockModel(reportedModel) ? { provider: "BEDROCK" as const } : {}), inputTokens: usage.inputTokens, cachedInputTokens: cached,
         outputTokens: usage.outputTokens, totalTokens: usage.inputTokens + usage.outputTokens, source: "REPORTED",
         estimatedCostUsd: costMicros / 1e6, success: usage.inputTokens + usage.outputTokens > 0 } });
       return { costMicros };

@@ -25,6 +25,8 @@ enum ApprovalStatus {
 
 model User {
   clientConversations ClientConversation[]
+  aiRedactionCounts AiRedactionCount[]
+  savedPrompts SavedPrompt[]
   lawyerAddendumAcceptances LawyerAddendumAcceptance[]
   id                   String    @id @default(uuid())
   // Always stored trimmed + lowercased (see normalizeEmail in src/utils/auth.utils.ts and the
@@ -210,6 +212,8 @@ model User {
   clientRequests              ClientRequest[]                  @relation("ClientRequestClient")
   // Requests a client sent to this lawyer by name, from the marketplace (ClientRequest.requestedLawyerId).
   requestedClientRequests     ClientRequest[]                  @relation("ClientRequestRequestedLawyer")
+  // Client cases that chose this lawyer before any request was sent (Case.chosenLawyerId).
+  chosenOnCases               Case[]                           @relation("CaseChosenLawyer")
   engagementMessages          EngagementMessage[]
   clientRequestClaims         ClientRequestClaim[]
   clientRequestPasses         ClientRequestPass[]
@@ -444,6 +448,7 @@ model Message {
   decisionRecords   MessageDecisionRecord?
   researchSteps     MessageResearchSteps?
   confidence        MessageConfidence?
+  proposedEdit      MessageProposedEdit?
   documents         Document[]
   generatedDocument MessageGeneratedDocument?
   groundingChecks   AnswerGroundingCheck[]
@@ -774,6 +779,12 @@ model MessageGeneratedDocument {
   fileId       String
   documentType String?
   documentName String?
+  // The draft's own text (markdown) and the format it was rendered in, kept so a draft can be
+  // read back after rendering (PH lawyer features plan, task 11.3). Null on drafts saved before.
+  content      String?  @db.Text
+  format       String?
+  // The "Draft a document" template it was asked for (constants/drafting-templates.ts), if any.
+  templateKey  String?
   createdAt    DateTime @default(now())
 
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
@@ -808,6 +819,26 @@ model MessageConfidence {
   createdAt DateTime @default(now())
 
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+}
+
+// A change to one Terminal pane item that the case chat offered under this reply (see
+// ChatTerminalEditSvc). Nothing changes until the lawyer presses Apply on the card; Undo then puts
+// it back. `caseId` is the case the reply was about, checked again on Apply. `payload` is the
+// ProposedEdit (src/types/proposed-edit.ts). `status` is kept outside it so Apply, Dismiss and
+// Undo can each claim the row atomically: proposed → applying → applied → undoing → undone, or
+// proposed → dismissed.
+model MessageProposedEdit {
+  id        String   @id @default(uuid())
+  messageId String   @unique
+  caseId    String
+  status    String   @default("proposed")
+  payload   Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([caseId])
 }
 
 // The customer-facing explanation log (the Terminal's "trace" pane): one row per plain-language
@@ -1087,6 +1118,7 @@ enum ClientSide {
 
 model Case {
   clientConversation ClientConversation?
+  aiRedactionCounts AiRedactionCount[]
   conversationFilings ClientConversationTurn[]
   clientUploadReceipts ClientUploadReceipt[]
   approvedHandoff ApprovedHandoff?
@@ -1147,11 +1179,16 @@ model Case {
   readySetFingerprint   String?
   findingsFormatVersion Int?
   clientSide            ClientSide?
+  /// Client app only: the lawyer the client chose before the case existed (Find a lawyer), offered by
+  /// name until a request is sent or they go another way (ilovelawyer-client#394). The lawyer isn't
+  /// told. ClientRequest.requestedLawyerId is who a request was sent to.
+  chosenLawyerId        String?
   createdAt             DateTime                 @default(now())
   updatedAt             DateTime                 @updatedAt
 
   user                        User?                        @relation(fields: [userId], references: [id], onDelete: SetNull)
   organization                Organization?                @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  chosenLawyer                User?                        @relation("CaseChosenLawyer", fields: [chosenLawyerId], references: [id], onDelete: SetNull)
   documents                   Document[]
   parties                     Party[]
   consultations               Consultation[]
@@ -1212,6 +1249,7 @@ model Case {
   @@index([organizationId])
   @@index([organizationId, status])
   @@index([copiedFromCaseId])
+  @@index([chosenLawyerId])
 }
 
 enum AudioOverviewLanguage {
@@ -4073,6 +4111,10 @@ model CaseManualEdit {
   label     String
   // [{ field, from?, to? }]: short values keep from/to; long text only names the field.
   changes   Json?
+  // The assistant reply whose proposed change this edit applied (or undid) from the case chat;
+  // null for an edit made in the pane itself. Not a foreign key, like DecisionRecord's: a deleted
+  // message just leaves the edit without a source.
+  sourceMessageId String?
   createdAt DateTime @default(now())
 
   case  Case  @relation(fields: [caseId], references: [id], onDelete: Cascade)
@@ -4254,10 +4296,83 @@ model Organization {
   clientRequestClaims ClientRequestClaim[]
   billing             OrganizationBilling?
   charges             OrganizationCharge[]
+  aiSettings          OrganizationAiSettings?
+  savedPrompts        SavedPrompt[]
 
   @@index([createdById])
   @@index([tenantId])
   @@index([status, deletionScheduledAt])
+}
+
+// A firm's AI settings (PH lawyer features plan, feature 13; feature 14 adds its policy fields
+// here). For now only whether PH ID numbers are hidden before text goes to an AI model, which is
+// on with no row. Owners and admins change it on the Organization page.
+model OrganizationAiSettings {
+  organizationId String   @id
+  maskPhIds      Boolean  @default(true)
+  updatedById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}
+
+// How many ID numbers of each kind were hidden from one AI call before it left the API (feature
+// 13.4), e.g. { "TIN": 2, "SSS": 1 }. Counts only: the hidden values are never stored. messageId is
+// the user's chat message whose turn it was.
+model AiRedactionCount {
+  id             String   @id @default(uuid())
+  caseId         String?
+  consultationId String?
+  messageId      String?
+  documentId     String?
+  userId         String
+  feature        String
+  counts         Json
+  createdAt      DateTime @default(now())
+
+  user User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  case Case? @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([caseId])
+  @@index([consultationId])
+  @@index([messageId])
+  @@index([userId])
+}
+
+enum SavedPromptScope {
+  PERSONAL
+  FIRM
+}
+
+enum SavedPromptUse {
+  CHAT
+  DRAFT
+}
+
+// A prompt a lawyer saves to start a chat (or, later, a draft) from (PH lawyer features plan,
+// feature 15). PERSONAL is the author's own; FIRM is shared with everyone in organizationId.
+// The author, or a firm's OWNER or ADMIN, changes a firm prompt. Archived rows stay, hidden.
+model SavedPrompt {
+  id             String           @id @default(uuid())
+  tenantId       String?
+  organizationId String?
+  userId         String
+  scope          SavedPromptScope @default(PERSONAL)
+  title          String           @db.VarChar(120)
+  body           String           @db.Text
+  area           String?          @db.VarChar(60)
+  use            SavedPromptUse   @default(CHAT)
+  templateKey    String?
+  archivedAt     DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([userId, archivedAt])
+  @@index([organizationId, scope, archivedAt])
 }
 
 // An organization's card on file, which the client hand-off's per-case fee is charged to
@@ -4886,6 +5001,9 @@ enum LlmProvider {
   TYPESAFE
   /// chat-wonder-v2-api's CW-7 tool-override bridge (deepseek-reasoner/deepseek-chat).
   DEEPSEEK
+  /// chat-wonder-v2-api's Amazon Bedrock backup for when OpenAI is out of credits: OpenAI's models
+  /// served by Bedrock, reported as "bedrock/<Bedrock model id>" (e.g. bedrock/global.openai.gpt-6.2-astra).
+  BEDROCK
 }
 
 enum LlmUsageSource {

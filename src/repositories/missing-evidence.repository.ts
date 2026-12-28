@@ -128,8 +128,12 @@ export default class MissingEvidenceRepo {
   /** "I don't have this" on one of the client's suggestions, or undoing it (`at` null). False when the
    * id isn't one of this case's client suggestions. */
   static async setClientDismissed(id: string, caseId: string, at: Date | null): Promise<boolean> {
-    const { count } = await prisma.caseMissingEvidence.updateMany({ where: { id, caseId, notes: CLIENT_INTAKE_EVIDENCE_NOTE }, data: { clientDismissedAt: at } });
-    return count === 1;
+    return prisma.$transaction(async (tx) => {
+      const { count } = await tx.caseMissingEvidence.updateMany({ where: { id, caseId, notes: CLIENT_INTAKE_EVIDENCE_NOTE }, data: { clientDismissedAt: at } });
+      // Their word over a file only the AI matched, which may have come while they were answering.
+      if (count && at) await tx.caseMissingEvidence.updateMany({ where: { id, filledViaIntake: false }, data: { filledByDocumentId: null, filledAt: null } });
+      return count === 1;
+    });
   }
 
   /** A document the client removed no longer fills anything: the gaps it filled are open again (an
@@ -150,6 +154,30 @@ export default class MissingEvidenceRepo {
     return prisma.caseMissingEvidence.update({
       where: { id },
       data: { filledByDocumentId: documentId, filledAt: new Date(), filledViaIntake: true },
+    });
+  }
+
+  /** Fills one of the client's suggestions with a document the AI recognised as that proof. Only a
+   * suggestion still open (not filled, nor one they said they don't have) and a document still on
+   * the case that fills nothing else: the client's own choices always win. filledViaIntake
+   * stays false, which marks the match as the AI's: a file the client chooses for the suggestion, or
+   * "I don't have this", replaces it. False when not filled. */
+  static async fillClientIntake(id: string, caseId: string, documentId: string): Promise<boolean> {
+    return prisma.$transaction(async (tx) => {
+      // Held to the end, so removing the document waits and then reopens the suggestion.
+      const [doc] = await tx.$queryRaw<{ evidenceSuggestionId: string | null }[]>`SELECT "evidenceSuggestionId" FROM "Document"
+        WHERE id = ${documentId} AND "caseId" = ${caseId} AND status = 'ACTIVE' FOR UPDATE`;
+      if (!doc || doc.evidenceSuggestionId) return false;
+      if (await tx.caseMissingEvidence.count({ where: { caseId, filledByDocumentId: documentId } })) return false;
+      const gap = await tx.caseMissingEvidence.findFirst({ where: { id, caseId, notes: CLIENT_INTAKE_EVIDENCE_NOTE }, select: { filledByDocumentId: true } });
+      if (!gap) return false;
+      // A link left by a document no longer on the case fills nothing.
+      if (gap.filledByDocumentId && await tx.document.count({ where: { id: gap.filledByDocumentId, caseId, status: "ACTIVE" } })) return false;
+      const { count } = await tx.caseMissingEvidence.updateMany({
+        where: { id, status: "OPEN", clientDismissedAt: null, filledByDocumentId: gap.filledByDocumentId },
+        data: { filledByDocumentId: documentId, filledAt: new Date(), filledViaIntake: false },
+      });
+      return count === 1;
     });
   }
 

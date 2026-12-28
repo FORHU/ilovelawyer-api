@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { CaseTimelineEvent, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
@@ -93,8 +94,12 @@ async function write(
   return presentClientEvent(await tx.clientTimelineEvent.findUniqueOrThrow({ where: key, include }));
 }
 
-export async function saveEvidenceDate(tx: Tx, caseId:string, documentId:string, event: {date:string;purpose:string}) {
-  return write(tx,caseId,documentId,{title:event.purpose,explanation:null,people:[],date:event.date,datePrecision:"DAY",approximate:false,disputed:false,links:[{kind:"DOCUMENT",itemId:documentId}]},"CLIENT",null);
+/** The dates the client ticked on a file they added, each an event linked to it. One alone is under
+ * the document's own id, and is the file's date for the lawyer (engagement-evidence.service.ts); a
+ * file with several has no one date. */
+export async function saveEvidenceDates(tx: Tx, caseId:string, documentId:string, events: {date:string;purpose:string}[]) {
+  for (const event of events)
+    await write(tx,caseId,events.length > 1 ? randomUUID() : documentId,{title:event.purpose,explanation:null,people:[],date:event.date,datePrecision:"DAY",approximate:false,disputed:false,links:[{kind:"DOCUMENT",itemId:documentId}]},"CLIENT",null);
 }
 
 export default class ClientTimeline {

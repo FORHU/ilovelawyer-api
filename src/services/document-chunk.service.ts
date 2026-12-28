@@ -8,7 +8,8 @@ import { rank as bm25Rank } from "../utils/bm25";
 import { RagStatus } from "@prisma/client";
 import { OMIT_EMBEDDING_RANKING } from "../constants";
 import logger from "../utils/logger";
-import { maskResidentNumbers } from "../utils/kr-resident-number";
+import { maskPersonalNumbers } from "../utils/personal-number-mask";
+import { OrganizationAiSettingsSvc } from "./organization-ai-settings.service";
 import { openField, sealField } from "../utils/field-crypto";
 
 const CACHE_TTL_S = 300; // 5 minutes
@@ -77,7 +78,7 @@ export default class DocumentChunkSvc {
       logger.info("Case document: cache miss, fetching from DB", { caseDocumentId });
       const doc = await prisma.document.findUnique({
         where: { id: caseDocumentId },
-        select: { id: true, name: true, caseId: true, ragStatus: true, status: true, organization: { select: { tenant: { select: { code: true } } } }, user: { select: { tenant: { select: { code: true } } } } },
+        select: { id: true, name: true, caseId: true, ragStatus: true, status: true, organizationId: true, organization: { select: { tenant: { select: { code: true } } } }, user: { select: { tenant: { select: { code: true } } } } },
       });
       if (!doc) {
         logger.warn("Case document: not found", { caseDocumentId });
@@ -95,12 +96,16 @@ export default class DocumentChunkSvc {
 
       const chunks = await DocumentChunkRepo.findByDocument(caseDocumentId);
       const tenantCode = doc.organization?.tenant?.code ?? doc.user?.tenant?.code;
+      // This is chat-wonder reading the document for the model: PH ID numbers are hidden here,
+      // not in storage (KR keeps its storage rule too). A firm can switch PH masking off.
+      const ph = await OrganizationAiSettingsSvc.phIdMasking(doc.organizationId);
+      const mask = (text: string) => maskPersonalNumbers(text, tenantCode, { ph }).text;
       result = {
         caseDocumentId: doc.id,
-        name: maskResidentNumbers(doc.name, tenantCode),
+        name: mask(doc.name),
         caseId: doc.caseId,
         ragStatus: doc.ragStatus,
-        chunks: chunks.map(chunk => ({ ...chunk, chunkText: maskResidentNumbers(chunk.chunkText, tenantCode) })),
+        chunks: chunks.map(chunk => ({ ...chunk, chunkText: mask(chunk.chunkText) })),
       };
       logger.info("Case document: fetched from DB", { caseDocumentId, chunks: chunks.length, ragStatus: doc.ragStatus });
       await redis.set(key, sealedForCache(result), CACHE_TTL_S);
@@ -136,7 +141,7 @@ export default class DocumentChunkSvc {
       where: filter.caseId
         ? { caseId: filter.caseId, status: "ACTIVE" }
         : { consultationId: filter.consultationId, status: "ACTIVE" },
-      select: { id: true, name: true, caseId: true, ragStatus: true, organization: { select: { tenant: { select: { code: true } } } }, user: { select: { tenant: { select: { code: true } } } } },
+      select: { id: true, name: true, caseId: true, ragStatus: true, organizationId: true, organization: { select: { tenant: { select: { code: true } } } }, user: { select: { tenant: { select: { code: true } } } } },
       orderBy: { createdAt: "desc" },
     });
 
@@ -144,12 +149,14 @@ export default class DocumentChunkSvc {
       docs.map(async (doc) => {
         const tenantCode = doc.organization?.tenant?.code ?? doc.user?.tenant?.code;
         const chunks = await DocumentChunkRepo.findByDocument(doc.id);
+        const ph = await OrganizationAiSettingsSvc.phIdMasking(doc.organizationId);
+        const mask = (text: string) => maskPersonalNumbers(text, tenantCode, { ph }).text;
         return {
           caseDocumentId: doc.id,
-          name: maskResidentNumbers(doc.name, tenantCode),
+          name: mask(doc.name),
           caseId: doc.caseId,
           ragStatus: doc.ragStatus,
-          chunks: chunks.map(chunk => ({ ...chunk, chunkText: maskResidentNumbers(chunk.chunkText, tenantCode) })),
+          chunks: chunks.map(chunk => ({ ...chunk, chunkText: mask(chunk.chunkText) })),
         };
       }),
     );

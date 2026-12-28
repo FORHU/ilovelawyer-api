@@ -1,11 +1,12 @@
 import ClientEvidenceReferenceSvc, { type ReferenceFields, type ReferenceChanges } from "../services/client-evidence-reference.service";
 import ClientEvidenceDraftSvc from "../services/client-evidence-draft.service";
-import { realDay } from "../services/evidence-date.service";
+import { MAX_EVIDENCE_DATES, realDay } from "../services/evidence-date.service";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import { Request, Response } from "express";
 import type { ObjectSchema } from "joi";
 import { reviewDocumentNote, type NoteDecision } from "../services/client-note-review.service";
 import ClientCaseSvc, { type ClientCaseChanges, type NewClientCase } from "../services/client-case.service";
+import { addTurnToCase } from "../services/client-conversation.service";
 import CaseAreaSvc from "../services/case-area.service";
 import ClientOverviewSvc from "../services/client-overview.service";
 import ClientCaseOverviewSvc from "../services/client-case-overview.service";
@@ -19,6 +20,7 @@ import ClientFolders from "../services/client-document-folder.service";
 import ClientEvidenceSvc from "../services/client-evidence.service";
 import HttpError from "../utils/http-error";
 import ClientCaseDeletionSvc from "../services/client-case-deletion.service";
+import { shownIntake } from "../utils/intake-people";
 import { contentDisposition } from "../utils/content-disposition";
 import { CLIENT_DOCUMENT_EXTENSIONS } from "../constants";
 import {
@@ -38,6 +40,7 @@ import {
   presignVoiceMessageSchema,
   sendClientMessageSchema,
   sendVoiceMessageSchema,
+  chooseLawyerSchema,
   startClientStorySchema,
   updateClientCaseSchema,
 } from "../validation/client-case.validation";
@@ -86,8 +89,8 @@ export default class ClientCaseCtrl {
   /** The story-first way in: makes the case from the client's story and starts reading it. 202, as
    * the reading finishes in the background (poll GET .../intake). */
   static async startStory(req: Request, res: Response) {
-    const { text } = validate<{ text: string }>(startClientStorySchema, req.body);
-    res.status(202).json(await LegacyConversationSvc.story(clientWorkspaceOf(req), req.user.userId, text, undefined, req.get("Idempotency-Key")));
+    const { text, chosenLawyerId } = validate<{ text: string; chosenLawyerId?: string | null }>(startClientStorySchema, req.body);
+    res.status(202).json(await LegacyConversationSvc.story(clientWorkspaceOf(req), req.user.userId, text, undefined, req.get("Idempotency-Key"), chosenLawyerId));
   }
 
   /** The story's key facts, as chips for the screen while it's read. */
@@ -200,6 +203,12 @@ export default class ClientCaseCtrl {
     res.status(200).json(await ClientCaseSvc.update(workspace, req.user.userId, req.params.caseId, input));
   }
 
+  /** Sets the lawyer the client chose for the case, or clears it (null). */
+  static async chooseLawyer(req: Request, res: Response) {
+    const { lawyerId } = validate<{ lawyerId: string | null }>(chooseLawyerSchema, req.body);
+    res.status(200).json(await ClientCaseSvc.chooseLawyer(clientWorkspaceOf(req), req.params.caseId, lawyerId));
+  }
+
   static async archive(req: Request, res: Response) {
     await ClientCaseSvc.archive(clientWorkspaceOf(req), req.user.userId, req.params.caseId);
     res.status(204).end();
@@ -230,7 +239,7 @@ export default class ClientCaseCtrl {
   }
 
   static async listMessages(req: Request, res: Response) {
-    res.status(200).json(await ClientCaseSvc.listMessages(clientWorkspaceOf(req), req.user.userId, req.params.caseId));
+    res.status(200).json(await ClientCaseSvc.listMessages(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.query.account === "true"));
   }
 
   static async sendMessage(req: Request, res: Response) {
@@ -240,6 +249,10 @@ export default class ClientCaseCtrl {
 
   static async cancelMessage(req: Request, res: Response) {
     res.status(200).json(await ClientCaseSvc.cancelMessage(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.messageId));
+  }
+
+  static async addMessage(req: Request, res: Response) {
+    res.json(await addTurnToCase({ workspace: clientWorkspaceOf(req), userId: req.user.userId }, req.params.caseId, req.params.messageId));
   }
 
   static async deleteMessage(req: Request, res: Response) {
@@ -269,10 +282,13 @@ export default class ClientCaseCtrl {
   }
 
   static async confirmEvidenceDraft(req: Request, res: Response) {
-    const {eventDate,eventPurpose} = req.body ?? {};
-    if (eventDate != null && (!realDay(eventDate) || typeof eventPurpose !== "string" || !eventPurpose.trim() || eventPurpose.length > 500)) throw new HttpError("Confirm a valid date and event description",400,"INVALID_EVIDENCE_DATE");
-    const event = eventDate ? {date:eventDate,purpose:eventPurpose.trim()} : undefined;
-    res.json(await ClientEvidenceDraftSvc.confirm(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId,event));
+    // `events` has every date the client ticked; eventDate and eventPurpose are an older app's one.
+    const {events,eventDate,eventPurpose} = req.body ?? {};
+    const dates: unknown = events ?? (eventDate != null ? [{date:eventDate,purpose:eventPurpose}] : []);
+    const valid = (d: any) => realDay(d?.date) && typeof d.purpose === "string" && !!d.purpose.trim() && d.purpose.length <= 500;
+    if (!Array.isArray(dates) || dates.length > MAX_EVIDENCE_DATES || !dates.every(valid)) throw new HttpError("Confirm a valid date and event description",400,"INVALID_EVIDENCE_DATE");
+    res.json(await ClientEvidenceDraftSvc.confirm(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId,
+      dates.map(d => ({date:d.date,purpose:d.purpose.trim()}))));
   }
 
   static async removeEvidenceDraft(req: Request, res: Response) {
@@ -326,7 +342,7 @@ export default class ClientCaseCtrl {
   }
 
   static async intake(req: Request, res: Response) {
-    res.status(200).json(await ClientIntakeSvc.get(clientWorkspaceOf(req), req.params.caseId, req.user.userId));
+    res.status(200).json(shownIntake(await ClientIntakeSvc.get(clientWorkspaceOf(req), req.params.caseId, req.user.userId)));
   }
 
   /** The client's Case summary PDF, sent as the download itself (ClientCaseSummarySvc). */
@@ -380,7 +396,7 @@ export default class ClientCaseCtrl {
   }
 
   static async refreshIntake(req: Request, res: Response) {
-    res.status(202).json(await ClientIntakeSvc.beginQueued(clientWorkspaceOf(req), req.user.userId, req.params.caseId));
+    res.status(202).json(shownIntake(await ClientIntakeSvc.beginQueued(clientWorkspaceOf(req), req.user.userId, req.params.caseId)));
   }
 
   static async lawyerReadiness(req: Request, res: Response) {

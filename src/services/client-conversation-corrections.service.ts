@@ -12,6 +12,7 @@ import type { intakeFacts } from "../utils/client-intake-extract";
 import { QUESTION_DETAILS, QUESTION_PLAN_VERSION, ukPlaceChipOf, type QuestionPlan } from "../utils/client-questions-plan";
 import { openIntakeField, sealIntakeField } from "../utils/intake-field-crypto";
 import { openIntakeMessage } from "../utils/intake-message-content";
+import { FORM_NOTE_ID, formNoteText } from "../utils/intake-form-note";
 import HttpError from "../utils/http-error";
 
 type Scope = { workspace: ClientWorkspace; userId: string };
@@ -111,8 +112,7 @@ export async function reviewConversationEdits(scope: Scope, caseId: string | nul
   const proposed = sourcedEdits(text, [...normalized.values()]);
   const none = { accepted: [] as FactEdit[], rejected: invalid || proposed.length > 0 };
   if (!proposed.length) return none;
-  const priorClientFacts = earlierFacts?.provenance.flatMap(p => p.sources.length === 1 && p.sources[0].author === "CLIENT" &&
-    p.sources[0].messageId ? [{ messageId: p.sources[0].messageId, quote: p.participant ? p.sources[0].quote ?? "" : p.claim,
+  const priorClientFacts = earlierFacts?.provenance.flatMap(p => p.sources.length === 1 && p.sources[0].messageId ? [{ messageId: p.sources[0].messageId, quote: p.participant ? p.sources[0].quote ?? "" : p.claim,
       ...(p.participant && { participant: p.participant }) }] : []) ?? [];
   const instruction = INTAKE_FILE_TAG + ' Independently verify each proposed file edit against this one client message. ' +
     'Return only {"accepted":[zero-based indices]}. Include an index only when the client asserts or explicitly corrects the stated detail, ' +
@@ -277,7 +277,7 @@ export async function fileConversationEdits(tx: Prisma.TransactionClient, scope:
   const message = await tx.intakeMessage.findFirst({ where: { id: messageId, caseId, userId: scope.userId, role: "user",
     OR: [{ replyStatus: null }, { replyStatus: "DONE" }],
     case: { organizationId: scope.workspace.id, userId: scope.userId, status: "ACTIVE", clientPurgeAt: null } },
-    select: { content: true, createdAt: true, case: { select: { clientLocationUpdatedAt: true } } } });
+    select: { content: true, createdAt: true, case: { select: { clientLocationUpdatedAt: true, notes: true } } } });
   if (!message) throw new HttpError("Case message not found.", 404);
   const text = openIntakeMessage(message)?.content;
   const opened = openIntakeField(sealed, label);
@@ -297,7 +297,9 @@ export async function fileConversationEdits(tx: Prisma.TransactionClient, scope:
   const newer = plan.turns?.flatMap(t => (positions.get(t.messageId ?? "") ?? -1) > position ? t.edits ?? [] : []) ?? [];
   const locationAt = message.case.clientLocationUpdatedAt;
   const earlierMessages = messages.slice(0, position);
-  const hasPriorQuote = (source: NonNullable<FactEdit["previous"]>) => earlierMessages.some(m =>
+  // What they wrote on the case form came before every message.
+  const formNote = formNoteText(message.case.notes);
+  const hasPriorQuote = (source: NonNullable<FactEdit["previous"]>) => source.messageId === FORM_NOTE_ID ? formNote.includes(source.quote) : earlierMessages.some(m =>
     m.id === source.messageId && openIntakeMessage(m)?.content.includes(source.quote));
   const current = edits.filter(e => !(e.detail === "place" && locationAt && locationAt >= message.createdAt) &&
     !(e.previous && e.people?.some(p => p.kind === "unknown" || p.kind === "other") && !hasPriorQuote(e.previous)) &&
@@ -308,7 +310,7 @@ export async function fileConversationEdits(tx: Prisma.TransactionClient, scope:
     if (e.previous && !hasPriorQuote(e.previous)) {
       e.previous = null;
     }
-    if (e.replace && !text.includes(e.replace.before) && !earlierMessages.some(m => openIntakeMessage(m)?.content.includes(e.replace!.before))) {
+    if (e.replace && !text.includes(e.replace.before) && !formNote.includes(e.replace.before) && !earlierMessages.some(m => openIntakeMessage(m)?.content.includes(e.replace!.before))) {
       delete e.replace;
     }
   }

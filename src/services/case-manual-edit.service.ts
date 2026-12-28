@@ -4,13 +4,15 @@ import CaseChangeSummaryRepo from "../repositories/case-change-summary.repositor
 import HttpError from "../utils/http-error";
 import { groupEditSessions } from "../utils/manual-edit-sessions";
 import { resolveTimeZone } from "./case-change.service";
+import { SourcePrompt, sourcePromptsFor } from "../utils/source-prompt";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 type EditRow = Awaited<ReturnType<typeof CaseManualEditRepo.listBetween>>[number];
 
-/** An editing session as the "What changed" modal reads it. */
-function sessionView(session: ReturnType<typeof groupEditSessions<EditRow>>[number]) {
+/** An editing session as the "What changed" modal reads it. `prompts` (by reply id) names the chat
+ * prompt behind an edit applied from the case chat. */
+function sessionView(session: ReturnType<typeof groupEditSessions<EditRow>>[number], prompts: Map<string, SourcePrompt> = new Map()) {
   const actor = session.edits[0]?.actor;
   return {
     id: session.id,
@@ -27,6 +29,8 @@ function sessionView(session: ReturnType<typeof groupEditSessions<EditRow>>[numb
       action: e.action,
       label: e.label,
       changes: e.changes,
+      sourceMessageId: e.sourceMessageId,
+      sourcePrompt: (e.sourceMessageId && prompts.get(e.sourceMessageId)) || null,
       createdAt: e.createdAt,
     })),
   };
@@ -46,7 +50,8 @@ export default class CaseManualEditSvc {
       CaseManualEditRepo.listBetween(caseId, new Date(bounds.start.getTime() - 1), bounds.end),
       CaseChangeSummaryRepo.listTimes(caseId, bounds.start, bounds.end),
     ]);
-    return groupEditSessions(edits, runTimes).map(sessionView);
+    const prompts = await sourcePromptsFor(edits.map((e) => e.sourceMessageId).filter((id): id is string => !!id), caseId);
+    return groupEditSessions(edits, runTimes).map((session) => sessionView(session, prompts));
   }
 
   /** The edits lawyers made between the previous run's save and this run's start — the line a
@@ -59,7 +64,7 @@ export default class CaseManualEditSvc {
     const until = run.startedAt ?? run.createdAt;
     const previous = await CaseChangeSummaryRepo.previousBefore(caseId, until);
     const edits = await CaseManualEditRepo.listBetween(caseId, previous?.createdAt ?? null, until);
-    const sessions = groupEditSessions(edits, []).map(sessionView);
+    const sessions = groupEditSessions(edits, []).map((session) => sessionView(session));
     const actors = new Map<string, { id: string | null; name: string | null }>();
     for (const s of sessions) actors.set(s.actorId ?? "", { id: s.actorId, name: s.actorName });
     // Oldest first, so "the first of those sessions" is the one that started earliest.

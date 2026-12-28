@@ -71,6 +71,8 @@ export interface CaseData {
    * `caseAreas` once the case is ready. */
   clientCaseAreas?: string[];
   clientSide?: ClientSide | null;
+  /** Client app only, on create: the lawyer chosen before the case existed (Case.chosenLawyerId). */
+  chosenLawyerId?: string | null;
   notes?: string | null;
   parties?: PartyInput[];
   /** The service-to-service intake tool can replace only its own proposed participants. */
@@ -332,6 +334,15 @@ export default class CaseRepo {
     return prisma.case.findUnique({
       where: { id },
       select: { caseName: true, actionType: true, jurisdiction: true, ukJurisdiction: true, language: true },
+    });
+  }
+
+  /** The case details a chat edit may change, with what CaseSvc.update needs to scope the write.
+   * No access check: ChatTerminalEditSvc has resolved the case and CaseSvc.update checks it. */
+  static async findDetailsForChatEdit(id: string) {
+    return prisma.case.findUnique({
+      where: { id },
+      select: { id: true, caseName: true, actionType: true, jurisdiction: true, notes: true, organizationId: true, userId: true },
     });
   }
 
