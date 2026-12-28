@@ -3,6 +3,7 @@ import DocumentRepo from "../repositories/document.repository";
 import { sendMessageBatch, receiveMessages, deleteMessage, withVisibilityHeartbeat } from "../lib/sqs";
 import { DOCUMENT_EXTRACTION_QUEUE_URL } from "../config";
 import logger from "../utils/logger";
+import { startEmbeddingBackfill } from "./embedding-backfill";
 
 /** One doc at a time: parallel PDFs OOM a small EC2 and blow the OpenAI 5M TPM cap. */
 const CONCURRENCY = 1;
@@ -112,6 +113,8 @@ export default class DocumentExtractionQueue {
 
     void this.fetchLoop();
     void this.sweepLoop();
+    // Vectors for chunks indexed while OpenAI embeddings were unavailable (embedding-backfill.ts).
+    startEmbeddingBackfill();
     this.pump();
   }
 

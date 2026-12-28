@@ -2532,6 +2532,9 @@ model CaseDocumentChunk {
   charCount      Int
   pageNumber     Int?
   embedding      Unsupported("vector(1536)")?
+  /// Cohere Embed v4 on Bedrock: the second vector set, searched only while OpenAI embeddings are
+  /// unavailable (src/utils/bedrock-embedding.ts). Never compared with `embedding`.
+  embeddingBedrock Unsupported("vector(1536)")?
   createdAt      DateTime                     @default(now())
 
   caseDocument Document @relation(fields: [caseDocumentId], references: [id], onDelete: Cascade)
@@ -2539,6 +2542,8 @@ model CaseDocumentChunk {
   // CaseDocumentChunk_embedding_hnsw_idx — see 20260820133000_add_case_document_chunk_embedding_hnsw
   // HNSW cosine index on embedding is in SQL (Prisma cannot declare pgvector opclasses):
   // CaseDocumentChunk_embedding_hnsw_idx — see 20260820133000_add_case_document_chunk_embedding_hnsw
+  // Partial index CaseDocumentChunk_missing_embedding_idx (WHERE embedding IS NULL), also in SQL:
+  // see 20261228130000_chunk_missing_embedding_index. A generated migration must not drop it.
 
   @@index([caseDocumentId])
 }
@@ -2970,6 +2975,8 @@ model TranscriptionChunk {
   chunkText       String
   charCount       Int
   embedding       Unsupported("vector(1536)")?
+  /// Cohere Embed v4 on Bedrock, as CaseDocumentChunk.embeddingBedrock.
+  embeddingBedrock Unsupported("vector(1536)")?
   createdAt       DateTime                     @default(now())
 
   transcription Transcription @relation(fields: [transcriptionId], references: [id], onDelete: Cascade)
