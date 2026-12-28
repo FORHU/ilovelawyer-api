@@ -4996,6 +4996,9 @@ enum LlmProvider {
   TYPESAFE
   /// chat-wonder-v2-api's CW-7 tool-override bridge (deepseek-reasoner/deepseek-chat).
   DEEPSEEK
+  /// chat-wonder-v2-api's Amazon Bedrock backup for when OpenAI is out of credits: OpenAI's models
+  /// served by Bedrock, reported as "bedrock/<Bedrock model id>" (e.g. bedrock/global.openai.gpt-6.2-astra).
+  BEDROCK
 }
 
 enum LlmUsageSource {

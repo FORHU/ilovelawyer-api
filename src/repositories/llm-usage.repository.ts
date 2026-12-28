@@ -188,9 +188,11 @@ export default class LlmUsageRepo {
   }
 
   /** One user's OpenAI usage through Chat Wonder: the cost of the priced rows, and the token totals
-   * of the rows with no cost (no model reported, or a model with no price), for the caller to price. */
+   * of the rows with no cost (no model reported, or a model with no price), for the caller to price.
+   * Calls Chat Wonder's Bedrock backup served count too: they are the same OpenAI models, billed by
+   * Bedrock while OpenAI is out of credits. */
   static async chatWonderSpend(userId: string) {
-    const where = { userId, provider: LlmProvider.OPENAI, via: "chat-wonder" };
+    const where = { userId, provider: { in: [LlmProvider.OPENAI, LlmProvider.BEDROCK] }, via: "chat-wonder" };
     const [priced, unpriced] = await Promise.all([
       prisma.llmUsage.aggregate({ where: { ...where, estimatedCostUsd: { not: null } }, _sum: { estimatedCostUsd: true } }),
       prisma.llmUsage.aggregate({ where: { ...where, estimatedCostUsd: null }, _sum: { inputTokens: true, cachedInputTokens: true, outputTokens: true } }),
