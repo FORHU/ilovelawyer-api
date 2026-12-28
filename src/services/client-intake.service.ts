@@ -78,13 +78,15 @@ export default class ClientIntakeSvc {
     }
 
     // A KR case has no AI budget or daily cap (clientAiUnlimited).
+    let claimedOn: Date | null = null;
     if (!clientAiUnlimited(workspace.tenantCode)) {
       const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
       if (spentUsd >= CLIENT_INTAKE_AI_BUDGET_USD) {
         throw new HttpError("This case has reached its AI usage limit for the intake summary.", 402, "INTAKE_BUDGET_REACHED");
       }
 
-      const claim = await ClientIntakeRepo.claimDailyRun(caseId, new Date(), CLIENT_INTAKE_DAILY_CAP);
+      claimedOn = new Date();
+      const claim = await ClientIntakeRepo.claimDailyRun(caseId, claimedOn, CLIENT_INTAKE_DAILY_CAP);
       if (!claim) {
         throw new HttpError("You've reached today's limit for updating this case's intake summary.", 429, "INTAKE_DAILY_LIMIT", {
           nextUpdateAt: nextUtcMidnight().toISOString(),
@@ -93,7 +95,11 @@ export default class ClientIntakeSvc {
     }
 
     const lock = await ClientIntakeSvc.claimLock(caseId);
-    if (!lock) return ClientIntakeSvc.get(workspace, caseId, userId);
+    if (!lock) {
+      // A run is already going: this press started nothing, so the run it claimed goes back.
+      if (claimedOn) await ClientIntakeRepo.releaseDailyRun(caseId, claimedOn);
+      return ClientIntakeSvc.get(workspace, caseId, userId);
+    }
     await ClientIntakeSvc.enqueue(caseId, userId, lock.startedAt, currentAppLanguage());
     return ClientIntakeSvc.get(workspace, caseId, userId);
   }
