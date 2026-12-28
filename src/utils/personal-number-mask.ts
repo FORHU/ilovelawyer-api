@@ -1,6 +1,7 @@
+import { createHmac, randomBytes } from "crypto";
 import logger from "./logger";
 import { maskResidentNumbers } from "./kr-resident-number";
-import { getAiMaskScope } from "../lib/ai-mask-scope";
+import { getAiMaskScope, type AiMaskScope } from "../lib/ai-mask-scope";
 
 /**
  * Philippine government ID numbers hidden from text before it goes to an AI model (feature 13 of
@@ -31,6 +32,9 @@ export type PersonalNumberType = "PHILSYS" | "TIN" | "SSS" | "PHILHEALTH" | "PAG
 export interface PersonalNumberHit {
   type: PersonalNumberType;
   count: number;
+  /** One short hash per number found (PH rule), so a turn that sends the same number to the AI
+   * several times (title, reply, follow-ups) counts it once. Held in memory only, never stored. */
+  keys?: string[];
 }
 
 export interface PersonalNumberMaskResult {
@@ -85,26 +89,38 @@ function addHit(hits: Map<PersonalNumberType, number>, type: PersonalNumberType,
   hits.set(type, (hits.get(type) ?? 0) + n);
 }
 
+// Keyed with a secret made fresh each time the process starts: a plain hash of a 9-digit TIN could be
+// reversed by trying every number, and these keys only need to match within one chat turn.
+const NUMBER_KEY_SECRET = randomBytes(32);
+function numberKey(type: PersonalNumberType, number: string): string {
+  return createHmac("sha256", NUMBER_KEY_SECRET).update(`${type}:${number.replace(/\D/g, "")}`).digest("hex").slice(0, 16);
+}
+
 /** Hides Philippine ID numbers in `text`. Always runs; callers decide whether it applies. */
 export function maskPhilippineIdNumbers(text: string): PersonalNumberMaskResult {
   if (!text || !/\d/.test(text)) return { text, hits: [] };
   const hits = new Map<PersonalNumberType, number>();
+  const keys = new Map<PersonalNumberType, string[]>();
+  const found = (type: PersonalNumberType, number: string) => {
+    addHit(hits, type);
+    keys.set(type, [...(keys.get(type) ?? []), numberKey(type, number)]);
+  };
   let out = text;
   for (const d of LABELLED_PATTERNS) {
     out = out.replace(d.regex, (match, label: string, connector: string, number: string) => {
       const digits = number.replace(/\D/g, "").length;
       if (!d.lengths.includes(digits)) return match;
-      addHit(hits, d.type);
+      found(d.type, number);
       return `${label}${connector}${HIDDEN_LABEL[d.type]}`;
     });
   }
   for (const d of UNLABELLED) {
-    out = out.replace(d.regex, () => {
-      addHit(hits, d.type);
+    out = out.replace(d.regex, (number: string) => {
+      found(d.type, number);
       return HIDDEN_LABEL[d.type];
     });
   }
-  return { text: out, hits: [...hits].map(([type, count]) => ({ type, count })) };
+  return { text: out, hits: [...hits].map(([type, count]) => ({ type, count, keys: keys.get(type) })) };
 }
 
 /**
@@ -146,10 +162,22 @@ export function maskForAi(text: string, tenantCode?: string | null): string {
     return text;
   }
   if (result.hits.length) {
-    if (scope?.tally) for (const hit of result.hits) addHit(scope.tally, hit.type, hit.count);
-    if (tenant !== "KR") logger.info("PH ID numbers hidden before AI", { hits: result.hits });
+    if (scope?.tally) for (const hit of result.hits) countInScope(scope, hit);
+    if (tenant !== "KR") logger.info("PH ID numbers hidden before AI", { hits: result.hits.map(({ type, count }) => ({ type, count })) });
   }
   return result.text;
+}
+
+/** Adds a hit to the scope's tally, counting each distinct number once per scope: one chat turn
+ * sends the same message to the AI more than once (the reply, the title), and the lawyer should
+ * read "1 TIN hidden", not 4. Hits without keys (KR) are added as they come. */
+function countInScope(scope: AiMaskScope, hit: PersonalNumberHit) {
+  if (!scope.tally) return;
+  if (!hit.keys?.length) return addHit(scope.tally, hit.type, hit.count);
+  const seen = (scope.seen ??= new Set<string>());
+  const fresh = hit.keys.filter((k) => !seen.has(k));
+  for (const k of fresh) seen.add(k);
+  if (fresh.length) addHit(scope.tally, hit.type, new Set(fresh).size);
 }
 
 /** maskForAi over every string inside a plain JSON-like value (Jev requests). */

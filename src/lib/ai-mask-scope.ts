@@ -13,6 +13,8 @@ export interface AiMaskScope {
   /** false when the firm switched PH ID masking off. Unset reads as on. */
   phIdMasking?: boolean;
   tally?: Map<PersonalNumberType, number>;
+  /** Hashes of the numbers already counted in this scope (in memory only), so each counts once. */
+  seen?: Set<string>;
 }
 
 const storage = new AsyncLocalStorage<AiMaskScope>();
@@ -22,5 +24,8 @@ export function getAiMaskScope(): AiMaskScope | undefined {
 }
 
 export function runInAiMaskScope<T>(scope: AiMaskScope, fn: () => T): T {
-  return storage.run({ ...storage.getStore(), ...scope }, fn);
+  const next: AiMaskScope = { ...storage.getStore(), ...scope };
+  // A new tally starts its own count of distinct numbers.
+  if (scope.tally) next.seen = scope.seen ?? new Set<string>();
+  return storage.run(next, fn);
 }

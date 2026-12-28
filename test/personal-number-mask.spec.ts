@@ -53,7 +53,7 @@ describe("PH ID number masking (feature 13)", () => {
 
   it("counts what it hid, never the values", () => {
     const result = maskPhilippineIdNumbers("TIN 123-456-789, TIN 987-654-321 and SSS 34-0123456-7");
-    expect(result.hits).to.deep.include.members([{ type: "TIN", count: 2 }, { type: "SSS", count: 1 }]);
+    expect(result.hits.map(({ type, count }) => ({ type, count }))).to.deep.include.members([{ type: "TIN", count: 2 }, { type: "SSS", count: 1 }]);
     expect(JSON.stringify(result.hits)).not.to.contain("123");
   });
 
@@ -83,6 +83,21 @@ describe("PH ID number masking (feature 13)", () => {
       expect(off).to.equal("TIN 123-456-789");
       const ukScope = runInAiMaskScope({ tenantCode: "UK" }, () => maskForAi("TIN 123-456-789"));
       expect(ukScope).to.equal("TIN 123-456-789");
+    });
+
+    it("counts each number once per scope, however many AI calls carry it", () => {
+      // One chat turn sends the message to the reply and to the title, and the title again later.
+      const tally = new Map();
+      runInAiMaskScope({ tenantCode: "PH", tally }, () => {
+        maskForAi("TIN 123-456-789 and TIN 123 456 789, SSS 34-0123456-7");
+        maskForAi("Title: TIN 123-456-789, SSS 34-0123456-7");
+        maskForAi("TIN 987-654-321");
+      });
+      expect(Object.fromEntries(tally)).to.deep.equal({ TIN: 2, SSS: 1 });
+      // A new scope (the next turn) counts afresh.
+      const next = new Map();
+      runInAiMaskScope({ tenantCode: "PH", tally: next }, () => maskForAi("TIN 123-456-789"));
+      expect(Object.fromEntries(next)).to.deep.equal({ TIN: 1 });
     });
 
     it("maskForAiDeep masks strings in plain objects and arrays and keeps other values", () => {
