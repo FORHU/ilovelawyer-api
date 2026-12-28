@@ -160,10 +160,10 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           # Bedrock embeddings (Cohere Embed v4), the second vector set searched while OpenAI is out.
           # Off unless the variable is "true" and the Bedrock API key secret is set.
-          BEDROCK_EMBEDDINGS_ENABLED: ${{ vars.DEV_BEDROCK_EMBEDDINGS_ENABLED }}
+          BEDROCK_EMBEDDINGS_ENABLED: ${{ vars.BEDROCK_EMBEDDINGS_ENABLED }}
           AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
           BEDROCK_EMBEDDING_MODEL: ${{ vars.BEDROCK_EMBEDDING_MODEL }}
-          BEDROCK_EMBEDDING_REGION: ${{ vars.DEV_BEDROCK_EMBEDDING_REGION }}
+          BEDROCK_EMBEDDING_REGION: ${{ vars.BEDROCK_EMBEDDING_REGION }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           # Payments: each provider unset means its dummy (charges and pays out nothing). "stripe" goes
           # through forhu-payment (FORHU_PAYMENT_* below); this API holds no Stripe key.
