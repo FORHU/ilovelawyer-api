@@ -87,7 +87,7 @@ describe("Client intake extraction", () => {
       const terms = "£350 kept from the deposit";
       const account = [{ ...messages[0]!, text: terms }, { ...messages[0]!, id: "change", text: words }];
       const prior = parseIntakeReply(reply({ accountDetails: [{ kind: "amountInDispute", text: terms, sources: ["M1"] }] }), [], account)!;
-      const intake = { ...prior, formFields: deriveFormFields({ ...prior, typeOfAction: [], venue: null }) } as CaseIntake;
+      const intake = { ...prior, formFields: deriveFormFields({ ...prior, typeOfAction: [], venue: null }) } as unknown as CaseIntake;
       const parsed = parseTurn(reply({ reply: "What was the reason?", edits: [{ detail: "terms", value: words, evidence: words }] }),
         words, "en", terms, "", true)!;
       const turn: QuestionTurn = { id: "conversation", question: "", why: "", answer: words, skipped: false, messageId: "change", edits: parsed.edits };
@@ -142,7 +142,7 @@ describe("Client intake extraction", () => {
       for (const terms of [[original, payment], [original]]) {
         const old = parseIntakeReply(reply({ roleAndTerms: terms.map(text => ({ text, sources: ["M1"] })),
           facts: [original, payment].map(text => ({ text, sources: ["M1"] })) }), [], account)!;
-        const file = { ...old, formFields: deriveFormFields({ ...old, typeOfAction: [], venue: null }) } as CaseIntake;
+        const file = { ...old, formFields: deriveFormFields({ ...old, typeOfAction: [], venue: null }) } as unknown as CaseIntake;
         const change: QuestionTurn = { id: "conversation", question: "", why: "", answer: words, skipped: false, messageId: "change",
           edits: [{ detail: "terms", value: words, evidence: words, replace: { before: "£350", after: "£385" } }] };
         for (let visit = 0; visit < 2; visit++) {
@@ -158,7 +158,7 @@ describe("Client intake extraction", () => {
       const words = "₱2,550 ang una kong nasabi. Pagtingin ko sa kontrata, ₱2,775 pala.";
       const account = [{ ...messages[0]!, text: prior }];
       const parsed = parseIntakeReply(reply({ roleAndTerms: [{ text: prior, sources: ["M1"] }] }), [], account)!;
-      const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) } as CaseIntake;
+      const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) } as unknown as CaseIntake;
       const turn: QuestionTurn = { id: "conversation", question: "", why: "", answer: words, skipped: false, messageId: "change",
         edits: [{ detail: "terms", value: words, evidence: words, replace: { before: "₱2,550", after: "₱2,775" } }] };
       expect(applyFactEdits(intake, [turn]).formFields.roleAndTerms.map(i => i.text)).to.deep.equal(["₱2,775 fee"]);

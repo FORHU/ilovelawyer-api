@@ -256,7 +256,7 @@ describe("filing privacy through account and case conversations", () => {
     await addTurnToCase(scope, caseId!, pause.turnId);
     expect((await send("My neighbour is a nurse.", [], caseId!)).accountMessages[0].offCaseReason).to.equal("private");
     await prisma.intakeMessage.delete({ where: { id: part.turnId } });
-    expect((await unfiledCaseMessages(scope, caseId!)).some(m => m.replyToId === part.turnId)).to.equal(false);
+    expect((await unfiledCaseMessages(scope, caseId!)).some(m => "replyToId" in m && m.replyToId === part.turnId)).to.equal(false);
   });
   it("never asks again after a reading that limited the message, even one it can't use", async () => {
     const { caseId } = await send("Please start a case about a fight.");

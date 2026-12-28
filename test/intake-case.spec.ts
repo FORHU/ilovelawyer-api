@@ -97,7 +97,7 @@ describe("PATCH /api/v1/intake-cases/:caseId", () => {
     const empty = await ClientIntakeSvc.get(workspace, caseId);
     const { sourceValidationVersion, ...old } = empty;
     await prisma.caseClientIntake.create({ data: { caseId, fingerprint: "historical", generatedAt: new Date(1),
-      data: { ...old, summary: "The court charged £912.", facts: [{ id: "old", text: "The court charged £912.", sources: [] }] } } });
+      data: { ...old, summary: "The court charged £912.", facts: [{ id: "old", text: "The court charged £912.", sources: [] }] } as never } });
     const current = await ClientIntakeSvc.get(workspace, caseId);
     expect(current.status).to.equal("STALE");
     expect(current.facts).to.be.empty;
@@ -105,7 +105,7 @@ describe("PATCH /api/v1/intake-cases/:caseId", () => {
     const timeline = (await import("../src/services/client-timeline.service")).default;
     await prisma.caseClientIntake.update({ where: { caseId }, data: { data: {
       ...old, timeline: [{ id: "superseded", text: "The court charged £912." }],
-    } } });
+    } as never } });
     const promotion = await timeline.add(workspace, caseId, crypto.randomUUID(), {
       title: "Review", date: null, datePrecision: "UNKNOWN", approximate: false, disputed: false, people: [], links: [], explanation: "",
     }, "superseded").catch(err => err.code);

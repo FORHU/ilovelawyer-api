@@ -412,7 +412,7 @@ describe("DamagesExtractSvc", () => {
     const caseDamages = { currency: "PHP", total: 1, heads: [{ category: "MORAL", amount: 1 }] };
     await chatWonder.streamChatWonderMessage("sess-1", "How much can we claim?", () => {}, undefined, undefined, undefined, "PH", undefined, undefined, undefined, {
       resolveOnAnswerEnd: true,
-      caseDamages,
+      caseDamages: caseDamages as never,
     });
     await chatWonder.streamChatWonderMessage("sess-1", "Hello", () => {}, undefined, undefined, undefined, "PH", undefined, undefined, undefined, {
       resolveOnAnswerEnd: true,
