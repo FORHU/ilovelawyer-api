@@ -5071,6 +5071,10 @@ model LlmUsage {
   /// retry caused by an empty or cut-off model output. Its cost still shows in the ledger; the
   /// readers that charge a user (account allowance, tier budget, free credit, case budgets) skip it.
   chargedToUser  Boolean @default(true)
+  /// Seconds of video the call read, for a model billed by them (TwelveLabs Pegasus on Bedrock,
+  /// the video analysis backup's sound notes: priced per second, ModelPrice.perVideoSecond). Null
+  /// for every other call.
+  videoSeconds   Float?
 
   @@index([createdAt])
   @@index([organizationId, createdAt])
@@ -5573,6 +5577,10 @@ model VideoAnalysisJob {
   /// The final analysis (the text put at the top of the document), kept so a re-extraction of the
   /// transcript can put it back without paying for it again.
   analysisText     String?             @db.Text
+  /// The transcript with a time on every line ("[hh:mm:ss] Speaker 1: ..."), built from Transcribe's
+  /// word times when the video is transcribed, masked like the indexed transcript. Each part's lines
+  /// go with it to chat-wonder, for the Bedrock backup, which can't hear the video.
+  timedTranscript  String?             @db.Text
   /// How many of the document's chunks (from chunkIndex 0) are the analysis or segment timelines
   /// rather than the transcript.
   prefixChunkCount Int                 @default(0)
@@ -5612,6 +5620,13 @@ model VideoAnalysisSegment {
   frameCount      Int       @default(0)
   frameFirstIndex Int       @default(0)
   timeline        String?   @db.Text
+  /// Who made the timeline: "openai" (video_read), or "bedrock" (chat-wonder's backup while OpenAI
+  /// is out of credits: frames, the timed transcript and Pegasus's sound notes).
+  provider        String?
+  /// On the backup: whether Pegasus described the part's sound, and its notes ("[hh:mm:ss] (sound) ..."
+  /// in the full video), kept for the second look at key moments and the chat tool.
+  hasSoundNotes   Boolean?
+  soundNotes      String?   @db.Text
   tokensIn        Int       @default(0)
   tokensOut       Int       @default(0)
   costUsd         Float     @default(0)

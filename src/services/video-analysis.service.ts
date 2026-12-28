@@ -34,6 +34,7 @@ import { registerTurnDocuments } from "./case-document-callback-scope.service";
 import { createMediaConvertJob, getMediaConvertJob, isMediaConvertConfigured, segmentJobSettings } from "../lib/mediaconvert";
 import { UnreadableVideoError, formatClock, planSegments, probeS3Video } from "../utils/video-split";
 import { analyzeVideoSegment, finalVideoAnalysis, mediaBody, type SegmentMedia, type VideoCallResult, type VideoUsageOwner } from "../utils/chat-wonder-video";
+import { maskForAi } from "../utils/personal-number-mask";
 import { chunkPages } from "../utils/chunking";
 import { embedTexts } from "../utils/embedding";
 import logger from "../utils/logger";
@@ -99,13 +100,36 @@ export function monthStartUtc(now = new Date()): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }
 
-/** Text a finished segment is indexed as, until the final analysis replaces it at the top. */
-export function segmentPageText(seg: Pick<VideoAnalysisSegment, "segmentIndex" | "startSec" | "endSec">, segmentCount: number, timeline: string): string {
-  return `[Video segment ${seg.segmentIndex + 1} of ${segmentCount}, ${formatClock(seg.startSec)} to ${formatClock(seg.endSec)}: an AI-generated timeline of what is seen and heard (gpt-6.3-astra); it may be imperfect]\n\n${timeline}`;
+/** Text a finished segment is indexed as, until the final analysis replaces it at the top. A part
+ * made on chat-wonder's Bedrock backup says so (its timeline also starts with a note). */
+export function segmentPageText(
+  seg: Pick<VideoAnalysisSegment, "segmentIndex" | "startSec" | "endSec"> & { provider?: string | null },
+  segmentCount: number,
+  timeline: string,
+): string {
+  const made = seg.provider === "bedrock" ? "gpt-6.3-astra on the Bedrock backup, from still frames and the transcript" : "gpt-6.3-astra";
+  return `[Video segment ${seg.segmentIndex + 1} of ${segmentCount}, ${formatClock(seg.startSec)} to ${formatClock(seg.endSec)}: an AI-generated timeline of what is seen and heard (${made}); it may be imperfect]\n\n${timeline}`;
+}
+
+const LINE_TIME = /^\s*\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:\.\d+)?\]/;
+
+/** The lines of a timed transcript ("[hh:mm:ss] ..." in the full video) from a few seconds before
+ * `startSec` to `endSec`: what one part is sent. */
+export function transcriptLinesBetween(timed: string | null | undefined, startSec: number, endSec: number): string {
+  if (!timed) return "";
+  return timed
+    .split("\n")
+    .filter((line) => {
+      const m = LINE_TIME.exec(line);
+      if (!m) return false;
+      const at = Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+      return at >= startSec - 3 && at <= endSec;
+    })
+    .join("\n");
 }
 
 /** The analysis and timelines that go in front of the transcript, in reading order. */
-export function prefixPages(analysisText: string | null, segments: Pick<VideoAnalysisSegment, "segmentIndex" | "startSec" | "endSec" | "timeline">[]) {
+export function prefixPages(analysisText: string | null, segments: (Pick<VideoAnalysisSegment, "segmentIndex" | "startSec" | "endSec" | "timeline"> & { provider?: string | null })[]) {
   const pages: { pageNumber: number; text: string }[] = [];
   if (analysisText) {
     pages.push({
@@ -137,6 +161,10 @@ function tenantOf(doc: VideoDocument): string | null {
   return doc.organization?.tenantId ?? doc.user?.tenantId ?? null;
 }
 
+function tenantCodeOf(doc: VideoDocument): string | null {
+  return doc.organization?.tenant?.code ?? doc.user?.tenant?.code ?? null;
+}
+
 function ownerOf(doc: VideoDocument): VideoUsageOwner {
   return { userId: doc.userId, organizationId: doc.organizationId, caseId: doc.caseId, consultationId: doc.consultationId, tenantId: tenantOf(doc) };
 }
@@ -152,6 +180,9 @@ export function segmentKeys(documentId: string, index: number) {
     framesPrefix: `${dir}/frames/frame.`,
     audio: `${dir}/audio.m4a`,
     audioBase: `${dir}/audio`,
+    /** The small copy with sound for Pegasus on chat-wonder's Bedrock backup. */
+    small: `${dir}/small.mp4`,
+    smallBase: `${dir}/small`,
   };
 }
 
@@ -166,11 +197,13 @@ export function frameRange(keys: string[], framesPrefix: string): { first: numbe
 }
 
 /** What chat-wonder is told about one segment's frames and sound (it fetches them through the
- * media route, as presigned links). */
+ * media route, as presigned links), with the segment's lines of the timed transcript and any sound
+ * notes, for its Bedrock backup. Text for the model is masked (maskForAi) as it leaves. */
 export function segmentMedia(
   doc: { id: string },
-  job: Pick<VideoAnalysisJob, "hasAudio">,
-  seg: Pick<VideoAnalysisSegment, "segmentIndex" | "startSec" | "endSec" | "frameCount">,
+  job: Pick<VideoAnalysisJob, "hasAudio"> & { timedTranscript?: string | null },
+  seg: Pick<VideoAnalysisSegment, "segmentIndex" | "startSec" | "endSec" | "frameCount"> & { soundNotes?: string | null },
+  tenantCode?: string | null,
 ): SegmentMedia {
   return {
     caseDocumentId: doc.id,
@@ -180,6 +213,8 @@ export function segmentMedia(
     frameCount: seg.frameCount,
     fps: VIDEO_FRAME_FPS,
     hasAudio: !!job.hasAudio,
+    timedTranscript: maskForAi(transcriptLinesBetween(job.timedTranscript, seg.startSec, seg.endSec), tenantCode),
+    soundNotes: seg.soundNotes ?? null,
   };
 }
 
@@ -254,11 +289,13 @@ export default class VideoAnalysisSvc {
     doc: { id: string; mimeType?: string | null; name: string },
     tenantCode: string | null | undefined,
     queueUrl = VIDEO_ANALYSIS_QUEUE_URL,
+    /** The new transcript with a time on every line, already masked, kept on the job. */
+    timedTranscript?: string | null,
   ): Promise<void> {
     try {
       // Off until MediaConvert is set up: it cuts the segments, and nothing is cut on this server.
       if (!queueUrl || !VideoAnalysisSvc.mediaConvertConfigured() || tenantCode === "KR" || !isVideoDocument(doc.mimeType, doc.name)) return;
-      await VideoAnalysisRepo.upsertForDocument(doc.id);
+      await VideoAnalysisRepo.upsertForDocument(doc.id, timedTranscript);
       await sendMessage(queueUrl, doc.id);
     } catch (err) {
       // The stale-job sweep (VideoAnalysisQueue) sends it again if the job row was written.
@@ -351,6 +388,8 @@ export default class VideoAnalysisSvc {
       fps: VIDEO_FRAME_FPS,
       frames,
       audioUrl: job.hasAudio ? await getPresignedGetUrl(keys.audio, VIDEO_MEDIA_URL_TTL_S) : null,
+      // The small copy MediaConvert writes for a video with sound, for Pegasus on the Bedrock backup.
+      smallVideoUrl: job.hasAudio ? await getPresignedGetUrl(keys.small, VIDEO_MEDIA_URL_TTL_S) : null,
       expiresInS: VIDEO_MEDIA_URL_TTL_S,
     };
   }
@@ -554,6 +593,7 @@ export default class VideoAnalysisSvc {
         videoUriBase: s3UriForKey(keys.videoBase),
         framesUriBase: s3UriForKey(keys.framesBase),
         audioUriBase: s3UriForKey(keys.audioBase),
+        smallUriBase: s3UriForKey(keys.smallBase),
         hasAudio: job.hasAudio ?? false,
         videoHeight: job.videoHeight,
         fps: VIDEO_FRAME_FPS,
@@ -673,7 +713,7 @@ export default class VideoAnalysisSvc {
       }
       const result = await analyzeVideoSegment(
         {
-          media: segmentMedia(doc, job, seg),
+          media: segmentMedia(doc, job, seg, tenantCodeOf(doc)),
           index: seg.segmentIndex,
           startSec: seg.startSec,
           endSec: seg.endSec,
@@ -684,12 +724,17 @@ export default class VideoAnalysisSvc {
       );
       await VideoAnalysisRepo.addTotals(job.id, result.totals, seg.id);
       if (result.status === "ok" && result.value) {
-        const updated = await VideoAnalysisRepo.finishSegment(job.id, seg.id, result.value);
-        seg.timeline = result.value;
-        await VideoAnalysisSvc.appendSegmentChunks(job.id, doc.id, segmentPageText(seg, segments.length, result.value));
+        const made = result.value;
+        const updated = await VideoAnalysisRepo.finishSegment(job.id, seg.id, made.timeline, {
+          provider: made.provider,
+          hasSoundNotes: made.hasSoundNotes,
+          soundNotes: made.soundNotes,
+        });
+        Object.assign(seg, { timeline: made.timeline, provider: made.provider, hasSoundNotes: made.hasSoundNotes, soundNotes: made.soundNotes });
+        await VideoAnalysisSvc.appendSegmentChunks(job.id, doc.id, segmentPageText(seg, segments.length, made.timeline));
         emitProgress(doc, updated, {
           stage: "segments",
-          segment: { index: seg.segmentIndex, startSec: seg.startSec, endSec: seg.endSec, timeline: result.value },
+          segment: { index: seg.segmentIndex, startSec: seg.startSec, endSec: seg.endSec, timeline: made.timeline },
         });
       } else {
         failure ??= { permanent: result.status === "permanent_failure", retryAfterS: result.retryAfterS, error: result.error ?? "segment failed" };
@@ -722,13 +767,14 @@ export default class VideoAnalysisSvc {
     // Not from a transcript that is being rewritten: wait for it to be READY again.
     const fresh = await VideoAnalysisRepo.findDocument(doc.id);
     if (fresh?.ragStatus !== "READY") return { kind: "retry", inSeconds: TRANSCRIPT_WAIT_S };
-    const transcript = await DocumentChunkRepo.findTextFrom(doc.id, job.prefixChunkCount, FINAL_TRANSCRIPT_MAX_CHARS);
+    const tenantCode = tenantCodeOf(doc);
+    const transcript = maskForAi(await DocumentChunkRepo.findTextFrom(doc.id, job.prefixChunkCount, FINAL_TRANSCRIPT_MAX_CHARS), tenantCode);
     const result: VideoCallResult<string> = await finalVideoAnalysis(
       {
         timelines: segments.map((s) => ({ index: s.segmentIndex, startSec: s.startSec, endSec: s.endSec, timeline: s.timeline ?? "" })),
         transcript,
         caseContext: await VideoAnalysisSvc.caseContext(doc.caseId),
-        media: segments.map((s) => segmentMedia(doc, job, s)),
+        media: segments.map((s) => segmentMedia(doc, job, s, tenantCode)),
         filename: doc.name,
         idempotencyKey: `${jobId}:final`,
       },

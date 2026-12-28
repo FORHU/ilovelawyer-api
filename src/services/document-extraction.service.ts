@@ -11,7 +11,7 @@ import { TRANSCRIBE_JOB_FAILED, transcribeS3Media } from "./transcription.servic
 import { MEDIA_DOCUMENT_EXTENSIONS, MEDIA_DOCUMENT_MIME_TYPES, VIDEO_AUDIO_EXTRACT_EXTENSIONS, VIDEO_AUDIO_PULL_MAX_MS } from "../constants";
 import { probeS3Video } from "../utils/video-split";
 import { audioJobSettings, createMediaConvertJob, getMediaConvertJob, isMediaConvertConfigured, requestTokenFor } from "../lib/mediaconvert";
-import VideoAnalysisSvc from "./video-analysis.service";
+import VideoAnalysisSvc, { isVideoDocument } from "./video-analysis.service";
 import VideoAnalysisRepo from "../repositories/video-analysis.repository";
 import { isRecording, RECORDING_LANGUAGES, RECORDINGS_CATEGORY } from "../utils/recording";
 import { isTenantCode } from "../types/tenant-code";
@@ -54,6 +54,7 @@ export async function transcribeExtractedAudio(
   documentId: string,
   filename: string,
   languageOptions?: string[],
+  onTimed?: (timed: string) => void,
 ): Promise<string | null> {
   const ext = filename.split(".").pop()?.toLowerCase() ?? "";
   if (!VIDEO_AUDIO_EXTRACT_EXTENSIONS.includes(ext)) return null;
@@ -72,7 +73,7 @@ export async function transcribeExtractedAudio(
   const jobId = await createMediaConvertJob(audioJobSettings(s3UriForKey(s3Key), s3UriForKey(audioBase)), `${documentId}:audio:${probe.etag ?? s3Key}`, { documentId });
   try {
     await waitForMediaConvert(jobId, documentId);
-    return (await transcribeS3Media(audioKey, `document-${documentId}`, { languageOptions })).trim();
+    return (await transcribeS3Media(audioKey, `document-${documentId}`, { languageOptions, onTimed })).trim();
   } finally {
     await deleteFromS3(audioKey).catch((err) => logger.warn("Document extraction: could not remove extracted audio", { err, documentId }));
   }
@@ -96,11 +97,18 @@ async function waitForMediaConvert(jobId: string, documentId: string): Promise<v
 
 const AUDIO_PULL_POLL_MS = 10_000;
 
-async function transcribeMedia(s3Key: string, documentId: string, filename: string, tenantCode: string | undefined): Promise<string> {
+/** `onTimed` is given the transcript with a time on every line (a video's analysis keeps it). */
+async function transcribeMedia(
+  s3Key: string,
+  documentId: string,
+  filename: string,
+  tenantCode: string | undefined,
+  onTimed?: (timed: string) => void,
+): Promise<string> {
   const languageOptions = isTenantCode(tenantCode) ? RECORDING_LANGUAGES[tenantCode] : undefined;
   const transcript = (
-    (await transcribeExtractedAudio(s3Key, documentId, filename, languageOptions)) ??
-    (await transcribeS3Media(s3Key, `document-${documentId}`, { languageOptions }))
+    (await transcribeExtractedAudio(s3Key, documentId, filename, languageOptions, onTimed)) ??
+    (await transcribeS3Media(s3Key, `document-${documentId}`, { languageOptions, onTimed }))
   ).trim();
   if (transcript) return transcript;
   logger.info("Document extraction: media has no recognizable speech", { documentId, name: filename });
@@ -280,6 +288,10 @@ export default class DocumentExtractionSvc {
       // Everything else is streamed to a temp file rather than buffered (uploads have no size limit),
       // and the file is removed as soon as extraction is done with it.
       const isMedia = isRecording(doc);
+      // Only a video has an analysis job whose chunks sit in front of the transcript.
+      const isVideo = isMedia && isVideoDocument(doc.mimeType, doc.name);
+      // A video's transcript with a time on every line, kept on its analysis job (VideoAnalysisSvc).
+      let timedTranscript: string | null = null;
       const download = isMedia ? null : await downloadObjectToTempFile(doc.file.s3Key);
       const tDownloaded = Date.now();
       let extracted: Awaited<ReturnType<typeof extractPagesFromFile>>;
@@ -296,7 +308,9 @@ export default class DocumentExtractionSvc {
       } else {
         let text: string;
         try {
-          text = await transcribeMedia(doc.file.s3Key, documentId, doc.name, tenantCode);
+          text = await transcribeMedia(doc.file.s3Key, documentId, doc.name, tenantCode, (timed) => {
+            timedTranscript = timed;
+          });
         } catch (err) {
           failureReason = failureReasonOf(err, "transcribe");
           throw err;
@@ -425,7 +439,7 @@ export default class DocumentExtractionSvc {
       const singleRound = chunks.length <= EMBED_ROUND_CHUNKS;
       if (!singleRound) {
         partialChunksWritten = true;
-        if (isMedia) {
+        if (isVideo) {
           // Under the video job's row lock, as in the single-round path (VideoAnalysisRepo.resetPrefix).
           await prisma.$transaction(async (tx) => {
             await DocumentChunkRepo.deleteByDocument(documentId, tx);
@@ -479,7 +493,7 @@ export default class DocumentExtractionSvc {
               await DocumentChunkRepo.deleteByDocument(documentId, tx);
               await DocumentChunkRepo.insertMany(rows, tx);
               // The video analysis chunks went with the old chunks (VideoAnalysisRepo.resetPrefix).
-              if (isMedia) await VideoAnalysisRepo.resetPrefix(documentId, tx);
+              if (isVideo) await VideoAnalysisRepo.resetPrefix(documentId, tx);
             },
             { timeout: Math.min(600_000, Math.max(120_000, rows.length * 40)) },
           );
@@ -564,7 +578,10 @@ export default class DocumentExtractionSvc {
       // A video is READY on its transcript; gpt-6.3-astra's analysis of the picture is queued now
       // and goes on top of the text when it's done (VideoAnalysisSvc). Never for KR, like photos.
       // Never throws.
-      if (isMedia) void VideoAnalysisSvc.enqueueForDocument(doc, tenantCode);
+      // The timed transcript is masked the same way as the indexed one.
+      if (isMedia) {
+        void VideoAnalysisSvc.enqueueForDocument(doc, tenantCode, undefined, timedTranscript ? maskResidentNumbers(timedTranscript, tenantCode) : null);
+      }
     } catch (err) {
       logger.error("Document extraction failed", { err, documentId });
       if (partialChunksWritten) {

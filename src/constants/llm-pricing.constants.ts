@@ -70,6 +70,9 @@ export interface ModelPrice {
    * by its own input count, which is right for one call; for a row summing several calls it can
    * overcount, never undercount. */
   longContext?: { aboveInputTokens: number; input: number; cachedInput?: number; output: number };
+  /** Per second of video read, for a model billed by video length rather than input tokens
+   * (TwelveLabs Pegasus). Added to the token price; TokenCounts.videoSeconds says how many. */
+  perVideoSecond?: number;
 }
 
 /** A key ending in "*" matches every model whose name starts with the text before it. */
@@ -109,6 +112,14 @@ export const LLM_PRICES: Record<string, ModelPrice> = {
     // images and can pass that line on a long part.
     longContext: { aboveInputTokens: 272_000, input: 16, cachedInput: 0.8, output: 60 },
   },
+  // TwelveLabs Pegasus 1.5 on Bedrock: the video analysis backup's sound notes. Billed through AWS
+  // Marketplace by seconds of video read and output tokens, with no input-token charge:
+  // $0.00049 a second and $7.50 per 1M output tokens, the same on the Global and US profiles. From
+  // AWS's price list (offer index) as LiteLLM's Bedrock table carries it (BerriAI/litellm#45477,
+  // 2026-10-09); AWS's model card points to the Bedrock pricing page, which didn't show the rate
+  // when read on 2026-12-28. Check it there before relying on it.
+  "bedrock/global.twelvelabs.pegasus-1-5-v1:0": { input: 0, output: 7.5, perVideoSecond: 0.00049 },
+  "bedrock/us.twelvelabs.pegasus-1-5-v1:0": { input: 0, output: 7.5, perVideoSecond: 0.00049 },
 };
 
 /** What a Bedrock geographic ("us.", "in.", "eu." ...) or in-Region call costs over the Global rate. */
@@ -127,6 +138,8 @@ export interface TokenCounts {
   /** Whether these calls were each over the model's long-context line (ModelPrice.longContext):
    * true or false when the caller knows, null to judge by inputTokens. */
   longContext?: boolean | null;
+  /** Seconds of video read, for a model priced per second (ModelPrice.perVideoSecond). */
+  videoSeconds?: number | null;
 }
 
 /** The price for a reported model name: an exact key, then the name without a trailing snapshot
@@ -184,5 +197,6 @@ export function estimateCostUsd(
   const cached = Math.min(Math.max(tokens.cachedInputTokens ?? 0, 0), tokens.inputTokens);
   const uncached = tokens.inputTokens - cached;
   const cachedRate = price.cachedInput ?? price.input;
-  return (uncached * price.input + cached * cachedRate + tokens.outputTokens * price.output) / 1_000_000;
+  const video = listed.perVideoSecond ? Math.max(0, tokens.videoSeconds ?? 0) * listed.perVideoSecond : 0;
+  return (uncached * price.input + cached * cachedRate + tokens.outputTokens * price.output) / 1_000_000 + video;
 }

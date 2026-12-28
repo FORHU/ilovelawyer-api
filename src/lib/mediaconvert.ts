@@ -39,6 +39,9 @@ export interface SegmentCut {
   videoUriBase: string;
   framesUriBase: string;
   audioUriBase: string;
+  /** `<smallUriBase>.mp4`: a small copy with sound for TwelveLabs Pegasus (SMALL_COPY_*), which
+   * chat-wonder's Bedrock backup sends in its request body. Written only when the video has sound. */
+  smallUriBase?: string | null;
   hasAudio: boolean;
   /** The original's picture height, when known: taller pictures are scaled down to 720. */
   videoHeight: number | null;
@@ -48,15 +51,23 @@ export interface SegmentCut {
   frameQuality: number;
 }
 
+/** The small copy for Pegasus: 360p at most, about 400 kbps of picture and 64 kbps of sound, so a
+ * 4-minute part (about 14 MB, under 19 MB as base64) fits Pegasus's 25 MB request-body limit.
+ * MediaConvert bills it as SD, under the HD rate of the 720p part. */
+export const SMALL_COPY_MAX_HEIGHT = 360;
+export const SMALL_COPY_VIDEO_BITRATE = 400_000;
+const SMALL_AAC = { Codec: "AAC" as const, AacSettings: { Bitrate: 64_000, CodingMode: "CODING_MODE_2_0" as const, SampleRate: 48_000 } };
+
 const AAC = { Codec: "AAC" as const, AacSettings: { Bitrate: 96_000, CodingMode: "CODING_MODE_2_0" as const, SampleRate: 48_000 } };
 
 function fileGroup(name: string, destination: string, output: NonNullable<NonNullable<JobSettings["OutputGroups"]>[number]["Outputs"]>[number]) {
   return { Name: name, OutputGroupSettings: { Type: "FILE_GROUP_SETTINGS" as const, FileGroupSettings: { Destination: destination } }, Outputs: [output] };
 }
 
-/** One segment of a video, cut exactly at its start and end, as three outputs in S3: the segment
- * as H.264/AAC MP4 (for people and the chat tool), still JPEG frames at `fps` (what the model
- * reads), and its sound as .m4a (what the model hears). Whatever the original's container or codec. */
+/** One segment of a video, cut exactly at its start and end, as outputs in S3: the segment as
+ * H.264/AAC MP4 (for people and the chat tool), still JPEG frames at `fps` (what the model reads),
+ * its sound as .m4a (what the model hears), and, when it has sound, a small low-bitrate copy for
+ * Pegasus on the Bedrock backup (smallUriBase). Whatever the original's container or codec. */
 export function segmentJobSettings(cut: SegmentCut): JobSettings {
   const scale = cut.videoHeight != null && cut.videoHeight > SEGMENT_MAX_HEIGHT ? { Height: SEGMENT_MAX_HEIGHT } : {};
   return {
@@ -95,6 +106,21 @@ export function segmentJobSettings(cut: SegmentCut): JobSettings {
       }),
       ...(cut.hasAudio
         ? [fileGroup("Audio", cut.audioUriBase, { Extension: "m4a", ContainerSettings: { Container: "MP4", Mp4Settings: {} }, AudioDescriptions: [{ AudioSourceName: "Audio Selector 1", CodecSettings: AAC }] })]
+        : []),
+      ...(cut.hasAudio && cut.smallUriBase
+        ? [
+            fileGroup("Small", cut.smallUriBase, {
+              ContainerSettings: { Container: "MP4", Mp4Settings: {} },
+              VideoDescription: {
+                ...(cut.videoHeight == null || cut.videoHeight > SMALL_COPY_MAX_HEIGHT ? { Height: SMALL_COPY_MAX_HEIGHT } : {}),
+                CodecSettings: {
+                  Codec: "H_264",
+                  H264Settings: { RateControlMode: "CBR", Bitrate: SMALL_COPY_VIDEO_BITRATE },
+                },
+              },
+              AudioDescriptions: [{ AudioSourceName: "Audio Selector 1", CodecSettings: SMALL_AAC }],
+            }),
+          ]
         : []),
     ],
   };

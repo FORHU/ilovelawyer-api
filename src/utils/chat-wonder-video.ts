@@ -9,6 +9,7 @@ import {
 import { billedCostUsd } from "../constants/llm-pricing.constants";
 import { ChatWonderUsageOptions, ReportedUsage, parseReportedUsage, recordChatWonderUsage } from "./chat-wonder-usage";
 import { documentRouting } from "./chatWonder";
+import { maskForAiDeep } from "./personal-number-mask";
 import logger from "./logger";
 
 /**
@@ -58,12 +59,12 @@ function totalsOf(usage: ReportedUsage | undefined): VideoCallTotals {
   // Priced row by row, each at its own tier, the same way the ledger rows are.
   const rows = usage.byModel.length
     ? usage.byModel
-    : [{ model: usage.model, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cachedInputTokens: usage.cachedInputTokens, longContext: null }];
+    : [{ model: usage.model, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cachedInputTokens: usage.cachedInputTokens, longContext: null, videoSeconds: null }];
   return {
     tokensIn: usage.inputTokens,
     tokensOut: usage.outputTokens,
     costUsd: rows.reduce(
-      (sum, r) => sum + (billedCostUsd(r.model ?? VIDEO_MODEL, { inputTokens: r.inputTokens, outputTokens: r.outputTokens, cachedInputTokens: r.cachedInputTokens, longContext: r.longContext }) ?? 0),
+      (sum, r) => sum + (billedCostUsd(r.model ?? VIDEO_MODEL, { inputTokens: r.inputTokens, outputTokens: r.outputTokens, cachedInputTokens: r.cachedInputTokens, longContext: r.longContext, videoSeconds: r.videoSeconds }) ?? 0),
       0,
     ),
   };
@@ -96,7 +97,9 @@ async function callVideoEndpoint<T>(
   let success = false;
   try {
     const route = await documentRouting(owner.userId);
-    const { data } = await axios.post(`${CHAT_WONDER_API_URL}${path}`, { ...route.fields, ...body }, { headers: route.headers, timeout: timeoutMs });
+    // Every text the model is sent (transcript, timed transcript, case context, timelines, file
+    // name, question) is masked as it leaves, as for every other chat-wonder call (maskForAi).
+    const { data } = await axios.post(`${CHAT_WONDER_API_URL}${path}`, { ...route.fields, ...maskForAiDeep(body) }, { headers: route.headers, timeout: timeoutMs });
     const payload = (data ?? {}) as Record<string, unknown>;
     reported = parseReportedUsage(payload.usage);
     uncharged = parseReportedUsage(payload.uncharged_usage);
@@ -165,6 +168,11 @@ export interface SegmentMedia {
   frameCount: number;
   fps: number;
   hasAudio: boolean;
+  /** For chat-wonder's Bedrock backup, which can't hear the video: the part's lines of the timed
+   * transcript ("[hh:mm:ss] Speaker 1: ..." in the full video), masked for the model. */
+  timedTranscript: string;
+  /** The part's sound notes from an earlier backup run (Pegasus), for a second look or the chat. */
+  soundNotes: string | null;
 }
 
 export function mediaBody(m: SegmentMedia) {
@@ -176,6 +184,28 @@ export function mediaBody(m: SegmentMedia) {
     frame_count: m.frameCount,
     fps: m.fps,
     has_audio: m.hasAudio,
+    timed_transcript: m.timedTranscript,
+    ...(m.soundNotes != null ? { sound_notes: m.soundNotes } : {}),
+  };
+}
+
+/** One part's answer: its timeline, who made it, and on the Bedrock backup whether Pegasus
+ * described its sound and those notes (kept with the part). */
+export interface SegmentResult {
+  timeline: string;
+  provider: "openai" | "bedrock";
+  hasSoundNotes: boolean | null;
+  soundNotes: string | null;
+}
+
+export function readSegmentResult(data: Record<string, unknown>): SegmentResult | null {
+  if (typeof data.timeline !== "string" || !data.timeline.trim()) return null;
+  const provider = data.provider === "bedrock" ? "bedrock" : "openai";
+  return {
+    timeline: data.timeline.trim(),
+    provider,
+    hasSoundNotes: provider === "bedrock" ? data.sound === true : null,
+    soundNotes: provider === "bedrock" && typeof data.sound_notes === "string" ? data.sound_notes : null,
   };
 }
 
@@ -193,8 +223,11 @@ export interface SegmentRequest {
 }
 
 /** POST /api/legal/analyze-video-segment: a factual timeline of one segment, with timestamps
- * already shifted by start_sec to match the full video. */
-export function analyzeVideoSegment(req: SegmentRequest, owner: VideoUsageOwner): Promise<VideoCallResult<string>> {
+ * already shifted by start_sec to match the full video. While OpenAI is out of credits chat-wonder
+ * makes it on its Bedrock backup (frames, the timed transcript, Pegasus's sound notes) and says so:
+ * `provider`, `sound`, `sound_notes`. Pegasus's usage comes in the same usage block, as its own
+ * by_model row with `video_seconds`. */
+export function analyzeVideoSegment(req: SegmentRequest, owner: VideoUsageOwner): Promise<VideoCallResult<SegmentResult>> {
   return callVideoEndpoint(
     "/api/legal/analyze-video-segment",
     {
@@ -209,7 +242,7 @@ export function analyzeVideoSegment(req: SegmentRequest, owner: VideoUsageOwner)
     VIDEO_SEGMENT_TIMEOUT_MS,
     owner,
     req.filename.length + (req.question?.length ?? 0),
-    (data) => (typeof data.timeline === "string" && data.timeline.trim() ? data.timeline.trim() : null),
+    readSegmentResult,
   );
 }
 

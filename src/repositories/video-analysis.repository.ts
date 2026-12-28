@@ -24,8 +24,10 @@ export type VideoDocument = NonNullable<Awaited<ReturnType<typeof VideoAnalysisR
 export default class VideoAnalysisRepo {
   /** Creates the document's job if it has none. A DONE job keeps its analysis and puts it back
    * without paying for it again (VideoAnalysisSvc.run). */
-  static async upsertForDocument(documentId: string) {
-    return prisma.videoAnalysisJob.upsert({ where: { documentId }, create: { documentId }, update: {} });
+  /** `timedTranscript`, when given, replaces the job's (a new transcript was just made). */
+  static async upsertForDocument(documentId: string, timedTranscript?: string | null) {
+    const data = timedTranscript !== undefined ? { timedTranscript } : {};
+    return prisma.videoAnalysisJob.upsert({ where: { documentId }, create: { documentId, ...data }, update: data });
   }
 
   /** The document's chunks were just replaced by a fresh transcript, so none of them is analysis
@@ -108,9 +110,17 @@ export default class VideoAnalysisRepo {
   }
 
   /** Saves a finished segment's timeline and counts it done. */
-  static async finishSegment(jobId: string, segmentId: string, timeline: string) {
+  static async finishSegment(
+    jobId: string,
+    segmentId: string,
+    timeline: string,
+    made: { provider?: string | null; hasSoundNotes?: boolean | null; soundNotes?: string | null } = {},
+  ) {
     const [, job] = await prisma.$transaction([
-      prisma.videoAnalysisSegment.update({ where: { id: segmentId }, data: { timeline, finishedAt: new Date() } }),
+      prisma.videoAnalysisSegment.update({
+        where: { id: segmentId },
+        data: { timeline, finishedAt: new Date(), provider: made.provider ?? null, hasSoundNotes: made.hasSoundNotes ?? null, soundNotes: made.soundNotes ?? null },
+      }),
       prisma.videoAnalysisJob.update({ where: { id: jobId }, data: { segmentsDone: { increment: 1 } } }),
     ]);
     return job;

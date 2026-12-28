@@ -9,6 +9,10 @@ ALTER TABLE "Organization" ADD COLUMN "videoMonthlyCapUsd" DOUBLE PRECISION;
 -- AlterTable: a bad-output retry is recorded but not charged to the user.
 ALTER TABLE "LlmUsage" ADD COLUMN "chargedToUser" BOOLEAN NOT NULL DEFAULT true;
 
+-- AlterTable: seconds of video a call read, for a model billed by them (TwelveLabs Pegasus on
+-- Bedrock, the video analysis backup's sound notes). Null for every other call.
+ALTER TABLE "LlmUsage" ADD COLUMN "videoSeconds" DOUBLE PRECISION;
+
 -- CreateTable
 CREATE TABLE "VideoAnalysisJob" (
     "id" TEXT NOT NULL,
@@ -30,6 +34,7 @@ CREATE TABLE "VideoAnalysisJob" (
     "tokensOut" INTEGER NOT NULL DEFAULT 0,
     "costUsd" DOUBLE PRECISION NOT NULL DEFAULT 0,
     "analysisText" TEXT,
+    "timedTranscript" TEXT,
     "prefixChunkCount" INTEGER NOT NULL DEFAULT 0,
     "lockedBy" TEXT,
     "lockedUntil" TIMESTAMP(3),
@@ -55,6 +60,9 @@ CREATE TABLE "VideoAnalysisSegment" (
     "frameCount" INTEGER NOT NULL DEFAULT 0,
     "frameFirstIndex" INTEGER NOT NULL DEFAULT 0,
     "timeline" TEXT,
+    "provider" TEXT,
+    "hasSoundNotes" BOOLEAN,
+    "soundNotes" TEXT,
     "tokensIn" INTEGER NOT NULL DEFAULT 0,
     "tokensOut" INTEGER NOT NULL DEFAULT 0,
     "costUsd" DOUBLE PRECISION NOT NULL DEFAULT 0,

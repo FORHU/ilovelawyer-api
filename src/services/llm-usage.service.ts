@@ -23,6 +23,8 @@ export interface LlmUsageEntry {
   cachedInputTokens?: number | null;
   /** The price tier of this row's calls, when the provider reports it (TokenCounts longContext). */
   longContext?: boolean | null;
+  /** Seconds of video the calls read, for a model priced per second (TwelveLabs Pegasus). */
+  videoSeconds?: number | null;
   passCount?: number | null;
   /** chat-wonder-v2-api#150 (CW-9): routing_overrides.py's mode and model_router.py's decision
    * for this call, when reported. Null for every provider/path that doesn't report it. */
@@ -156,7 +158,8 @@ export default class LlmUsageSvc {
     const outputTokens = Math.max(0, Math.round(entry.outputTokens));
     const cachedInputTokens = entry.cachedInputTokens == null ? null : Math.max(0, Math.round(entry.cachedInputTokens));
     // An OpenAI Batch API call (graphify's backfill, via "batch") costs half the listed price.
-    const estimatedCostUsd = billedCostUsd(entry.model, { inputTokens, outputTokens, cachedInputTokens, longContext: entry.longContext }, entry.via);
+    const videoSeconds = entry.videoSeconds == null ? null : Math.max(0, entry.videoSeconds);
+    const estimatedCostUsd = billedCostUsd(entry.model, { inputTokens, outputTokens, cachedInputTokens, longContext: entry.longContext, videoSeconds }, entry.via);
     return {
       provider: entry.provider,
       via: entry.via ?? null,
@@ -182,6 +185,7 @@ export default class LlmUsageSvc {
       success: entry.success ?? true,
       chargedToUser: entry.chargedToUser ?? true,
       tenantId: entry.tenantId ?? null,
+      videoSeconds,
     };
   }
 

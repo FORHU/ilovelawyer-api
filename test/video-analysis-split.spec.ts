@@ -124,6 +124,22 @@ describe("video splitting: MediaConvert jobs", () => {
     expect(audio.Outputs[0].VideoDescription).to.equal(undefined);
   });
 
+  it("writes a small copy with sound for Pegasus, at 360p and a low bitrate, only when the video has sound", () => {
+    const settings: any = segmentJobSettings({ ...base, smallUriBase: "s3://bucket/video-segments/doc-1/3/small", startSec: 0, endSec: 240, videoHeight: 1080 });
+    expect(settings.OutputGroups.map((g: any) => g.Name)).to.deep.equal(["Video", "Frames", "Audio", "Small"]);
+    const small = group(settings, "Small");
+    expect(small.OutputGroupSettings.FileGroupSettings.Destination).to.equal("s3://bucket/video-segments/doc-1/3/small");
+    const out = small.Outputs[0];
+    expect(out.ContainerSettings.Container).to.equal("MP4");
+    expect(out.VideoDescription.Height).to.equal(360);
+    expect(out.VideoDescription.CodecSettings.H264Settings).to.deep.equal({ RateControlMode: "CBR", Bitrate: 400_000 });
+    expect(out.AudioDescriptions[0].CodecSettings.AacSettings.Bitrate).to.equal(64_000);
+    // 4 minutes at about 464 kbps is about 14 MB: under Pegasus's 25 MB of base64.
+    expect(((400_000 + 64_000) * 240) / 8 * (4 / 3)).to.be.below(25 * 1024 * 1024);
+    const silent: any = segmentJobSettings({ ...base, hasAudio: false, smallUriBase: "s3://bucket/x/small", startSec: 0, endSec: 240, videoHeight: 1080 });
+    expect(silent.OutputGroups.map((g: any) => g.Name)).to.deep.equal(["Video", "Frames"]);
+  });
+
   it("scales pictures taller than 720 down to 720, and leaves sound out of a silent video", () => {
     const settings: any = segmentJobSettings({ ...base, hasAudio: false, startSec: 0, endSec: null, videoHeight: 2160 });
     expect(settings.Inputs[0].InputClippings).to.deep.equal([{ StartTimecode: "00:00:00:00" }]);

@@ -21,6 +21,8 @@ import VideoAnalysisSvc, {
   overMonthlyLimit,
   prefixPages,
   retryDelaySeconds,
+  segmentPageText,
+  transcriptLinesBetween,
 } from "../src/services/video-analysis.service";
 import VideoAnalysisQueue, { visibilityLeftS } from "../src/queues/video-analysis.queue";
 import ConsentSvc from "../src/services/consent.service";
@@ -110,12 +112,12 @@ describe("video analysis: LLM usage", () => {
   it("records a segment call under documentVideoAnalyze, charged to the document's owner", async () => {
     (axios as any).post = async () => ({ data: { status: "ok", timeline: "00:00:05 a car stops", usage: usage(50_000, 2_000) } });
     const result = await cwVideo.analyzeVideoSegment(
-      { media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true }, index: 0, startSec: 0, endSec: 240, filename: "cctv.mp4" },
+      { media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true, timedTranscript: "", soundNotes: null }, index: 0, startSec: 0, endSec: 240, filename: "cctv.mp4" },
       { organizationId: "org-1", caseId: "case-1" },
     );
     await tick();
     expect(result.status).to.equal("ok");
-    expect(result.value).to.equal("00:00:05 a car stops");
+    expect(result.value).to.deep.equal({ timeline: "00:00:05 a car stops", provider: "openai", hasSoundNotes: null, soundNotes: null });
     expect(rows).to.have.length(1);
     expect(rows[0]).to.include({ feature: VIDEO_USAGE_FEATURE, model: "gpt-6.3-astra", chargedToUser: true, organizationId: "org-1", caseId: "case-1", source: "REPORTED" });
     expect(result.totals.tokensIn).to.equal(50_000);
@@ -135,7 +137,7 @@ describe("video analysis: LLM usage", () => {
       },
     });
     const result = await cwVideo.analyzeVideoSegment(
-      { media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 1, fps: 2, hasAudio: false }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" },
+      { media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 1, fps: 2, hasAudio: false, timedTranscript: "", soundNotes: null }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" },
       { organizationId: "org-1", caseId: "case-1" },
     );
     await tick();
@@ -144,11 +146,52 @@ describe("video analysis: LLM usage", () => {
     expect(rows.map((r) => r.estimatedCostUsd)).to.deep.equal([4.8, 0.8]);
   });
 
+  it("records a part made on the Bedrock backup, with Pegasus priced by the seconds of video it read", async () => {
+    (axios as any).post = async () => ({
+      data: {
+        status: "ok", timeline: "(Made on the backup: ...)\n\n[00:00:30] A car brakes.", provider: "bedrock", sound: true,
+        sound_notes: "[00:00:30] (sound) A loud bang",
+        usage: {
+          model: "bedrock/global.openai.gpt-6.3-astra", prompt_tokens: 96_000, completion_tokens: 1_000,
+          by_model: [
+            { model: "bedrock/global.openai.gpt-6.3-astra", prompt_tokens: 96_000, completion_tokens: 1_000, calls: 2, long_context: false },
+            { model: "bedrock/global.twelvelabs.pegasus-1-5-v1:0", prompt_tokens: 0, completion_tokens: 180, calls: 1, video_seconds: 240 },
+          ],
+        },
+      },
+    });
+    const result = await cwVideo.analyzeVideoSegment(
+      { media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true, timedTranscript: "", soundNotes: null }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" },
+      { organizationId: "org-1" },
+    );
+    await tick();
+    expect(result.value).to.deep.equal({
+      timeline: "(Made on the backup: ...)\n\n[00:00:30] A car brakes.", provider: "bedrock", hasSoundNotes: true, soundNotes: "[00:00:30] (sound) A loud bang",
+    });
+    const pegasus = rows.find((r) => r.model === "bedrock/global.twelvelabs.pegasus-1-5-v1:0");
+    expect(pegasus).to.include({ provider: "BEDROCK", feature: VIDEO_USAGE_FEATURE, videoSeconds: 240, inputTokens: 0, outputTokens: 180, chargedToUser: true });
+    expect(pegasus.estimatedCostUsd).to.be.closeTo(240 * 0.00049 + 180 * 7.5 / 1e6, 1e-9);
+    const astra = rows.find((r) => r.model === "bedrock/global.openai.gpt-6.3-astra");
+    expect(astra).to.include({ provider: "BEDROCK", videoSeconds: null });
+    expect(astra.estimatedCostUsd).to.be.closeTo(96_000 * 8 / 1e6 + 1_000 * 40 / 1e6, 1e-9);
+    // The job's totals include Pegasus too.
+    expect(result.totals.costUsd).to.be.closeTo(pegasus.estimatedCostUsd + astra.estimatedCostUsd, 1e-9);
+  });
+
+  it("prices Pegasus per second on its Global and US profiles, and the backup's long parts at the long-context rate", () => {
+    for (const model of ["bedrock/global.twelvelabs.pegasus-1-5-v1:0", "bedrock/us.twelvelabs.pegasus-1-5-v1:0"]) {
+      expect(estimateCostUsd(model, { inputTokens: 0, outputTokens: 1_000_000, videoSeconds: 3600 })).to.be.closeTo(3600 * 0.00049 + 7.5, 1e-9);
+    }
+    expect(estimateCostUsd("bedrock/global.openai.gpt-6.3-astra", { inputTokens: 300_000, outputTokens: 0, longContext: true })).to.be.closeTo(300_000 * 16 / 1e6, 1e-9);
+    // A model priced by tokens ignores video seconds.
+    expect(estimateCostUsd("gpt-6.3-astra", { inputTokens: 1_000_000, outputTokens: 0, longContext: false, videoSeconds: 999 })).to.be.closeTo(8, 1e-9);
+  });
+
   it("records retries after a bad model output too, but not charged to the user", async () => {
     (axios as any).post = async () => ({
       data: { status: "ok", timeline: "t", usage: usage(50_000, 2_000), uncharged_usage: usage(40_000, 100) },
     });
-    const result = await cwVideo.analyzeVideoSegment({ media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
+    const result = await cwVideo.analyzeVideoSegment({ media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true, timedTranscript: "", soundNotes: null }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
     await tick();
     expect(rows).to.have.length(2);
     expect(rows.map((r) => r.chargedToUser)).to.deep.equal([true, false]);
@@ -161,7 +204,7 @@ describe("video analysis: LLM usage", () => {
     (axios as any).post = async () => {
       throw Object.assign(new Error("503"), { response: { headers: { "retry-after": "120" } } });
     };
-    const result = await cwVideo.analyzeVideoSegment({ media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
+    const result = await cwVideo.analyzeVideoSegment({ media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true, timedTranscript: "", soundNotes: null }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
     await tick();
     expect(result.status).to.equal("retry_later");
     expect(result.retryAfterS).to.equal(120);
@@ -171,7 +214,7 @@ describe("video analysis: LLM usage", () => {
 
   it("treats an empty timeline as a bad answer to retry, not a result", async () => {
     (axios as any).post = async () => ({ data: { status: "ok", timeline: "  ", usage: usage(1, 1) } });
-    const result = await cwVideo.analyzeVideoSegment({ media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
+    const result = await cwVideo.analyzeVideoSegment({ media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true, timedTranscript: "", soundNotes: null }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
     expect(result.status).to.equal("retry_later");
   });
 
@@ -326,8 +369,8 @@ describe("video analysis: the worker", () => {
       },
       addTotals: async () => {},
       listSegments: async () => segments.map((s) => ({ ...s })),
-      finishSegment: async (_j: string, segId: string, timeline: string) => {
-        segments.find((s) => s.id === segId).timeline = timeline;
+      finishSegment: async (_j: string, segId: string, timeline: string, made: any = {}) => {
+        Object.assign(segments.find((s) => s.id === segId), { timeline, ...made });
         job.segmentsDone += 1;
         return { ...job };
       },
@@ -354,7 +397,12 @@ describe("video analysis: the worker", () => {
       analyzeVideoSegment: async (req: { index: number }) => {
         segmentCalls.push(req.index);
         segmentRequests.push(req);
-        return segmentAnswer(req.index);
+        // chat-wonder's answer for a part: its timeline, and who made it.
+        const answer = segmentAnswer(req.index);
+        return {
+          ...answer,
+          value: typeof answer.value === "string" ? { timeline: answer.value, provider: "openai", hasSoundNotes: null, soundNotes: null } : answer.value,
+        };
       },
       finalVideoAnalysis: async () => finalAnswer,
     });
@@ -523,6 +571,7 @@ describe("video analysis: the worker", () => {
       "s3://bucket/video-segments/doc-1/0",
       "s3://bucket/video-segments/doc-1/0/frames/frame",
       "s3://bucket/video-segments/doc-1/0/audio",
+      "s3://bucket/video-segments/doc-1/0/small",
     ]);
     expect(segmentCalls.sort()).to.deep.equal([0, 1, 2]);
   });
@@ -531,7 +580,7 @@ describe("video analysis: the worker", () => {
     segments[1].frameCount = 3;
     await VideoAnalysisSvc.run("doc-1", ctx);
     const media = segmentRequests.find((r) => r.index === 1).media;
-    expect(media).to.deep.equal({ caseDocumentId: "doc-1", segmentIndex: 1, startSec: 235, endSec: 475, frameCount: 3, fps: 2, hasAudio: true });
+    expect(media).to.deep.equal({ caseDocumentId: "doc-1", segmentIndex: 1, startSec: 235, endSec: 475, frameCount: 3, fps: 2, hasAudio: true, timedTranscript: "", soundNotes: null });
     expect(segmentRequests[0]).not.to.have.property("segmentUrl");
     // chat-wonder fetches the frames back through the media route, which answers only for
     // documents handed to it: the run hands this one over first.
@@ -620,7 +669,7 @@ describe("video analysis: the worker", () => {
         segmentCalls.push(req.index);
         await new Promise((r) => setTimeout(r, req.index === 2 ? 30 : 1));
         finished += 1;
-        return ok(`timeline ${req.index}`);
+        return { ...ok(""), value: { timeline: `timeline ${req.index}`, provider: "openai", hasSoundNotes: null, soundNotes: null } };
       },
     });
     (VideoAnalysisSvc as any).appendSegmentChunks = async (_j: string, _d: string, text: string) => {
@@ -673,6 +722,30 @@ describe("video analysis: the worker", () => {
     expect(segmentCalls).to.deep.equal([]);
   });
 
+  it("keeps a part made on the Bedrock backup with its sound notes, and sends each part its lines of the timed transcript", async () => {
+    job.timedTranscript = "[00:03:50] Speaker 0: Too early.\n[00:03:53] Speaker 0: Hello.\n[00:05:00] Speaker 1: My SSS is 12-3456789-0.\n[00:08:30] Speaker 0: Later.";
+    segmentAnswer = (i) => ok(`timeline ${i}`);
+    Object.assign(cwVideo as any, {
+      analyzeVideoSegment: async (req: any) => {
+        segmentRequests.push(req);
+        return { ...ok(""), value: { timeline: `backup ${req.index}`, provider: "bedrock", hasSoundNotes: true, soundNotes: "[00:04:25] (sound) A bang" } };
+      },
+    });
+    let finalMedia: any[] = [];
+    (cwVideo as any).finalVideoAnalysis = async (req: any) => {
+      finalMedia = req.media;
+      return finalAnswer;
+    };
+    await VideoAnalysisSvc.run("doc-1", ctx);
+    expect(segments[1]).to.include({ timeline: "backup 1", provider: "bedrock", hasSoundNotes: true, soundNotes: "[00:04:25] (sound) A bang" });
+    const part1 = segmentRequests.find((r) => r.index === 1).media;
+    expect(part1.timedTranscript).to.match(/^\[00:03:53\] Speaker 0: Hello\.\n\[00:05:00\] Speaker 1: My SSS is /);
+    // A PH ID number is masked before it reaches the model, as everywhere else.
+    expect(part1.timedTranscript).not.to.contain("12-3456789-0");
+    // The second look at a key moment gets the stored sound notes.
+    expect(finalMedia[1].soundNotes).to.equal("[00:04:25] (sound) A bang");
+  });
+
   it("queues a video once it's indexed, but never a KR one or an audio file", async () => {
     await VideoAnalysisSvc.enqueueForDocument({ id: "v", mimeType: "video/mp4", name: "a.mp4" }, "PH", "https://sqs/q");
     (VideoAnalysisSvc as any).mediaConvertConfigured = () => false;
@@ -681,6 +754,14 @@ describe("video analysis: the worker", () => {
     await VideoAnalysisSvc.enqueueForDocument({ id: "kr", mimeType: "video/mp4", name: "a.mp4" }, "KR", "https://sqs/q");
     await VideoAnalysisSvc.enqueueForDocument({ id: "a", mimeType: "audio/mpeg", name: "a.mp3" }, "PH", "https://sqs/q");
     expect(enqueued).to.deep.equal(["upsert v", "send v"]);
+  });
+
+  it("keeps a video's timed transcript on its job when it's queued", async () => {
+    const kept: any[] = [];
+    (VideoAnalysisRepo as any).upsertForDocument = async (id: string, timed: unknown) => void kept.push([id, timed]);
+    await VideoAnalysisSvc.enqueueForDocument({ id: "v", mimeType: "video/mp4", name: "a.mp4" }, "PH", "https://sqs/q", "[00:00:01] Hi.");
+    await VideoAnalysisSvc.enqueueForDocument({ id: "w", mimeType: "video/mp4", name: "a.mp4" }, "PH", "https://sqs/q");
+    expect(kept).to.deep.equal([["v", "[00:00:01] Hi."], ["w", undefined]]);
   });
 });
 
@@ -947,7 +1028,21 @@ describe("video analysis: frames and sound for chat-wonder, as presigned links",
       { atSec: 11, url: "https://signed/video-segments/doc-1/0/frames/frame.0000023.jpg?ttl=1800" },
     ]);
     expect(media.audioUrl).to.equal("https://signed/video-segments/doc-1/0/audio.m4a?ttl=1800");
+    // The small copy with sound, for Pegasus on chat-wonder's Bedrock backup.
+    expect(media.smallVideoUrl).to.equal("https://signed/video-segments/doc-1/0/small.mp4?ttl=1800");
     expect(JSON.stringify(media)).not.to.match(/bucket|s3:\/\//);
+  });
+
+  it("gives a part the timed transcript's lines from a few seconds before it to its end", () => {
+    const timed = "[00:03:50] a\n[00:03:53] b\n[00:07:55] c\n[00:07:56] d\nno time";
+    expect(transcriptLinesBetween(timed, 235, 475)).to.equal("[00:03:53] b\n[00:07:55] c");
+    expect(transcriptLinesBetween(null, 0, 10)).to.equal("");
+  });
+
+  it("says in a part's indexed text when it was made on the Bedrock backup", () => {
+    const seg = { segmentIndex: 0, startSec: 0, endSec: 240 };
+    expect(segmentPageText(seg, 2, "t")).to.contain("(gpt-6.3-astra);");
+    expect(segmentPageText({ ...seg, provider: "bedrock" }, 2, "t")).to.contain("gpt-6.3-astra on the Bedrock backup, from still frames and the transcript");
   });
 
   it("has nothing for a segment that isn't cut yet", async () => {
