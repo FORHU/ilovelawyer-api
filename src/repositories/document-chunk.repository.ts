@@ -435,10 +435,6 @@ export default class DocumentChunkRepo {
     return rows;
   }
 
-  /**
-   * Post-processing verification (task step 4): confirms chunk count and that every
-   * persisted row actually has a non-null embedding vector, not just a row count match.
-   */
   /** READY documents with at least one chunk saved without a vector (embeddings were unavailable
    * when it was indexed; see DocumentExtractionSvc), for the embedding backfill. Uses the partial
    * index CaseDocumentChunk_missing_embedding_idx. */
@@ -492,6 +488,10 @@ export default class DocumentChunkRepo {
     );
   }
 
+  /**
+   * Post-processing verification (task step 4): confirms chunk count and that every
+   * persisted row actually has a non-null embedding vector, not just a row count match.
+   */
   static async verify(caseDocumentId: string, client: DbClient = prisma): Promise<{ chunkCount: number; embeddedCount: number }> {
     const rows = await client.$queryRaw<{ chunk_count: bigint; embedded_count: bigint }[]>`
       SELECT count(*) AS chunk_count, count(embedding) AS embedded_count
