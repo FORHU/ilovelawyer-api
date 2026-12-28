@@ -117,6 +117,22 @@ export default class DocumentExtractionSvc {
   ): Promise<void> {
     const doc = await DocumentRepo.updateRagStatus(documentId, ragStatus, failureReason);
     DocumentExtractionSvc.emit(doc, event, ragStatus);
+    if (ragStatus === "FAILED" && doc.caseId) DocumentExtractionSvc.rereadClientIntake(doc.caseId, doc.userId);
+  }
+
+  /** A READY document re-reads a client case's overview through runCasePostExtraction; a FAILED one
+   * goes nowhere near it. The overview counts every file's state in its fingerprint, so without this
+   * a file that failed left the client's overview stale for good ("Your latest message isn't included
+   * yet") until something else happened on the case (client#443). Client cases only, fire-and-forget:
+   * ClientIntakeSvc.scheduleAuto never throws and skips when nothing changed. */
+  private static rereadClientIntake(caseId: string, userId: string): void {
+    void (async () => {
+      const { default: CaseRepo } = await import("../repositories/case.repository");
+      if (!(await CaseRepo.isClientWorkspaceCase(caseId))) return;
+      // Imported here: the intake service sits above this one's imports.
+      const { default: ClientIntakeSvc } = await import("./client-intake.service");
+      await ClientIntakeSvc.scheduleAuto(caseId, userId, "document");
+    })().catch((err) => logger.warn("Client intake: re-read after a failed document couldn't start", { err, caseId }));
   }
 
   /**
