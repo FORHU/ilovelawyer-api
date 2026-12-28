@@ -47,6 +47,17 @@
  *    profile is left null. Prices are the short-context rates (272K input tokens or fewer), like
  *    the OpenAI ones above.
  *
+ *  - claude-haiku-5-5 ($0.10 in / $0.01 cached in / $0.50 out): forhu-graphify's backup for when
+ *    OpenAI can't answer, on Amazon Bedrock. Read from Anthropic's own pricing page
+ *    (platform.claude.com/docs/en/about-claude/pricing) on 2026-12-28; that page also says
+ *    Bedrock's Global endpoint is priced like Anthropic's list and a geographic or in-Region one
+ *    costs 10% more. AWS's own pricing page could not be read that day, so the Bedrock rate is
+ *    Anthropic's list, not AWS's figure. These are the rates for a prompt of 100,000 tokens or
+ *    fewer; a longer prompt costs five times as much, which a summed report can't show (graphify's
+ *    prompts are a few thousand tokens). graphify reports "bedrock/<profile id>"
+ *    ("bedrock/global.anthropic.claude-haiku-5-5"); versions before that report the bare
+ *    "claude-haiku-5-5", priced at the Global rate.
+ *
  * Any other model has no price, so its cost stays null until one is added.
  *
  * Reasoning tokens bill as output; Chat Wonder's reported completion_tokens is assumed to include
@@ -90,6 +101,9 @@ export const LLM_PRICES: Record<string, ModelPrice> = {
   "bedrock/global.openai.gpt-6-astra": { input: 10, cachedInput: 1, output: 50 },
   "bedrock/global.openai.gpt-6.2-astra": { input: 8, cachedInput: 0.4, output: 40 },
   "bedrock/global.openai.gpt-6.3-astra": { input: 8, cachedInput: 0.4, output: 40 },
+  // forhu-graphify's Bedrock backup (see the header): Anthropic's list price, which is Bedrock's Global rate.
+  "claude-haiku-5-5": { input: 0.1, cachedInput: 0.01, output: 0.5 },
+  "bedrock/global.anthropic.claude-haiku-5-5": { input: 0.1, cachedInput: 0.01, output: 0.5 },
 };
 
 /** What a Bedrock geographic ("us.", "in.", "eu." ...) or in-Region call costs over the Global rate. */
@@ -120,15 +134,16 @@ export function findPrice(model: string, prices: Record<string, ModelPrice> = LL
   return wildcard ? prices[wildcard] : undefined;
 }
 
-/** A Bedrock OpenAI model ("bedrock/[global.|us.|in.|eu. ...]openai.<model>"): the Global price
- * from the table, else OpenAI's own rate for <model> (which is the Global rate), plus
+/** A Bedrock OpenAI or Anthropic model ("bedrock/[global.|us.|in.|eu. ...]<openai|anthropic>.<model>[:<version>]"):
+ * the Global price from the table, else the vendor's own rate for <model> (which is the Global rate), plus
  * BEDROCK_REGIONAL_PREMIUM for a geographic profile or an in-Region call. undefined for anything
  * else, a GovCloud profile included. */
 function findBedrockPrice(name: string, prices: Record<string, ModelPrice>): ModelPrice | undefined {
-  const match = /^bedrock\/(?:([a-z]+)\.)?openai\.(.+)$/.exec(name);
+  const match = /^bedrock\/(?:([a-z]+)\.)?(openai|anthropic)\.(.+?)(?::\d+)?$/.exec(name);
   if (!match) return undefined;
-  const [, scope, model] = match;
-  const global = prices[`bedrock/global.openai.${model}`] ?? prices[`bedrock/global.openai.${model.replace(/-\d{4}-\d{2}-\d{2}$/, "")}`] ?? findPrice(model, prices);
+  const [, scope, vendor, model] = match;
+  const global =
+    prices[`bedrock/global.${vendor}.${model}`] ?? prices[`bedrock/global.${vendor}.${model.replace(/-\d{4}-\d{2}-\d{2}$/, "")}`] ?? findPrice(model, prices);
   if (!global) return undefined;
   if (scope === "global") return global;
   const scale = (usd: number) => Math.round(usd * BEDROCK_REGIONAL_PREMIUM * 1e6) / 1e6;
