@@ -24,6 +24,7 @@ import transcriptionRoute from "./transcription.route";
 import eventRoute from "./event.route";
 import notificationRoute from "./notification.route";
 import noteRoute from "./note.route";
+import savedPromptRoute from "./saved-prompt.route";
 import folderRoute from "./folder.route";
 import lawyerUploadRoute from "./lawyer-upload.route";
 import calendarRoute from "./calendar.route";
@@ -75,7 +76,7 @@ router.use(planGate);
 router.use(
   [
     "/organizations", "/case-document", "/generated-document", "/my-cases", "/shared-cases", "/documents", "/folders", "/lawyer/uploads",
-    "/transcriptions", "/send-email", "/terminal", "/legal-rag", "/tts", "/law", "/legal-source-analysis", "/persona-routing",
+    "/transcriptions", "/send-email", "/terminal", "/saved-prompts", "/legal-rag", "/tts", "/law", "/legal-source-analysis", "/persona-routing",
   ],
   blockTrialWrites,
 );
@@ -110,6 +111,7 @@ router.use("/transcriptions", transcriptionRoute);
 router.use("/events", eventRoute);
 router.use("/notifications", notificationRoute);
 router.use("/notes", noteRoute);
+router.use("/saved-prompts", savedPromptRoute);
 router.use("/calendar", calendarRoute);
 router.use("/legal", legalRoute);
 router.use("/send-email", sendEmailRoute);
