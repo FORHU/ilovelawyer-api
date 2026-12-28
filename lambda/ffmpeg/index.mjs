@@ -220,7 +220,10 @@ export async function handler(event) {
   const started = Date.now();
   if (event.mode === "audio") {
     const [bytes] = await runFfmpeg(audioArgs(event), 1, ([sound]) => [uploadStream(sound, event.bucket, event.key, "audio/ogg")]);
-    return { bytes, ms: Date.now() - started };
+    const result = { bytes, ms: Date.now() - started };
+    // The key and sizes only: never the presigned link, which would let anyone read the original.
+    console.log(JSON.stringify({ mode: "audio", key: event.key, ...result }));
+    return result;
   }
   const { keys, bucket } = event;
   const pipes = event.hasAudio ? 4 : 2;
@@ -229,9 +232,11 @@ export async function handler(event) {
     uploadFrames(f, bucket, keys.framesPrefix),
     ...(event.hasAudio ? [uploadStream(a, bucket, keys.audio, "audio/mpeg"), uploadStream(sm, bucket, keys.small, "video/mp4")] : []),
   ]);
-  return {
+  const result = {
     frames: frames.count,
     bytes: { video, frames: frames.bytes, audio: audio ?? 0, small: small ?? 0 },
     ms: Date.now() - started,
   };
+  console.log(JSON.stringify({ mode: "segment", key: keys.video, startSec: event.startSec, ...result }));
+  return result;
 }
