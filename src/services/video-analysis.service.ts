@@ -564,6 +564,8 @@ export default class VideoAnalysisSvc {
       segmentCount: job.segmentCount,
       nextAttemptAt: job.nextAttemptAt ? job.nextAttemptAt.toISOString() : null,
       analysisReady: job.status === VideoAnalysisStatus.DONE && !!job.analysisText,
+      // The analysis of the whole video, for the lawyer app's "Video analysed" view.
+      analysis: job.status === VideoAnalysisStatus.DONE ? job.analysisText ?? null : null,
       finishedAt: job.finishedAt ? job.finishedAt.toISOString() : null,
       failed: job.status === VideoAnalysisStatus.DEAD_LETTER,
     };
