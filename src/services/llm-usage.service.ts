@@ -210,7 +210,7 @@ export default class LlmUsageSvc {
     return scope ? runInLlmUsageScope(scope, fn) : fn();
   }
 
-  /** What one user has spent on OpenAI through Chat Wonder, in USD: what their free credit is
+  /** What one user has spent on OpenAI through Chat Wonder (its Bedrock backup included), in USD: what their free credit is
    * measured against (freeCreditLimit). A row with no cost still counts, priced at FREE_CREDIT_UNPRICED_MODEL's rate,
    * so an estimate with no model reported is never free. */
   static async chatWonderSpendUsd(userId: string): Promise<number> {

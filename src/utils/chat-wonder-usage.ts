@@ -2,13 +2,16 @@ import { LlmProvider } from "@prisma/client";
 import { TraceRun } from "../services/trace-collector.service";
 import LlmUsageSvc from "../services/llm-usage.service";
 import { estimateTokensFromChars } from "./token-estimate";
+import { isBedrockModel } from "../constants/ai-model-policy.constants";
 import logger from "./logger";
 
 /** Which vendor actually served a model name, for `LlmUsage.provider`. Chat Wonder's own
  * dispatch (model_registry.py's is_deepseek_model) is the source of truth this mirrors --
  * everything it doesn't recognize as deepseek-* is still routed through OpenAI's SDK, so OPENAI
- * stays the default rather than null/unknown. */
+ * stays the default rather than null/unknown. A "bedrock/" name is Chat Wonder's Bedrock backup,
+ * so BEDROCK. */
 export function providerForModel(model: string | null | undefined): LlmProvider {
+  if (isBedrockModel(model)) return LlmProvider.BEDROCK;
   if (model && model.trim().toLowerCase().startsWith("deepseek-")) return LlmProvider.DEEPSEEK;
   return LlmProvider.OPENAI;
 }
