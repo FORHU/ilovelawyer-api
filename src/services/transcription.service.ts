@@ -55,6 +55,8 @@ export async function startTranscribeJob(
 export interface TranscribeJobResult {
   status: string;
   transcript?: string;
+  /** The same transcript with a time on every line (timedTranscriptFrom), on COMPLETED. */
+  timedTranscript?: string;
   failureReason?: string;
   /** The S3 key of the media the job read, for a caller that cleans up after itself. */
   mediaKey?: string;
@@ -80,7 +82,8 @@ export async function getTranscribeJobResult(jobName: string): Promise<Transcrib
   const status = job.TranscriptionJobStatus ?? "UNKNOWN";
   const mediaKey = s3KeyOf(job.Media?.MediaFileUri);
   if (status === "COMPLETED" && job.Transcript?.TranscriptFileUri) {
-    return { status, mediaKey, transcript: await fetchTranscriptText(job.Transcript.TranscriptFileUri) };
+    const { text, timed } = await fetchTranscript(job.Transcript.TranscriptFileUri);
+    return { status, mediaKey, transcript: text, timedTranscript: timed };
   }
   if (status === "FAILED") return { status, mediaKey, failureReason: job.FailureReason };
   return { status, mediaKey };
@@ -120,16 +123,26 @@ export const TRANSCRIBE_JOB_FAILED = "AWS Transcribe job failed";
 export async function transcribeS3Media(
   s3Key: string,
   jobLabel: string,
-  options?: { languageOptions?: string[]; speakerLabels?: boolean },
+  options?: {
+    languageOptions?: string[];
+    speakerLabels?: boolean;
+    /** Given the timed transcript too (timedTranscriptFrom), for a caller that keeps it: a video's
+     * analysis sends each part its lines. */
+    onTimed?: (timed: string) => void;
+  },
 ): Promise<string> {
   const jobName = `${jobLabel}-${Date.now()}`;
-  await startTranscribeJob(s3Key, jobName, options);
+  const { onTimed, ...startOptions } = options ?? {};
+  await startTranscribeJob(s3Key, jobName, startOptions);
 
   const deadline = Date.now() + TRANSCRIBE_MAX_WAIT_MS;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, TRANSCRIBE_POLL_INTERVAL_MS));
     const result = await getTranscribeJobResult(jobName);
-    if (result.status === "COMPLETED") return result.transcript ?? "";
+    if (result.status === "COMPLETED") {
+      if (onTimed && result.timedTranscript) onTimed(result.timedTranscript);
+      return result.transcript ?? "";
+    }
     if (result.status === "FAILED") throw new Error(`${TRANSCRIBE_JOB_FAILED}: ${result.failureReason ?? "unknown reason"}`);
   }
   throw new Error("Timed out waiting for AWS Transcribe job");
@@ -281,9 +294,100 @@ export default class TranscriptionSvc {
   }
 }
 
-export async function fetchTranscriptText(url: string): Promise<string> {
+/** "[hh:mm:ss]" for a time in seconds. */
+function clockOf(totalSec: number): string {
+  const s = Math.max(0, Math.floor(totalSec));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
+}
+
+/** A line of the timed transcript ends after this many words even mid-sentence. */
+const TIMED_LINE_MAX_WORDS = 30;
+
+/**
+ * The transcript with a time on every line, from Transcribe's word times: one line per sentence,
+ * and a new line at a change of speaker or a pause of over 1.5 seconds, each starting with when
+ * it starts, "[00:03:56] Speaker 1: Stop the car." The speaker label is left off when Transcribe
+ * found one speaker. For the video analysis backup (chat-wonder's Bedrock path, which can't hear
+ * the video): each part is sent the lines in its time range. "" when the results have no word times.
+ */
+export function timedTranscriptFrom(results: any): string {
+  const items: any[] = Array.isArray(results?.items) ? results.items : [];
+  const segments: any[] = Array.isArray(results?.speaker_labels?.segments) ? results.speaker_labels.segments : [];
+  const speakerAt = new Map<string, string>();
+  for (const seg of segments) {
+    for (const item of seg.items ?? []) if (item.start_time) speakerAt.set(String(parseFloat(item.start_time)), seg.speaker_label);
+  }
+  const speakerOf = (start: number): string | null => {
+    const exact = speakerAt.get(String(start));
+    if (exact) return exact;
+    const seg = segments.find((sg) => start >= parseFloat(sg.start_time) && start <= parseFloat(sg.end_time));
+    return seg?.speaker_label ?? null;
+  };
+  const speakerCount = new Set(segments.map((sg) => sg.speaker_label)).size;
+  const lines: string[] = [];
+  let words: string[] = [];
+  let lineStart = 0;
+  let lineSpeaker: string | null = null;
+  let lastEnd = -1;
+  let wordCount = 0;
+  const flush = () => {
+    if (!words.length) return;
+    let text = words.join(" ").replace(/ ([,.!?;:])/g, "$1").trim();
+    text = text.charAt(0).toUpperCase() + text.slice(1);
+    const who = speakerCount > 1 && lineSpeaker ? `Speaker ${lineSpeaker.replace("spk_", "")}: ` : "";
+    lines.push(`[${clockOf(lineStart)}] ${who}${text}`);
+    words = [];
+    wordCount = 0;
+  };
+  for (const item of items) {
+    const content = item?.alternatives?.[0]?.content;
+    if (typeof content !== "string") continue;
+    if (item.type === "punctuation") {
+      if (words.length) words.push(content);
+      if (/[.!?]/.test(content)) flush();
+      continue;
+    }
+    const start = parseFloat(item.start_time);
+    const end = parseFloat(item.end_time);
+    if (!Number.isFinite(start)) continue;
+    const speaker = speakerOf(start);
+    const pause = lastEnd >= 0 && start - lastEnd > 1.5;
+    if (words.length && (speaker !== lineSpeaker || pause || wordCount >= TIMED_LINE_MAX_WORDS)) flush();
+    if (!words.length) {
+      lineStart = start;
+      lineSpeaker = speaker;
+    }
+    words.push(content);
+    wordCount += 1;
+    lastEnd = Number.isFinite(end) ? end : start;
+  }
+  flush();
+  return lines.join("\n");
+}
+
+/** A finished job's transcript, as the app shows it (fetchTranscriptText) and with a time on every line. */
+export async function fetchTranscript(url: string): Promise<{ text: string; timed: string }> {
   try {
     const { data } = await axios.get(url);
+    let timed = "";
+    try {
+      timed = timedTranscriptFrom(data?.results);
+    } catch {
+      timed = "";
+    }
+    return { text: formatTranscript(data), timed };
+  } catch {
+    return { text: "", timed: "" };
+  }
+}
+
+export async function fetchTranscriptText(url: string): Promise<string> {
+  return (await fetchTranscript(url)).text;
+}
+
+function formatTranscript(data: any): string {
+  try {
     if (!data?.results) return "";
 
     if (!data.results.speaker_labels?.segments) {
