@@ -2,6 +2,7 @@
  * job. The read side has its own spec (client-case-overview.spec.ts). No live Postgres: repositories are monkeypatched on their CommonJS module objects, same
  * idiom as test/client-case.spec.ts. */
 import { expect } from "chai";
+import HttpError from "../src/utils/http-error";
 import { describe, it, beforeEach, afterEach } from "mocha";
 import ClientOverviewSvc from "../src/services/client-overview.service";
 import ClientCaseOverviewSvc from "../src/services/client-case-overview.service";
@@ -66,7 +67,7 @@ describe("ClientOverviewSvc", () => {
   describe("beginQueued — two quick requests start one job", () => {
     beforeEach(() => {
       stash(LlmUsageRepo, ["sumCostUsd"]);
-      stash(ClientOverviewRepo, ["claimDailyRun", "find"]);
+      stash(ClientOverviewRepo, ["claimDailyRun", "releaseDailyRun", "find"]);
       stash(AiGenerationLockSvc, ["getStatus", "begin"]);
       stash(AiGenerationQueue, ["enqueue"]);
       stash(ClientCaseOverviewSvc, ["get"]);
@@ -100,6 +101,21 @@ describe("ClientOverviewSvc", () => {
       expect(claims).to.equal(0);
     });
 
+    it("gives the claimed run back when another request took the lock first, and starts nothing", async () => {
+      (AiGenerationLockSvc as any).getStatus = async () => null;
+      (ClientOverviewRepo as any).claimDailyRun = async () => ({ leftToday: 1 });
+      (AiGenerationLockSvc as any).begin = async () => {
+        throw new HttpError("Already running", 409);
+      };
+      let released = 0;
+      (ClientOverviewRepo as any).releaseDailyRun = async () => void released++;
+      let enqueued = 0;
+      (AiGenerationQueue as any).enqueue = () => void enqueued++;
+      expect(await ClientOverviewSvc.beginQueued(workspace, "u1", CASE_ID)).to.equal(READ_DTO);
+      expect(released).to.equal(1);
+      expect(enqueued).to.equal(0);
+    });
+
     it("refuses with 402 once the case's AI budget for the overview is spent", async () => {
       (AiGenerationLockSvc as any).getStatus = async () => null;
       (LlmUsageRepo as any).sumCostUsd = async () => CLIENT_OVERVIEW_AI_BUDGET_USD;
@@ -129,7 +145,7 @@ describe("ClientOverviewSvc", () => {
 
   describe("beginAuto — the first-document trigger", () => {
     beforeEach(() => {
-      stash(ClientOverviewRepo, ["find", "claimDailyRun", "tenantCodeOf"]);
+      stash(ClientOverviewRepo, ["find", "claimDailyRun", "releaseDailyRun", "tenantCodeOf"]);
       stash(LlmUsageRepo, ["sumCostUsd"]);
       stash(AiGenerationLockSvc, ["begin"]);
       (ClientOverviewRepo as any).tenantCodeOf = async () => "UK";
@@ -154,6 +170,18 @@ describe("ClientOverviewSvc", () => {
       };
       expect(await ClientOverviewSvc.beginAuto(CASE_ID)).to.equal(true);
       expect(claimed).to.equal(true);
+    });
+
+    it("gives the claimed run back when another document's trigger already started the run", async () => {
+      (ClientOverviewRepo as any).find = async () => null;
+      (ClientOverviewRepo as any).claimDailyRun = async () => ({ leftToday: 2 });
+      (AiGenerationLockSvc as any).begin = async () => {
+        throw new HttpError("Already running", 409);
+      };
+      let released = 0;
+      (ClientOverviewRepo as any).releaseDailyRun = async () => void released++;
+      expect(await ClientOverviewSvc.beginAuto(CASE_ID)).to.equal(false);
+      expect(released).to.equal(1);
     });
 
     it("never runs again once an overview has already been generated — a later upload only goes STALE, read live by get()", async () => {
