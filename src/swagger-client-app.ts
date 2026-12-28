@@ -762,6 +762,17 @@ export const clientAppPaths: Paths = {
                     suggestions: { type: "array", items: { type: "string" } },
                     documentIds: { type: "array", items: { type: "string" } },
                     filingPending: { type: "boolean", description: "The client can still choose where this message goes" },
+                    offCaseReason: {
+                      type: "string",
+                      enum: ["general", "private", "unsure", "partial"],
+                      nullable: true,
+                      description:
+                        "Why the client's message isn't on the case: it reads as a general question, they asked to keep it out, or it wasn't clear. `partial` is only on a reply: part of the message it answers is on the case. Null on the reply to a message the client added themselves.",
+                    },
+                    leftOut: {
+                      type: "string",
+                      description: "Only with `partial`: the words of the client's message that aren't on the case. Empty when only a file was left out.",
+                    },
                     audioUrl: { type: "string", description: "The client's own recording, on a voice message" },
                     createdAt: { type: "string", format: "date-time" },
                   },
@@ -857,6 +868,23 @@ export const clientAppPaths: Paths = {
           }),
         },
         404: err("Not one of this client's cases, or not one of the client's messages on it"),
+      },
+    },
+  },
+  "/client/cases/{caseId}/messages/{messageId}/add": {
+    post: {
+      tags: [TAG],
+      summary: "Put a message that was kept off the case on it",
+      description:
+        "`messageId` is the client's own message: one from `accountMessages`, or one only part of which was added. The whole message goes on the case, with its files that still exist, and the Overview is refreshed. The AI's reply stays in the client's account. Adding a message that is on the case already changes nothing.",
+      security,
+      parameters: [caseId, messageId],
+      responses: {
+        200: { description: "On the case", content: json({ type: "object", required: ["messageId"], properties: { messageId: { type: "string" } } }) },
+        404: err("Not one of this client's cases, or not one of their messages in its chat (or deleted from it since)"),
+        403: err("CONSENT_REQUIRED: the client hasn't agreed to the AI reading their case"),
+        409: err("TURN_IN_PROGRESS: an answer in this case is still being written. CONVERSATION_CHANGED: nothing of the message is left to add, or the case changed meanwhile. FILING_REVIEW_REQUIRED: this case's older messages need a privacy review first"),
+        429: err("CHAT_RATE_LIMITED: shares the chat's limit"),
       },
     },
   },

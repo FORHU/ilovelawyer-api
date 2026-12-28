@@ -37,6 +37,8 @@ export function reviewLegacyTurns(caseId: string, turns: LegacyTurn[], copies: D
     }
     const passage = filingPassage(original, [], paused);
     paused = passage.record.paused;
+    // The client put this message on the case themselves, so nothing in it is private there (#927).
+    if (turn.filedCaseId === caseId && (turn.filingScope as { added?: boolean } | null)?.added) continue;
     const privateTurn = turn.filing === "declined" || !passage.full;
     if (privateTurn) {
       const approved = passage.full ? "" : filedContent(original, passage.record);

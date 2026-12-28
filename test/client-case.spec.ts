@@ -843,6 +843,7 @@ describe("Client app cases", () => {
       "GET /cases/:caseId/messages",
       "POST /cases/:caseId/messages",
       "POST /cases/:caseId/messages/:messageId/cancel",
+      "POST /cases/:caseId/messages/:messageId/add",
       "DELETE /cases/:caseId/messages/:messageId",
       "POST /cases/:caseId/voice-messages/presign",
       "POST /cases/:caseId/voice-messages",
