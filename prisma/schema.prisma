@@ -5037,6 +5037,10 @@ model LlmUsage {
   /// graphify's id for one usage report (its UsageReport.id, sent as `usageId`), the same on every resend, so a
   /// resent report is recorded once. Null for every other row.
   graphifyUsageId String? @unique
+  /// One row of one video analysis call to chat-wonder ("<idempotency key>:charged|uncharged:<row>"),
+  /// so a call is recorded once: when its answer reaches the API, or when chat-wonder replays it to
+  /// a retry after the first answer was lost. Null for every other row.
+  videoCallKey String? @unique
   /// Tenant responsible at the time of the call. Unattributed events stay outside tenant reports.
   tenantId String?
   id        String   @id @default(uuid())

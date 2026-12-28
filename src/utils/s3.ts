@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand, GetObjectCommand, CopyObjectCommand, DeleteObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, CopyObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import jwt from "jsonwebtoken";
 import type { Readable } from "stream";
@@ -92,6 +92,37 @@ export async function listS3Objects(prefix: string): Promise<{ key: string; last
     token = page.NextContinuationToken;
   } while (token);
   return found;
+}
+
+/** The folders directly under `prefix` (ListObjectsV2 with a "/" delimiter), each ending in "/",
+ * without listing what is in them. */
+export async function listS3Folders(prefix: string): Promise<string[]> {
+  if (!AWS_S3_BUCKET) throw new Error("AWS_S3_BUCKET is not configured");
+  const found: string[] = [];
+  let token: string | undefined;
+  do {
+    const page = await client.send(new ListObjectsV2Command({ Bucket: AWS_S3_BUCKET, Prefix: prefix, Delimiter: "/", ContinuationToken: token }));
+    for (const item of page.CommonPrefixes ?? []) if (item.Prefix) found.push(item.Prefix);
+    token = page.NextContinuationToken;
+  } while (token);
+  return found;
+}
+
+/** Deletes every object under `prefix`, a page (up to 1,000) at a time with DeleteObjects, so no
+ * more than a page of keys is held at once. Returns how many were deleted. */
+export async function deleteS3Prefix(prefix: string): Promise<number> {
+  if (!AWS_S3_BUCKET) throw new Error("AWS_S3_BUCKET is not configured");
+  if (!prefix.endsWith("/")) throw new Error("deleteS3Prefix takes a folder, ending in /");
+  let deleted = 0;
+  for (;;) {
+    // Always the first page again: what was deleted no longer lists.
+    const page = await client.send(new ListObjectsV2Command({ Bucket: AWS_S3_BUCKET, Prefix: prefix, MaxKeys: 1000 }));
+    const keys = (page.Contents ?? []).flatMap((item) => (item.Key ? [{ Key: item.Key }] : []));
+    if (!keys.length) return deleted;
+    const res = await client.send(new DeleteObjectsCommand({ Bucket: AWS_S3_BUCKET, Delete: { Objects: keys, Quiet: true } }));
+    if (res.Errors?.length) throw new Error(`Could not delete ${res.Errors.length} objects under ${prefix}: ${res.Errors[0].Code ?? ""} ${res.Errors[0].Message ?? ""}`.trim());
+    deleted += keys.length;
+  }
 }
 
 /** Server-side copy within the bucket — the bytes never pass through the API. */

@@ -155,6 +155,10 @@ interface FinishedCall {
   /** False to record without charging the user (LlmUsage.chargedToUser): a video-analysis retry
    * caused by an empty or cut-off model output. Defaults to true. */
   chargedToUser?: boolean;
+  /** One video analysis call (its idempotency key and chat-wonder's call_id for the run that
+   * answered): each reported row is then written once (LlmUsage.videoCallKey), however often
+   * chat-wonder replays that run's answer. */
+  callKey?: string;
 }
 
 /** Records the one LlmUsage row for a Chat Wonder call — exactly one per call, whatever its
@@ -182,6 +186,8 @@ export function recordChatWonderUsage(call: FinishedCall): void {
   // estimate, but it must be visible: it shows up as "Not reported" on the admin page, and here.
   if (!reported && call.success) logger.warn("Chat Wonder call finished without a usage report; recording an estimate", { feature });
 
+  const charged = call.chargedToUser ?? true;
+  const keyFor = (i: number) => (call.callKey ? `${call.callKey}:${charged ? "charged" : "uncharged"}:${i}` : undefined);
   const shared = {
     via: "chat-wonder",
     feature,
@@ -193,16 +199,17 @@ export function recordChatWonderUsage(call: FinishedCall): void {
     tenantId: call.usage?.tenantId ?? null,
     durationMs: Date.now() - call.startedAt,
     success: call.success,
-    chargedToUser: call.chargedToUser ?? true,
+    chargedToUser: charged,
   };
 
   // A turn can span more than one model (CW-7: a tool override mid-turn diverts one tool call to
   // a different model than the turn's own default) -- one row per model so each one's real
   // vendor/tokens/decision_source is kept, not folded into the dominant model's row and lost.
   if (reported && reported.byModel.length > 0) {
-    for (const row of reported.byModel) {
+    for (const [i, row] of reported.byModel.entries()) {
       LlmUsageSvc.record({
         ...shared,
+        videoCallKey: keyFor(i),
         provider: providerForModel(row.model),
         model: row.model,
         inputTokens: row.inputTokens,
@@ -222,6 +229,7 @@ export function recordChatWonderUsage(call: FinishedCall): void {
 
   LlmUsageSvc.record({
     ...shared,
+    videoCallKey: reported ? keyFor(0) : undefined,
     provider: providerForModel(reported?.model),
     model: reported?.model ?? null,
     inputTokens: reported ? reported.inputTokens : estimate.inputTokens,

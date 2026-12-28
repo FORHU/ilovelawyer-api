@@ -57,7 +57,7 @@ export type VideoRunOutcome =
   | { kind: "retry"; inSeconds: number }
   /** Failed for good, or too many times: move the message to the dead-letter queue. */
   | { kind: "dead_letter"; reason: string }
-  /** Another worker holds the job: look again later. */
+  /** Another run holds the job: drop this message (a duplicate); the holder settles its own. */
   | { kind: "busy" }
   /** The message is nearing SQS's 12-hour limit: send the job on a fresh message, delete this one. */
   | { kind: "handoff" };
@@ -430,17 +430,17 @@ export default class VideoAnalysisSvc {
     if (doc.ragStatus !== "READY") return VideoAnalysisSvc.park(job.id, "The video's transcript failed");
 
     if (job.status === VideoAnalysisStatus.DONE) {
-      // The transcript was indexed again, which cleared the analysis chunks: put them back.
+      // The transcript was indexed again, which cleared the analysis chunks: put them back. If it is
+      // being indexed again right now, come back once it's READY, so chat always gets the analysis.
       if (job.analysisText && job.prefixChunkCount === 0) {
-        await VideoAnalysisSvc.writePrefix(job, doc, await VideoAnalysisRepo.listSegments(job.id));
+        const written = await VideoAnalysisSvc.writePrefix(job, doc, await VideoAnalysisRepo.listSegments(job.id));
+        if (!written) return { kind: "retry", inSeconds: TRANSCRIPT_WAIT_S };
       }
       return { kind: "done" };
     }
-    // A message for a dead-lettered job is a re-drive: count attempts from zero again.
-    if (job.status === VideoAnalysisStatus.DEAD_LETTER) {
-      job = await VideoAnalysisRepo.update(job.id, { attempts: 0, nextAttemptAt: null });
-      await VideoAnalysisRepo.resetFailedCuts(job.id);
-    }
+    // A dead-lettered job failed for good: only an admin's re-drive (redrive, which sets it PENDING
+    // and resets its tries first) runs it again, never a duplicate or a re-queue after re-indexing.
+    if (job.status === VideoAnalysisStatus.DEAD_LETTER) return { kind: "gone" };
 
     if (doc.userId && !(await ConsentSvc.mayRunAi(doc.userId))) {
       job = await VideoAnalysisRepo.update(job.id, { status: VideoAnalysisStatus.PENDING, holdReason: VIDEO_HOLD_REASONS.consent });
@@ -467,12 +467,16 @@ export default class VideoAnalysisSvc {
       });
     }
 
-    const held = await VideoAnalysisSvc.holdJob(job, doc);
-    if (held) return held;
-
     if (job.segmentCount === 0) job = await VideoAnalysisSvc.planCuts(job, doc);
 
-    job = await VideoAnalysisRepo.update(job.id, { status: VideoAnalysisStatus.RUNNING, holdReason: null, nextAttemptAt: null });
+    // The limits are checked, and the job marked RUNNING, under one lock per user, tenant and
+    // organization: videos starting together see each other's cost.
+    const lockKeys = [doc.userId && `video-limit:user:${doc.userId}`, tenantOf(doc) && `video-limit:tenant:${tenantOf(doc)}`, doc.organizationId && `video-limit:org:${doc.organizationId}`].filter(
+      (k): k is string => !!k,
+    );
+    const start = await VideoAnalysisRepo.startIfAllowed(job.id, lockKeys, () => VideoAnalysisSvc.holdReasonFor(job, doc));
+    if (start.hold !== null) return VideoAnalysisSvc.holdJob(job, doc, start.hold);
+    job = start.job;
     emitProgress(doc, job, { stage: "segments" });
 
     const segmentsOutcome = await VideoAnalysisSvc.runSegments(job, doc, ctx);
@@ -480,10 +484,8 @@ export default class VideoAnalysisSvc {
     return VideoAnalysisSvc.runFinal(job.id, doc);
   }
 
-  /** Holds the job if a hold applies (holdReasonFor), else null. */
-  private static async holdJob(job: VideoAnalysisJob, doc: VideoDocument): Promise<VideoRunOutcome | null> {
-    const hold = await VideoAnalysisSvc.holdReasonFor(job, doc);
-    if (!hold) return null;
+  /** Holds the job, as PENDING with `hold` (from holdReasonFor), until whatever lifts it queues it. */
+  private static async holdJob(job: VideoAnalysisJob, doc: VideoDocument, hold: string): Promise<VideoRunOutcome> {
     const held = await VideoAnalysisRepo.update(job.id, { status: VideoAnalysisStatus.PENDING, holdReason: hold });
     logger.info("Video analysis: held", { documentId: doc.id, holdReason: hold, estimatedCostUsd: held.estimatedCostUsd });
     emitProgress(doc, held, { stage: "held" });
@@ -504,18 +506,24 @@ export default class VideoAnalysisSvc {
     // What's left of this video: a resumed job has already been charged for its finished parts.
     const remaining = job.segmentCount ? estimate * (1 - job.segmentsDone / job.segmentCount) : estimate;
     const since = monthStartUtc();
+    const cap = doc.organization?.videoMonthlyCapUsd;
+    const capOn = VIDEO_ORG_MONTHLY_CAP_ENABLED && !!doc.organizationId && cap != null;
+    const limitsOn = !allowsBig && ((VIDEO_USER_MONTHLY_LIMIT_USD > 0 && !!doc.userId) || (VIDEO_TENANT_MONTHLY_LIMIT_USD > 0 && !!tenantId));
+    // Counted as spent: what the ledger has, and what the videos running now are still to cost.
+    const inFlight = limitsOn || capOn
+      ? await VideoAnalysisRepo.inFlightVideoUsd({ userId: doc.userId ?? null, tenantId, organizationId: doc.organizationId ?? null }, job.id)
+      : { user: 0, tenant: 0, organization: 0 };
     if (!allowsBig && VIDEO_USER_MONTHLY_LIMIT_USD > 0 && doc.userId) {
-      const spent = await VideoAnalysisRepo.userVideoSpendSince(doc.userId, since);
+      const spent = (await VideoAnalysisRepo.userVideoSpendSince(doc.userId, since)) + inFlight.user;
       if (overMonthlyLimit(spent, remaining, VIDEO_USER_MONTHLY_LIMIT_USD)) return VIDEO_HOLD_REASONS.userMonthlyLimit;
     }
     if (!allowsBig && VIDEO_TENANT_MONTHLY_LIMIT_USD > 0 && tenantId) {
-      const spent = await VideoAnalysisRepo.tenantVideoSpendSince(tenantId, since);
+      const spent = (await VideoAnalysisRepo.tenantVideoSpendSince(tenantId, since)) + inFlight.tenant;
       if (overMonthlyLimit(spent, remaining, VIDEO_TENANT_MONTHLY_LIMIT_USD)) return VIDEO_HOLD_REASONS.tenantMonthlyLimit;
     }
 
-    const cap = doc.organization?.videoMonthlyCapUsd;
-    if (VIDEO_ORG_MONTHLY_CAP_ENABLED && doc.organizationId && cap != null) {
-      const spent = await VideoAnalysisRepo.orgVideoSpendSince(doc.organizationId, since);
+    if (capOn && doc.organizationId && cap != null) {
+      const spent = (await VideoAnalysisRepo.orgVideoSpendSince(doc.organizationId, since)) + inFlight.organization;
       if (overMonthlyLimit(spent, remaining, cap)) return VIDEO_HOLD_REASONS.orgMonthlyCap;
     }
     return null;
@@ -751,6 +759,9 @@ export default class VideoAnalysisSvc {
     // Not from a transcript that is being rewritten: wait for it to be READY again.
     const fresh = await VideoAnalysisRepo.findDocument(doc.id);
     if (fresh?.ragStatus !== "READY") return { kind: "retry", inSeconds: TRANSCRIPT_WAIT_S };
+    // Written already, but not yet into the document (its transcript was being indexed again): only
+    // the write is left, with no new call.
+    if (job.analysisText) return VideoAnalysisSvc.finishWithAnalysis(job, doc, segments);
     const tenantCode = tenantCodeOf(doc);
     const transcript = maskForAi(await DocumentChunkRepo.findTextFrom(doc.id, job.prefixChunkCount, FINAL_TRANSCRIPT_MAX_CHARS), tenantCode);
     const result: VideoCallResult<string> = await finalVideoAnalysis(
@@ -772,8 +783,15 @@ export default class VideoAnalysisSvc {
     }
 
     job = await VideoAnalysisRepo.update(jobId, { analysisText: result.value });
-    await VideoAnalysisSvc.writePrefix(job, doc, segments);
-    job = await VideoAnalysisRepo.update(jobId, { status: VideoAnalysisStatus.DONE, finishedAt: new Date(), lastError: null, nextAttemptAt: null });
+    return VideoAnalysisSvc.finishWithAnalysis(job, doc, segments);
+  }
+
+  /** Puts the analysis on top of the document's transcript and marks the job DONE. While the
+   * transcript is being indexed again the write can't happen: the job stays as it is, and the run
+   * comes back for the write once the transcript is READY. */
+  private static async finishWithAnalysis(startJob: VideoAnalysisJob, doc: VideoDocument, segments: VideoAnalysisSegment[]): Promise<VideoRunOutcome> {
+    if (!(await VideoAnalysisSvc.writePrefix(startJob, doc, segments))) return { kind: "retry", inSeconds: TRANSCRIPT_WAIT_S };
+    const job = await VideoAnalysisRepo.update(startJob.id, { status: VideoAnalysisStatus.DONE, finishedAt: new Date(), lastError: null, nextAttemptAt: null });
     logger.info("Video analysis: done", { documentId: doc.id, segments: segments.length, costUsd: job.costUsd, estimatedCostUsd: job.estimatedCostUsd });
     emitProgress(doc, job, { stage: "done" });
     return { kind: "done" };

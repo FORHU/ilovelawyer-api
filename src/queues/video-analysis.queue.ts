@@ -10,8 +10,6 @@ import {
 } from "../constants/video-analysis.constants";
 import logger from "../utils/logger";
 
-/** How long a message waits before another look when another worker holds its job. */
-const BUSY_RECHECK_S = 5 * 60;
 /** SendMessage's DelaySeconds ceiling. */
 const SQS_MAX_DELAY_S = 15 * 60;
 /** Re-sends jobs whose message may have been lost (enqueue failed, a worker died). */
@@ -114,6 +112,10 @@ export default class VideoAnalysisQueue {
       case "done":
       case "held":
       case "gone":
+      // Another run holds the job and settles its own message: this one is a duplicate. Kept, it
+      // would come back again and again and could reach the queue's maxReceiveCount on a healthy
+      // job. If the holder dies, its lease runs out and the stale sweep sends the job again.
+      case "busy":
         await deleteMessage(url, message.receiptHandle);
         return;
       case "dead_letter":
@@ -125,9 +127,8 @@ export default class VideoAnalysisQueue {
         await sendMessage(url, documentId);
         await deleteMessage(url, message.receiptHandle);
         return;
-      case "busy":
       case "retry": {
-        const wait = outcome.kind === "busy" ? BUSY_RECHECK_S : outcome.inSeconds;
+        const wait = outcome.inSeconds;
         if (wait <= visibilityLeftS(firstReceivedAt)) {
           await changeMessageVisibility(url, message.receiptHandle, wait);
         } else {

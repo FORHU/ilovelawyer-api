@@ -2,7 +2,7 @@
 import type { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { withCronLock } from "../lib/cron-lock";
-import { deleteFromS3, listS3Objects } from "../utils/s3";
+import { deleteFromS3, deleteS3Prefix, listS3Folders, listS3Objects } from "../utils/s3";
 import logger from "../utils/logger";
 import { unreferencedFile } from "../repositories/case-file-cleanup";
 
@@ -68,15 +68,9 @@ export async function purgeExpiredUploadGrants(remove = deleteFromS3, now = new 
  * video's segment files for as long as its document exists, for the chat tool's closer looks.
  * Documents are deleted down many paths (the case, the account, the organization), and the job row
  * goes with the document, so this sweep removes the segment files of documents that are gone. */
-export async function purgeOrphanVideoSegments(remove = deleteFromS3, list = listS3Objects) {
-  const objects = await list("video-segments/");
-  const byDocument = new Map<string, string[]>();
-  for (const { key } of objects) {
-    const documentId = key.split("/")[1];
-    if (!documentId) continue;
-    byDocument.set(documentId, [...(byDocument.get(documentId) ?? []), key]);
-  }
-  const ids = [...byDocument.keys()];
+export async function purgeOrphanVideoSegments(removePrefix = deleteS3Prefix, folders = listS3Folders) {
+  // One folder per document (video-segments/<documentId>/): their names only, never their files.
+  const ids = (await folders("video-segments/")).map((prefix) => prefix.split("/")[1]).filter(Boolean);
   let removed = 0;
   for (let i = 0; i < ids.length; i += 500) {
     const batch = ids.slice(i, i + 500);
@@ -84,12 +78,9 @@ export async function purgeOrphanVideoSegments(remove = deleteFromS3, list = lis
     const live = new Set(rows.map((r) => r.id));
     for (const id of batch) {
       if (live.has(id)) continue;
-      for (const key of byDocument.get(id) ?? []) {
-        try {
-          await remove(key);
-          removed += 1;
-        } catch (err) { logger.warn("Video segment purge will retry", { key, err }); }
-      }
+      try {
+        removed += await removePrefix(`video-segments/${id}/`);
+      } catch (err) { logger.warn("Video segment purge will retry", { documentId: id, err }); }
     }
   }
   if (removed) logger.info("Removed video segments of deleted documents", { removed });

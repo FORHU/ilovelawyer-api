@@ -164,6 +164,49 @@ export default class VideoAnalysisRepo {
     return _sum.estimatedCostUsd ?? 0;
   }
 
+  /** What the videos running now (other than `excludeJobId`) are still expected to cost, by the
+   * part of each one's estimate not yet done: for one user, one tenant and one organization. The
+   * ledger has only what finished, so without this, videos starting together would each see the
+   * same spend and could run past a monthly limit together. */
+  static async inFlightVideoUsd(scope: { userId: string | null; tenantId: string | null; organizationId: string | null }, excludeJobId: string, now = new Date()) {
+    const running = await prisma.videoAnalysisJob.findMany({
+      where: { status: VideoAnalysisStatus.RUNNING, id: { not: excludeJobId }, lockedUntil: { gt: now } },
+      select: {
+        estimatedCostUsd: true, segmentsDone: true, segmentCount: true,
+        document: { select: { userId: true, organizationId: true, organization: { select: { tenantId: true } }, user: { select: { tenantId: true } } } },
+      },
+    });
+    const sums = { user: 0, tenant: 0, organization: 0 };
+    for (const job of running) {
+      const estimate = job.estimatedCostUsd ?? 0;
+      const left = job.segmentCount ? estimate * Math.max(0, 1 - job.segmentsDone / job.segmentCount) : estimate;
+      const doc = job.document;
+      if (!doc) continue;
+      if (scope.userId && doc.userId === scope.userId) sums.user += left;
+      if (scope.tenantId && (doc.organization?.tenantId ?? doc.user?.tenantId) === scope.tenantId) sums.tenant += left;
+      if (scope.organizationId && doc.organizationId === scope.organizationId) sums.organization += left;
+    }
+    return sums;
+  }
+
+  /** Decides whether a job may start (`check` gives its hold reason, or null) and marks it RUNNING
+   * in one transaction, holding a lock per key (its user, its tenant, its organization), so two
+   * videos of the same user or tenant can't both pass the monthly limits on the same spend: the
+   * second waits, and then counts the first as running (inFlightVideoUsd). */
+  static async startIfAllowed(
+    jobId: string,
+    lockKeys: string[],
+    check: () => Promise<string | null>,
+  ): Promise<{ hold: string; job: null } | { hold: null; job: Prisma.VideoAnalysisJobGetPayload<object> }> {
+    return prisma.$transaction(async (tx) => {
+      for (const key of [...new Set(lockKeys)].sort()) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+      const hold = await check();
+      if (hold) return { hold, job: null } as const;
+      const job = await tx.videoAnalysisJob.update({ where: { id: jobId }, data: { status: VideoAnalysisStatus.RUNNING, holdReason: null, nextAttemptAt: null } });
+      return { hold: null, job } as const;
+    }, { timeout: 60_000 });
+  }
+
   /** Jobs held by a monthly limit since before `before` (the start of this month). */
   static async findMonthlyHeldBefore(holdReasons: string[], before: Date) {
     return prisma.videoAnalysisJob.findMany({

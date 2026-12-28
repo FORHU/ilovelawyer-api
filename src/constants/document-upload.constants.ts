@@ -7,11 +7,17 @@ export const DOCUMENT_UPLOAD_BATCH_MAX = 50;
  * unbounded Promise.allSettled fan-out. */
 export const BULK_ACTION_MAX = 50;
 
+/** mov, avi and mkv are taken only where the ffmpeg Lambda function is set up (VIDEO_MEDIA_LAMBDA and
+ * AWS_S3_BUCKET): AWS Transcribe doesn't read them, so their sound is pulled out by the function
+ * first, and without it an upload would be accepted and then fail to index. */
+const FFMPEG_FUNCTION_SET_UP = !!process.env.VIDEO_MEDIA_LAMBDA && !!process.env.AWS_S3_BUCKET;
+const CONTAINERS_NEEDING_FFMPEG = FFMPEG_FUNCTION_SET_UP ? ["mov", "avi", "mkv"] : [];
+
 /** Document Analysis / case evidence upload's declared supported formats. The client already
  * filters to these before ever calling presign/create, but that's advisory only — anyone can
  * call the API directly, so this is the authoritative check (enforced via filename extension in
  * document.validation.ts / case.validation.ts). */
-export const ALLOWED_DOCUMENT_EXTENSIONS = ["pdf", "doc", "docx", "xlsx", "xlsm", "xlam", "txt", "jpg", "jpeg", "png", "webp", "heic", "mp3", "mp4", "m4a", "wav", "webm", "mov", "avi", "mkv"];
+export const ALLOWED_DOCUMENT_EXTENSIONS = ["pdf", "doc", "docx", "xlsx", "xlsm", "xlam", "txt", "jpg", "jpeg", "png", "webp", "heic", "mp3", "mp4", "m4a", "wav", "webm", ...CONTAINERS_NEEDING_FFMPEG];
 
 /** What a client may upload: everything above except the macro-enabled Excel formats (xlsm, xlam).
  * Lawyers keep the full list. GET /api/client/limits reports this one, and the client app's form,
@@ -23,7 +29,7 @@ export const CLIENT_DOCUMENT_EXTENSIONS = ALLOWED_DOCUMENT_EXTENSIONS.filter((ex
 // webm: a voice memo recorded in Chrome (the evidence step); Safari records mp4. mov is the iPhone's
 // default; avi and mkv are common in CCTV exports. AWS Transcribe doesn't take those three, so their
 // audio track is pulled out first (VIDEO_AUDIO_EXTRACT_EXTENSIONS).
-export const MEDIA_DOCUMENT_EXTENSIONS = ["mp3", "mp4", "m4a", "wav", "webm", "mov", "avi", "mkv"];
+export const MEDIA_DOCUMENT_EXTENSIONS = ["mp3", "mp4", "m4a", "wav", "webm", ...CONTAINERS_NEEDING_FFMPEG];
 export const MEDIA_DOCUMENT_MIME_TYPES = [
   "audio/mpeg", "audio/mp3", "video/mp4", "audio/mp4",
   "audio/x-m4a", "audio/m4a", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave", "audio/webm", "video/webm",

@@ -44,6 +44,9 @@ export interface LlmUsageEntry {
   /** The tenant to file the row under when its user, organization, case and consultation name none (the
    * database's tenant stamp goes by those first). */
   tenantId?: string | null;
+  /** One video analysis call's row (LlmUsage.videoCallKey): written once however often it is
+   * recorded (chat-wonder replays a call's usage to a retry whose first answer was lost). */
+  videoCallKey?: string | null;
 }
 
 /** A graphify usage report, recorded once per `graphifyUsageId` however often graphify sends it. */
@@ -104,11 +107,14 @@ export default class LlmUsageSvc {
   static record(entry: LlmUsageEntry): void {
     try {
       const row = LlmUsageSvc.buildRow(entry);
-      void Promise.resolve(LlmUsageRepo.create(row))
-        .then(() => {
+      const write: Promise<boolean> = entry.videoCallKey
+        ? Promise.resolve(LlmUsageRepo.createOnce({ ...row, videoCallKey: entry.videoCallKey }))
+        : Promise.resolve(LlmUsageRepo.create(row)).then(() => true);
+      void write
+        .then((written) => {
           // An engagement's AI budget is only ever metered on a case (its lawyer's workspace
           // copy): nothing to check for usage scoped to a consultation alone.
-          if (row.caseId && row.chargedToUser !== false) void EngagementAiBudgetSvc.checkThresholds(row.caseId, row.estimatedCostUsd ?? 0);
+          if (written && row.caseId && row.chargedToUser !== false) void EngagementAiBudgetSvc.checkThresholds(row.caseId, row.estimatedCostUsd ?? 0);
         })
         .catch((err) => logger.warn("LLM usage: failed to write row", { err, feature: entry.feature }));
     } catch (err) {

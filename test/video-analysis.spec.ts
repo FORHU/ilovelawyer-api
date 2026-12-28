@@ -100,10 +100,15 @@ describe("video analysis: LLM usage", () => {
 
   beforeEach(() => {
     rows = [];
-    restore = stashAll([[LlmUsageRepo, ["create"]], [axios, ["post"]]]);
+    restore = stashAll([[LlmUsageRepo, ["create", "createOnce"]], [axios, ["post"]]]);
     (LlmUsageRepo as any).create = async (data: object) => {
       rows.push(data);
       return data;
+    };
+    (LlmUsageRepo as any).createOnce = async (data: any) => {
+      if (rows.some((r) => r.videoCallKey === data.videoCallKey)) return false;
+      rows.push(data);
+      return true;
     };
   });
   afterEach(() => restore());
@@ -213,6 +218,31 @@ describe("video analysis: LLM usage", () => {
     expect(rows[0].success).to.equal(false);
   });
 
+  it("records a call once when chat-wonder replays its answer to a retry, and a new run apart", async () => {
+    const media = { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true, timedTranscript: "", soundNotes: null };
+    const req = { media, index: 0, startSec: 0, endSec: 240, filename: "a.mp4", idempotencyKey: "job-1:0" };
+    // The first answer timed out here, though chat-wonder finished: only an uncharged guess is kept.
+    (axios as any).post = async () => {
+      throw new Error("timeout of 900000ms exceeded");
+    };
+    await cwVideo.analyzeVideoSegment(req, {});
+    await tick();
+    expect(rows.map((r) => [r.source, r.chargedToUser])).to.deep.equal([["ESTIMATED", false]]);
+    // The retry gets the stored answer back, with that run's usage: charged, once.
+    (axios as any).post = async () => ({ data: { status: "ok", timeline: "t", usage: usage(50_000, 2_000), call_id: "run-a", replayed: true } });
+    await cwVideo.analyzeVideoSegment(req, {});
+    await cwVideo.analyzeVideoSegment(req, {});
+    await tick();
+    const charged = rows.filter((r) => r.chargedToUser);
+    expect(charged).to.have.length(1);
+    expect(charged[0]).to.include({ source: "REPORTED", inputTokens: 50_000, videoCallKey: "job-1:0:run-a:charged:0" });
+    // A new run under the same key (after a failed attempt) is its own call.
+    (axios as any).post = async () => ({ data: { status: "ok", timeline: "t", usage: usage(10_000, 100), call_id: "run-b" } });
+    await cwVideo.analyzeVideoSegment(req, {});
+    await tick();
+    expect(rows.filter((r) => r.chargedToUser).map((r) => r.videoCallKey)).to.deep.equal(["job-1:0:run-a:charged:0", "job-1:0:run-b:charged:0"]);
+  });
+
   it("treats an empty timeline as a bad answer to retry, not a result", async () => {
     (axios as any).post = async () => ({ data: { status: "ok", timeline: "  ", usage: usage(1, 1) } });
     const result = await cwVideo.analyzeVideoSegment({ media: { caseDocumentId: "d", segmentIndex: 0, startSec: 0, endSec: 240, frameCount: 480, fps: 2, hasAudio: true, timedTranscript: "", soundNotes: null }, index: 0, startSec: 0, endSec: 240, filename: "a.mp4" }, {});
@@ -271,6 +301,11 @@ describe("video analysis: queue", () => {
     expect(calls).to.deep.equal(["delete https://sqs/q", "delete https://sqs/q", "delete https://sqs/q"]);
   });
 
+  it("drops a duplicate message whose job another run holds, rather than receive it again and again", async () => {
+    await VideoAnalysisQueue.settle(message, "doc-1", Date.now(), { kind: "busy" }, urls);
+    expect(calls).to.deep.equal(["delete https://sqs/q"]);
+  });
+
   it("waits out a retry delay longer than 15 minutes by hiding the message", async () => {
     await VideoAnalysisQueue.settle(message, "doc-1", Date.now(), { kind: "retry", inSeconds: 7200 }, urls);
     expect(calls).to.deep.equal(["hide 7200"]);
@@ -313,6 +348,8 @@ describe("video analysis: the worker", () => {
   let tenantSpent: number;
   let segmentRequests: any[];
   let scopeCalls: string[][];
+  let lockKeys: string[];
+  let inFlightUser: number;
   let cuts: any[];
   let cutAnswer: (cut: any, n: number) => Promise<{ frames: number; bytes: number; ms: number }>;
 
@@ -321,7 +358,7 @@ describe("video analysis: the worker", () => {
 
   beforeEach(() => {
     restore = stashAll([
-      [VideoAnalysisRepo, ["findByDocument", "findDocument", "acquireLease", "renewLease", "releaseLease", "update", "addTotals", "listSegments", "createSegments", "finishSegment", "findById", "upsertForDocument", "findCaseForContext", "userVideoSpendSince", "tenantVideoSpendSince", "updateSegment", "resetFailedCuts"]],
+      [VideoAnalysisRepo, ["findByDocument", "findDocument", "acquireLease", "renewLease", "releaseLease", "update", "addTotals", "listSegments", "createSegments", "finishSegment", "findById", "upsertForDocument", "findCaseForContext", "userVideoSpendSince", "tenantVideoSpendSince", "updateSegment", "resetFailedCuts", "startIfAllowed", "inFlightVideoUsd"]],
       [cwVideo, ["analyzeVideoSegment", "finalVideoAnalysis"]],
       [s3, ["getPresignedGetUrl", "downloadObjectToTempFile"]],
       [videoSplit, ["probeS3Video"]],
@@ -356,6 +393,8 @@ describe("video analysis: the worker", () => {
     enqueued = [];
     userSpent = 0;
     tenantSpent = 0;
+    inFlightUser = 0;
+    lockKeys = [];
     segmentRequests = [];
 
     Object.assign(VideoAnalysisRepo as any, {
@@ -393,6 +432,14 @@ describe("video analysis: the worker", () => {
       resetFailedCuts: async () => {
         for (const seg of segments) if (!seg.cutReady && !seg.timeline) Object.assign(seg, { cutAttempts: 0 });
       },
+      startIfAllowed: async (_id: string, keys: string[], check: () => Promise<string | null>) => {
+        lockKeys = keys;
+        const hold = await check();
+        if (hold) return { hold, job: null };
+        Object.assign(job, { status: "RUNNING", holdReason: null, nextAttemptAt: null });
+        return { hold: null, job: { ...job } };
+      },
+      inFlightVideoUsd: async () => ({ user: inFlightUser, tenant: 0, organization: 0 }),
     });
     Object.assign(cwVideo as any, {
       analyzeVideoSegment: async (req: { index: number }) => {
@@ -413,7 +460,10 @@ describe("video analysis: the worker", () => {
     (DocumentChunkRepo as any).findTextFrom = async () => "transcript";
     Object.assign(VideoAnalysisSvc as any, {
       appendSegmentChunks: async () => {},
-      writePrefix: async () => void (prefixWrites += 1),
+      writePrefix: async () => {
+        prefixWrites += 1;
+        return true;
+      },
       mediaLambdaConfigured: () => true,
     });
     cuts = [];
@@ -510,6 +560,15 @@ describe("video analysis: the worker", () => {
     expect(outcome).to.deep.equal({ kind: "held", reason: "USER_MONTHLY_LIMIT" });
     expect(job.status).to.equal("PENDING");
     expect(segmentCalls).to.deep.equal([]);
+  });
+
+  it("counts what the owner's other running videos are still to cost, checked under one lock per owner", async () => {
+    // $4 estimate, about $2.67 left: $40 spent and $8 still running elsewhere puts it past $50.
+    userSpent = 40;
+    inFlightUser = 8;
+    const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
+    expect(outcome).to.deep.equal({ kind: "held", reason: "USER_MONTHLY_LIMIT" });
+    expect(lockKeys).to.include.members(["video-limit:user:user-1", "video-limit:tenant:t-ph", "video-limit:org:org-1"]);
   });
 
   it("counts only the unfinished parts of a resumed video against the limit", async () => {
@@ -695,9 +754,34 @@ describe("video analysis: the worker", () => {
     expect(segments[2].timeline).to.equal("timeline 2");
   });
 
+  it("never restarts a dead-lettered job on a stray message: only a re-drive does", async () => {
+    job.status = "DEAD_LETTER";
+    expect((await VideoAnalysisSvc.run("doc-1", ctx)).kind).to.equal("gone");
+    expect(segmentCalls).to.deep.equal([]);
+    expect(job.status).to.equal("DEAD_LETTER");
+  });
+
+  it("keeps a final analysis that couldn't be written yet, and writes it later without paying again", async () => {
+    let finals = 0;
+    (cwVideo as any).finalVideoAnalysis = async () => {
+      finals += 1;
+      return finalAnswer;
+    };
+    let writes = 0;
+    (VideoAnalysisSvc as any).writePrefix = async () => ++writes > 1;
+    // The transcript was being indexed again when the analysis came back: not DONE yet.
+    expect(await VideoAnalysisSvc.run("doc-1", ctx)).to.deep.equal({ kind: "retry", inSeconds: 60 });
+    expect(job.status).to.not.equal("DONE");
+    expect(job.analysisText).to.equal("The final analysis.");
+    expect((await VideoAnalysisSvc.run("doc-1", ctx)).kind).to.equal("done");
+    expect(job.status).to.equal("DONE");
+    expect(finals).to.equal(1);
+  });
+
   it("gives a re-driven job's failed cuts a fresh round of tries", async () => {
     segments[2] = { ...segments[2], cutReady: false, cutAttempts: 3 };
     job.status = "DEAD_LETTER";
+    await VideoAnalysisSvc.redrive("job-1");
     const outcome = await VideoAnalysisSvc.run("doc-1", ctx);
     expect(outcome.kind).to.equal("done");
     expect(cuts).to.have.length(1);
@@ -809,20 +893,25 @@ describe("video analysis: settings and housekeeping", () => {
     const restore = stashAll([[prisma.document, ["findMany"]]]);
     (prisma.document as any).findMany = async () => [{ id: "live" }];
     const removed: string[] = [];
+    const listed: string[] = [];
     try {
       const count = await purgeOrphanVideoSegments(
-        async (key: string) => void removed.push(key),
-        async () => [
-          { key: "video-segments/live/0.mkv", lastModified: new Date() },
-          { key: "video-segments/gone/0.mkv", lastModified: new Date() },
-          { key: "video-segments/gone/1.mkv", lastModified: new Date() },
-        ],
+        async (prefix: string) => {
+          removed.push(prefix);
+          return 485;
+        },
+        async (prefix: string) => {
+          listed.push(prefix);
+          return ["video-segments/live/", "video-segments/gone/"];
+        },
       );
-      expect(count).to.equal(2);
+      expect(count).to.equal(485);
     } finally {
       restore();
     }
-    expect(removed).to.deep.equal(["video-segments/gone/0.mkv", "video-segments/gone/1.mkv"]);
+    // One folder per document is listed, never every file, and a gone document's folder goes whole.
+    expect(listed).to.deep.equal(["video-segments/"]);
+    expect(removed).to.deep.equal(["video-segments/gone/"]);
   });
 });
 

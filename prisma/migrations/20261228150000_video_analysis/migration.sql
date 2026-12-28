@@ -13,6 +13,10 @@ ALTER TABLE "LlmUsage" ADD COLUMN "chargedToUser" BOOLEAN NOT NULL DEFAULT true;
 -- Bedrock, the video analysis backup's sound notes). Null for every other call.
 ALTER TABLE "LlmUsage" ADD COLUMN "videoSeconds" DOUBLE PRECISION;
 
+-- AlterTable: one video analysis call's row, recorded once however often its answer comes back.
+ALTER TABLE "LlmUsage" ADD COLUMN "videoCallKey" TEXT;
+CREATE UNIQUE INDEX "LlmUsage_videoCallKey_key" ON "LlmUsage"("videoCallKey");
+
 -- CreateTable
 CREATE TABLE "VideoAnalysisJob" (
     "id" TEXT NOT NULL,

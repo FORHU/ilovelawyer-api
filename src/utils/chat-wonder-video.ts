@@ -93,6 +93,10 @@ async function callVideoEndpoint<T>(
   const startedAt = Date.now();
   let reported: ReportedUsage | undefined;
   let uncharged: ReportedUsage | undefined;
+  // The run that answered (chat-wonder's call_id), under this request's idempotency key: its usage
+  // is recorded once, whether it reaches us in its own answer or in a replay to a later attempt.
+  const idempotencyKey = typeof body.idempotency_key === "string" ? body.idempotency_key : null;
+  let callKey: string | undefined;
   let outputChars = 0;
   let success = false;
   try {
@@ -103,6 +107,7 @@ async function callVideoEndpoint<T>(
     const payload = (data ?? {}) as Record<string, unknown>;
     reported = parseReportedUsage(payload.usage);
     uncharged = parseReportedUsage(payload.uncharged_usage);
+    if (idempotencyKey && typeof payload.call_id === "string" && payload.call_id) callKey = `${idempotencyKey}:${payload.call_id}`;
     const status: VideoCallStatus =
       payload.status === "retry_later" || payload.status === "permanent_failure" ? payload.status : "ok";
     const value = status === "ok" ? read(payload) : null;
@@ -138,6 +143,10 @@ async function callVideoEndpoint<T>(
       traceStarts: null,
       reported,
       success,
+      callKey,
+      // No answer (a timeout): the row is only a guess, so it isn't charged. A retry under the same
+      // key gets the run's real usage back from chat-wonder, and that is what's charged.
+      ...(!reported && idempotencyKey ? { chargedToUser: false } : {}),
     });
     if (uncharged) {
       recordChatWonderUsage({
@@ -149,6 +158,7 @@ async function callVideoEndpoint<T>(
         reported: uncharged,
         success: false,
         chargedToUser: false,
+        callKey,
       });
     }
   }

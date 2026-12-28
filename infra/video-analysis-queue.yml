@@ -60,9 +60,10 @@ Resources:
       MessageRetentionPeriod: 1209600
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
-        # The worker moves a job to the dead-letter queue itself after 5 attempts. Waits and
-        # busy re-checks are receives too, so this is only a safety net.
-        maxReceiveCount: 50
+        # The worker moves a job to the dead-letter queue itself after 5 attempts. Waits (for the
+        # transcript, for a retry) are receives too, and a long transcription can take many, so this
+        # is only a safety net, at SQS's highest value.
+        maxReceiveCount: 1000
 
   AlertTopic:
     Type: AWS::SNS::Topic
@@ -81,13 +82,37 @@ Resources:
     Properties:
       AlarmName: !Sub "${Env}-video-analysis-dead-letter"
       AlarmDescription: A video analysis job is in the dead-letter queue. Fix the cause, then re-drive it (SQS console "Start DLQ redrive", or Re-drive in ilovelawyer-admin's Video analysis page).
-      Namespace: AWS/SQS
-      MetricName: ApproximateNumberOfMessagesVisible
-      Dimensions:
-        - Name: QueueName
-          Value: !GetAtt DeadLetterQueue.QueueName
-      Statistic: Maximum
-      Period: 300
+      # On each job that arrives, not on the queue being non-empty: a job's copy stays in the
+      # dead-letter queue for 14 days after a re-drive, which would hold the alarm in ALARM and
+      # silence the next one. "sent" counts the worker's own moves; "arrived" counts any rise in
+      # the queue, which also covers SQS's own moves (maxReceiveCount), which "sent" leaves out.
+      Metrics:
+        - Id: sent
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/SQS
+              MetricName: NumberOfMessagesSent
+              Dimensions:
+                - Name: QueueName
+                  Value: !GetAtt DeadLetterQueue.QueueName
+            Period: 300
+            Stat: Sum
+        - Id: visible
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/SQS
+              MetricName: ApproximateNumberOfMessagesVisible
+              Dimensions:
+                - Name: QueueName
+                  Value: !GetAtt DeadLetterQueue.QueueName
+            Period: 300
+            Stat: Maximum
+        - Id: arrived
+          Label: Jobs that reached the dead-letter queue
+          ReturnData: true
+          Expression: "sent + IF(DIFF(visible) > 0, DIFF(visible), 0)"
       EvaluationPeriods: 1
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
