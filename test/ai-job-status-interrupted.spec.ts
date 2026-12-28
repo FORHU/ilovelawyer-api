@@ -6,7 +6,11 @@ import { describe, it, beforeEach, afterEach } from "mocha";
 import AiGenerationLockSvc from "../src/services/ai-generation-lock.service";
 import AiGenerationJobRepo from "../src/repositories/ai-generation-job.repository";
 import CaseAccess from "../src/utils/case-access";
-import { AI_JOB_TIMED_OUT_MESSAGE, HEARTBEAT_INTERVAL_MS, HEARTBEAT_STALE_AFTER_MS, STALE_AFTER_MS } from "../src/constants";
+import axios from "axios";
+import { AI_JOB_TIMED_OUT_MESSAGE, aiJobMaxRunMs, HEARTBEAT_INTERVAL_MS, HEARTBEAT_STALE_AFTER_MS, STALE_AFTER_MS } from "../src/constants";
+import { currentAiJobSignal, runWithAiJobSignal } from "../src/lib/ai-job-abort";
+import HttpError from "../src/utils/http-error";
+import "../src/utils/chatWonder";
 
 describe("AiGenerationLockSvc.getStatusForCase", () => {
   let restore: (() => void)[];
@@ -35,6 +39,7 @@ describe("AiGenerationLockSvc.getStatusForCase", () => {
   afterEach(() => {
     restore.reverse().forEach((fn) => fn());
     delete process.env.AI_JOB_MAX_RUN_MINUTES;
+    delete process.env.AI_JOB_MAX_RUN_MINUTES_CASE_REFRESH;
   });
 
   it("reports a run that stopped long ago as failed, so the panel offers a retry", async () => {
@@ -94,15 +99,42 @@ describe("AiGenerationLockSvc.getStatusForCase", () => {
   });
 
   it("closes an analysis refresh past its time limit even though its heartbeat is fresh, so the Studio cards stop showing Updating", async () => {
-    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date(Date.now() - 31 * 60_000), heartbeatAt: new Date(Date.now() - 20_000) };
+    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date(Date.now() - 71 * 60_000), heartbeatAt: new Date(Date.now() - 20_000) };
     const status = await AiGenerationLockSvc.getStatusForCase("case-1", "u1", "caseRefresh");
     expect(status).to.include({ status: "FAILED", error: AI_JOB_TIMED_OUT_MESSAGE });
     expect(finished).to.deep.equal([{ status: "FAILED", error: AI_JOB_TIMED_OUT_MESSAGE }]);
   });
 
+  it("gives a run that may have waited in the queue that wait on top of its limit, so the worker's own timer ends it first", async () => {
+    row = { subjectId: "case-1", kind: "timelineGenerate", status: "IN_PROGRESS", startedAt: new Date(Date.now() - 35 * 60_000), heartbeatAt: new Date(Date.now() - 20_000) };
+    const status = await AiGenerationLockSvc.getStatusForCase("case-1", "u1", "timelineGenerate");
+    expect(status).to.include({ status: "IN_PROGRESS" });
+    expect(finished).to.deep.equal([]);
+    expect(STALE_AFTER_MS).to.equal(10 * 60_000);
+  });
+
+  it("gives the whole case analysis twice the limit, and lets any kind be set on its own", async () => {
+    expect(aiJobMaxRunMs("timelineGenerate")).to.equal(30 * 60_000);
+    expect(aiJobMaxRunMs("caseRefresh")).to.equal(60 * 60_000);
+    process.env.AI_JOB_MAX_RUN_MINUTES = "20";
+    expect(aiJobMaxRunMs("timelineGenerate")).to.equal(20 * 60_000);
+    expect(aiJobMaxRunMs("caseRefresh")).to.equal(40 * 60_000);
+    process.env.AI_JOB_MAX_RUN_MINUTES_CASE_REFRESH = "90";
+    expect(aiJobMaxRunMs("caseRefresh")).to.equal(90 * 60_000);
+    expect(aiJobMaxRunMs("timelineGenerate")).to.equal(20 * 60_000);
+
+    // The poll uses the same per-kind limit: 50 minutes is past a timeline's but not the analysis's.
+    delete process.env.AI_JOB_MAX_RUN_MINUTES;
+    delete process.env.AI_JOB_MAX_RUN_MINUTES_CASE_REFRESH;
+    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date(Date.now() - 50 * 60_000), heartbeatAt: new Date(Date.now() - 20_000) };
+    expect(await AiGenerationLockSvc.getStatusForCase("case-1", "u1", "caseRefresh")).to.include({ status: "IN_PROGRESS" });
+    row = { ...row, kind: "timelineGenerate" };
+    expect(await AiGenerationLockSvc.getStatusForCase("case-1", "u1", "timelineGenerate")).to.include({ status: "FAILED" });
+  });
+
   it("keeps the old behaviour when AI_JOB_MAX_RUN_MINUTES is 0", async () => {
     process.env.AI_JOB_MAX_RUN_MINUTES = "0";
-    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date(Date.now() - 90 * 60_000), heartbeatAt: new Date(Date.now() - 20_000) };
+    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date(Date.now() - 150 * 60_000), heartbeatAt: new Date(Date.now() - 20_000) };
     const status = await AiGenerationLockSvc.getStatusForCase("case-1", "u1", "caseRefresh");
     expect(status).to.include({ status: "IN_PROGRESS" });
     expect(finished).to.deep.equal([]);
@@ -122,6 +154,40 @@ describe("AiGenerationLockSvc.getStatusForCase", () => {
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(beats.length).to.equal(afterFail);
     expect(finished).to.have.length(1);
+  });
+
+  it("stops the work it timed out: its abort signal fires, and the error is a 504 for a request that ran it", async () => {
+    process.env.AI_JOB_MAX_RUN_MINUTES = String(30 / 60_000); // 30 ms
+    patch(AiGenerationJobRepo, "touchHeartbeat", async () => {});
+    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date() };
+    let seen: AbortSignal | undefined;
+    let error: any;
+    await AiGenerationLockSvc.finishWith("case-1", "caseRefresh", () => {
+      seen = currentAiJobSignal();
+      return new Promise(() => {});
+    }).catch((err) => (error = err));
+    expect(seen?.aborted).to.equal(true);
+    expect(seen?.reason).to.equal(error);
+    expect(error).to.be.instanceOf(HttpError);
+    expect(error).to.include({ statusCode: 504, code: "AI_JOB_TIMED_OUT" });
+  });
+
+  it("hands a job's abort signal to its Chat Wonder REST calls, and only to those", async () => {
+    const seen: { url?: string; signal?: unknown }[] = [];
+    const adapter = async (config: any) => {
+      seen.push({ url: config.url, signal: config.signal });
+      return { data: {}, status: 200, statusText: "OK", headers: {}, config };
+    };
+    const controller = new AbortController();
+    const base = process.env.CHAT_WONDER_API_URL as string;
+    await runWithAiJobSignal(controller.signal, async () => {
+      await axios.post(`${base}/chat`, {}, { adapter });
+      await axios.get("http://elsewhere.example/x", { adapter });
+    });
+    await axios.post(`${base}/chat`, {}, { adapter });
+    expect(seen[0].signal).to.equal(controller.signal);
+    expect(seen[1].signal).to.equal(undefined);
+    expect(seen[2].signal).to.equal(undefined);
   });
 
   it("names the time limit, not the generic refresh failure, for a refresh worker's run", async () => {

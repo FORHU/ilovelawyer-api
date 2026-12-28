@@ -1,6 +1,7 @@
 import HttpError from "../utils/http-error";
 import CaseAccess from "../utils/case-access";
 import { aiJobMaxRunMs, AI_JOB_TIMED_OUT_MESSAGE, AiGenerationKind, HEARTBEAT_INTERVAL_MS, PANE_REGENERATE_KINDS } from "../constants";
+import { runWithAiJobSignal } from "../lib/ai-job-abort";
 import { AiJobTimedOutError, isJobOverdue, isJobStale, isUniqueConstraintError } from "../utils/ai-generation-lock.utils";
 import AiGenerationJobRepo from "../repositories/ai-generation-job.repository";
 import { emitToCase } from "../lib/socket";
@@ -96,7 +97,7 @@ export default class AiGenerationLockSvc {
     // same test `begin` uses to reclaim it — close it out as failed instead.
     // A run still alive but past AI_JOB_MAX_RUN_MINUTES is closed the same way, matched on its start
     // time alone since its heartbeat is still moving.
-    if (row?.status === "IN_PROGRESS" && (isJobStale(row) || isJobOverdue(row))) {
+    if (row?.status === "IN_PROGRESS" && (isJobStale(row) || isJobOverdue(row, kind))) {
       const overdue = !isJobStale(row);
       logger.warn(overdue ? "AiGenerationLockSvc: closing a run past its time limit" : "AiGenerationLockSvc: closing a run that never finished",
         { caseId, kind, startedAt: row.startedAt });
@@ -208,15 +209,22 @@ export default class AiGenerationLockSvc {
     let deadline: NodeJS.Timeout | undefined;
     try {
       // Every LLM call the work makes (Chat Wonder, Jev, embeddings) is attributed to the case's
-      // user and organization in the usage ledger.
-      const work = LlmUsageSvc.runInCaseScope(subjectId, fn);
-      // Past AI_JOB_MAX_RUN_MINUTES the job is closed as FAILED below, so its poll ends. The work itself
-      // can't be cancelled from here and may still settle later: its outcome is dropped, and a
-      // refresh worker's own writes already stop once the row is no longer IN_PROGRESS.
-      const limitMs = aiJobMaxRunMs();
+      // user and organization in the usage ledger. The work runs under this job's abort signal.
+      const abort = new AbortController();
+      const work = runWithAiJobSignal(abort.signal, () => LlmUsageSvc.runInCaseScope(subjectId, fn));
+      // Past the kind's time limit the job is closed as FAILED below, so its poll ends, and the
+      // signal fires: the Chat Wonder calls still open for it are cut off, so the work fails soon
+      // after instead of writing its panes after the job ended. A step that isn't waiting on Chat
+      // Wonder can still settle later: its outcome is dropped, and a refresh worker's own writes
+      // already stop once the row is no longer IN_PROGRESS.
+      const limitMs = aiJobMaxRunMs(kind);
       const timedOut = limitMs > 0
         ? new Promise<never>((_, reject) => {
-          deadline = setTimeout(() => reject(new AiJobTimedOutError()), limitMs);
+          deadline = setTimeout(() => {
+            const error = new AiJobTimedOutError();
+            abort.abort(error);
+            reject(error);
+          }, limitMs);
           deadline.unref?.();
         })
         : null;
@@ -229,7 +237,7 @@ export default class AiGenerationLockSvc {
     } catch (err) {
       clearTimeout(deadline);
       stopHeartbeat();
-      if (err instanceof AiJobTimedOutError) logger.error("AiGenerationLockSvc: run passed its time limit", { subjectId, kind, limitMs: aiJobMaxRunMs() });
+      if (err instanceof AiJobTimedOutError) logger.error("AiGenerationLockSvc: run passed its time limit", { subjectId, kind, limitMs: aiJobMaxRunMs(kind) });
       const message = err instanceof AiJobTimedOutError ? err.message
         : typeof owner === "string" && (!(err instanceof HttpError) || !err.code?.startsWith("CASE_REFRESH_"))
         ? "The case refresh could not finish."
