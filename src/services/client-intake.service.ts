@@ -501,7 +501,12 @@ export default class ClientIntakeSvc {
     const rereading = readAgain && !!openedBy && !liveJob && await ClientIntakeSvc.scheduleAuto(caseId, openedBy, "wording");
     const lastRunFailed = !liveJob && !!job && (job.status === "FAILED" || job.status === "IN_PROGRESS");
     // A KR case is never capped, so it always has the full day's count left.
-    const leftToday = clientAiUnlimited(workspace.tenantCode) ? CLIENT_INTAKE_DAILY_CAP : Math.max(0, CLIENT_INTAKE_DAILY_CAP - ClientIntakeRepo.usedToday(stored));
+    const unlimited = clientAiUnlimited(workspace.tenantCode);
+    const leftToday = unlimited ? CLIENT_INTAKE_DAILY_CAP : Math.max(0, CLIENT_INTAKE_DAILY_CAP - ClientIntakeRepo.usedToday(stored));
+    // Said here so the app can say why before the client presses Update, which beginQueued refuses
+    // past the budget, and scheduleAuto skips without telling anyone (client#443).
+    const budgetReached = !unlimited && await LlmUsageRepo.sumCostUsd(caseId) >= CLIENT_INTAKE_AI_BUDGET_USD;
+    const updates = { allowed: !liveJob, leftToday, budgetReached };
 
     const status: CaseIntake["status"] = liveJob || rereading ? "RUNNING" : stale ? (lastRunFailed ? "FAILED" : "STALE") : data ? "READY" : lastRunFailed ? "FAILED" : "EMPTY";
 
@@ -529,7 +534,7 @@ export default class ClientIntakeSvc {
         generatedAt: stored?.generatedAt?.toISOString() ?? null,
         sourceValidationVersion: INTAKE_SOURCE_VALIDATION_VERSION,
         status,
-        updates: { allowed: !liveJob, leftToday },
+        updates,
         summary: null,
         people,
         timeline: [],
@@ -571,7 +576,7 @@ export default class ClientIntakeSvc {
               ...(data.formFields.opponents && { opponents: withOneFormSource(data.formFields.opponents) }) }
           : deriveFormFields({ people, timeline: data.timeline, goals: data.goals, relationship: [], roleAndTerms: [], reasonGiven: [], typeOfAction: [], venue: null }),
       status,
-      updates: { allowed: !liveJob, leftToday },
+      updates,
       completeness: assessment,
     });
   }

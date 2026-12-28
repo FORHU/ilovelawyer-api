@@ -260,6 +260,14 @@ describe("ClientIntakeSvc", () => {
       expect(claims).to.equal(0);
     });
 
+    it("get() says when the case has used its AI budget, so the app can say why before Update is pressed (client#443)", async () => {
+      expect((await ClientIntakeSvc.get(workspace, CASE_ID)).updates.budgetReached).to.equal(false);
+      (LlmUsageRepo as any).sumCostUsd = async () => 1000;
+      expect((await ClientIntakeSvc.get(workspace, CASE_ID)).updates.budgetReached).to.equal(true);
+      // KR has no budget (#291).
+      expect((await ClientIntakeSvc.get({ ...workspace, tenantCode: "KR" }, CASE_ID)).updates.budgetReached).to.equal(false);
+    });
+
     it("on KR, get() always reports the full day's updates left (#291)", async () => {
       (ClientIntakeRepo as any).find = async () => ({ data: null, runDay: new Date(), runsOnDay: 99 });
       const result = await ClientIntakeSvc.get({ ...workspace, tenantCode: "KR" }, CASE_ID);
