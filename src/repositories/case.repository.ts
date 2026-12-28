@@ -318,7 +318,7 @@ export default class CaseRepo {
 
   /** Unscoped by organization — for background AI jobs that already hold a checked caseId. */
   static async findLanguage(id: string) {
-    return prisma.case.findUnique({ where: { id }, select: { language: true } });
+    return prisma.case.findUnique({ where: { id }, select: { language: true, clientAppLanguage: true } });
   }
 
   static async findAudioOverviewLanguage(id: string) {

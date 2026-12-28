@@ -1,11 +1,41 @@
 import { openField, sealField } from "./field-crypto";
 import logger from "./logger";
 import { parseConfidencePayload, type ConfidencePayload } from "./response-parser";
+import { isTenantCode, type TenantCode } from "../types/tenant-code";
+
+/** The tenants Confidence view is on for: CONFIDENCE_VIEW_TENANTS ("PH,UK"), or null (unset or
+ * blank) for every tenant. */
+function confidenceViewTenants(): Set<TenantCode> | null {
+  const raw = (process.env.CONFIDENCE_VIEW_TENANTS ?? "").trim();
+  if (!raw) return null;
+  return new Set(
+    raw
+      .split(",")
+      .map((t) => t.trim().toUpperCase())
+      .filter(isTenantCode),
+  );
+}
 
 /** Confidence view (docs/plans/confidence-view-integration.md). Off unless
- * CONFIDENCE_VIEW_ENABLED=true — see .env.example. Read per call so a test can flip it. */
-export function confidenceViewEnabled(): boolean {
-  return process.env.CONFIDENCE_VIEW_ENABLED === "true";
+ * CONFIDENCE_VIEW_ENABLED=true — see .env.example. With a tenant, also on only when
+ * CONFIDENCE_VIEW_TENANTS lists it (unset means every tenant, today's behaviour): one deploy
+ * serves several tenants, so KR can stay off while PH and UK are on. Read per call so a test can
+ * flip it. */
+export function confidenceViewEnabled(tenantCode?: TenantCode): boolean {
+  if (process.env.CONFIDENCE_VIEW_ENABLED !== "true") return false;
+  if (!tenantCode) return true;
+  const tenants = confidenceViewTenants();
+  return tenants === null || tenants.has(tenantCode);
+}
+
+/** The tenant a confidence payload belongs to, from the persona chat-wonder wrote it for. */
+const TENANT_BY_PERSONA: Record<string, TenantCode> = { legal: "PH", legal_uk: "UK", legal_kr: "KR" };
+
+/** confidenceViewEnabled for a saved payload, by its persona — the message list has no tenant to
+ * hand, so a payload saved while KR was on stays hidden once KR is switched off again. */
+export function confidenceViewEnabledForPersona(persona: string): boolean {
+  const tenant = TENANT_BY_PERSONA[persona];
+  return tenant ? confidenceViewEnabled(tenant) : false;
 }
 
 export const CONFIDENCE_PAYLOAD = "MessageConfidence.payload";

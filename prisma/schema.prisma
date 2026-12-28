@@ -868,6 +868,12 @@ model ConsultationTraceEvent {
   sessionId      String
   type           String
   summary        String   @db.Text
+  // The language chat-wonder says `summary` is in. Null when it didn't say (and on every row from
+  // before #943): it is then read off the text (stepLanguage).
+  summaryLanguage String?
+  // `summary` in other languages, { "en": "...", "ko": "..." }: the English it was translated from,
+  // and what TraceTranslationSvc has translated since.
+  translations   Json?
   createdAt      DateTime @default(now())
 
   consultation Consultation? @relation(fields: [consultationId], references: [id], onDelete: Cascade)
@@ -1171,6 +1177,11 @@ model Case {
   caseAreas             String[]                 @default([])
   clientCaseAreas       String[]                 @default([])
   language              String                   @default("en")
+  /// Client cases only: the language the client last had the app in when they changed this case
+  /// ("en", "ko" or "tl", from X-App-Language). Background runs on the case (the documents' key
+  /// dates, findings, ...) have no request language, so a KR client case writes in this one rather
+  /// than `language`. Null on lawyer cases and on client cases not changed since it was added.
+  clientAppLanguage     String?
   audioOverviewLanguage AudioOverviewLanguage?
   notes                 String?                  @db.Text
   lastRefreshedAt       DateTime?
