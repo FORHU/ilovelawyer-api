@@ -39,7 +39,8 @@ export function caseValues(caseRecord: { caseName: string; jurisdiction: string 
 /** The chat message the draft request posts: what to draft and with which details. The forced
  * tool call fills its arguments from these lines. */
 export function draftInstruction(template: DraftingTemplate, fields: Record<string, string>): string {
-  const what = template.kind === "FORM" ? `a ${template.name}` : `a ${template.name} for filing in this case`;
+  const article = /^[aeiou]/i.test(template.name) ? "an" : "a";
+  const what = template.kind === "FORM" ? `${article} ${template.name}` : `${article} ${template.name} for filing in this case`;
   const lines = template.fields
     .filter((f) => fields[f.name]?.trim())
     .map((f) => `- ${prettyField(f.name)}: ${fields[f.name].trim()}`);

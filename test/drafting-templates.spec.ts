@@ -71,5 +71,7 @@ describe("PH drafting templates (feature 11.1)", () => {
     expect(text).not.to.contain("Reference number");
     const pleading = draftInstruction(findDraftingTemplate("PH", "ph-answer")!, { case_facts: "F", grounds: "G" });
     expect(pleading).to.contain('draft_pleading tool with pleading_type "answer"');
+    expect(pleading.startsWith("Draft an Answer")).to.equal(true);
+    expect(text.startsWith("Draft a Demand Letter")).to.equal(true);
   });
 });

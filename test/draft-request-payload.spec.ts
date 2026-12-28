@@ -50,10 +50,11 @@ describe("draft_request on a chat turn", () => {
   const stream = (opts?: { draftRequest?: DraftRequest }) =>
     streamChatWonderMessage("sess-1", "Draft a Demand Letter.", () => {}, undefined, undefined, "case-1", "PH", undefined, undefined, undefined, opts);
 
-  it("sends draft_request without the template key, and only when asked", async () => {
+  it("sends only the tool to force, and only when asked", async () => {
     await stream({ draftRequest: request });
     await stream();
-    expect(payloads[0].draft_request).to.deep.equal({ tool: "generate_legal_document", document_type: "demand_letter", fields: { sender_name: "Juan", recipient_name: "Maria" } });
+    // The form's values travel in user_input, which is masked; draft_request never repeats them.
+    expect(payloads[0].draft_request).to.deep.equal({ tool: "generate_legal_document", document_type: "demand_letter" });
     expect(payloads[1]).to.not.have.property("draft_request");
   });
 

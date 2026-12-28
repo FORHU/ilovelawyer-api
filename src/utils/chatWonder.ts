@@ -947,7 +947,7 @@ function streamChatWonderMessageOnce(
             mind_map_requested?: boolean;
             case_mind_map_context?: string;
             skip_legal_verify?: boolean;
-            draft_request?: Omit<DraftRequest, "templateKey">;
+            draft_request?: Pick<DraftRequest, "tool" | "document_type" | "pleading_type">;
             case_damages?: unknown;
             trace_turn_id?: string;
           } = {
@@ -983,8 +983,11 @@ function streamChatWonderMessageOnce(
             payload.skip_legal_verify = true;
           }
           if (opts?.draftRequest) {
-            const { templateKey: _templateKey, ...draftRequest } = opts.draftRequest;
-            payload.draft_request = draftRequest;
+            // Only which tool to force: chat-wonder reads nothing else, and the form's values are
+            // already in user_input, where they are masked like the rest of the message. Sending
+            // them here as well would carry them past that masking.
+            const { tool, document_type, pleading_type } = opts.draftRequest;
+            payload.draft_request = { tool, ...(document_type && { document_type }), ...(pleading_type && { pleading_type }) };
           }
           if (opts?.caseDamages) {
             const damages = opts.caseDamages;
