@@ -1,5 +1,5 @@
 import type { EngagementMessageSide } from "@prisma/client";
-import EngagementMessageRepo from "../repositories/engagement-message.repository";
+import EngagementMessageRepo, { UNLINKED } from "../repositories/engagement-message.repository";
 import HttpError from "../utils/http-error";
 import type { Workspace } from "../utils/workspace";
 import logger from "../utils/logger";
@@ -85,7 +85,11 @@ function toDto(row: Row, hired: boolean): EngagementMessage | null {
  */
 export default class EngagementMessageSvc {
   static async forMatter(ws: Workspace, caseId: string, expected?: { requestId: string; claimId: string }) {
-    const thread = await EngagementMessageRepo.findForMatter(ws, caseId);
+    return this.checkMatterThread(await EngagementMessageRepo.findForMatter(ws, caseId), expected);
+  }
+
+  private static checkMatterThread(found: Awaited<ReturnType<typeof EngagementMessageRepo.findForMatter>>, expected?: { requestId: string; claimId: string }) {
+    const thread = found === UNLINKED ? null : found;
     if (!thread || (expected && (expected.requestId !== thread.id || expected.claimId !== thread.claim.id))) throw NOT_FOUND();
     // A hired claim with a pre-hire request status is inconsistent. The normal
     // message DTO uses the claim outcome to reveal the author, so fail closed.
@@ -93,8 +97,13 @@ export default class EngagementMessageSvc {
     return thread;
   }
 
+  /** The client thread on the lawyer's matter, for the Workspace's message button. null when the
+   * lawyer can open the matter but it has no client; 404 when they can't open it
+   * (FORHU/ilovelawyer-app#1211). */
   static async clientConversation(ws: Workspace, caseId: string) {
-    const thread = await this.forMatter(ws, caseId);
+    const found = await EngagementMessageRepo.findForMatter(ws, caseId);
+    if (found === UNLINKED) return null;
+    const thread = this.checkMatterThread(found);
     const state = stateOf(thread);
     const discloseName = !thread.selective && (state === "ENGAGED" || state === "CLOSED");
     return {

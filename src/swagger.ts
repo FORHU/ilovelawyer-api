@@ -2669,14 +2669,36 @@ const swaggerSpec: OAS3Definition = {
         security: [{ bearerAuth: [] }],
         parameters: [{ name: "caseId", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
         responses: {
-          200: { description: "The linked thread", content: { "application/json": { schema: {
-            type: "object", required: ["requestId", "claimId", "clientName", "closed", "ended"],
+          200: { description: "The linked thread, or null when the caller can open the case but no client is linked to it (a case they made, or a portfolio copy)", content: { "application/json": { schema: {
+            type: "object", nullable: true, required: ["requestId", "claimId", "clientName", "closed", "ended"],
             properties: {
               requestId: { type: "string", format: "uuid" }, claimId: { type: "string", format: "uuid" },
               clientName: { type: "string" }, closed: { type: "boolean" }, ended: { type: "boolean" },
             },
           } } } },
-          404: { description: "No unique accessible thread in this workspace" },
+          404: { description: "The case can't be opened in this workspace, or its client link is ambiguous or doesn't check out" },
+        },
+      },
+    },
+    "/my-cases/{caseId}/studio-evidence": {
+      get: {
+        tags: ["Legal Terminal"], summary: "List the files the engaged client shared into this case, for Studio",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "caseId", in: "path", required: true, schema: { type: "string", format: "uuid" } },
+          { name: "limit", in: "query", schema: { type: "integer" } },
+          { name: "cursor", in: "query", schema: { type: "string" } },
+        ],
+        responses: {
+          200: { description: "The shared files. engaged is false, with no items, when the caller can open the case but no client is engaged on it; the app stops polling then.", content: { "application/json": { schema: {
+            type: "object", required: ["items", "nextCursor", "engaged"],
+            properties: {
+              items: { type: "array", items: { type: "object" } },
+              nextCursor: { type: "string", nullable: true },
+              engaged: { type: "boolean" },
+            },
+          } } } },
+          404: { description: "Guest, a case that can't be opened, or an engagement that doesn't check out" },
         },
       },
     },
