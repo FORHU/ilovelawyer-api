@@ -240,6 +240,12 @@ jobs:
           CLOUDFRONT_URL: ${{ vars.UK_CLOUDFRONT_URL }}
           FILE_TOKEN_SECRET: ${{ secrets.FILE_TOKEN_SECRET }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # Bedrock embeddings (Cohere Embed v4), the second vector set searched while OpenAI is out.
+          # Off unless the variable is "true" and the Bedrock API key secret is set.
+          BEDROCK_EMBEDDINGS_ENABLED: ${{ vars.UK_BEDROCK_EMBEDDINGS_ENABLED }}
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          BEDROCK_EMBEDDING_MODEL: ${{ vars.BEDROCK_EMBEDDING_MODEL }}
+          BEDROCK_EMBEDDING_REGION: ${{ vars.UK_BEDROCK_EMBEDDING_REGION }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           TYPESAFE_DEFAULT_MODEL: ${{ vars.TYPESAFE_DEFAULT_MODEL }}
           # Payments: each provider unset means its dummy (charges and pays out nothing). "stripe" goes
@@ -359,6 +365,10 @@ jobs:
           add CLOUDFRONT_URL                           "${CLOUDFRONT_URL:-}"
           add FILE_TOKEN_SECRET                        "${FILE_TOKEN_SECRET:-}"
           add OPENAI_API_KEY                           "${OPENAI_API_KEY:-}"
+          add BEDROCK_EMBEDDINGS_ENABLED               "${BEDROCK_EMBEDDINGS_ENABLED:-}"
+          add AWS_BEARER_TOKEN_BEDROCK                 "${AWS_BEARER_TOKEN_BEDROCK:-}"
+          add BEDROCK_EMBEDDING_MODEL                  "${BEDROCK_EMBEDDING_MODEL:-}"
+          add BEDROCK_EMBEDDING_REGION                 "${BEDROCK_EMBEDDING_REGION:-}"
           add TYPESAFE_API_KEY                         "${TYPESAFE_API_KEY:-}"
           add CLIENT_PAYMENT_PROVIDER                  "${CLIENT_PAYMENT_PROVIDER:-}"
           add LAWYER_PAYMENT_PROVIDER                  "${LAWYER_PAYMENT_PROVIDER:-}"

@@ -5,6 +5,7 @@ import CaseRepo from "../repositories/case.repository";
 import HttpError from "../utils/http-error";
 import { embedText, isEmbeddingUnavailable } from "../utils/embedding";
 import { keywordChunkIdsForDocuments, withKeywordPicksForUnembedded } from "../utils/keyword-chunk-rank";
+import { bedrockDocumentChunkIds, bedrockScopeChunkIds } from "../utils/bedrock-search";
 import { rank as bm25Rank } from "../utils/bm25";
 import { RagStatus } from "@prisma/client";
 import { OMIT_EMBEDDING_RANKING } from "../constants";
@@ -257,8 +258,18 @@ export default class DocumentChunkSvc {
       };
     } catch (err) {
       // The question couldn't be embedded or searched (OpenAI out of credits, a refused key, an
-      // outage). Rank the same documents' chunks by keywords instead, so the turn is still grounded
-      // in excerpts; with no keyword match, each document's opening chunks, as above.
+      // outage). With Bedrock embeddings on, search the chunks' Bedrock vectors by meaning
+      // (bedrock-search.ts). Otherwise, or if that finds nothing, rank the same documents' chunks by
+      // keywords, so the turn is still grounded in excerpts; with no keyword match, each document's
+      // opening chunks, as above.
+      const bedrockIds = await bedrockScopeChunkIds(scope, readyDocIds, query, perDocumentFloor, KEYWORD_CASE_CHUNK_LIMIT);
+      if (bedrockIds?.length) {
+        logger.warn("Case search: ranked with Bedrock embeddings, OpenAI embeddings unavailable", {
+          reason: fallbackReason(err),
+          chunks: bedrockIds.length,
+        });
+        return { caseDocumentIds: readyDocIds, caseDocumentChunkIds: bedrockIds };
+      }
       try {
         const keywordIds = await keywordChunkIdsForDocuments(readyDocIds, query, perDocumentFloor, KEYWORD_CASE_CHUNK_LIMIT);
         logger.warn("Case search: ranked by keywords (BM25), embedding search unavailable", {
@@ -307,8 +318,10 @@ export default class DocumentChunkSvc {
       const chunkIds = await withKeywordPicksForUnembedded(vectorIds, [caseDocumentId], query, limit, limit).catch(() => vectorIds);
       return { caseDocumentIds: chunkIds.length ? [caseDocumentId] : [], caseDocumentChunkIds: chunkIds };
     } catch (err) {
-      // As in relevantChunksForScope: keyword ranking when the question can't be embedded, then
-      // the document's first chunks when no keyword matches.
+      // As in relevantChunksForScope: Bedrock embeddings when they're on, else keyword ranking,
+      // then the document's first chunks when no keyword matches.
+      const bedrockIds = await bedrockDocumentChunkIds(caseDocumentId, query, limit);
+      if (bedrockIds?.length) return { caseDocumentIds: [caseDocumentId], caseDocumentChunkIds: bedrockIds };
       const keywordIds = await keywordChunkIdsForDocuments([caseDocumentId], query, limit, limit).catch((keywordErr) => {
         logger.error("Document search: keyword fallback failed too", { reason: fallbackReason(err), keywordErr });
         return [] as string[];
