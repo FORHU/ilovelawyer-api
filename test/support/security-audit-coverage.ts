@@ -190,6 +190,7 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "GET /admin/audit-log/export": ["export.audit_log"],
   "POST /law/:lawId/citations/expand": AI_RUN,
   "POST /my-cases/": CASE_FEED,
+  "POST /my-cases/:caseId/drafts": AI_RUN,
   "PATCH /my-cases/:id": CASE_FEED,
   "DELETE /my-cases/:id": ["case.deleted", "document.deleted"],
   "POST /my-cases/:id/opened": TIER2_READ,

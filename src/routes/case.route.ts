@@ -11,6 +11,7 @@ import CaseTerminalCtrl from "../controllers/case-terminal.controller";
 import TraceCtrl from "../controllers/trace.controller";
 import CaseEdgeCtrl from "../controllers/case-edge.controller";
 import CaseMindMapCtrl from "../controllers/case-mind-map.controller";
+import DraftingCtrl from "../controllers/drafting.controller";
 
 const router = express.Router();
 
@@ -55,6 +56,10 @@ router.get("/:caseId/change-summaries/days", asyncHandler(CaseTerminalCtrl.listC
 router.get("/:caseId/change-summaries/:summaryId/edits-before", asyncHandler(CaseTerminalCtrl.listEditsBeforeRun));
 router.get("/:caseId/manual-edits", asyncHandler(CaseTerminalCtrl.listManualEdits));
 router.get("/:caseId/ai-redactions", asyncHandler(CaseTerminalCtrl.listAiRedactions));
+// "Draft a document" (PH lawyer features plan, feature 11): the templates, and a draft request,
+// which runs as a chat turn in the case.
+router.get("/:caseId/drafts/templates", asyncHandler(DraftingCtrl.templates));
+router.post("/:caseId/drafts", requireConsent("AI_PROCESSING"), asyncHandler(DraftingCtrl.request));
 
 router.get("/:caseId/approved-handoff", asyncHandler(CaseTerminalCtrl.approvedHandoff));
 router.get("/:caseId/client-conversation", asyncHandler(ClientRequestLawyerCtrl.clientConversation));
