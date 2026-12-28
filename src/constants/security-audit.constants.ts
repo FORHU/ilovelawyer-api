@@ -38,6 +38,7 @@ export const SECURITY_AUDIT_ACTIONS = [
   // Organization membership and permissions
   "org.created",
   "org.updated",
+  "org.ai_settings_updated",
   "org.member_invited",
   "org.invite_accepted",
   "org.invite_declined",
@@ -240,6 +241,7 @@ export const SECURITY_AUDIT_ACTION_LABELS: Record<SecurityAuditAction, string> =
   "gmail.suggested_for_case": "Gmail searched by AI for a case",
   "org.created": "Organization created",
   "org.updated": "Organization details changed",
+  "org.ai_settings_updated": "Organization AI settings changed",
   "org.member_invited": "Member invited",
   "org.invite_accepted": "Invite accepted",
   "org.invite_declined": "Invite declined",

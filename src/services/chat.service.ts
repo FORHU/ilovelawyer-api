@@ -23,6 +23,10 @@ import HttpError from "../utils/http-error";
 import { consultationInWorkspace } from "../utils/consultation-scope";
 import logger from "../utils/logger";
 import { runInLlmUsageScope } from "../lib/llm-usage-scope";
+import { runInAiMaskScope } from "../lib/ai-mask-scope";
+import type { PersonalNumberType } from "../utils/personal-number-mask";
+import OrganizationAiSettingsSvc from "./organization-ai-settings.service";
+import AiRedactionSvc from "./ai-redaction.service";
 import { extractTimeline, extractMindMap, stripStructuredBlocks, splitIntoTopics, MindMapItem, TimelineItem, AudioOverviewTurn, ReasoningExplanation, DecisionRecordsPayload, TraceStep, ConfidencePayload } from "../utils/response-parser";
 import { confidenceViewEnabled, remapConfidenceCitations } from "../utils/message-confidence";
 import { DocumentRef, redactDocumentIds, sanitizeDecisionRecords, decisionRecordsNeedSanitizing } from "../utils/document-references";
@@ -624,10 +628,26 @@ export default class ChatSvc {
     try {
       // Every LLM call under the turn (Chat Wonder, Jev, the embeddings that rank its documents) is
       // recorded against the turn's user, organization and consultation: a queue worker has no request.
-      await runInLlmUsageScope(
-        { userId: job.userId, organizationId: job.organizationId, caseId: job.effectiveCaseId ?? undefined, consultationId: job.consultationId },
-        () => ChatSvc.runChatGenerationJob(job, control),
-      );
+      // What is sent to the model has PH ID numbers hidden (unless the firm switched that off);
+      // the tally of what was hidden is kept as counts against this turn (AiRedactionCount).
+      const tally = new Map<PersonalNumberType, number>();
+      const phIdMasking = await OrganizationAiSettingsSvc.phIdMasking(job.organizationId);
+      try {
+        await runInAiMaskScope({ tenantCode: job.tenantCode, phIdMasking, tally }, () =>
+          runInLlmUsageScope(
+            { userId: job.userId, organizationId: job.organizationId, caseId: job.effectiveCaseId ?? undefined, consultationId: job.consultationId },
+            () => ChatSvc.runChatGenerationJob(job, control),
+          ),
+        );
+      } finally {
+        await AiRedactionSvc.recordTurn({
+          tally,
+          userId: job.userId,
+          caseId: job.effectiveCaseId,
+          consultationId: job.consultationId,
+          messageId: job.jobId,
+        });
+      }
     } finally {
       clearInterval(cancelPoll);
       ChatSvc.activeGenerations.delete(job.jobId);

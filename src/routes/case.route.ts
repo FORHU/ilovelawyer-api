@@ -59,6 +59,7 @@ router.get("/:caseId/manual-edits", asyncHandler(CaseTerminalCtrl.listManualEdit
 // which runs as a chat turn in the case.
 router.get("/:caseId/drafts/templates", asyncHandler(DraftingCtrl.templates));
 router.post("/:caseId/drafts", requireConsent("AI_PROCESSING"), asyncHandler(DraftingCtrl.request));
+router.get("/:caseId/ai-redactions", asyncHandler(CaseTerminalCtrl.listAiRedactions));
 
 router.get("/:caseId/approved-handoff", asyncHandler(CaseTerminalCtrl.approvedHandoff));
 router.get("/:caseId/client-conversation", asyncHandler(ClientRequestLawyerCtrl.clientConversation));
