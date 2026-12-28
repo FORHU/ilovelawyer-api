@@ -1,6 +1,6 @@
 import ClientEvidenceReferenceSvc, { type ReferenceFields, type ReferenceChanges } from "../services/client-evidence-reference.service";
 import ClientEvidenceDraftSvc from "../services/client-evidence-draft.service";
-import { realDay } from "../services/evidence-date.service";
+import { MAX_EVIDENCE_DATES, realDay } from "../services/evidence-date.service";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import { Request, Response } from "express";
 import type { ObjectSchema } from "joi";
@@ -282,10 +282,13 @@ export default class ClientCaseCtrl {
   }
 
   static async confirmEvidenceDraft(req: Request, res: Response) {
-    const {eventDate,eventPurpose} = req.body ?? {};
-    if (eventDate != null && (!realDay(eventDate) || typeof eventPurpose !== "string" || !eventPurpose.trim() || eventPurpose.length > 500)) throw new HttpError("Confirm a valid date and event description",400,"INVALID_EVIDENCE_DATE");
-    const event = eventDate ? {date:eventDate,purpose:eventPurpose.trim()} : undefined;
-    res.json(await ClientEvidenceDraftSvc.confirm(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId,event));
+    // `events` has every date the client ticked; eventDate and eventPurpose are an older app's one.
+    const {events,eventDate,eventPurpose} = req.body ?? {};
+    const dates: unknown = events ?? (eventDate != null ? [{date:eventDate,purpose:eventPurpose}] : []);
+    const valid = (d: any) => realDay(d?.date) && typeof d.purpose === "string" && !!d.purpose.trim() && d.purpose.length <= 500;
+    if (!Array.isArray(dates) || dates.length > MAX_EVIDENCE_DATES || !dates.every(valid)) throw new HttpError("Confirm a valid date and event description",400,"INVALID_EVIDENCE_DATE");
+    res.json(await ClientEvidenceDraftSvc.confirm(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId,
+      dates.map(d => ({date:d.date,purpose:d.purpose.trim()}))));
   }
 
   static async removeEvidenceDraft(req: Request, res: Response) {
