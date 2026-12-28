@@ -11,7 +11,8 @@ import { TRANSCRIBE_JOB_FAILED, transcribeS3Media } from "./transcription.servic
 import { isRecording, RECORDING_LANGUAGES, RECORDINGS_CATEGORY } from "../utils/recording";
 import { isTenantCode } from "../types/tenant-code";
 import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
-import { embeddingsPaused, embedTexts, isEmbeddingUnavailable, isRateLimit } from "../utils/embedding";
+import { isEmbeddingUnavailable, isRateLimit } from "../utils/embedding";
+import { embedTextsOrDefer } from "../utils/embedding-defer";
 import { categorizeDocument, describeImage, extractEvidenceFacts } from "../utils/chatWonder";
 import FolderSvc from "./folder.service";
 import { VISION_FALLBACK_MAX_BYTES } from "../utils/ocr";
@@ -168,15 +169,6 @@ export default class DocumentExtractionSvc {
       // and nothing leaves; ConsentSvc.set queues it again once they agree.
       if (doc.userId && !(await ConsentSvc.mayRunAi(doc.userId))) {
         logger.info("Document extraction: held, the owner hasn't consented to the AI reading it", { documentId, userId: doc.userId });
-        if (doc.ragStatus !== "PENDING") await DocumentRepo.updateRagStatus(documentId, "PENDING");
-        return;
-      }
-
-      // OpenAI embeddings are unavailable right now (no credits or a refused key; embedding.ts's
-      // cool-down). Reading the file again would only fail at the embedding step after paying for
-      // OCR, so the document waits as PENDING and the sweep picks it up once the cool-down ends.
-      if (embeddingsPaused()) {
-        logger.info("Document extraction: held, OpenAI embeddings are unavailable", { documentId });
         if (doc.ragStatus !== "PENDING") await DocumentRepo.updateRagStatus(documentId, "PENDING");
         return;
       }
@@ -395,6 +387,10 @@ export default class DocumentExtractionSvc {
       }
       let embedMs = 0;
       let storeMs = 0;
+      // Set when OpenAI embeddings turned out to be unavailable (no credits or a refused key): the
+      // rest of the chunks are saved without vectors, the document still becomes READY (keyword
+      // search finds it), and the embedding backfill fills the vectors in once OpenAI answers again.
+      const deferred = { embeddings: false };
       for (let roundStart = 0; roundStart < chunks.length; roundStart += EMBED_ROUND_CHUNKS) {
         const roundChunks = chunks.slice(roundStart, roundStart + EMBED_ROUND_CHUNKS);
         const batches: string[][] = [];
@@ -403,10 +399,10 @@ export default class DocumentExtractionSvc {
         }
 
         const tRoundStart = Date.now();
-        const rows: { caseDocumentId: string; chunkIndex: number; chunkText: string; charCount: number; embedding: number[]; pageNumber: number | null }[] = [];
+        const rows: { caseDocumentId: string; chunkIndex: number; chunkText: string; charCount: number; embedding: number[] | null; pageNumber: number | null }[] = [];
         for (let i = 0; i < batches.length; i += embeddingConcurrency) {
           const group = batches.slice(i, i + embeddingConcurrency);
-          const groupEmbeddings = await Promise.all(group.map((batch) => embedTexts(batch)));
+          const groupEmbeddings = await Promise.all(group.map((batch) => embedTextsOrDefer(batch, deferred)));
           group.forEach((batch, g) => {
             const baseInRound = (i + g) * embeddingBatchSize;
             batch.forEach((chunk, j) =>
@@ -415,7 +411,7 @@ export default class DocumentExtractionSvc {
                 chunkIndex: roundStart + baseInRound + j,
                 chunkText: chunk,
                 charCount: chunk.length,
-                embedding: groupEmbeddings[g][j],
+                embedding: groupEmbeddings[g]?.[j] ?? null,
                 pageNumber: roundChunks[baseInRound + j]?.pageNumber ?? null,
               }),
             );
@@ -456,7 +452,14 @@ export default class DocumentExtractionSvc {
       });
 
       const { chunkCount, embeddedCount } = await DocumentChunkRepo.verify(documentId);
-      if (chunkCount !== chunks.length || embeddedCount !== chunkCount) {
+      if (deferred.embeddings) {
+        logger.warn("Document extraction: indexed without embeddings, the backfill will add them", {
+          documentId,
+          chunks: chunkCount,
+          embedded: embeddedCount,
+        });
+      }
+      if (chunkCount !== chunks.length || (!deferred.embeddings && embeddedCount !== chunkCount)) {
         logger.error("Document extraction: chunk verification mismatch", {
           documentId,
           expected: chunks.length,

@@ -158,6 +158,12 @@ jobs:
           TRACE_STREAM_API_KEY: ${{ secrets.TRACE_STREAM_API_KEY }}
           CLOUDFRONT_URL: ${{ vars.DEV_CLOUDFRONT_URL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # Bedrock embeddings (Cohere Embed v4), the second vector set searched while OpenAI is out.
+          # Off unless the variable is "true" and the Bedrock API key secret is set.
+          BEDROCK_EMBEDDINGS_ENABLED: ${{ vars.BEDROCK_EMBEDDINGS_ENABLED }}
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          BEDROCK_EMBEDDING_MODEL: ${{ vars.BEDROCK_EMBEDDING_MODEL }}
+          BEDROCK_EMBEDDING_REGION: ${{ vars.BEDROCK_EMBEDDING_REGION }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           # Payments: each provider unset means its dummy (charges and pays out nothing). "stripe" goes
           # through forhu-payment (FORHU_PAYMENT_* below); this API holds no Stripe key.
@@ -276,6 +282,10 @@ jobs:
           add TRACE_STREAM_API_KEY      "${TRACE_STREAM_API_KEY:-}"
           add CLOUDFRONT_URL            "${CLOUDFRONT_URL:-}"
           add OPENAI_API_KEY            "${OPENAI_API_KEY:-}"
+          add BEDROCK_EMBEDDINGS_ENABLED "${BEDROCK_EMBEDDINGS_ENABLED:-}"
+          add AWS_BEARER_TOKEN_BEDROCK  "${AWS_BEARER_TOKEN_BEDROCK:-}"
+          add BEDROCK_EMBEDDING_MODEL   "${BEDROCK_EMBEDDING_MODEL:-}"
+          add BEDROCK_EMBEDDING_REGION  "${BEDROCK_EMBEDDING_REGION:-}"
           add TYPESAFE_API_KEY          "${TYPESAFE_API_KEY:-}"
           add CLIENT_PAYMENT_PROVIDER   "${CLIENT_PAYMENT_PROVIDER:-}"
           add LAWYER_PAYMENT_PROVIDER   "${LAWYER_PAYMENT_PROVIDER:-}"
