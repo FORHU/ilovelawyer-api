@@ -94,13 +94,28 @@ export default class ClientIntakeSvc {
       }
     }
 
-    const lock = await ClientIntakeSvc.claimLock(caseId);
-    if (!lock) {
-      // A run is already going: this press started nothing, so the run it claimed goes back.
+    // From here, a press that doesn't start a run (one is already going, or the lock or the queue
+    // can't be reached) gives back the run it claimed.
+    const giveBack = async () => {
       if (claimedOn) await ClientIntakeRepo.releaseDailyRun(caseId, claimedOn);
+    };
+    let lock: Awaited<ReturnType<typeof ClientIntakeSvc.claimLock>>;
+    try {
+      lock = await ClientIntakeSvc.claimLock(caseId);
+    } catch (err) {
+      await giveBack();
+      throw err;
+    }
+    if (!lock) {
+      await giveBack();
       return ClientIntakeSvc.get(workspace, caseId, userId);
     }
-    await ClientIntakeSvc.enqueue(caseId, userId, lock.startedAt, currentAppLanguage());
+    try {
+      await ClientIntakeSvc.enqueue(caseId, userId, lock.startedAt, currentAppLanguage());
+    } catch (err) {
+      await giveBack();
+      throw err;
+    }
     return ClientIntakeSvc.get(workspace, caseId, userId);
   }
 

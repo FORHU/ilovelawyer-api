@@ -45,6 +45,18 @@ describe("Daily run cap (CaseClientOverview / CaseClientIntake)", () => {
       expect((await (prisma as any)[table].findUnique({ where: { caseId } })).runsOnDay).to.equal(0);
     });
 
+    it(`${name}: a give-back that fails is logged, not thrown`, async () => {
+      const original = (prisma as any).$executeRaw;
+      (prisma as any).$executeRaw = async () => {
+        throw new Error("database down");
+      };
+      try {
+        await repo.releaseDailyRun(caseId, new Date());
+      } finally {
+        (prisma as any).$executeRaw = original;
+      }
+    });
+
     it(`${name}: a new UTC day starts again at one`, async () => {
       const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
       expect(await repo.claimDailyRun(caseId, tomorrow, 3)).to.deep.equal({ leftToday: 2 });

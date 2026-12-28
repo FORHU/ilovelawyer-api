@@ -69,9 +69,9 @@ export default class ClientOverviewSvc {
     } catch (err) {
       // Lost the race to another request claiming the same run — nothing more to do, the job
       // that one started will produce today's result either way. This press started nothing,
-      // so the run it claimed goes back.
-      if (!(err instanceof HttpError && err.statusCode === 409)) throw err;
+      // so the run it claimed goes back, as it does when the lock couldn't be taken at all.
       if (claimedOn) await ClientOverviewRepo.releaseDailyRun(caseId, claimedOn);
+      if (!(err instanceof HttpError && err.statusCode === 409)) throw err;
       return ClientCaseOverviewSvc.get(workspace, caseId);
     }
 
@@ -110,11 +110,12 @@ export default class ClientOverviewSvc {
     try {
       await AiGenerationLockSvc.begin(caseId, "clientOverview");
     } catch (err) {
-      if (!(err instanceof HttpError && err.statusCode === 409)) throw err;
       // Another document's trigger already started this run (a batch of uploads finishes
-      // together): this one started nothing, so the run it claimed goes back.
+      // together), or the lock couldn't be taken: this one started nothing, so the run it
+      // claimed goes back.
       if (claimedOn) await ClientOverviewRepo.releaseDailyRun(caseId, claimedOn);
-      return false;
+      if (err instanceof HttpError && err.statusCode === 409) return false;
+      throw err;
     }
     return true;
   }

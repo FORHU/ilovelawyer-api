@@ -297,6 +297,21 @@ describe("ClientIntakeSvc", () => {
       expect(enqueued).to.equal(false);
     });
 
+    it("gives the claimed run back when the intake worker can't be reached", async () => {
+      (AiGenerationLockSvc as any).getStatus = async () => null;
+      (AiGenerationLockSvc as any).begin = async () => {};
+      stash(AiGenerationLockSvc, ["finish"]);
+      (AiGenerationLockSvc as any).finish = async () => {};
+      (AiGenerationQueue as any).enqueue = () => {
+        throw new Error("queue down");
+      };
+      let released = 0;
+      (ClientIntakeRepo as any).releaseDailyRun = async () => void released++;
+      const err = await errorOf(ClientIntakeSvc.beginQueued(workspace, "user-1", CASE_ID));
+      expect(err?.code).to.equal("INTAKE_WORKER_UNAVAILABLE");
+      expect(released).to.equal(1);
+    });
+
     it("returns the same running job instead of enqueueing twice", async () => {
       (AiGenerationLockSvc as any).getStatus = async () => ({ status: "IN_PROGRESS", startedAt: new Date(), heartbeatAt: new Date() });
       let enqueueCount = 0;

@@ -116,6 +116,18 @@ describe("ClientOverviewSvc", () => {
       expect(enqueued).to.equal(0);
     });
 
+    it("gives the claimed run back, and still fails, when the lock can't be taken at all", async () => {
+      (AiGenerationLockSvc as any).getStatus = async () => null;
+      (ClientOverviewRepo as any).claimDailyRun = async () => ({ leftToday: 1 });
+      (AiGenerationLockSvc as any).begin = async () => {
+        throw new Error("database down");
+      };
+      let released = 0;
+      (ClientOverviewRepo as any).releaseDailyRun = async () => void released++;
+      expect((await errorOf(ClientOverviewSvc.beginQueued(workspace, "u1", CASE_ID))) ).to.not.equal(undefined);
+      expect(released).to.equal(1);
+    });
+
     it("refuses with 402 once the case's AI budget for the overview is spent", async () => {
       (AiGenerationLockSvc as any).getStatus = async () => null;
       (LlmUsageRepo as any).sumCostUsd = async () => CLIENT_OVERVIEW_AI_BUDGET_USD;
