@@ -107,7 +107,8 @@ export interface IntakeCompleteness {
 export interface IntakeFormFields {
   opponents?: IntakePerson[];
   /** Missing on older extractions. Null when the story was checked and the town is unclear. */
-  incidentTown?: (IntakeItem & { ukJurisdiction?: UkJurisdiction | null; correctionMessageId?: string }) | null;
+  /** region: off the UK site, the province or region the client gave for it (#928). */
+  incidentTown?: (IntakeItem & { ukJurisdiction?: UkJurisdiction | null; region?: string; correctionMessageId?: string }) | null;
   parties: IntakePerson[];
   witnesses: IntakePerson[];
   /** The case's own area names (e.g. "Employment") — set at case creation, so this is empty only

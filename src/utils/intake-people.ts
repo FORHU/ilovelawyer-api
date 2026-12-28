@@ -1,6 +1,8 @@
+import crypto from "crypto";
 import type { CaseIntake, IntakePerson } from "../types/client-intake";
-import { participantKind } from "./client-intake-extract";
-import { isRoleWord } from "./recording";
+import { introducesSelf, normaliseEntityName, participantKind, withoutNonParties, type IntakeMessageInput } from "./client-intake-extract";
+import { formNoteSource, formNoteText } from "./intake-form-note";
+import { isPersonName, isRoleWord } from "./recording";
 import type { PlanLanguage } from "./client-questions-plan";
 
 /** Parts a case has one person in, unless the words say otherwise ("former landlord"). */
@@ -52,6 +54,103 @@ export function withoutUnnamedTwins(people: IntakePerson[]): IntakePerson[] {
     twin.sources.push(...person.sources.filter(s => !known.has(JSON.stringify(s))));
   }
   return people.flatMap(p => order.get(p) ?? []);
+}
+
+/** Roles that a word alone ("son", "letting agent", "GP") stands for when the case names exactly one
+ * person in it: one entry, under the name (#928). Not "colleague" or "manager": there are often more. */
+const FOLDS = /^(?:son|daughter|child|kid|baby|wife|husband|spouse|mother|mum|mom|father|dad|grand(?:son|daughter|mother|father)|(?:letting|estate|managing|property) agent|agent|agency|property manager|doctor|gp|anak|asawa|nanay|tatay|아들|딸|남편|아내|배우자|어머니|아버지|의사|공인중개사|중개인|중개사무소)$/iu;
+
+function mentionsRole(text: string, role: string): boolean {
+  const literal = role.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return /[가-힣]/u.test(role) ? text.includes(role) : new RegExp(`(?<![\\p{L}\\p{M}])${literal}(?![\\p{L}\\p{M}])`, "iu").test(text);
+}
+
+const compatible = (a: IntakePerson, b: IntakePerson) => {
+  const [ka, kb] = [participantKind(a), participantKind(b)];
+  if ((ka === "client") !== (kb === "client")) return false;
+  return ka === kb || ka === "unknown" || kb === "unknown" || (ka === "other" && kb !== "opponent") || (kb === "other" && ka !== "opponent");
+};
+
+/** #928: "son" beside Callum, the client's son, or "letting agent" beside the letting agency, is one
+ * person. Someone known only by such a role word is folded into the one named person whose role
+ * says it, keeping every source. With two such people, or none, the role stays. Runs after
+ * withoutUnnamedTwins, which handles the roles a case has one of. */
+export function withRoleWordsFolded(people: IntakePerson[]): IntakePerson[] {
+  const unnamed = (p: IntakePerson) => isRoleWord(p.name) || bareRole(p.name) === bareRole(p.role);
+  const kept = people.map(p => ({ ...p, sources: [...p.sources] }));
+  const named = kept.filter(p => !unnamed(p));
+  return kept.filter(person => {
+    if (!unnamed(person)) return true;
+    const role = bareRole(person.name);
+    if (!FOLDS.test(role) || ANOTHER.test(person.name) || ANOTHER.test(person.role)) return true;
+    const same = named.filter(p => compatible(person, p) && !ANOTHER.test(p.role) && mentionsRole(p.role, role));
+    if (same.length !== 1) return true;
+    const twin = same[0]!;
+    if (participantKind(twin) === "unknown" && person.kind) twin.kind = person.kind;
+    const known = new Set(twin.sources.map(s => JSON.stringify(s)));
+    twin.sources.push(...person.sources.filter(s => !known.has(JSON.stringify(s))));
+    return false;
+  });
+}
+
+const CLIENT_ROLE: Record<PlanLanguage, string> = { en: "client", ko: "의뢰인", tl: "kliyente" };
+const NAME_WORD = "\\p{Lu}(?:[\\p{L}\\p{M}'’-]+|\\.)";
+/** "My name is Euan MacLeod", "I'm Euan MacLeod", "Ako si Josefina Reyes", "제 이름은 최윤아입니다". */
+const INTRODUCTIONS = [
+  new RegExp(`(?:[Mm]y name(?: is|['’]s)|I am called|I['’]m called|[Aa]ng pangalan ko ay|[Aa]ko po si|[Aa]ko si)\\s+(${NAME_WORD}(?:\\s+(?:(?:de|dela|del|delos|van|von|bin)\\s+)?${NAME_WORD}){0,3})`, "u"),
+  new RegExp(`(?:^|[.!?\\n]\\s*)(?:I am|I['’]m)\\s+(${NAME_WORD}(?:\\s+${NAME_WORD}){1,3})(?=\\s*(?:[,.!;]|$|and\\b))`, "u"),
+  /(?:제 이름은|내 이름은|저는)\s*([가-힣]{2,4})(?=(?:이)?(?:입니다|이에요|예요|라고\s*합니다|이라고\s*합니다))/u,
+];
+
+function introducedName(text: string): string | null {
+  for (const pattern of INTRODUCTIONS) {
+    const name = pattern.exec(text)?.[1]?.trim().replace(/[.,]$/u, "");
+    if (name && (isPersonName(name) || /^[가-힣]{2,4}$/u.test(name)) && !isRoleWord(name)) return name;
+  }
+  return null;
+}
+
+/** #928: the client is always in People, as the client. In order: someone listed but not placed
+ * who introduces themselves in the client's own words, or who has the account's name, is the client;
+ * otherwise the name the client gave for themselves, or the account's name where the client's
+ * messages or case form say it, is added, citing where it was said. Nobody is invented: with no
+ * name anywhere, the list stays as it is. Doesn't change its input. */
+export function withClient(people: IntakePerson[], context: { messages: IntakeMessageInput[]; notes?: string | null; accountName?: string | null; language?: PlanLanguage }): IntakePerson[] {
+  if (people.some(p => participantKind(p) === "client")) return people;
+  const own = context.messages.filter(m => m.role === "user");
+  const note = formNoteText(context.notes);
+  const account = context.accountName?.trim() && isPersonName(context.accountName.trim()) ? normaliseEntityName(context.accountName) : null;
+  const placed = (p: IntakePerson) => participantKind(p) === "unknown" && !isRoleWord(p.name);
+  const self = people.find(p => placed(p) && (own.some(m => introducesSelf(m.text, p.name)) || (!!note && introducesSelf(note, p.name))))
+    ?? people.find(p => placed(p) && !!account && normaliseEntityName(p.name) === account);
+  if (self) return people.map(p => p === self ? { ...p, kind: "client" as const } : p);
+  const role = CLIENT_ROLE[context.language ?? "en"];
+  const add = (name: string, source: IntakePerson["sources"][number]): IntakePerson[] => {
+    // Someone already listed in another part (a helper, a witness) isn't made the client here.
+    if (people.some(p => normaliseEntityName(p.name) === normaliseEntityName(name))) return people;
+    return [{ id: crypto.createHash("sha1").update(`clientPerson:${name.toLowerCase()}`).digest("hex").slice(0, 16), name, role, text: role, kind: "client", sources: [source] }, ...people];
+  };
+  const message = (id: string) => ({ kind: "CLIENT" as const, messageId: id, documentId: null, documentName: null, page: null });
+  for (const m of [...own].reverse()) {
+    const name = introducedName(m.text);
+    if (name) return add(name, message(m.id));
+  }
+  const noted = note ? introducedName(note) : null;
+  const noteSource = formNoteSource(context.notes);
+  if (noted && noteSource) return add(noted, noteSource);
+  if (!account || !context.accountName) return people;
+  const name = context.accountName.trim();
+  const says = (text: string) => new RegExp(`(?<![\\p{L}\\p{M}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{M}])`, "iu").test(text);
+  const said = own.find(m => says(m.text));
+  if (said) return add(name, message(said.id));
+  if (note && noteSource && says(note)) return add(name, noteSource);
+  return people;
+}
+
+/** The people list's own checks after reading (#928): relatives, doctors and clinics off the other
+ * side, role words folded into the person they name, and the client present. */
+export function checkedPeople(people: IntakePerson[], context: Parameters<typeof withClient>[1]): IntakePerson[] {
+  return withClient(withRoleWordsFolded(withoutNonParties(people)), context);
 }
 
 const NO_NAME: Record<PlanLanguage, string> = { en: "name not given", ko: "이름 미상", tl: "hindi nabanggit ang pangalan" };
