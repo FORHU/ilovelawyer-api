@@ -33,7 +33,7 @@ import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import DocumentRepo from "../repositories/document.repository";
 import { registerTurnDocuments } from "../services/case-document-callback-scope.service";
 import { embedText } from "./embedding";
-import { keywordChunkIdsForDocuments } from "./keyword-chunk-rank";
+import { keywordChunkIdsForDocuments, withKeywordPicksForUnembedded } from "./keyword-chunk-rank";
 import { getPresignedGetUrl } from "./s3";
 import {
   parseStructuredDataPayload,
@@ -73,7 +73,10 @@ const KEYWORD_DOCUMENT_CHUNK_LIMIT = 10;
 async function relevantChunkIdsFor(caseDocumentId: string, query: string): Promise<string[]> {
   try {
     const queryEmbedding = await embedText(query);
-    return await DocumentChunkRepo.findRelevantByDocument(caseDocumentId, queryEmbedding);
+    const vectorIds = await DocumentChunkRepo.findRelevantByDocument(caseDocumentId, queryEmbedding);
+    // A document indexed during an OpenAI outage has chunks without vectors until the backfill.
+    return await withKeywordPicksForUnembedded(vectorIds, [caseDocumentId], query, KEYWORD_DOCUMENT_CHUNK_LIMIT, KEYWORD_DOCUMENT_CHUNK_LIMIT)
+      .catch(() => vectorIds);
   } catch {
     const keywordIds = await keywordChunkIdsForDocuments(
       [caseDocumentId],

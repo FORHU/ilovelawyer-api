@@ -10,7 +10,8 @@ interface NewChunk {
   chunkIndex: number;
   chunkText: string;
   charCount: number;
-  embedding: number[];
+  /** null when embeddings were unavailable at indexing time; the backfill fills it in later. */
+  embedding: number[] | null;
   pageNumber?: number | null;
 }
 
@@ -75,7 +76,7 @@ export default class DocumentChunkRepo {
           chunk.chunkIndex,
           sealField(chunk.chunkText, CHUNK_TEXT, true),
           chunk.charCount,
-          `[${chunk.embedding.join(",")}]`,
+          chunk.embedding ? `[${chunk.embedding.join(",")}]` : null,
           chunk.pageNumber ?? null,
         );
       });
@@ -162,6 +163,7 @@ export default class DocumentChunkRepo {
       SELECT id
       FROM "CaseDocumentChunk"
       WHERE "caseDocumentId" = ${caseDocumentId}
+        AND embedding IS NOT NULL
       ORDER BY embedding <=> ${vectorLiteral}::vector
       LIMIT ${limit}
     `;
@@ -431,6 +433,59 @@ export default class DocumentChunkRepo {
     }
 
     return rows;
+  }
+
+  /** READY documents with at least one chunk saved without a vector (embeddings were unavailable
+   * when it was indexed; see DocumentExtractionSvc), for the embedding backfill. Uses the partial
+   * index CaseDocumentChunk_missing_embedding_idx. */
+  static async findDocumentIdsMissingEmbeddings(limit: number, client: DbClient = prisma): Promise<string[]> {
+    const rows = await client.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT c."caseDocumentId" AS id
+      FROM "CaseDocumentChunk" c
+      INNER JOIN "Document" d ON d.id = c."caseDocumentId"
+      WHERE c.embedding IS NULL AND d."ragStatus" = 'READY'
+      LIMIT ${limit}
+    `;
+    return rows.map((row) => row.id);
+  }
+
+  /** Which of `caseDocumentIds` still have chunks without a vector. Search ranks those documents
+   * by keywords alongside the embedding results, so a document indexed during an OpenAI outage
+   * isn't left out of chat until the backfill reaches it. */
+  static async findIdsWithMissingEmbeddings(caseDocumentIds: string[], client: DbClient = prisma): Promise<Set<string>> {
+    if (!caseDocumentIds.length) return new Set();
+    const rows = await client.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT "caseDocumentId" AS id
+      FROM "CaseDocumentChunk"
+      WHERE "caseDocumentId" = ANY(${caseDocumentIds}::text[]) AND embedding IS NULL
+    `;
+    return new Set(rows.map((row) => row.id));
+  }
+
+  /** A document's chunks that have no vector yet, in order, with their text opened. */
+  static async findChunksMissingEmbeddings(caseDocumentId: string, limit: number, client: DbClient = prisma): Promise<{ id: string; chunkText: string }[]> {
+    const rows = await client.$queryRaw<{ id: string; chunkText: string }[]>`
+      SELECT id, "chunkText"
+      FROM "CaseDocumentChunk"
+      WHERE "caseDocumentId" = ${caseDocumentId} AND embedding IS NULL
+      ORDER BY "chunkIndex" ASC
+      LIMIT ${limit}
+    `;
+    return rows.map((row) => ({ id: row.id, chunkText: openText(row.chunkText) }));
+  }
+
+  /** Writes vectors onto chunks that have none. A chunk already filled, or replaced by a re-index
+   * (new id), is left alone. Returns how many rows were filled. */
+  static async setEmbeddings(rows: { id: string; embedding: number[] }[], client: DbClient = prisma): Promise<number> {
+    if (!rows.length) return 0;
+    const placeholders = rows.map((_, i) => `($${2 * i + 1}, $${2 * i + 2})`);
+    const params = rows.flatMap((row) => [row.id, `[${row.embedding.join(",")}]`]);
+    return client.$executeRawUnsafe(
+      `UPDATE "CaseDocumentChunk" AS c SET embedding = v.embedding::vector
+       FROM (VALUES ${placeholders.join(", ")}) AS v(id, embedding)
+       WHERE c.id = v.id AND c.embedding IS NULL`,
+      ...params,
+    );
   }
 
   /**

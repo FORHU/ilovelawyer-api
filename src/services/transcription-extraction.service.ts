@@ -3,7 +3,7 @@ import TranscriptionRepo from "../repositories/transcription.repository";
 import TranscriptionChunkRepo from "../repositories/transcription-chunk.repository";
 import { chunkText } from "../utils/chunking";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
-import { embedTexts } from "../utils/embedding";
+import { embedTextsOrDefer } from "../utils/embedding-defer";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 
@@ -46,10 +46,13 @@ export default class TranscriptionExtractionSvc {
         batches.push(chunks.slice(i, i + EMBEDDING_BATCH_SIZE));
       }
 
-      const embeddedChunks: { transcriptionId: string; chunkIndex: number; chunkText: string; charCount: number; embedding: number[] }[] = [];
+      // As in DocumentExtractionSvc: with OpenAI embeddings unavailable, the transcript is saved
+      // without vectors and becomes READY; the embedding backfill adds them later.
+      const deferred = { embeddings: false };
+      const embeddedChunks: { transcriptionId: string; chunkIndex: number; chunkText: string; charCount: number; embedding: number[] | null }[] = [];
       for (let i = 0; i < batches.length; i += EMBEDDING_CONCURRENCY) {
         const group = batches.slice(i, i + EMBEDDING_CONCURRENCY);
-        const groupEmbeddings = await Promise.all(group.map((batch) => embedTexts(batch)));
+        const groupEmbeddings = await Promise.all(group.map((batch) => embedTextsOrDefer(batch, deferred)));
         group.forEach((batch, g) => {
           const baseChunkIndex = (i + g) * EMBEDDING_BATCH_SIZE;
           batch.forEach((chunk, j) =>
@@ -58,7 +61,7 @@ export default class TranscriptionExtractionSvc {
               chunkIndex: baseChunkIndex + j,
               chunkText: chunk,
               charCount: chunk.length,
-              embedding: groupEmbeddings[g][j],
+              embedding: groupEmbeddings[g]?.[j] ?? null,
             }),
           );
         });
@@ -73,7 +76,7 @@ export default class TranscriptionExtractionSvc {
       );
 
       const { chunkCount, embeddedCount } = await TranscriptionChunkRepo.verify(transcriptionId);
-      if (chunkCount !== embeddedChunks.length || embeddedCount !== chunkCount) {
+      if (chunkCount !== embeddedChunks.length || (!deferred.embeddings && embeddedCount !== chunkCount)) {
         logger.error("Transcription chunking: chunk verification mismatch", {
           transcriptionId,
           expected: embeddedChunks.length,
