@@ -293,6 +293,13 @@ export const FILE_TOKEN_SECRET = (() => {
   return secret;
 })();
 export const OPENAI_API_KEY = process.env.OPENAI_API_KEY as string;
+/** After OpenAI reports no credits (or refuses the key) for an embedding, how long embeddings are
+ * skipped before OpenAI is tried again (src/utils/embedding.ts). Search uses BM25 keyword ranking
+ * meanwhile. */
+export const EMBEDDING_UNAVAILABLE_COOLDOWN_SECONDS = (() => {
+  const value = Number(process.env.EMBEDDING_UNAVAILABLE_COOLDOWN_SECONDS ?? 300);
+  return Number.isFinite(value) && value >= 0 ? value : 300;
+})();
 export const SEED_ADMIN_EMAIL = process.env.SEED_ADMIN_EMAIL as string;
 export const SEED_ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD as string;
 /** Defaults to relying on PATH (works in the Docker image — `apk add ffmpeg` puts it there).
