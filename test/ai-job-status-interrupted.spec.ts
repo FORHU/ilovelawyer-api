@@ -6,7 +6,7 @@ import { describe, it, beforeEach, afterEach } from "mocha";
 import AiGenerationLockSvc from "../src/services/ai-generation-lock.service";
 import AiGenerationJobRepo from "../src/repositories/ai-generation-job.repository";
 import CaseAccess from "../src/utils/case-access";
-import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_STALE_AFTER_MS, STALE_AFTER_MS } from "../src/constants";
+import { AI_JOB_TIMED_OUT_MESSAGE, HEARTBEAT_INTERVAL_MS, HEARTBEAT_STALE_AFTER_MS, STALE_AFTER_MS } from "../src/constants";
 
 describe("AiGenerationLockSvc.getStatusForCase", () => {
   let restore: (() => void)[];
@@ -32,7 +32,10 @@ describe("AiGenerationLockSvc.getStatusForCase", () => {
     patch(AiGenerationLockSvc as any, "emit", () => {});
   });
 
-  afterEach(() => restore.reverse().forEach((fn) => fn()));
+  afterEach(() => {
+    restore.reverse().forEach((fn) => fn());
+    delete process.env.AI_JOB_MAX_RUN_MINUTES;
+  });
 
   it("reports a run that stopped long ago as failed, so the panel offers a retry", async () => {
     row = { subjectId: "case-1", kind: "timelineGenerate", status: "IN_PROGRESS", startedAt: new Date(Date.now() - STALE_AFTER_MS - 60_000) };
@@ -49,7 +52,7 @@ describe("AiGenerationLockSvc.getStatusForCase", () => {
   });
 
   it("leaves a long analysis refresh alone while its heartbeat is fresh", async () => {
-    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date(Date.now() - 40 * 60_000), heartbeatAt: new Date(Date.now() - 20_000) };
+    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date(Date.now() - 20 * 60_000), heartbeatAt: new Date(Date.now() - 20_000) };
     const status = await AiGenerationLockSvc.getStatusForCase("case-1", "u1", "caseRefresh");
     expect(status).to.include({ status: "IN_PROGRESS" });
     expect(finished).to.deep.equal([]);
@@ -88,5 +91,53 @@ describe("AiGenerationLockSvc.getStatusForCase", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(beats.length).to.equal(afterFinish);
     expect(HEARTBEAT_INTERVAL_MS).to.be.lessThan(HEARTBEAT_STALE_AFTER_MS / 2);
+  });
+
+  it("closes an analysis refresh past its time limit even though its heartbeat is fresh, so the Studio cards stop showing Updating", async () => {
+    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date(Date.now() - 31 * 60_000), heartbeatAt: new Date(Date.now() - 20_000) };
+    const status = await AiGenerationLockSvc.getStatusForCase("case-1", "u1", "caseRefresh");
+    expect(status).to.include({ status: "FAILED", error: AI_JOB_TIMED_OUT_MESSAGE });
+    expect(finished).to.deep.equal([{ status: "FAILED", error: AI_JOB_TIMED_OUT_MESSAGE }]);
+  });
+
+  it("keeps the old behaviour when AI_JOB_MAX_RUN_MINUTES is 0", async () => {
+    process.env.AI_JOB_MAX_RUN_MINUTES = "0";
+    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date(Date.now() - 90 * 60_000), heartbeatAt: new Date(Date.now() - 20_000) };
+    const status = await AiGenerationLockSvc.getStatusForCase("case-1", "u1", "caseRefresh");
+    expect(status).to.include({ status: "IN_PROGRESS" });
+    expect(finished).to.deep.equal([]);
+  });
+
+  it("fails a run that passes its time limit, stops its heartbeat, and drops the work's late result", async () => {
+    process.env.AI_JOB_MAX_RUN_MINUTES = String(50 / 60_000); // 50 ms
+    const beats: number[] = [];
+    patch(AiGenerationJobRepo, "touchHeartbeat", async () => void beats.push(Date.now()));
+    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date() };
+    let error: any;
+    await AiGenerationLockSvc.finishWith("case-1", "caseRefresh", () => new Promise((resolve) => setTimeout(() => resolve("late"), 200)))
+      .catch((err) => (error = err));
+    expect(error?.message).to.equal(AI_JOB_TIMED_OUT_MESSAGE);
+    expect(finished).to.deep.equal([{ status: "FAILED", error: AI_JOB_TIMED_OUT_MESSAGE }]);
+    const afterFail = beats.length;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(beats.length).to.equal(afterFail);
+    expect(finished).to.have.length(1);
+  });
+
+  it("names the time limit, not the generic refresh failure, for a refresh worker's run", async () => {
+    process.env.AI_JOB_MAX_RUN_MINUTES = String(30 / 60_000); // 30 ms
+    patch(AiGenerationJobRepo, "touchHeartbeat", async () => {});
+    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date(), refreshWorkerId: "w1" };
+    await AiGenerationLockSvc.finishWith("case-1", "caseRefresh", () => new Promise(() => {}), "w1").catch(() => undefined);
+    expect(finished).to.deep.equal([{ status: "FAILED", error: AI_JOB_TIMED_OUT_MESSAGE }]);
+  });
+
+  it("finishes a run inside its time limit as before", async () => {
+    process.env.AI_JOB_MAX_RUN_MINUTES = String(500 / 60_000);
+    patch(AiGenerationJobRepo, "touchHeartbeat", async () => {});
+    row = { subjectId: "case-1", kind: "caseRefresh", status: "IN_PROGRESS", startedAt: new Date() };
+    const result = await AiGenerationLockSvc.finishWith("case-1", "caseRefresh", async () => "ok");
+    expect(result).to.equal("ok");
+    expect(finished).to.deep.equal([{ status: "DONE", error: undefined }]);
   });
 });
