@@ -11,7 +11,8 @@ import { TRANSCRIBE_JOB_FAILED, transcribeS3Media } from "./transcription.servic
 import { isRecording, RECORDING_LANGUAGES, RECORDINGS_CATEGORY } from "../utils/recording";
 import { isTenantCode } from "../types/tenant-code";
 import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
-import { embedTexts, isRateLimit } from "../utils/embedding";
+import { isEmbeddingUnavailable, isRateLimit } from "../utils/embedding";
+import { embedTextsOrDefer } from "../utils/embedding-defer";
 import { categorizeDocument, describeImage, extractEvidenceFacts } from "../utils/chatWonder";
 import FolderSvc from "./folder.service";
 import { VISION_FALLBACK_MAX_BYTES } from "../utils/ocr";
@@ -117,6 +118,23 @@ export default class DocumentExtractionSvc {
   ): Promise<void> {
     const doc = await DocumentRepo.updateRagStatus(documentId, ragStatus, failureReason);
     DocumentExtractionSvc.emit(doc, event, ragStatus);
+    if (ragStatus === "FAILED" && doc.caseId) DocumentExtractionSvc.rereadClientIntake(doc.caseId, doc.userId);
+  }
+
+  /** A READY document re-reads a client case's overview through scheduleCasePostExtraction; a FAILED
+   * one went nowhere near it. The overview counts every file's state in its fingerprint, so a file
+   * that failed left the client's overview stale for good ("Your latest message isn't included yet")
+   * until something else happened on the case (client#443). A failure takes the same road as a READY
+   * file: the quiet period, waiting until no file on the case is still being read, and the consent
+   * check, so a bulk upload with an early failure still reads the case once at the end. Client cases
+   * only: a lawyer's case refresh counts READY files alone, which a failure doesn't change. */
+  private static rereadClientIntake(caseId: string, userId: string): void {
+    void (async () => {
+      const { default: CaseRepo } = await import("../repositories/case.repository");
+      if (!(await CaseRepo.isClientWorkspaceCase(caseId))) return;
+      const { scheduleCasePostExtraction } = await import("../queues/case-post-extraction");
+      scheduleCasePostExtraction(caseId, userId);
+    })().catch((err) => logger.warn("Client intake: re-read after a failed document couldn't start", { err, caseId }));
   }
 
   /**
@@ -369,6 +387,10 @@ export default class DocumentExtractionSvc {
       }
       let embedMs = 0;
       let storeMs = 0;
+      // Set when OpenAI embeddings turned out to be unavailable (no credits or a refused key): the
+      // rest of the chunks are saved without vectors, the document still becomes READY (keyword
+      // search finds it), and the embedding backfill fills the vectors in once OpenAI answers again.
+      const deferred = { embeddings: false };
       for (let roundStart = 0; roundStart < chunks.length; roundStart += EMBED_ROUND_CHUNKS) {
         const roundChunks = chunks.slice(roundStart, roundStart + EMBED_ROUND_CHUNKS);
         const batches: string[][] = [];
@@ -377,10 +399,10 @@ export default class DocumentExtractionSvc {
         }
 
         const tRoundStart = Date.now();
-        const rows: { caseDocumentId: string; chunkIndex: number; chunkText: string; charCount: number; embedding: number[]; pageNumber: number | null }[] = [];
+        const rows: { caseDocumentId: string; chunkIndex: number; chunkText: string; charCount: number; embedding: number[] | null; pageNumber: number | null }[] = [];
         for (let i = 0; i < batches.length; i += embeddingConcurrency) {
           const group = batches.slice(i, i + embeddingConcurrency);
-          const groupEmbeddings = await Promise.all(group.map((batch) => embedTexts(batch)));
+          const groupEmbeddings = await Promise.all(group.map((batch) => embedTextsOrDefer(batch, deferred)));
           group.forEach((batch, g) => {
             const baseInRound = (i + g) * embeddingBatchSize;
             batch.forEach((chunk, j) =>
@@ -389,7 +411,7 @@ export default class DocumentExtractionSvc {
                 chunkIndex: roundStart + baseInRound + j,
                 chunkText: chunk,
                 charCount: chunk.length,
-                embedding: groupEmbeddings[g][j],
+                embedding: groupEmbeddings[g]?.[j] ?? null,
                 pageNumber: roundChunks[baseInRound + j]?.pageNumber ?? null,
               }),
             );
@@ -430,7 +452,14 @@ export default class DocumentExtractionSvc {
       });
 
       const { chunkCount, embeddedCount } = await DocumentChunkRepo.verify(documentId);
-      if (chunkCount !== chunks.length || embeddedCount !== chunkCount) {
+      if (deferred.embeddings) {
+        logger.warn("Document extraction: indexed without embeddings, the backfill will add them", {
+          documentId,
+          chunks: chunkCount,
+          embedded: embeddedCount,
+        });
+      }
+      if (chunkCount !== chunks.length || (!deferred.embeddings && embeddedCount !== chunkCount)) {
         logger.error("Document extraction: chunk verification mismatch", {
           documentId,
           expected: chunks.length,
@@ -498,9 +527,10 @@ export default class DocumentExtractionSvc {
           logger.error("Failed to delete partial chunks after extraction error", { cleanupErr, documentId });
         });
       }
-      // 429 is transient — leave PENDING so the next boot/retry can embed instead of
-      // permanently skipping RAG for this document.
-      const ragStatus = isRateLimit(err) ? "PENDING" : "FAILED";
+      // A rate limit is transient, and so is OpenAI running out of credits or refusing the key
+      // (EmbeddingUnavailableError) once someone tops up or fixes it — leave PENDING so the sweep
+      // embeds it later instead of permanently skipping RAG for this document.
+      const ragStatus = isRateLimit(err) || isEmbeddingUnavailable(err) ? "PENDING" : "FAILED";
       await DocumentExtractionSvc.setStatus(
         documentId,
         ragStatus,

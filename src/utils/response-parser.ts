@@ -493,6 +493,9 @@ export interface ConfidenceSpan {
   why: string;
   /** For citation spans: the link's href (remapped to the Library href before persisting). */
   ref: string | null;
+  /** Short code for `why` ("quoted" | "sourced" | "unsourced" | "citation"), so the app can show
+   * localized hover text. Sent by chat-wonder's legal_kr path only. */
+  why_code?: string;
 }
 
 export interface ConfidencePayload {
@@ -505,8 +508,10 @@ export interface ConfidencePayload {
 
 const CONFIDENCE_TIERS: readonly ConfidenceTier[] = ["QUOTED", "SOURCED", "UNSOURCED"];
 /** Personas whose answers get Confidence view. Intake's spans mean "echoes something the client
- * said", which isn't useful to show, so they're dropped here rather than persisted. */
-const CONFIDENCE_PERSONAS = new Set(["legal", "legal_uk"]);
+ * said", which isn't useful to show, so they're dropped here rather than persisted (intake_kr
+ * included). Whether a tenant's view is on is decided per tenant (confidenceViewEnabled). */
+const CONFIDENCE_PERSONAS = new Set(["legal", "legal_uk", "legal_kr"]);
+const WHY_CODES = new Set(["quoted", "sourced", "unsourced", "citation"]);
 
 /**
  * Chat Wonder's `{"type":"confidence","v":1,...}` typed WebSocket message, sent right after
@@ -531,6 +536,8 @@ export function parseConfidencePayload(envelope: unknown): ConfidencePayload | u
       source: typeof s.source === "string" ? s.source : "provenance",
       why: typeof s.why === "string" ? s.why : "",
       ref: typeof s.ref === "string" && s.ref ? s.ref : null,
+      // Only chat-wonder's legal_kr spans send one today; it lets the app show localized hover text.
+      ...(typeof s.why_code === "string" && WHY_CODES.has(s.why_code) ? { why_code: s.why_code } : {}),
     });
   }
   if (spans.length === 0) return undefined;

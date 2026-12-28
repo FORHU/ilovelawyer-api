@@ -447,6 +447,8 @@ export function buildIntakePrompt(input: {
   /** Set while the case still has its story placeholders (hasStoryPlaceholderDetails): the site's
    * case areas to suggest from, which also asks for a suggested title. */
   suggestFrom?: { code: string; name: string }[];
+  /** Asks for the suggested title in this language as well. */
+  titleAlsoIn?: "en" | "ko";
 }): string {
   const msgs = input.messages.slice(-MAX_MESSAGES);
   // Named, not left to the model: "the client's language" alone has been read as Spanish.
@@ -471,12 +473,14 @@ ${formNote}
   const suggest = input.suggestFrom?.length ? input.suggestFrom : null;
   const suggestInstructions = suggest
     ? `
-- suggestedTitle: a short, neutral title for this case in ${language}, at most ${SUGGESTED_TITLE_MAX} characters, saying what the problem is (e.g. "Dismissed without notice and owed wages"). Omit names, specific amounts, dates and legal conclusions.
+- suggestedTitle: a short, neutral title for this case in ${language}, at most ${SUGGESTED_TITLE_MAX} characters, saying what the problem is (e.g. "Dismissed without notice and owed wages"). Omit names, specific amounts, dates and legal conclusions.${input.titleAlsoIn ? `
+- suggestedTitleAlso: the same title in ${LANGUAGE_NAME[input.titleAlsoIn]}, the one field not in ${language}.` : ""}
 - suggestedAreas: the code(s) from this list that best fit the problem, at most ${SUGGESTED_AREAS_MAX}, or [] if the conversation doesn't make it clear. Use only these codes:
 ${suggest.map((a) => `  ${a.code}: ${a.name}`).join("\n")}
 suggestedTitle and suggestedAreas need no sources.`
     : "";
-  const suggestJson = suggest ? `, "suggestedTitle": "", "suggestedAreas": ["CODE"]` : "";
+  const also = suggest && input.titleAlsoIn ? LANGUAGE_NAME[input.titleAlsoIn] : null;
+  const suggestJson = suggest ? `, "suggestedTitle": ""${also ? `, "suggestedTitleAlso": ""` : ""}, "suggestedAreas": ["CODE"]` : "";
   // Handles follow the input order, so each one's note is the input's at the same place.
   const docList =
     docsForPrompt(input.documents)
@@ -749,6 +753,8 @@ export interface ParsedIntake {
   storySoFar: IntakeStoryLine[];
   /** Only when the prompt asked for it (buildIntakePrompt's suggestFrom); null otherwise. */
   suggestedTitle: string | null;
+  /** The same title in the other language the site's app has (KR). */
+  suggestedTitleAlso?: string | null;
   /** Codes from `areaCodes` only; [] when none was given or the prompt didn't ask. */
   suggestedAreas: string[];
 }
@@ -976,6 +982,7 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
     conflicts,
     storySoFar,
     suggestedTitle,
+    ...("suggestedTitleAlso" in parsed && { suggestedTitleAlso: suggestedTitleText(parsed.suggestedTitleAlso) }),
     suggestedAreas,
   };
 }

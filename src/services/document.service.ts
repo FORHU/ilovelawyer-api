@@ -3,7 +3,7 @@ import path from "path";
 import type { Document, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import type { ClientWorkspace } from "./client-case.service";
-import { saveEvidenceDate } from "./client-timeline.service";
+import { saveEvidenceDates } from "./client-timeline.service";
 import { lockClientFolderCase, topLevelFolderFor } from "./client-document-folder.service";
 import DocumentRepo from "../repositories/document.repository";
 import FilesRepo from "../repositories/files.repository";
@@ -17,6 +17,7 @@ import { s3UrlForKey, getPresignedUploadUrl, getProxyFileUrl, getObjectBuffer, g
 import { CONTENT_SNIFF_BYTES, contentMatchesExtension, extensionOf, heicToJpeg } from "../utils/upload-content";
 import logger from "../utils/logger";
 import { extractText } from "../utils/document-text-extraction";
+import { CLIENT_INTAKE_EVIDENCE_NOTE } from "../constants/missing-evidence.constants";
 import HttpError from "../utils/http-error";
 import CaseAccess from "../utils/case-access";
 // Cycle with chat.service (it imports mapDocumentToDto from here) — safe, both are only used
@@ -30,7 +31,7 @@ import GraphifyEventsSvc from "./graphify-events.service";
 import type { WorkspaceScope } from "../utils/workspace";
 
 export interface EvidenceDraftFields {
-  timelineEvent?: import("./evidence-date.service").EvidenceDate;
+  timelineEvents?: import("./evidence-date.service").EvidenceDate[];
   evidenceDraftId: string;
   evidenceSource: "FILE" | "GMAIL";
   evidenceSuggestionId?: string;
@@ -288,15 +289,17 @@ export default class DocumentSvc {
       const grant = draft ? await tx.documentUploadGrant.findUniqueOrThrow({ where: { key: data.key }, select: { pendingClientNote: true } }) : null;
       const note = grant?.pendingClientNote;
       const noteFields = note == null ? {} : { clientNote: note || null, clientNoteBy: "CLIENT" as const };
-      const {timelineEvent,...documentFields}=draft ?? {};
+      const {timelineEvents,...documentFields}=draft ?? {};
       // A client upload into a named folder (the old flat-folder flow the mobile app uses): the
       // case's top-level folder of that name, made for it if missing (client upload parity, phase 2).
       const folderId = clientFolder && data.caseId ? await topLevelFolderFor(tx, data.caseId, clientFolder.name, userId) : undefined;
       const created = await DocumentRepo.create(organizationId, userId, { ...documentFields, ...noteFields, ...(clientFolder && { category: clientFolder.name, clientCategorySet: true, folderId }), name: verified.name, fileId: file.id, caseId: data.caseId,
         consultationId: data.consultationId, mimeType: verified.contentType, fileSize: verified.fileSize }, tx);
-      if (timelineEvent && data.caseId) await saveEvidenceDate(tx,data.caseId,created.id,timelineEvent);
+      if (timelineEvents?.length && data.caseId) await saveEvidenceDates(tx,data.caseId,created.id,timelineEvents);
       if (draft?.evidenceSuggestionId) {
-        await tx.caseMissingEvidence.updateMany({ where: { id: draft.evidenceSuggestionId, caseId: data.caseId, filledByDocumentId: null },
+        // The client's choice of file replaces one only the AI matched (fillClientIntake).
+        await tx.caseMissingEvidence.updateMany({ where: { id: draft.evidenceSuggestionId, caseId: data.caseId,
+          OR: [{ filledByDocumentId: null }, { notes: CLIENT_INTAKE_EVIDENCE_NOTE, filledViaIntake: false }] },
           data: { filledByDocumentId: created.id, filledAt: new Date(), filledViaIntake: true } });
       }
       return created;

@@ -82,7 +82,30 @@ describe("parseStreamPayload", () => {
   });
 });
 
+describe("a summary chat-wonder translated (#943)", () => {
+  const parsed = (over: Record<string, unknown>) => {
+    const result = parseStreamPayload(event(over), "turn-1");
+    if (result.kind !== "event") throw new Error("not an event");
+    return [result.event.summary, result.event.summaryLanguage, result.event.translations];
+  };
+
+  it("keeps the language it is in and the English it came from", () => {
+    expect(parsed({ summary: "법령을 찾았습니다.", summary_language: "ko", summary_en: " Looked up a statute. " })).to.deep.equal(["법령을 찾았습니다.", "ko", { en: "Looked up a statute." }]);
+  });
+
+  it("keeps no translation for a line left in English, and nothing for one that names no language it knows", () => {
+    expect(parsed({ summary_language: "en" })).to.deep.equal(["Looked up a statute.", "en", undefined]);
+    expect(parsed({ summary_language: "xx", summary_en: "x" })).to.deep.equal(["Looked up a statute.", undefined, undefined]);
+    expect(parsed({})).to.deep.equal(["Looked up a statute.", undefined, undefined]);
+  });
+});
+
 describe("promptTitle", () => {
+  it("numbers a run with no question in Korean on the Korean app", () => {
+    expect(promptTitle(" ", 5, "ko")).to.equal("질문 5");
+    expect(promptTitle("What is the notice period?", 5, "ko")).to.equal("What is the notice period?");
+  });
+
   it("uses the question, flattened to one line", () => {
     expect(promptTitle("What is the notice\n\nperiod?", 3)).to.equal("What is the notice period?");
   });

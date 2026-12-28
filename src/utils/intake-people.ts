@@ -153,13 +153,16 @@ export function checkedPeople(people: IntakePerson[], context: Parameters<typeof
   return withClient(withRoleWordsFolded(withoutNonParties(people)), context);
 }
 
-const NO_NAME: Record<PlanLanguage, string> = { en: "name not given", ko: "이름 미상", tl: "hindi nabanggit ang pangalan" };
+export const NO_NAME: Record<PlanLanguage, string> = { en: "name not given", ko: "이름 미상", tl: "hindi nabanggit ang pangalan" };
+
+/** Known only by their part in the case, as "landlord", the landlord. */
+export const isUnnamed = (p: IntakePerson) => isRoleWord(p.name) && bareRole(p.name) === bareRole(p.role);
 
 /** The file as the client's app shows it: a fact in its case wording, and "landlord (name not
  * given)" for someone nobody has named. Only for showing: corrections look for the client's words.
  * A file saved by an earlier version can lack a list. */
 export function shownIntake(intake: CaseIntake): CaseIntake {
-  const shown = <T extends IntakePerson>(people: T[]) => people?.map(p => isRoleWord(p.name) && bareRole(p.name) === bareRole(p.role)
+  const shown = <T extends IntakePerson>(people: T[]) => people?.map(p => isUnnamed(p)
     ? { ...p, role: NO_NAME[intake.storyLanguage ?? "en"] } : p);
   return {
     ...intake,

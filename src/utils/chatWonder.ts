@@ -33,6 +33,8 @@ import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import DocumentRepo from "../repositories/document.repository";
 import { registerTurnDocuments } from "../services/case-document-callback-scope.service";
 import { embedText } from "./embedding";
+import { keywordChunkIdsForDocuments, withKeywordPicksForUnembedded } from "./keyword-chunk-rank";
+import { bedrockDocumentChunkIds } from "./bedrock-search";
 import { getPresignedGetUrl } from "./s3";
 import {
   parseStructuredDataPayload,
@@ -60,17 +62,33 @@ export interface CaseDocumentGrounding {
   caseDocumentChunkIds?: string[];
 }
 
+// As many chunks as findRelevantByDocument's default, for the keyword fallback below.
+const KEYWORD_DOCUMENT_CHUNK_LIMIT = 10;
+
 /** Chunk ids to send Chat Wonder for a given (document, question) pair. Embeds the
  * user's question and ranks this document's chunks by cosine similarity — this is what
- * actually uses the `embedding` column each chunk was stored with. Falls back to every
- * chunk (unfiltered, chunkIndex order) if embedding/similarity search fails for any
- * reason — a degraded but still-correct result, never a broken chat turn. */
+ * actually uses the `embedding` column each chunk was stored with. If embedding/similarity
+ * search fails (OpenAI out of credits, a refused key, an outage), ranks the chunks by keywords
+ * (BM25, keyword-chunk-rank.ts); with no keyword match, every chunk in chunkIndex order — a
+ * degraded but still-correct result, never a broken chat turn. */
 async function relevantChunkIdsFor(caseDocumentId: string, query: string): Promise<string[]> {
   try {
     const queryEmbedding = await embedText(query);
-    return await DocumentChunkRepo.findRelevantByDocument(caseDocumentId, queryEmbedding);
+    const vectorIds = await DocumentChunkRepo.findRelevantByDocument(caseDocumentId, queryEmbedding);
+    // A document indexed during an OpenAI outage has chunks without vectors until the backfill.
+    return await withKeywordPicksForUnembedded(vectorIds, [caseDocumentId], query, KEYWORD_DOCUMENT_CHUNK_LIMIT, KEYWORD_DOCUMENT_CHUNK_LIMIT)
+      .catch(() => vectorIds);
   } catch {
-    return DocumentChunkRepo.findIdsByDocument(caseDocumentId);
+    // Bedrock embeddings when they're on (bedrock-search.ts), then keywords.
+    const bedrockIds = await bedrockDocumentChunkIds(caseDocumentId, query, KEYWORD_DOCUMENT_CHUNK_LIMIT);
+    if (bedrockIds?.length) return bedrockIds;
+    const keywordIds = await keywordChunkIdsForDocuments(
+      [caseDocumentId],
+      query,
+      KEYWORD_DOCUMENT_CHUNK_LIMIT,
+      KEYWORD_DOCUMENT_CHUNK_LIMIT,
+    ).catch(() => [] as string[]);
+    return keywordIds.length ? keywordIds : DocumentChunkRepo.findIdsByDocument(caseDocumentId);
   }
 }
 
@@ -600,10 +618,10 @@ export interface ChatWonderStreamResult {
    * Absent whenever the turn produced no legal-analysis conclusions worth recording, or
    * generation failed silently. Absence is the normal case for many turns, not an error. */
   decisions?: DecisionRecordsPayload;
-  /** From Chat Wonder's post-`__END__` `{"type":"confidence","v":1,...}` typed message (legal/
-   * legal_uk only; see confidence.py) — Confidence view's per-sentence provenance. Citation `ref`s
-   * are still chat-wonder's original hrefs here; persistAssistantTurn remaps them to the Library
-   * hrefs rewriteLegalCitationLinks writes. Absent from older chat-wonder builds, when its
+  /** From Chat Wonder's post-`__END__` `{"type":"confidence","v":1,...}` typed message (legal,
+   * legal_uk and legal_kr; see confidence.py) — Confidence view's per-sentence provenance. Citation
+   * `ref`s are still chat-wonder's original hrefs (KR: its `kr:` citation keys) here;
+   * persistAssistantTurn remaps them to the Library hrefs rewriteLegalCitationLinks writes. Absent from older chat-wonder builds, when its
    * CONFIDENCE_SPANS flag is off, or for any other persona — the normal case, not an error. */
   confidence?: ConfidencePayload;
   /** From Chat Wonder's pre-`__END__` `[GENERATED_FILE_DATA]` frame (legal persona only) — the

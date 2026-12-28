@@ -14,8 +14,10 @@ import {
   parseLawSearch,
   parseLawToc,
   lawDetailInput,
+  isNtsDecision,
 } from "../src/legal/law-source/kr/kr-law-parsers";
 import { getLawSourceProvider } from "../src/legal/law-source/law-source.registry";
+import { uniqueDecisions } from "../src/legal/law-source/kr/kr-law-source.provider";
 import { lawBrowseSchema, lawSearchSchema } from "../src/validation/law.validation";
 
 const fixture = (name: string) => fs.readFileSync(path.join(__dirname, "fixtures", "kr-law", name), "utf8");
@@ -49,6 +51,27 @@ describe("KR Library", () => {
       expect(d.order).to.match(/^원심판결 중 .*부담한다\.$/);
       expect(d.fullText).to.match(/^【원고, 상고인 겸 피상고인】/);
       expect(d.fullText).to.not.include("전문:");
+    });
+
+    it("tells the decisions law.go.kr forwards to the National Tax Service by their case number", () => {
+      expect(isNtsDecision("대법원-2026-두-31386")).to.equal(true);
+      expect(isNtsDecision("서울중앙지방법원-2025-가소-329585")).to.equal(true);
+      expect(isNtsDecision("서울행정법원-2025-구합-53785")).to.equal(true);
+      expect(isNtsDecision("2025다220329")).to.equal(false);
+      expect(isNtsDecision("2023두54914")).to.equal(false);
+      expect(isNtsDecision(null)).to.equal(false);
+    });
+
+    it("shows a decision law.go.kr lists under two ids once", () => {
+      const day = new Date("2026-12-18T00:00:00Z");
+      const rows = [
+        { id: "a", caseNumber: "대법원-2026-두-31386", decisionDate: day },
+        { id: "b", caseNumber: "대법원-2026-두-31248", decisionDate: day },
+        { id: "c", caseNumber: "대법원-2026-두-31386", decisionDate: day },
+        { id: "d", caseNumber: null, decisionDate: day },
+        { id: "e", caseNumber: null, decisionDate: day },
+      ] as any[];
+      expect(uniqueDecisions(rows).map((r) => r.id)).to.deep.equal(["a", "b", "d", "e"]);
     });
 
     it("reads a statute's articles from its table of contents", () => {
@@ -168,6 +191,21 @@ describe("KR Library", () => {
       expect(doc.item.full_text).to.match(/^【원고/);
       expect(doc.item.pdf_url).to.equal(null);
       expect(doc.item.source_url).to.equal("https://www.law.go.kr/LSW/precInfoP.do?precSeq=9999616245");
+    });
+
+    it("opens an NTS-held decision once, with its NTS link and no retry", async () => {
+      // No get_decision_text answer: the stub throws, as the MCP does when law.go.kr has no text.
+      answers = { search_decisions: () => testIds(fixture("search-decisions.txt")) };
+      const found = await provider.search({ category: "JURISPRUDENCE", q: `${runId}-nts`, limit: 3 });
+      const nts = found.items.find((i) => i.case_number === "서울행정법원-2025-구합-53785")!;
+      const doc = await provider.getDocument({ category: "JURISPRUDENCE", id: nts.id });
+      expect(doc.detail.fetched).to.equal(true);
+      expect(doc.detail.full_text_publisher).to.equal("nts");
+      expect(doc.item.full_text).to.equal(null);
+      const opened = calls.filter((c) => c.name === "get_decision_text").length;
+      const again = await provider.getDocument({ category: "JURISPRUDENCE", id: nts.id });
+      expect(again.detail.full_text_publisher).to.equal("nts");
+      expect(calls.filter((c) => c.name === "get_decision_text")).to.have.length(opened);
     });
 
     it("opens a statute with every article's text, 50 articles a request", async () => {

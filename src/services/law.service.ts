@@ -261,6 +261,9 @@ export interface DocumentResult {
     related_cases_cited: string[];
     cited_gr_numbers: string[];
     cited_ra_numbers: string[];
+    /** KR decisions: "nts" when law.go.kr forwards the decision to the National Tax Service's
+     * 국세법령정보시스템 and holds no text for it (open source_url to read it); else null/absent. */
+    full_text_publisher?: "nts" | null;
   };
   source: string;
   notice: string;

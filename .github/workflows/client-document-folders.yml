@@ -16,6 +16,9 @@ on:
       - 'src/utils/kr-resident-number.ts'
       - 'src/controllers/client-case.controller.ts'
       - 'test/client-document-*.spec.ts'
+      - 'test/client-case-app-language.spec.ts'
+      - 'src/middleware/record-case-app-language.middleware.ts'
+      - 'src/utils/case-analysis-language.ts'
       - 'test/native-client-session.spec.ts'
       - 'src/routes/native-auth.route.ts'
       - 'src/routes/auth.route.ts'
@@ -64,4 +67,4 @@ jobs:
             test/client-document-category.spec.ts test/client-document-folders.spec.ts \
             test/client-case.spec.ts test/document-upload-case-access.spec.ts \
             test/upload-file-types.spec.ts test/client-document-actions.spec.ts \
-            test/native-client-session.spec.ts
+            test/native-client-session.spec.ts test/client-case-app-language.spec.ts

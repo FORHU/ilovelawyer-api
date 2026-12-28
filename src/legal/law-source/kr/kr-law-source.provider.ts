@@ -25,7 +25,9 @@ import {
   cleanBatchArticles,
   decisionDetailInput,
   decisionHitToCreateInput,
+  isNtsDecision,
   lawDetailInput,
+  ntsDecisionDetailInput,
   lawHitToCreateInput,
   parseDecisionSearch,
   parseDecisionText,
@@ -156,7 +158,7 @@ export class KrLawSourceProvider implements LawSourceProvider {
         }),
       ),
     );
-    const rows = pages.flatMap((p) => p.rows);
+    const rows = uniqueDecisions(pages.flatMap((p) => p.rows));
     if (sources.length > 1) rows.sort((a, b) => (b.decisionDate?.getTime() ?? 0) - (a.decisionDate?.getTime() ?? 0));
     return { rows, hasMore: pages.some((p) => p.hasMore), cached: pages.every((p) => p.cached) };
   }
@@ -240,9 +242,22 @@ export class KrLawSourceProvider implements LawSourceProvider {
 
   private async fillDecision(row: Law): Promise<Law> {
     const id = row.jurisSourceId.slice(KR_PRECEDENT_ID_PREFIX.length);
-    const text = await callKoreanLawTool("get_decision_text", { domain: "precedent", id, full: true });
-    if (isNotFound(text)) return row;
-    return LawRepo.updateDetail(row.id, decisionDetailInput(parseDecisionText(text)));
+    const ntsHeld = isNtsDecision(row.caseNumber);
+    let text: string;
+    try {
+      text = await callKoreanLawTool("get_decision_text", { domain: "precedent", id, full: true });
+    } catch (err) {
+      // law.go.kr has no text for an NTS-held decision, so a failed fill is final: mark it filled
+      // rather than call the MCP (and fail) on every open.
+      if (ntsHeld) return LawRepo.updateDetail(row.id, ntsDecisionDetailInput());
+      throw err;
+    }
+    if (isNotFound(text)) return ntsHeld ? LawRepo.updateDetail(row.id, ntsDecisionDetailInput()) : row;
+    const decision = parseDecisionText(text);
+    if (ntsHeld && !decision.fullText && !decision.holdings && decision.issues.length === 0) {
+      return LawRepo.updateDetail(row.id, ntsDecisionDetailInput());
+    }
+    return LawRepo.updateDetail(row.id, decisionDetailInput(decision));
   }
 
   /** The table of contents, then every article's text in batches of 50 (a few batches at a time). */
@@ -355,11 +370,26 @@ export class KrLawSourceProvider implements LawSourceProvider {
         related_cases_cited: row.relatedCasesCited,
         cited_gr_numbers: row.citedGrNumbers,
         cited_ra_numbers: row.citedRaNumbers,
+        // law.go.kr forwards this decision to the NTS's site and holds no text for it.
+        full_text_publisher: row.category === "JURISPRUDENCE" && !row.fullText && isNtsDecision(row.caseNumber) ? "nts" : null,
       },
       source,
       notice: SEARCH_NOTICE,
     };
   }
+}
+
+/** law.go.kr can list one decision under two ids (seen with NTS-held ones); show it once, keyed by
+ * case number and date. Rows with no case number are kept as they are. */
+export function uniqueDecisions(rows: Law[]): Law[] {
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    if (!r.caseNumber) return true;
+    const key = `${r.caseNumber.trim()}|${r.decisionDate?.toISOString() ?? ""}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 const normal = (q: string) => q.trim().toLowerCase().replace(/\s+/g, " ");

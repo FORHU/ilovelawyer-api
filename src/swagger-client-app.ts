@@ -96,7 +96,8 @@ const caseIntake = {
   properties: {
     generatedAt: { type: "string", format: "date-time", nullable: true },
     status: { type: "string", enum: ["EMPTY", "RUNNING", "READY", "FAILED", "STALE"] },
-    updates: { type: "object", properties: { allowed: { type: "boolean" }, leftToday: { type: "integer" } } },
+    translation: { type: "string", enum: ["PENDING", "FAILED"], description: "KR only, absent when nothing is waiting: the overview is being translated into the app's language (X-App-Language), or couldn't be this time. Lines without a translation are shown as written" },
+    updates: { type: "object", properties: { allowed: { type: "boolean" }, leftToday: { type: "integer" }, budgetReached: { type: "boolean", description: "The case has used its AI budget: Update is refused (402) and no automatic re-read starts" } } },
     summary: { type: "string", nullable: true, description: "AI-written; always shown labelled as an AI summary, never established fact" },
     people: { type: "array", items: intakePerson },
     timeline: { type: "array", items: intakeEvent },
@@ -1017,7 +1018,7 @@ export const clientAppPaths: Paths = {
                     detail: { type: "string", nullable: true },
                     severity: { type: "string", enum: ["CRITICAL", "MODERATE", "MINOR"] },
                     suggestedSource: { type: "string", nullable: true },
-                    filledByDocumentId: { type: "string", nullable: true, description: "The document attached to this gap. For a client intake suggestion, a filename, uploader-supplied document type, or client-confirmed caption can also identify the matching case document." },
+                    filledByDocumentId: { type: "string", nullable: true, description: "The document attached to this gap. For a client intake suggestion, a filename, uploader-supplied document type, or client-confirmed caption can also identify the matching case document, and so can what the file says once it is read (matched when its note is drafted)." },
                     filledAt: { type: "string", format: "date-time", nullable: true },
                   },
                 },

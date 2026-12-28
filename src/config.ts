@@ -293,6 +293,27 @@ export const FILE_TOKEN_SECRET = (() => {
   return secret;
 })();
 export const OPENAI_API_KEY = process.env.OPENAI_API_KEY as string;
+/** After OpenAI reports no credits (or refuses the key) for an embedding, how long embeddings are
+ * skipped before OpenAI is tried again (src/utils/embedding.ts). Search uses BM25 keyword ranking
+ * meanwhile. */
+/** Bedrock embeddings, the second set of chunk vectors (src/utils/bedrock-embedding.ts). Off unless
+ * BEDROCK_EMBEDDINGS_ENABLED=true and AWS_BEARER_TOKEN_BEDROCK (a Bedrock API key) is set. The
+ * model and region are settings because Cohere Embed v4's availability differs by region. */
+export const BEDROCK_EMBEDDINGS_ENABLED = process.env.BEDROCK_EMBEDDINGS_ENABLED?.trim().toLowerCase() === "true";
+export const AWS_BEARER_TOKEN_BEDROCK = process.env.AWS_BEARER_TOKEN_BEDROCK?.trim() || "";
+export const BEDROCK_EMBEDDING_MODEL = process.env.BEDROCK_EMBEDDING_MODEL?.trim() || "cohere.embed-v4:0";
+export const BEDROCK_EMBEDDING_REGION =
+  process.env.BEDROCK_EMBEDDING_REGION?.trim() || process.env.AWS_REGION?.trim() || "ap-southeast-1";
+/** Chunks given Bedrock vectors per backfill run (every 5 minutes): the first runs re-embed every
+ * existing chunk, so this sets how fast that one-time job goes. */
+export const BEDROCK_EMBEDDING_BACKFILL_DOCUMENTS_PER_RUN = (() => {
+  const value = Number(process.env.BEDROCK_EMBEDDING_BACKFILL_DOCUMENTS_PER_RUN ?? 50);
+  return Number.isInteger(value) && value > 0 ? value : 50;
+})();
+export const EMBEDDING_UNAVAILABLE_COOLDOWN_SECONDS = (() => {
+  const value = Number(process.env.EMBEDDING_UNAVAILABLE_COOLDOWN_SECONDS ?? 300);
+  return Number.isFinite(value) && value >= 0 ? value : 300;
+})();
 export const SEED_ADMIN_EMAIL = process.env.SEED_ADMIN_EMAIL as string;
 export const SEED_ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD as string;
 /** Defaults to relying on PATH (works in the Docker image — `apk add ffmpeg` puts it there).

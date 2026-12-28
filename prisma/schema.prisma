@@ -868,6 +868,12 @@ model ConsultationTraceEvent {
   sessionId      String
   type           String
   summary        String   @db.Text
+  // The language chat-wonder says `summary` is in. Null when it didn't say (and on every row from
+  // before #943): it is then read off the text (stepLanguage).
+  summaryLanguage String?
+  // `summary` in other languages, { "en": "...", "ko": "..." }: the English it was translated from,
+  // and what TraceTranslationSvc has translated since.
+  translations   Json?
   createdAt      DateTime @default(now())
 
   consultation Consultation? @relation(fields: [consultationId], references: [id], onDelete: Cascade)
@@ -1151,6 +1157,9 @@ model Case {
   /// (ClientCaseSvc.lawyerReadiness), with the AI message it was based on. Null until checked.
   lawyerReadiness       Json?
   caseName              String
+  /// KR client app only: the title the AI suggested, in Korean and English ({ source, en, ko }). Read only
+  /// while caseName is still `source`, so a title the client types or edits is never translated.
+  titleTranslations     Json?
   actionType            String?
   jurisdiction          String?
   /// "England and Wales", "Scotland" or "Northern Ireland"; null when not in the UK or not known yet
@@ -1172,6 +1181,11 @@ model Case {
   caseAreas             String[]                 @default([])
   clientCaseAreas       String[]                 @default([])
   language              String                   @default("en")
+  /// Client cases only: the language the client last had the app in when they changed this case
+  /// ("en", "ko" or "tl", from X-App-Language). Background runs on the case (the documents' key
+  /// dates, findings, ...) have no request language, so a KR client case writes in this one rather
+  /// than `language`. Null on lawyer cases and on client cases not changed since it was added.
+  clientAppLanguage     String?
   audioOverviewLanguage AudioOverviewLanguage?
   notes                 String?                  @db.Text
   lastRefreshedAt       DateTime?
@@ -2533,6 +2547,9 @@ model CaseDocumentChunk {
   charCount      Int
   pageNumber     Int?
   embedding      Unsupported("vector(1536)")?
+  /// Cohere Embed v4 on Bedrock: the second vector set, searched only while OpenAI embeddings are
+  /// unavailable (src/utils/bedrock-embedding.ts). Never compared with `embedding`.
+  embeddingBedrock Unsupported("vector(1536)")?
   createdAt      DateTime                     @default(now())
 
   caseDocument Document @relation(fields: [caseDocumentId], references: [id], onDelete: Cascade)
@@ -2540,6 +2557,8 @@ model CaseDocumentChunk {
   // CaseDocumentChunk_embedding_hnsw_idx — see 20260820133000_add_case_document_chunk_embedding_hnsw
   // HNSW cosine index on embedding is in SQL (Prisma cannot declare pgvector opclasses):
   // CaseDocumentChunk_embedding_hnsw_idx — see 20260820133000_add_case_document_chunk_embedding_hnsw
+  // Partial index CaseDocumentChunk_missing_embedding_idx (WHERE embedding IS NULL), also in SQL:
+  // see 20261228130000_chunk_missing_embedding_index. A generated migration must not drop it.
 
   @@index([caseDocumentId])
 }
@@ -2971,6 +2990,8 @@ model TranscriptionChunk {
   chunkText       String
   charCount       Int
   embedding       Unsupported("vector(1536)")?
+  /// Cohere Embed v4 on Bedrock, as CaseDocumentChunk.embeddingBedrock.
+  embeddingBedrock Unsupported("vector(1536)")?
   createdAt       DateTime                     @default(now())
 
   transcription Transcription @relation(fields: [transcriptionId], references: [id], onDelete: Cascade)

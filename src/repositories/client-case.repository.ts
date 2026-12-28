@@ -2,6 +2,7 @@ import { filedPartyWhere } from "../constants/case-party.constants";
 import { CaseStatus, Prisma } from "@prisma/client";
 import { noteFields } from "./document-note.repository";
 import prisma from "../lib/prisma";
+import type { TitleTranslations } from "../utils/intake-translation";
 import ClientRequestRepo from "./client-request.repository";
 
 /** What the client app shows of a case: its details, the people in it, its documents, and the
@@ -52,6 +53,16 @@ export default class ClientCaseRepo {
     return db.case.findFirst({ where: { id, organizationId, status: "ACTIVE", clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
   }
 
+  /** Keeps the language the client has the app in on their case (Case.clientAppLanguage), so the
+   * case's background AI runs write in it. Writes only when it changed. Scoped to the client's own
+   * workspace, so a case id from someone else's workspace changes nothing. */
+  static async recordAppLanguage(id: string, organizationId: string, language: string): Promise<void> {
+    await prisma.case.updateMany({
+      where: { id, organizationId, OR: [{ clientAppLanguage: null }, { clientAppLanguage: { not: language } }] },
+      data: { clientAppLanguage: language },
+    });
+  }
+
   /** Active or archived: for restoring and deleting an archived case. */
   static async findAnyById(id: string, organizationId: string) {
     return prisma.case.findFirst({ where: { id, organizationId, clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
@@ -78,6 +89,14 @@ export default class ClientCaseRepo {
    * transaction that makes the request. */
   static async clearChosenLawyer(id: string, tx: Prisma.TransactionClient) {
     await tx.$executeRaw`UPDATE "Case" SET "chosenLawyerId" = NULL WHERE id = ${id} AND "chosenLawyerId" IS NOT NULL`;
+  }
+
+  /** Keeps the AI-suggested title in another language, for as long as the case still has that title.
+   * In SQL so updatedAt stays, as in setChosenLawyer. */
+  static async saveTitleTranslations(id: string, titles: TitleTranslations) {
+    await prisma.$executeRaw`UPDATE "Case" SET "titleTranslations" =
+        CASE WHEN "titleTranslations"->>'source' = ${titles.source} THEN "titleTranslations" ELSE '{}'::jsonb END || ${JSON.stringify(titles)}::jsonb
+      WHERE id = ${id} AND "caseName" = ${titles.source}`;
   }
 
   /** Forgets the stored check, so the next read asks Jev again (the case's details changed). */
