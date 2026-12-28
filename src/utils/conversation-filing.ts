@@ -44,6 +44,12 @@ export function filedContent(original: string, record: FilingScope): string {
   return record.ranges.map(([start, end]) => original.slice(start, end)).join("\n");
 }
 
+/** What the client wrote that isn't on the case, in their own words: the reverse of filedContent. */
+export function leftOutContent(original: string, record: FilingScope): string {
+  const starts = [0, ...record.ranges.map(([, end]) => end)], ends = [...record.ranges.map(([start]) => start), original.length];
+  return starts.map((start, i) => original.slice(start, ends[i]).trim()).filter(Boolean).join("\n");
+}
+
 export function storedScope(value: unknown, text: string, ids: string[]): FilingScope | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const v = value as FilingScope;

@@ -12,7 +12,7 @@ import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder"
 import { attachmentStatusReply, previousAccountAttachments } from "../utils/conversation-attachments";
 import { readConversationProposal, withoutSuggestedReplies, type ConversationProposal } from "../utils/client-conversation-turn";
 import type { FactEdit } from "../utils/client-question-turn";
-import { chooseScopedFiling, filedContent, filingPassage, offCaseReason, refersToEarlierPassage, reviewedFilingPassage, storedScope, type FilingScope } from "../utils/conversation-filing";
+import { chooseScopedFiling, filedContent, filingPassage, leftOutContent, offCaseReason, refersToEarlierPassage, reviewedFilingPassage, storedScope, type FilingScope } from "../utils/conversation-filing";
 import { assertCaseFilingReviewed, caseFilingReviews } from "./client-filing-audit.service";
 import { intakeFacts, storyTitle } from "../utils/client-intake-extract";
 import { FORM_NOTE_ID, formNoteText } from "../utils/intake-form-note";
@@ -618,11 +618,13 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
 }
 
 /** A turn's messages with why they, or a part of the client's, aren't on the case (#927). The
- * reason stands on the reply too: it can be all that is left of the turn outside the case. */
+ * reason stands on the reply too: it can be all that is left of the turn outside the case. With a
+ * partly filed message it carries the words left out, so the client can see what adding would add. */
 function accountTurnMessages(turn: ClientConversationTurn) {
   const text = opened(turn.text);
-  const reason = offCaseReason(turn, storedScope(turn.filingScope, text, turn.documentIds), text);
-  return turnMessages(turn).map(m => ({ ...m, offCaseReason: reason }));
+  const scope = storedScope(turn.filingScope, text, turn.documentIds);
+  const reason = offCaseReason(turn, scope, text);
+  return turnMessages(turn).map(m => ({ ...m, offCaseReason: reason, ...(reason === "partial" && scope && { leftOut: leftOutContent(text, scope) }) }));
 }
 
 async function turnResult(scope: Scope, id: string, turnId: string, viewCaseId?: string) {

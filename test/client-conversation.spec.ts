@@ -1,6 +1,6 @@
 import { expect } from "chai";
 import { readConversationProposal, chooseFiling, withoutSuggestedReplies } from "../src/utils/client-conversation-turn";
-import { filingPassage, offCaseReason, filedContent, chooseScopedFiling, reviewedFilingPassage, refersToEarlierPassage } from "../src/utils/conversation-filing";
+import { leftOutContent, filingPassage, offCaseReason, filedContent, chooseScopedFiling, reviewedFilingPassage, refersToEarlierPassage } from "../src/utils/conversation-filing";
 
 describe("account conversation filing", () => {
   it("keeps actual answers and extra client wording while excluding earlier suggested questions and actions from evidence", () => {
@@ -82,6 +82,14 @@ describe("account conversation filing", () => {
     for (const refusal of ["Do not add this to my case.", "제 사건 기록에 이 내용은 넣지 마세요.", "Huwag ilagay sa kaso ang sinabi ko."]) {
       for (const connection of ["current", "general", "personal"]) expect(inCase(connection, refusal)).to.equal("declined");
     }
+  });
+  it("gives back exactly the words that were left out, wherever they stood", () => {
+    const text = "My locker is WILLOW-77. Add that I returned the camera. My dog is ill. Save the receipt.";
+    const kept = ["Add that I returned the camera.", "Save the receipt."];
+    const scope = { version: 1 as const, ranges: kept.map(k => [text.indexOf(k), text.indexOf(k) + k.length] as [number, number]), documentIds: [], paused: false, full: false };
+    expect(leftOutContent(text, scope)).to.equal("My locker is WILLOW-77.\nMy dog is ill.");
+    expect(leftOutContent(text, { ...scope, ranges: [[0, text.length]] })).to.equal("");
+    expect(leftOutContent(text, { ...scope, ranges: [] })).to.equal(text);
   });
   it("tells a review it couldn't use from the client's own refusal", () => {
     const text = "I saw a psychiatrist.", ask = "Please leave my diagnosis aside.";

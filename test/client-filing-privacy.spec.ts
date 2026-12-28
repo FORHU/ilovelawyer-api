@@ -246,7 +246,8 @@ describe("filing privacy through account and case conversations", () => {
     const first = "The boiler broke in May.", rest = "My sister lent me a heater.";
     decision = { evidence: first, passages: [first] };
     const part = await send(first + " " + rest, [], caseId!);
-    expect(part.accountMessages.map(m => [m.role, m.offCaseReason])).to.deep.equal([["assistant", "partial"]]);
+    expect(part.accountMessages.map(m => [m.role, m.offCaseReason, m.leftOut])).to.deep.equal([["assistant", "partial", rest]]);
+    expect((await unfiledCaseMessages(scope, caseId!)).at(-1)?.leftOut).to.equal(rest);
     expect((await caseConversationSource(scope, caseId!, part.turnId)).text).to.equal(first);
     await addTurnToCase(scope, caseId!, part.turnId);
     expect((await caseConversationSource(scope, caseId!, part.turnId)).text).to.equal(first + " " + rest);

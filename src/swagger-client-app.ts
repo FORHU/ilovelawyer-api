@@ -769,6 +769,10 @@ export const clientAppPaths: Paths = {
                       description:
                         "Why the client's message isn't on the case: it reads as a general question, they asked to keep it out, or it wasn't clear. `partial` is only on a reply: part of the message it answers is on the case. Null on the reply to a message the client added themselves.",
                     },
+                    leftOut: {
+                      type: "string",
+                      description: "Only with `partial`: the words of the client's message that aren't on the case. Empty when only a file was left out.",
+                    },
                     audioUrl: { type: "string", description: "The client's own recording, on a voice message" },
                     createdAt: { type: "string", format: "date-time" },
                   },
