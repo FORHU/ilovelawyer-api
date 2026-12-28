@@ -26,6 +26,7 @@ enum ApprovalStatus {
 model User {
   clientConversations ClientConversation[]
   aiRedactionCounts AiRedactionCount[]
+  savedPrompts SavedPrompt[]
   lawyerAddendumAcceptances LawyerAddendumAcceptance[]
   id                   String    @id @default(uuid())
   // Always stored trimmed + lowercased (see normalizeEmail in src/utils/auth.utils.ts and the
@@ -4285,6 +4286,7 @@ model Organization {
   billing             OrganizationBilling?
   charges             OrganizationCharge[]
   aiSettings          OrganizationAiSettings?
+  savedPrompts        SavedPrompt[]
 
   @@index([createdById])
   @@index([tenantId])
@@ -4325,6 +4327,41 @@ model AiRedactionCount {
   @@index([consultationId])
   @@index([messageId])
   @@index([userId])
+}
+
+enum SavedPromptScope {
+  PERSONAL
+  FIRM
+}
+
+enum SavedPromptUse {
+  CHAT
+  DRAFT
+}
+
+// A prompt a lawyer saves to start a chat (or, later, a draft) from (PH lawyer features plan,
+// feature 15). PERSONAL is the author's own; FIRM is shared with everyone in organizationId.
+// The author, or a firm's OWNER or ADMIN, changes a firm prompt. Archived rows stay, hidden.
+model SavedPrompt {
+  id             String           @id @default(uuid())
+  tenantId       String?
+  organizationId String?
+  userId         String
+  scope          SavedPromptScope @default(PERSONAL)
+  title          String           @db.VarChar(120)
+  body           String           @db.Text
+  area           String?          @db.VarChar(60)
+  use            SavedPromptUse   @default(CHAT)
+  templateKey    String?
+  archivedAt     DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([userId, archivedAt])
+  @@index([organizationId, scope, archivedAt])
 }
 
 // An organization's card on file, which the client hand-off's per-case fee is charged to
