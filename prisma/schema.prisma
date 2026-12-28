@@ -868,6 +868,12 @@ model ConsultationTraceEvent {
   sessionId      String
   type           String
   summary        String   @db.Text
+  // The language chat-wonder says `summary` is in. Null when it didn't say (and on every row from
+  // before #943): it is then read off the text (stepLanguage).
+  summaryLanguage String?
+  // `summary` in other languages, { "en": "...", "ko": "..." }: the English it was translated from,
+  // and what TraceTranslationSvc has translated since.
+  translations   Json?
   createdAt      DateTime @default(now())
 
   consultation Consultation? @relation(fields: [consultationId], references: [id], onDelete: Cascade)

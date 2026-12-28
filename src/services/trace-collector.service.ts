@@ -4,7 +4,7 @@ import { randomUUID } from "crypto";
 import { TraceSource } from "../constants/trace.constants";
 import logger from "../utils/logger";
 import type { ReasoningExplanation } from "../utils/response-parser";
-import { EXPLANATION_TYPE, SseParser, explanationSummary, parseStreamPayload } from "../utils/trace-stream.utils";
+import { EXPLANATION_TYPE, ParsedTraceEvent, SseParser, explanationSummary, parseStreamPayload } from "../utils/trace-stream.utils";
 
 /** Who and what a turn's trace belongs to. `turnId` is the user Message that asked (a chat turn) or
  * a generated id (a pane's run). */
@@ -158,7 +158,7 @@ class ActiveCollector implements TraceCollector {
     }
   }
 
-  private store(sessionId: string, event: { type: string; summary: string; createdAt: Date }) {
+  private store(sessionId: string, event: ParsedTraceEvent) {
     this.writes = this.writes
       .then(() =>
         TraceRepo.insertEvent({

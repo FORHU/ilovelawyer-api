@@ -1,6 +1,10 @@
 import CaseAccess from "../utils/case-access";
 import TraceRepo from "../repositories/trace.repository";
+import TraceTranslationSvc, { type TraceTranslationStatus } from "./trace-translation.service";
+import { currentAppLanguage } from "../context/app-language";
+import { translationLanguage, type TranslationLanguage } from "../utils/intake-translation";
 import { promptTitle } from "../utils/trace-stream.utils";
+import { isRunFinished, shownStep } from "../utils/trace-translation";
 
 export interface TraceTurnSummary {
   turnId: string;
@@ -23,7 +27,20 @@ export interface TraceEventDto {
   seq: number;
   type: string;
   summary: string;
+  userId: string | null;
   createdAt: Date;
+}
+
+export interface TraceTurnEvents {
+  events: TraceEventDto[];
+  /** KR only, absent when every step is in the app's language: whether to ask again. */
+  translation?: TraceTranslationStatus;
+}
+
+/** The language the KR app is showing, when the request says. Null on every other site. */
+async function readerLanguage(caseId: string): Promise<TranslationLanguage | null> {
+  if (!currentAppLanguage()) return null;
+  return translationLanguage(await CaseAccess.resolveTenantCode(caseId).catch(() => null));
 }
 
 /**
@@ -40,7 +57,7 @@ export default class TraceSvc {
    * keeps its number when the list is filtered to one member. */
   static async listTurns(caseId: string, callerId: string, memberId?: string): Promise<TraceTurnSummary[]> {
     await CaseAccess.loadAccessibleCase(caseId, callerId);
-    const all = await TraceRepo.listTurnHeaders(caseId);
+    const [all, language] = await Promise.all([TraceRepo.listTurnHeaders(caseId), readerLanguage(caseId)]);
     const numberOf = new Map<string, number>();
     const seen = new Map<string, number>();
     for (const h of [...all].reverse()) {
@@ -61,7 +78,7 @@ export default class TraceSvc {
         turnId: h.turnId,
         source: h.source,
         number: numberOf.get(h.turnId)!,
-        title: h.source === "chat" ? promptTitle(prompts.get(h.turnId), numberOf.get(h.turnId)!) : null,
+        title: h.source === "chat" ? promptTitle(prompts.get(h.turnId), numberOf.get(h.turnId)!, language ?? "en") : null,
         userId: h.userId,
         userName: h.userId ? (names.get(h.userId) ?? null) : null,
         startedAt: h.startedAt,
@@ -71,9 +88,20 @@ export default class TraceSvc {
   }
 
   /** One turn's events in order. Pass the last `seq` seen as `afterSeq` to get only what is new —
-   * how the pane follows a turn that is still being generated. */
-  static async listTurnEvents(caseId: string, callerId: string, turnId: string, afterSeq = 0): Promise<TraceEventDto[]> {
+   * how the pane follows a turn that is still being generated. On a KR case each step comes in the
+   * app's language where it has one. A run is translated once it is finished, so its steps show as
+   * they come. */
+  static async listTurnEvents(caseId: string, callerId: string, turnId: string, afterSeq = 0): Promise<TraceTurnEvents> {
     await CaseAccess.loadAccessibleCase(caseId, callerId);
-    return TraceRepo.listTurnEvents(caseId, turnId, afterSeq);
+    const [rows, language] = await Promise.all([TraceRepo.listTurnEvents(caseId, turnId, afterSeq), readerLanguage(caseId)]);
+    let waiting = false;
+    const events = rows.map((row) => {
+      const step = language ? shownStep(row, language) : { summary: row.summary, waiting: false };
+      waiting ||= step.waiting;
+      return { seq: row.seq, type: row.type, summary: step.summary, userId: row.userId, createdAt: row.createdAt };
+    });
+    if (!language || !waiting) return { events };
+    const translation = isRunFinished(rows) ? await TraceTranslationSvc.start(caseId, turnId, callerId, language) : "PENDING";
+    return { events, ...(translation && { translation }) };
   }
 }
