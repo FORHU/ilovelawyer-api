@@ -1,5 +1,6 @@
 import { TypeSafeClient, type Questions, type SystemOneRequest, type SystemOneResult } from "@typesafe-ai/sdk";
 import logger from "./logger";
+import { maskForAiDeep } from "./personal-number-mask";
 
 /** Reads TYPESAFE_API_KEY from env and is constructed lazily on first use, so the SDK's own
  * missing-key error only surfaces when a USE_JEV_* flag is actually on. The model comes from
@@ -81,7 +82,8 @@ export async function jevAsk<const Q extends Questions>(
   const started = Date.now();
 
   try {
-    const result = await Promise.race([getTypeSafeClient().systemOne(request, { signal: controller.signal }), timedOut]);
+    // PH ID numbers are hidden from everything Jev reads (maskForAi), as for chat-wonder.
+    const result = await Promise.race([getTypeSafeClient().systemOne(maskForAiDeep(request), { signal: controller.signal }), timedOut]);
     const durationMs = Date.now() - started;
     const model = result?.model ?? null;
     const inputTokens = result?.usage?.input_tokens ?? 0;
