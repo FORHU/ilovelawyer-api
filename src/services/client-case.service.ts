@@ -34,6 +34,7 @@ import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
 import CaseTimelineRepo from "../repositories/case-timeline.repository";
 import CaseQuestionsRepo from "../repositories/case-questions.repository";
 import { caseProgress } from "../utils/client-case-progress";
+import { isShownTitle, shownTitle } from "../utils/intake-translation";
 import ClientIntakeSvc from "./client-intake.service";
 import ConsentSvc from "./consent.service";
 import { DEFAULT_CLIENT_TENANT_CODE } from "../constants/auth.constants";
@@ -191,7 +192,7 @@ function chosenLawyerDto(row: ClientCaseRow, tenantCode: TenantCode) {
 function toDto(row: ClientCaseRow, label: (codes: string[]) => CaseAreaRef[], tenantCode: TenantCode) {
   return {
     id: row.id,
-    title: row.caseName,
+    title: shownTitle(row, tenantCode),
     /** In the site's order. A switched-off one the case still has is among them. */
     areas: label(CaseAreaSvc.clientPicks(row)),
     /** The first area's code, for an app that predates several per case. */
@@ -495,7 +496,8 @@ export default class ClientCaseSvc {
     }
 
     const data: CaseData = {};
-    if (input.title !== undefined) data.caseName = input.title;
+    // An app that sends every field back sends the translated title it was shown: that isn't a new title.
+    if (input.title !== undefined && !isShownTitle(row, input.title)) data.caseName = input.title;
     if (caseAreas !== undefined) {
       data.caseAreas = caseAreas;
       data.clientCaseAreas = caseAreas;

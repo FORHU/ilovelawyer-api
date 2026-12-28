@@ -96,6 +96,7 @@ const caseIntake = {
   properties: {
     generatedAt: { type: "string", format: "date-time", nullable: true },
     status: { type: "string", enum: ["EMPTY", "RUNNING", "READY", "FAILED", "STALE"] },
+    translation: { type: "string", enum: ["PENDING", "FAILED"], description: "KR only, absent when nothing is waiting: the overview is being translated into the app's language (X-App-Language), or couldn't be this time. Lines without a translation are shown as written" },
     updates: { type: "object", properties: { allowed: { type: "boolean" }, leftToday: { type: "integer" }, budgetReached: { type: "boolean", description: "The case has used its AI budget: Update is refused (402) and no automatic re-read starts" } } },
     summary: { type: "string", nullable: true, description: "AI-written; always shown labelled as an AI summary, never established fact" },
     people: { type: "array", items: intakePerson },

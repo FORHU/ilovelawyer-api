@@ -23,10 +23,11 @@ import { INTAKE_SOURCE_VALIDATION_VERSION } from "../utils/intake-document-prove
 import { formNoteRevision, formNoteText, withOneFormSource } from "../utils/intake-form-note";
 import { assertCaseFilingReviewed } from "./client-filing-audit.service";
 import { reviewPartyRoles } from "./intake-party-review";
+import ClientIntakeTranslationSvc from "./client-intake-translation.service";
 import { supersededAccountItems } from "./intake-account-review";
 import { retainSourcedIntake } from "../utils/client-intake-retention";
 import { withoutSuggestedReplies } from "../utils/client-conversation-turn";
-import { buildIntakePrompt, parseIntakeReply, withoutMisfitLanguage, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, mergeCaseParticipants, type IntakeMessageInput } from "../utils/client-intake-extract";
+import { buildIntakePrompt, parseIntakeReply, withoutMisfitLanguage, fitsOutputLanguage, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, mergeCaseParticipants, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
 import { withoutKnownYears } from "../utils/intake-known-dates";
@@ -73,7 +74,7 @@ export default class ClientIntakeSvc {
 
     const already = await AiGenerationLockSvc.getStatus(caseId, "clientIntake");
     if (already?.status === "IN_PROGRESS" && !isJobStale(already)) {
-      return ClientIntakeSvc.get(workspace, caseId);
+      return ClientIntakeSvc.get(workspace, caseId, userId);
     }
 
     // A KR case has no AI budget or daily cap (clientAiUnlimited).
@@ -92,9 +93,9 @@ export default class ClientIntakeSvc {
     }
 
     const lock = await ClientIntakeSvc.claimLock(caseId);
-    if (!lock) return ClientIntakeSvc.get(workspace, caseId);
+    if (!lock) return ClientIntakeSvc.get(workspace, caseId, userId);
     await ClientIntakeSvc.enqueue(caseId, userId, lock.startedAt, currentAppLanguage());
-    return ClientIntakeSvc.get(workspace, caseId);
+    return ClientIntakeSvc.get(workspace, caseId, userId);
   }
 
   private static async assertOwned(workspace: ClientWorkspace, caseId: string): Promise<void> {
@@ -223,6 +224,8 @@ export default class ClientIntakeSvc {
     // (a document finished reading), the one the last run used, else the language of the story.
     const priorFile = prior?.data as unknown as CaseIntake | null | undefined;
     const outputLanguage: PlanLanguage = appLanguage ?? priorFile?.storyLanguage ?? languageOf(firstMessage ?? formNoteText(source.notes), tenantCode);
+    // The KR app switches between Korean and English, so a title suggested there comes in both.
+    const titleAlsoIn = tenantCode !== "KR" ? undefined : outputLanguage === "ko" ? "en" : "ko";
     const corrections = openPlan(source.clientQuestions?.plan ?? null)?.turns?.filter(turn => turn.messageId && turn.edits?.length) ?? [];
     let parsed: ReturnType<typeof parseIntakeReply> = null;
     let misheardNames: string[] = [];
@@ -250,6 +253,7 @@ export default class ClientIntakeSvc {
         today: siteDay(new Date(), tenantCode),
         language: outputLanguage,
         suggestFrom: suggestion?.areas,
+        titleAlsoIn,
       });
 
       const corrected = corrections.map((turn) => ({ clientMessage: turn.answer, edits: turn.edits!.map(edit => edit.people
@@ -350,6 +354,11 @@ export default class ClientIntakeSvc {
       // The title and areas are part of what the intake is built from: read the case again so the
       // result is saved as current (READY, not STALE) and its type of action shows the new areas.
       const updated = applied ? await ClientIntakeRepo.findCaseForIntake(caseId) : null;
+      if (updated && parsed.suggestedTitle && titleAlsoIn && updated.caseName === parsed.suggestedTitle) {
+        const other = parsed.suggestedTitleAlso;
+        await ClientCaseRepo.saveTitleTranslations(caseId, { source: parsed.suggestedTitle, [outputLanguage]: parsed.suggestedTitle,
+          ...(other && fitsOutputLanguage(other, titleAlsoIn) && { [titleAlsoIn]: other }) });
+      }
       if (updated) {
         source = { ...source, caseName: updated.caseName, caseAreas: updated.caseAreas, clientCaseAreas: updated.clientCaseAreas };
         fingerprint = await fingerprintOf(source, latestMessageId);
@@ -471,8 +480,9 @@ export default class ClientIntakeSvc {
     }
   }
 
-  /** The read side (GET .../intake). Never writes, queues or takes a lock. */
-  /** `openedBy` is set when the client opens the case, which may start the one re-read an old file needs. */
+  /** The read side (GET .../intake). Never writes, and starts nothing unless `openedBy` is set. */
+  /** `openedBy` is set when the file goes to the client's app: it comes in the app's language on KR, and
+   * may start the one re-read an old file needs. */
   static async get(workspace: ClientWorkspace, caseId: string, openedBy?: string): Promise<CaseIntake> {
     return (await ClientIntakeSvc.getWithSource(workspace, caseId, false, openedBy)).intake;
   }
@@ -510,11 +520,12 @@ export default class ClientIntakeSvc {
 
     const status: CaseIntake["status"] = liveJob || rereading ? "RUNNING" : stale ? (lastRunFailed ? "FAILED" : "STALE") : data ? "READY" : lastRunFailed ? "FAILED" : "EMPTY";
 
-    const currentFile = (file: CaseIntake): CaseIntake => {
-      const basics = assessedBasics(caseBasics(source, file, workspace.tenantCode), file.completeness?.criteria);
+    const writtenIn = (file: CaseIntake) => file.storyLanguage ?? languageOf(messages.find(m => m.role === "user")?.text || formNoteText(source.notes) || file.summary || "", workspace.tenantCode);
+    const basicsOf = (file: CaseIntake) => assessedBasics(caseBasics(source, file, workspace.tenantCode), file.completeness?.criteria);
+    const currentFile = (file: CaseIntake, basics = basicsOf(file)): CaseIntake => {
       const superseded = !file.summary && openPlan(source.clientQuestions?.plan ?? null)?.turns?.some(t => t.messageId && t.edits?.length);
       if (!documents.length && !inventoryChanged && !superseded) return { ...file, basics };
-      const language = file.storyLanguage ?? languageOf(messages.find(m => m.role === "user")?.text || formNoteText(source.notes) || file.summary || "", workspace.tenantCode);
+      const language = writtenIn(file);
       const paragraph = file.summary && !inventoryChanged ? file.summary : provisionalSummary(file, language);
       const count = documents.length;
       const attached = !count && !inventoryChanged ? null
@@ -524,7 +535,13 @@ export default class ClientIntakeSvc {
       const ended = paragraph && attached && !/[.!?。！？]["'”’)]*$/u.test(paragraph) ? paragraph + "." : paragraph;
       return { ...file, basics, summary: [ended, attached].filter(Boolean).join(" ") || null };
     };
-    const withBasics = (file: CaseIntake) => ({ source, intake: currentFile(file) });
+    const withBasics = async (file: CaseIntake) => {
+      const written = writtenIn(file);
+      // Before the first reading there is only what the client entered on the form.
+      if (!openedBy || !data) return { source, stored, file, written, intake: currentFile(file) };
+      const { file: shown, translation } = await ClientIntakeTranslationSvc.forApp(workspace, openedBy, file, written, source, stored?.translations, !!liveJob || rereading);
+      return { source, stored, file, written, intake: { ...currentFile(shown, basicsOf(file)), ...(translation && { translation }) } };
+    };
     if (!data) {
       // No AI run yet, but parties/typeOfAction/venue are the case-creation form's own data, so
       // they're real here too — only witnesses/timeline/clientGoals (AI-extracted) are empty.
