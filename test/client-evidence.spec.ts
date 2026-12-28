@@ -11,12 +11,14 @@ import loginToken from "../src/utils/loginToken";
 import ClientEvidenceSvc, { stateOf } from "../src/services/client-evidence.service";
 import ClientCaseSvc, { type ClientWorkspace } from "../src/services/client-case.service";
 import CaseAreaSvc from "../src/services/case-area.service";
+import HttpError from "../src/utils/http-error";
+import AiGenerationLockSvc from "../src/services/ai-generation-lock.service";
 import MissingEvidenceRepo from "../src/repositories/missing-evidence.repository";
 import IntakeChatRepo from "../src/repositories/intake-chat.repository";
 import ConsentRepo from "../src/repositories/consent.repository";
 import * as chatWonder from "../src/utils/chatWonder";
 import { CLIENT_INTAKE_EVIDENCE_NOTE } from "../src/constants/missing-evidence.constants";
-import { MAX_SUGGESTIONS, NOTE_MAX_CHARS, NOTE_TARGET_CHARS, buildEvidencePrompt, buildNotePrompt, generalSuggestions, parseEvidenceReply, parseNoteReply, readNoteReply } from "../src/utils/client-evidence-plan";
+import { MAX_SUGGESTIONS, NOTE_MAX_CHARS, NOTE_TARGET_CHARS, buildEvidencePrompt, buildNotePrompt, generalSuggestions, parseEvidenceReply, parseNoteReply, readFits, readNoteReply } from "../src/utils/client-evidence-plan";
 import ConsentSvc from "../src/services/consent.service";
 import * as noteDecisions from "../src/services/client-note-review.service";
 import DocumentNoteRepo, { sealDocumentNote } from "../src/repositories/document-note.repository";
@@ -47,6 +49,7 @@ const CASE_ID = "case-1";
 const STORY = "My manager let me go on 3 March with no written notice. They still owe me two months' pay.";
 
 const row = (over: Record<string, unknown> = {}) => ({
+  status: "OPEN",
   id: "gap-1",
   caseId: CASE_ID,
   label: "Payslips",
@@ -409,6 +412,8 @@ describe("Client evidence", () => {
       let docs: any[];
       let saved: [string, string | null][];
       let prompts: string[];
+      let filled: [string, string][];
+      let busy: Set<string>;
       let fails: boolean;
 
       beforeEach(() => {
@@ -416,8 +421,18 @@ describe("Client evidence", () => {
         ConsentSvc.mayRunAi = async () => true;
         stash(CaseAccess, ["resolveTenantCode"]);
         CaseAccess.resolveTenantCode = async () => "UK";
-        stash(MissingEvidenceRepo, ["listClientIntake"]);
-        stash(DocumentNoteRepo, ["listNeedingDraft", "saveDraft"]);
+        stash(MissingEvidenceRepo, ["listClientIntake", "fillClientIntake"]);
+        filled = [];
+        (MissingEvidenceRepo as any).fillClientIntake = async (id: string, _caseId: string, documentId: string) => {
+          filled.push([id, documentId]);
+          return true;
+        };
+        stash(DocumentNoteRepo, ["listNeedingDraft", "needsDraft", "saveDraft"]);
+        (DocumentNoteRepo as any).needsDraft = async () => true;
+        stash(AiGenerationLockSvc, ["begin", "finish"]);
+        busy = new Set();
+        (AiGenerationLockSvc as any).begin = async (id: string) => { if (busy.has(id)) throw new HttpError("busy", 409); busy.add(id); };
+        (AiGenerationLockSvc as any).finish = async (id: string) => { busy.delete(id); };
         stash(IntakeChatRepo, ["listByCase"]);
         stash(excerpts, ["buildFactExcerptPack"]);
         stash(chatWonder, ["callChatWonderRest", "getChatWonderSessionId"]);
@@ -452,6 +467,85 @@ describe("Client evidence", () => {
           ["doc-1", "My last payslip, for December 2025."],
           ["doc-2", null],
         ]);
+      });
+
+      it("fills the open suggestion the reply says a file is, once, and never a closed one (#930)", async () => {
+        suggestions = [
+          row({ id: "gap-1", label: "Payslips", filledByDocumentId: "doc-1" }),
+          row({ id: "gap-2", label: "GP letter", clientDismissedAt: new Date() }),
+          row({ id: "gap-3", label: "Photos of the mould" }),
+          row({ id: "gap-5", label: "Bank statement", status: "RESOLVED" }),
+          row({ id: "gap-4", label: "Tenancy agreement" }),
+        ];
+        docs = [{ id: "doc-1", name: "payslip.jpg" }, { id: "doc-2", name: "IMG_1.jpg" }, { id: "doc-3", name: "IMG_2.jpg" }, { id: "doc-4", name: "x.pdf", evidenceSuggestionId: "gap-9" }];
+        (chatWonder as any).callChatWonderRest = async (prompt: string) => {
+          prompts.push(prompt);
+          return { response: '{"note": "Mould on the wall.", "fits": 1}' };
+        };
+        await ClientEvidenceSvc.draftNotes(CASE_ID, "user-1");
+        expect(prompts[0]).to.not.include('"fits"');
+        expect(prompts[1]).to.include("1. Photos of the mould\n2. Tenancy agreement").and.not.include("GP letter");
+        expect(prompts[2]).to.include("1. Tenancy agreement").and.not.include("Photos of the mould\n");
+        expect(prompts[3]).to.not.include('"fits"');
+        expect(filled).to.deep.equal([["gap-3", "doc-2"], ["gap-4", "doc-3"]]);
+      });
+
+      it("keeps the note, and goes on, when a match can't be saved, and lets every file go (#930)", async () => {
+        suggestions = [row({ id: "gap-3", label: "Photos of the mould" })];
+        (MissingEvidenceRepo as any).fillClientIntake = async () => { throw new Error("db"); };
+        (chatWonder as any).callChatWonderRest = async () => ({ response: '{"note": "Mould on the wall.", "fits": 1}' });
+        expect(await ClientEvidenceSvc.draftNotes(CASE_ID, "user-1")).to.equal(2);
+        expect(busy.size).to.equal(0);
+      });
+
+      it("goes on to the next batch after one failed call, and stops when nothing gets through", async () => {
+        stash(ClientCaseSvc, ["load"]);
+        stash(MissingEvidenceRepo, ["createClientIntakeOnce"]);
+        (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, caseName: "c", caseAreas: [], parties: [], documents: [] });
+        stash(CaseAreaSvc, ["refsOf"]);
+        (CaseAreaSvc as any).refsOf = async () => [];
+        docs = Array.from({ length: 13 }, (_, i) => ({ id: `d${i}`, name: `f${i}.pdf` }));
+        (DocumentNoteRepo as any).listNeedingDraft = async () => docs.filter((d) => !saved.some(([id]) => id === d.id)).slice(0, 10);
+        const start = async (broken: (prompt: string) => boolean) => {
+          suggestions = []; saved.length = 0; prompts.length = 0;
+          (MissingEvidenceRepo as any).createClientIntakeOnce = async () => (suggestions = [row({ id: "gap-1", label: "Payslips" })]);
+          (chatWonder as any).callChatWonderRest = async (prompt: string) => {
+            prompts.push(prompt);
+            if (broken(prompt)) throw new Error("down");
+            return { response: '{"note": "x"}' };
+          };
+          await ClientEvidenceSvc.start(UK, "user-1", CASE_ID);
+          await new Promise((r) => setTimeout(r, 60));
+        };
+        await start((prompt) => prompt.includes("f0.pdf"));
+        expect(saved).to.have.length(12);
+        await start((prompt) => prompt.includes(".pdf"));
+        expect(saved).to.have.length(0);
+        expect(prompts).to.have.length(11);
+      });
+
+      it("fills nothing when the reply isn't sure or names no such suggestion", async () => {
+        expect(readFits('{"note": "x", "fits": 2}', 2)).to.equal(1);
+        expect(readFits('{"note": "x", "fits": "1"}', 2)).to.equal(0);
+        for (const reply of ['{"fits": 0}', '{"fits": 3}', '{"fits": 1.5}', '{"fits": null}', '{"note": "x"}', "no json", "{bad}", '{"fits": true}', '{"fits": [2]}']) expect(readFits(reply, 2), reply).to.equal(null);
+      });
+
+      it("reads every file already on the case when the suggestions are first written, in batches (#930)", async () => {
+        stash(ClientCaseSvc, ["load"]);
+        stash(MissingEvidenceRepo, ["createClientIntakeOnce"]);
+        stash(CaseAreaSvc, ["refsOf"]);
+        (CaseAreaSvc as any).refsOf = async () => [];
+        (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, caseName: "c", caseAreas: [], parties: [], documents: [] });
+        suggestions = [];
+        (MissingEvidenceRepo as any).createClientIntakeOnce = async () => (suggestions = [row({ id: "gap-1", label: "Payslips" })]);
+        docs = Array.from({ length: 13 }, (_, i) => ({ id: `d${i}`, name: `f${i}.pdf` }));
+        (DocumentNoteRepo as any).listNeedingDraft = async () => docs.filter((d) => !saved.some(([id]) => id === d.id)).slice(0, 10);
+        await ClientEvidenceSvc.start(UK, "user-1", CASE_ID);
+        for (let i = 0; i < 100 && saved.length < 13; i++) await new Promise((r) => setTimeout(r, 5));
+        expect(saved).to.have.length(13);
+        await ClientEvidenceSvc.start(UK, "user-1", CASE_ID);
+        await new Promise((r) => setTimeout(r, 20));
+        expect(prompts).to.have.length(14);
       });
 
       it("asks for a recording's note in the third person (#919)", async () => {

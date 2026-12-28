@@ -104,6 +104,9 @@ export function buildNotePrompt(input: {
   language: PlanLanguage;
   /** Its content is an automatic transcript of someone speaking. */
   recording?: boolean;
+  /** The suggestions still open that it might be, by title: the reply says which one it is, by its
+   * number here (readFits). */
+  open?: string[];
 }): string {
   const language = LANGUAGE_NAME[input.language];
   const task = input.recording
@@ -112,6 +115,16 @@ export function buildNotePrompt(input: {
   const voice = input.recording
     ? 'in the third person ("The client says they sent a certified letter on 5 November."), naming the client as the speaker only when the recording or the story makes that clear, otherwise "the speaker"'
     : 'in the first person as the client ("My last payslip, for December 2025.")';
+  const open = input.open ?? [];
+  const what = input.recording ? "recording" : "document";
+  const fits = open.length
+    ? `
+
+We asked the client for these pieces of proof:
+${open.map((title, i) => `${i + 1}. ${title}`).join("\n")}
+
+Also give "fits": the number of the one this ${what} is, judged by its content and its name. Give 0 when it is none of them, when it only mentions one, or when you aren't sure. Several photos of the same thing each fit a request for photos of it.`
+    : "";
   return `${task}
 
 Their story: ${input.story || "(none)"}
@@ -120,10 +133,10 @@ ${input.recording ? "The recording" : "The document"}: ${input.name}${input.cate
 What it says:
 ${input.content || "(nothing could be read from it)"}
 
-Write one or two short sentences, ${NOTE_TARGET_CHARS} characters at most, in ${language} only, ${voice}, in plain everyday words with no legal terms, saying only what the ${input.recording ? "recording" : "document"} itself shows. Never a legal conclusion, an outcome, or advice. When nothing could be read from it, give an empty note.
+Write one or two short sentences, ${NOTE_TARGET_CHARS} characters at most, in ${language} only, ${voice}, in plain everyday words with no legal terms, saying only what the ${input.recording ? "recording" : "document"} itself shows. Never a legal conclusion, an outcome, or advice. When nothing could be read from it, give an empty note.${fits}
 
 Reply with only this JSON and nothing else:
-{"note": ""}`;
+${open.length ? '{"note": "", "fits": 0}' : '{"note": ""}'}`;
 }
 
 /** A note longer than NOTE_MAX_CHARS kept to its whole sentences that fit; null when even the first
@@ -157,6 +170,21 @@ export function readNoteReply(reply: string, language: PlanLanguage): { note: st
   if (!note) return { note: null, why: "too-long" };
   if (!fitsLanguage(note, language)) return { note: null, why: "wrong-language" };
   return { note };
+}
+
+/** Which of the `count` open suggestions the note's reply says the document is, as an index into
+ * them; null for none, or anything that isn't one of their numbers. */
+export function readFits(reply: string, count: number): number | null {
+  const start = reply.indexOf("{");
+  const end = reply.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    const value = (JSON.parse(reply.slice(start, end + 1)) as Record<string, unknown>).fits;
+    const fits = typeof value === "number" || typeof value === "string" ? Number(value) : 0;
+    return Number.isInteger(fits) && fits >= 1 && fits <= count ? fits - 1 : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The drafted note, or null: none, too long, or in another language than the case's. */
