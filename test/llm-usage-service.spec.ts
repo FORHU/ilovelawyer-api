@@ -289,7 +289,9 @@ describe("estimateCostUsd", () => {
       const tokens = { inputTokens: 1_000_000, cachedInputTokens: 400_000, outputTokens: 100_000 };
       // AWS's model card: $8 in / $0.40 cached / $40 out.
       expect(estimateCostUsd("bedrock/global.openai.gpt-6.2-astra", tokens)).to.be.closeTo(0.6 * 8 + 0.4 * 0.4 + 0.1 * 40, 1e-9);
-      expect(estimateCostUsd("bedrock/global.openai.gpt-6.3-astra", tokens)).to.be.closeTo(0.6 * 8 + 0.4 * 0.4 + 0.1 * 40, 1e-9);
+      expect(estimateCostUsd("bedrock/global.openai.gpt-6.3-astra", { ...tokens, longContext: false })).to.be.closeTo(0.6 * 8 + 0.4 * 0.4 + 0.1 * 40, 1e-9);
+      // Its long-context rate above 272,000 input tokens, as on OpenAI ($16 / $0.80 / $60).
+      expect(estimateCostUsd("bedrock/global.openai.gpt-6.3-astra", tokens)).to.be.closeTo(0.6 * 16 + 0.4 * 0.8 + 0.1 * 60, 1e-9);
       // Same as OpenAI for a model both price.
       for (const model of ["gpt-5.6-terra", "gpt-6-luna", "gpt-6-sol", "gpt-6-astra"]) {
         expect(estimateCostUsd(`bedrock/global.openai.${model}`, tokens), model).to.be.closeTo(estimateCostUsd(model, tokens)!, 1e-9);

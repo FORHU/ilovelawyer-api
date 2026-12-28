@@ -1,0 +1,253 @@
+# Video analysis queue, its dead-letter queue, the alert when a job lands there (video analysis
+# plan, "Dead-letter queue"), the role of the "ffmpeg" Lambda function that cuts videos, and the
+# video worker's instance role. Not deployed by CI: create the stack once per environment, then set
+# VIDEO_ANALYSIS_QUEUE_URL and VIDEO_ANALYSIS_DLQ_URL from its outputs and VIDEO_MEDIA_LAMBDA to the
+# function's name, give the function FfmpegFunctionRole, launch the video worker's instance with
+# VideoWorkerInstanceProfile, and attach AppPolicy to the role or user the API and the extraction
+# worker run as. chat-wonder needs no AWS access: it gets presigned links to the frames, sound and
+# small copy from the API.
+#
+#   aws cloudformation deploy --stack-name dev-video-analysis \
+#     --template-file infra/video-analysis-queue.yml --capabilities CAPABILITY_NAMED_IAM \
+#     --parameter-overrides Env=dev AlertEmail=<address> DiscordWebhookParameter=/dev/video-analysis/discord-webhook \
+#       DocumentBucket=<AWS_S3_BUCKET> FfmpegFunctionName=ffmpeg EnvParameter=/forhu-dev/ilovelawyer-api/env \
+#       WorkerEnvParameter=/forhu-dev/ilovelawyer-video-worker/env
+#
+# Deploy it in the bucket's region: the function runs there (AWS_S3_REGION). If the bucket is
+# encrypted with a customer-managed KMS key, also let FfmpegFunctionRole and VideoWorkerRole use it.
+#
+# The Discord webhook URL is read from SSM Parameter Store (a SecureString you create first), never
+# written into the template. The email subscription has to be confirmed from the email AWS sends.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: ilovelawyer-api video analysis queue, dead-letter queue and alert
+
+Parameters:
+  Env:
+    Type: String
+    AllowedValues: [dev, prod, uk]
+  AlertEmail:
+    Type: String
+    Description: Where the dead-letter alert is emailed.
+  DiscordWebhookParameter:
+    Type: String
+    Description: SSM Parameter Store name of a SecureString holding the Discord channel's webhook URL.
+  DocumentBucket:
+    Type: String
+    Description: The documents bucket (AWS_S3_BUCKET). The ffmpeg function writes segments and audio to it.
+  FfmpegFunctionName:
+    Type: String
+    Default: ffmpeg
+    Description: The ffmpeg Lambda function's name (VIDEO_MEDIA_LAMBDA), in this region.
+  EnvParameter:
+    Type: String
+    Description: SSM Parameter Store name of the API's environment (the video worker reads the same one).
+  WorkerEnvParameter:
+    Type: String
+    Description: SSM Parameter Store name of the video worker's own settings (DATABASE_URL and CHAT_WONDER_API_URL as the worker's instance reaches them), read after EnvParameter.
+
+Resources:
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${Env}-video-analysis-dlq"
+      MessageRetentionPeriod: 1209600 # 14 days
+
+  Queue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${Env}-video-analysis"
+      VisibilityTimeout: 900
+      MessageRetentionPeriod: 1209600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
+        # The worker moves a job to the dead-letter queue itself after 5 attempts. Waits and
+        # busy re-checks are receives too, so this is only a safety net.
+        maxReceiveCount: 50
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${Env}-video-analysis-dlq-alert"
+
+  EmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  DeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${Env}-video-analysis-dead-letter"
+      AlarmDescription: A video analysis job is in the dead-letter queue. Fix the cause, then re-drive it (SQS console "Start DLQ redrive", or Re-drive in ilovelawyer-admin's Video analysis page).
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt DeadLetterQueue.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  DiscordRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: read-webhook
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DiscordWebhookParameter}"
+
+  DiscordFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Env}-video-analysis-dlq-discord"
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt DiscordRole.Arn
+      Timeout: 10
+      Environment:
+        Variables:
+          WEBHOOK_PARAMETER: !Ref DiscordWebhookParameter
+          ENV_NAME: !Ref Env
+      Code:
+        ZipFile: |
+          import json, os, urllib.request
+          import boto3
+
+          def handler(event, _context):
+              url = boto3.client("ssm").get_parameter(Name=os.environ["WEBHOOK_PARAMETER"], WithDecryption=True)["Parameter"]["Value"]
+              for record in event.get("Records", []):
+                  alarm = json.loads(record["Sns"]["Message"])
+                  if alarm.get("NewStateValue") != "ALARM":
+                      continue
+                  text = f"[{os.environ['ENV_NAME']}] A video analysis job is in the dead-letter queue. {alarm.get('AlarmDescription', '')}"
+                  req = urllib.request.Request(url, data=json.dumps({"content": text}).encode(), headers={"Content-Type": "application/json"})
+                  urllib.request.urlopen(req, timeout=5)
+
+  DiscordSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: lambda
+      Endpoint: !GetAtt DiscordFunction.Arn
+
+  DiscordInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref DiscordFunction
+      Principal: sns.amazonaws.com
+      SourceArn: !Ref AlertTopic
+
+  # The ffmpeg function runs as this role. It reads the original through the presigned link the
+  # worker gives it, so it needs no read access; it writes each segment (video-segments/) and the
+  # sound for transcription (transcribe-audio/), and its logs.
+  FfmpegFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${Env}-video-ffmpeg-function"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: write-segments
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:PutObject, s3:AbortMultipartUpload]
+                Resource:
+                  - !Sub "arn:aws:s3:::${DocumentBucket}/video-segments/*"
+                  - !Sub "arn:aws:s3:::${DocumentBucket}/transcribe-audio/*"
+
+  # Attach to the role or user the API and the extraction worker run as (the extraction worker
+  # pulls the sound out of mov, avi and mkv through the function). The video worker's role has it.
+  AppPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${FfmpegFunctionName}"
+
+  # The video worker's EC2 instance (src/video-worker.ts): run its container (SSM and ECR, as the
+  # API's instance does), read its settings, consume the video queue, read the bucket (each video's
+  # header, and the presigned links it signs for the function and chat-wonder), and call the function.
+  # It never writes to the bucket.
+  VideoWorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${Env}-video-worker"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+        - !Ref AppPolicy
+      Policies:
+        - PolicyName: video-worker
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource:
+                  - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${EnvParameter}"
+                  - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${WorkerEnvParameter}"
+              - Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:ChangeMessageVisibility, sqs:SendMessage, sqs:GetQueueAttributes]
+                Resource: [!GetAtt Queue.Arn, !GetAtt DeadLetterQueue.Arn]
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${DocumentBucket}/*"
+
+  VideoWorkerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "${Env}-video-worker"
+      Roles: [!Ref VideoWorkerRole]
+
+Outputs:
+  QueueUrl:
+    Description: VIDEO_ANALYSIS_QUEUE_URL
+    Value: !Ref Queue
+  DeadLetterQueueUrl:
+    Description: VIDEO_ANALYSIS_DLQ_URL
+    Value: !Ref DeadLetterQueue
+  FfmpegFunctionRoleArn:
+    Description: The ffmpeg function's execution role
+    Value: !GetAtt FfmpegFunctionRole.Arn
+  VideoWorkerInstanceProfileName:
+    Description: The video worker instance's profile
+    Value: !Ref VideoWorkerInstanceProfile
+  AppPolicyArn:
+    Description: Attach to the API's and the extraction worker's role or user
+    Value: !Ref AppPolicy

@@ -238,6 +238,34 @@ export const DOCUMENT_EXTRACTION_QUEUE_URL = process.env.DOCUMENT_EXTRACTION_QUE
  * emitted from whichever process extracts, and socket.io rooms live only in the API process, so
  * with a separate worker the web app picks up status changes by polling instead of instantly. */
 export const DOCUMENT_EXTRACTION_IN_API = process.env.DOCUMENT_EXTRACTION_IN_API !== "false";
+/** Video analysis on gpt-6.3-astra (VideoAnalysisQueue). Unset = video analysis is off: videos are
+ * still transcribed and indexed, and no analysis job is queued. Its dead-letter queue takes jobs
+ * that failed VIDEO_MAX_ATTEMPTS times or failed permanently; set the main queue's redrive policy
+ * to it too (maxReceiveCount above VIDEO_MAX_ATTEMPTS, as a safety net). */
+export const VIDEO_ANALYSIS_QUEUE_URL = process.env.VIDEO_ANALYSIS_QUEUE_URL || "";
+export const VIDEO_ANALYSIS_DLQ_URL = process.env.VIDEO_ANALYSIS_DLQ_URL || "";
+/** The "ffmpeg" Lambda function (its name or ARN, in the bucket's region) that cuts video segments
+ * and pulls the sound out of mov/avi/mkv for transcription, reading the original through a
+ * presigned link and writing straight to S3 (lambda/ffmpeg: no video is ever on this app's disk,
+ * nor on the function's). Video analysis stays off, and mov/avi/mkv can't be transcribed, without it. */
+export const VIDEO_MEDIA_LAMBDA = process.env.VIDEO_MEDIA_LAMBDA || "";
+/** True where the video worker runs on its own instance (src/video-worker.ts): the API and the
+ * extraction worker then don't consume the video analysis queue. */
+export const VIDEO_WORKER_SEPARATE = process.env.VIDEO_WORKER_SEPARATE === "true";
+/** The organization monthly cap on video analysis (Organization.videoMonthlyCapUsd). Built and off
+ * for now: only "true" turns it on. */
+export const VIDEO_ORG_MONTHLY_CAP_ENABLED = process.env.VIDEO_ORG_MONTHLY_CAP_ENABLED === "true";
+function videoLimitUsd(name: string, fallback: number): number {
+  const raw = process.env[name];
+  const value = raw === undefined || raw.trim() === "" ? fallback : Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+/** What one user's videos may be charged in a calendar month (UTC) before more are held. On by
+ * default; 0 turns it off. A client's videos count against their own free credit, so this keeps
+ * ten long uploads from using it up. */
+export const VIDEO_USER_MONTHLY_LIMIT_USD = videoLimitUsd("VIDEO_USER_MONTHLY_LIMIT_USD", 50);
+/** The same for every video in a tenant together. On by default; 0 turns it off. */
+export const VIDEO_TENANT_MONTHLY_LIMIT_USD = videoLimitUsd("VIDEO_TENANT_MONTHLY_LIMIT_USD", 500);
 export const CITATION_EXTRACTION_QUEUE_URL = process.env.CITATION_EXTRACTION_QUEUE_URL as string;
 export const AUDIO_OVERVIEW_QUEUE_URL = process.env.AUDIO_OVERVIEW_QUEUE_URL as string;
 export const CASE_RECONSTRUCTION_AUDIO_QUEUE_URL = process.env.CASE_RECONSTRUCTION_AUDIO_QUEUE_URL as string;

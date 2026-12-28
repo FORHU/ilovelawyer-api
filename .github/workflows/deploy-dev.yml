@@ -122,6 +122,13 @@ jobs:
 
       - name: Publish project env to Parameter Store
         env:
+          # Video analysis (infra/video-analysis-queue.yml). Off until DEV_VIDEO_ANALYSIS_ENABLED is
+          # "true": the dev- queues exist only once that stack is deployed, and an upload would fail
+          # to queue its video before then. DEV_VIDEO_MEDIA_LAMBDA is the ffmpeg function's name; with
+          # DEV_VIDEO_WORKER_INSTANCE_ID set, the video worker runs on that instance, not in the API.
+          VIDEO_ANALYSIS_ENABLED: ${{ vars.DEV_VIDEO_ANALYSIS_ENABLED }}
+          VIDEO_MEDIA_LAMBDA: ${{ vars.DEV_VIDEO_MEDIA_LAMBDA }}
+          VIDEO_WORKER_INSTANCE_ID: ${{ vars.DEV_VIDEO_WORKER_INSTANCE_ID }}
           SECRET_KEY: ${{ secrets.SECRET_KEY }}
           ACCESS_TOKEN_SECRET: ${{ secrets.ACCESS_TOKEN_SECRET }}
           REFRESH_TOKEN_SECRET: ${{ secrets.REFRESH_TOKEN_SECRET }}
@@ -237,6 +244,10 @@ jobs:
           printf 'MESSAGE_PERSISTENCE_QUEUE_URL=%s/dev-message-queue\n'                "$Q" >> env.tmp
           printf 'CLIENT_CHAT_GENERATION_QUEUE_URL=%s/dev-client-chat-generation\n' "$Q" >> env.tmp
           printf 'GRAPHIFY_EVENTS_QUEUE_URL=%s/dev-graphify-events\n' "$Q" >> env.tmp
+          if [ "${VIDEO_ANALYSIS_ENABLED:-}" = "true" ]; then
+            printf 'VIDEO_ANALYSIS_QUEUE_URL=%s/dev-video-analysis\n'     "$Q" >> env.tmp
+            printf 'VIDEO_ANALYSIS_DLQ_URL=%s/dev-video-analysis-dlq\n'   "$Q" >> env.tmp
+          fi
 
           # CASE_GRAPH_PROMOTION_QUEUE_URL is deliberately absent: written empty
           # it reads as configured and the worker logs "refusing to start".
@@ -340,6 +351,10 @@ jobs:
           add GRAPHIFY_API_KEY          "${GRAPHIFY_API_KEY:-}"
           add GRAPHIFY_CALLBACK_SECRET  "${GRAPHIFY_CALLBACK_SECRET:-}"
 
+          add VIDEO_MEDIA_LAMBDA        "${VIDEO_MEDIA_LAMBDA:-}"
+          # Only the video worker's instance consumes the video queue when it has one.
+          if [ -n "${VIDEO_WORKER_INSTANCE_ID:-}" ]; then printf 'VIDEO_WORKER_SEPARATE=true\n' >> env.tmp; fi
+
           # No AWS_ACCESS_KEY / AWS_SECRET_ACCESS_KEY: the host's instance role
           # grants S3 and SQS. An empty pair here makes the SDK skip its
           # provider chain and fail with "Resolved credential object is not
@@ -351,6 +366,22 @@ jobs:
             --value "file://env.tmp" \
             --region "${{ env.AWS_REGION }}" > /dev/null
           rm -f env.tmp
+
+      # The ffmpeg Lambda function's code (lambda/ffmpeg). Its ffmpeg comes from the layer that the
+      # "Publish ffmpeg layer" workflow builds. The deploy role needs lambda:UpdateFunctionCode and
+      # lambda:GetFunction on it.
+      - name: Deploy the ffmpeg function
+        if: vars.DEV_VIDEO_MEDIA_LAMBDA != ''
+        env:
+          FUNCTION: ${{ vars.DEV_VIDEO_MEDIA_LAMBDA }}
+        run: |
+          set -euo pipefail
+          (cd lambda/ffmpeg && npm ci --omit=dev --no-audit --no-fund)
+          (cd lambda/ffmpeg && zip -qr ../../ffmpeg-function.zip index.mjs package.json node_modules)
+          aws lambda update-function-code --region "${{ env.AWS_REGION }}" \
+            --function-name "$FUNCTION" --zip-file fileb://ffmpeg-function.zip > /dev/null
+          aws lambda wait function-updated-v2 --region "${{ env.AWS_REGION }}" --function-name "$FUNCTION"
+          rm -f ffmpeg-function.zip
 
       - name: Deploy via SSM
         id: send
@@ -412,3 +443,59 @@ jobs:
             --query '[StandardOutputContent,StandardErrorContent]' --output text
 
           [ "$STATUS" = "Success" ] || { echo "::error::deploy $STATUS"; exit 1; }
+
+      # The video worker (src/video-worker.ts) on its own instance, after the API so the database
+      # migrations have run. Same image; it reads the project env above, then its own settings from
+      # /forhu-dev/ilovelawyer-video-worker/env (DATABASE_URL and CHAT_WONDER_API_URL as that
+      # instance reaches them), whose lines win.
+      - name: Deploy the video worker
+        id: worker
+        if: vars.DEV_VIDEO_WORKER_INSTANCE_ID != ''
+        env:
+          REGISTRY: ${{ steps.tag.outputs.registry }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          WORKER_INSTANCE_ID: ${{ vars.DEV_VIDEO_WORKER_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+          IMAGE="${REGISTRY}/${{ env.ECR_REPOSITORY }}:${TAG}"
+          WORKER_ENV=/opt/ilovelawyer-video-worker/worker.env
+
+          COMMANDS=(
+            "set -euo pipefail"
+            "umask 077"
+            "mkdir -p /opt/ilovelawyer-video-worker"
+            "aws ssm get-parameter --name ${{ env.ENV_PARAM }} --with-decryption --region ${{ env.AWS_REGION }} --query Parameter.Value --output text > ${WORKER_ENV}.tmp"
+            "aws ssm get-parameter --name /forhu-dev/ilovelawyer-video-worker/env --with-decryption --region ${{ env.AWS_REGION }} --query Parameter.Value --output text >> ${WORKER_ENV}.tmp"
+            "tac ${WORKER_ENV}.tmp | awk -F= '!seen[\$1]++' | tac > ${WORKER_ENV}"
+            "rm -f ${WORKER_ENV}.tmp"
+            "aws ecr get-login-password --region ${{ env.AWS_REGION }} | docker login --username AWS --password-stdin ${REGISTRY}"
+            "docker container prune -f || true"
+            "docker image prune -af || true"
+            "docker pull --platform linux/arm64 ${IMAGE}"
+            "docker rm -f ilovelawyer-video-worker-dev 2>/dev/null || true"
+            "docker run -d --name ilovelawyer-video-worker-dev --restart unless-stopped --platform linux/arm64 --env-file ${WORKER_ENV} ${IMAGE} npm run start:video-worker"
+          )
+
+          PARAMS=$(printf '%s\n' "${COMMANDS[@]}" | jq -R . | jq -sc '{commands: .}')
+          CMD_ID=$(aws ssm send-command \
+            --region "${{ env.AWS_REGION }}" \
+            --instance-ids "$WORKER_INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "deploy ilovelawyer-video-worker-dev ${TAG}" \
+            --timeout-seconds 900 \
+            --parameters "${PARAMS}" \
+            --query Command.CommandId --output text)
+
+          STATUS=Pending
+          for i in $(seq 1 90); do
+            STATUS=$(aws ssm get-command-invocation --region "${{ env.AWS_REGION }}" \
+              --command-id "$CMD_ID" --instance-id "$WORKER_INSTANCE_ID" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            echo "status: $STATUS"
+            case "$STATUS" in Success|Failed|Cancelled|TimedOut) break ;; esac
+            sleep 10
+          done
+          aws ssm get-command-invocation --region "${{ env.AWS_REGION }}" \
+            --command-id "$CMD_ID" --instance-id "$WORKER_INSTANCE_ID" \
+            --query '[StandardOutputContent,StandardErrorContent]' --output text
+          [ "$STATUS" = "Success" ] || { echo "::error::video worker deploy $STATUS"; exit 1; }

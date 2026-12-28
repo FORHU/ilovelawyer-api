@@ -126,9 +126,11 @@ export const updateTenantSettingsSchema = Joi.object({
   // How much of the site's currency buys $1 of AI usage on a top-up (won on KR). AccountTopUpPricingSvc
   // checks the range and refuses it on a US-dollar site.
   accountTopUpRate: Joi.number().positive().optional(),
+  // The "Allow big videos" button (TenantSettingSvc.setAllowBigVideos).
+  allowBigVideos: Joi.boolean().strict().optional(),
 })
   .and("accountTopUpFeeType", "accountTopUpFeeAmount")
-  .or("autoApproveSignups", "accountTopUpFeeType", "accountTopUpRate", "planTrialDays");
+  .or("autoApproveSignups", "accountTopUpFeeType", "accountTopUpRate", "planTrialDays", "allowBigVideos");
 
 export const createPaymentPlanSchema = Joi.object({
   defaultAiModel: Joi.string().max(80).allow(null).optional(),

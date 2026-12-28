@@ -1,0 +1,99 @@
+name: Publish ffmpeg layer
+
+# Builds the Lambda layer that puts a static x86_64 ffmpeg at /opt/bin/ffmpeg for the "ffmpeg"
+# function (lambda/ffmpeg, the video analysis cuts), publishes it as a new layer version and points
+# the function at it. Manual only: run it once when the function is first set up, and again only
+# to move to a newer ffmpeg. The function's own code is deployed by the deploy workflows.
+#
+# The build is John Van Sickle's static release (https://johnvansickle.com/ffmpeg/), checked
+# against the MD5 published beside it. Its SHA-256 is printed in the log for the record.
+#
+# The deploy role needs lambda:PublishLayerVersion, lambda:GetFunctionConfiguration and
+# lambda:UpdateFunctionConfiguration in this region (and, only for a zip over 50 MB, s3:PutObject,
+# s3:GetObject and s3:DeleteObject on lambda-layers/ in the staging bucket).
+
+on:
+  workflow_dispatch:
+    inputs:
+      function:
+        description: "The ffmpeg function's name (VIDEO_MEDIA_LAMBDA)"
+        required: true
+        default: ffmpeg
+      region:
+        description: "Its region (the documents bucket's, AWS_S3_REGION)"
+        required: true
+        default: ap-southeast-1
+      staging_bucket:
+        description: "A bucket in that region to stage the layer in, used only if its zip is over 50 MB (removed after)"
+        required: false
+        default: ilovelawyer-dev
+
+env:
+  LAYER_NAME: ffmpeg-static-x86_64
+  RELEASE_URL: https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
+
+jobs:
+  layer:
+    name: Build and publish the ffmpeg layer
+    runs-on: ubuntu-latest
+    environment: staging
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEV_DEPLOY_ROLE_ARN || 'arn:aws:iam::617163942417:role/forhu-deploy' }}
+          aws-region: ${{ github.event.inputs.region }}
+
+      - name: Download and check ffmpeg
+        run: |
+          set -euo pipefail
+          curl -fsSL -o ffmpeg.tar.xz "$RELEASE_URL"
+          curl -fsSL -o ffmpeg.tar.xz.md5 "$RELEASE_URL.md5"
+          expected=$(awk '{print $1}' ffmpeg.tar.xz.md5)
+          actual=$(md5sum ffmpeg.tar.xz | awk '{print $1}')
+          [ "$expected" = "$actual" ] || { echo "::error::ffmpeg download does not match its MD5"; exit 1; }
+          echo "sha256: $(sha256sum ffmpeg.tar.xz | awk '{print $1}')"
+          mkdir -p extract layer/bin
+          tar -xJf ffmpeg.tar.xz -C extract --strip-components=1
+          cp extract/ffmpeg layer/bin/ffmpeg
+          chmod 755 layer/bin/ffmpeg
+          layer/bin/ffmpeg -hide_banner -version | head -1
+          (cd layer && zip -qr ../ffmpeg-layer.zip bin)
+          ls -l ffmpeg-layer.zip
+
+      - name: Publish the layer and attach it to the function
+        env:
+          FUNCTION: ${{ github.event.inputs.function }}
+          REGION: ${{ github.event.inputs.region }}
+          STAGING_BUCKET: ${{ github.event.inputs.staging_bucket }}
+        run: |
+          set -euo pipefail
+          # A zip over 50 MB can't be sent with the call: it goes through S3 then.
+          size=$(stat -c %s ffmpeg-layer.zip)
+          if [ "$size" -le 50000000 ]; then
+            content=(--zip-file fileb://ffmpeg-layer.zip)
+          else
+            key="lambda-layers/ffmpeg-layer-${GITHUB_RUN_ID}.zip"
+            aws s3 cp --region "$REGION" ffmpeg-layer.zip "s3://${STAGING_BUCKET}/${key}"
+            content=(--content "S3Bucket=${STAGING_BUCKET},S3Key=${key}")
+          fi
+          version_arn=$(aws lambda publish-layer-version --region "$REGION" \
+            --layer-name "$LAYER_NAME" \
+            --description "Static ffmpeg (x86_64) at /opt/bin/ffmpeg for ilovelawyer video analysis" \
+            --compatible-architectures x86_64 \
+            "${content[@]}" \
+            --query LayerVersionArn --output text)
+          if [ "$size" -gt 50000000 ]; then aws s3 rm --region "$REGION" "s3://${STAGING_BUCKET}/${key}"; fi
+          echo "Published $version_arn"
+          # Keep any other layer the function has; replace an older version of this one.
+          others=$(aws lambda get-function-configuration --region "$REGION" --function-name "$FUNCTION" \
+            --query 'Layers[].Arn' --output text | tr '\t' '\n' | grep -v ":layer:${LAYER_NAME}:" || true)
+          aws lambda update-function-configuration --region "$REGION" --function-name "$FUNCTION" \
+            --layers $others "$version_arn" > /dev/null
+          aws lambda wait function-updated-v2 --region "$REGION" --function-name "$FUNCTION"
+          echo "$FUNCTION now uses $version_arn"

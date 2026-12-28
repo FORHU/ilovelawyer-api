@@ -1,0 +1,10 @@
+{
+  "name": "ilovelawyer-video-ffmpeg",
+  "private": true,
+  "description": "The ffmpeg Lambda function that cuts case videos for ilovelawyer-api's video analysis.",
+  "type": "module",
+  "main": "index.mjs",
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1075.0"
+  }
+}

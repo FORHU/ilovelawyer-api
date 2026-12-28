@@ -22,8 +22,9 @@ import TrialGuestPurgeQueue from "./queues/trial-guest-purge.queue";
 import ClientRequestSweepQueue from "./queues/client-request-sweep.queue";
 import SupportTicketSweepQueue from "./queues/support-ticket-sweep.queue";
 import PlanTrialSweepQueue from "./queues/plan-trial-sweep.queue";
+import VideoAnalysisQueue from "./queues/video-analysis.queue";
 
-import { DOCUMENT_EXTRACTION_IN_API, FREE_CREDIT_USD, PORT } from "./config";
+import { DOCUMENT_EXTRACTION_IN_API, FREE_CREDIT_USD, PORT, VIDEO_WORKER_SEPARATE } from "./config";
 import logger from "./utils/logger";
 import { fieldEncryptionStatus } from "./utils/field-crypto";
 import { confidenceViewEnabled } from "./utils/message-confidence";
@@ -31,6 +32,7 @@ import { verifyDocumentBucketRegion } from "./utils/s3";
 import LlmUsageSvc from "./services/llm-usage.service";
 import EngagementEvidenceSvc from "./services/engagement-evidence.service";
 import PushSvc from "./services/push.service";
+import { listenForVideoProgress } from "./lib/video-progress-relay";
 
 void verifyDocumentBucketRegion();
 
@@ -39,6 +41,12 @@ LlmUsageSvc.registerJevRecorder();
 
 // Off when a separate extraction worker consumes the queue instead (see DOCUMENT_EXTRACTION_IN_API).
 if (DOCUMENT_EXTRACTION_IN_API) DocumentExtractionQueue.start();
+// Video analysis on gpt-6.3-astra, wherever extraction runs, unless the video worker runs on its own
+// instance (VIDEO_WORKER_SEPARATE, src/video-worker.ts); off when VIDEO_ANALYSIS_QUEUE_URL is unset
+// (see VideoAnalysisQueue). It holds no video on disk: the ffmpeg Lambda function cuts the segments.
+if (DOCUMENT_EXTRACTION_IN_API && !VIDEO_WORKER_SEPARATE) VideoAnalysisQueue.start();
+// With the video worker on its own instance, its progress events come through Postgres.
+if (VIDEO_WORKER_SEPARATE) listenForVideoProgress();
 let processingSharedEvidence = false;
 setInterval(() => {
   if (processingSharedEvidence) return;
