@@ -8,6 +8,7 @@ import { caseDetailsPeople, deriveFormFields, introducesSelf, normaliseEntityNam
 import { openIntakeMessages } from "../utils/intake-message-content";
 import { containsSourceQuote, currentDocumentSource, INTAKE_SOURCE_VALIDATION_VERSION, type DocumentRevision } from "../utils/intake-document-provenance";
 import { formNoteRevision, formNoteText, isFormNote, isFormParty } from "../utils/intake-form-note";
+import type { LineTranslations, SavedTranslations, TranslationLanguage } from "../utils/intake-translation";
 import DocumentChunkRepo from "./document-chunk.repository";
 import { createHash } from "crypto";
 
@@ -39,6 +40,7 @@ export function knewRecordings(wording: number | undefined): boolean {
 export interface ClientIntakeCaseSource {
   id: string;
   caseName: string;
+  titleTranslations?: unknown;
   organization?: { tenant: { code: string } } | null;
   caseAreas: string[];
   clientCaseAreas?: string[] | null;
@@ -112,6 +114,7 @@ export default class ClientIntakeRepo {
       select: {
         id: true,
         caseName: true,
+        titleTranslations: true,
         organization: { select: { tenant: { select: { code: true } } } },
         caseAreas: true,
         clientCaseAreas: true,
@@ -146,8 +149,12 @@ export default class ClientIntakeRepo {
     let wording: number | undefined;
     let misheardNames: string[] | undefined;
     let messageDigests: Record<string, string> | undefined;
+    let translations: SavedTranslations | undefined;
     if (stored.data) {
-      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string; messageDigests?: Record<string, string>; summaryDocumentIds?: string[]; wording?: number; misheardNames?: string[] };
+      const data = stored.data as unknown as CaseIntake & { lastCorrectionMessageId?: string; messageDigests?: Record<string, string>; summaryDocumentIds?: string[]; wording?: number; misheardNames?: string[]; translations?: SavedTranslations };
+      // Only the client's app shows these; every other reader gets the file as it was written.
+      translations = data.translations;
+      delete data.translations;
       summaryDocumentIds = data.summaryDocumentIds;
       wording = data.wording;
       delete data.summaryDocumentIds;
@@ -157,7 +164,7 @@ export default class ClientIntakeRepo {
       messageDigests = data.messageDigests;
       delete data.messageDigests;
       if (data.sourceValidationVersion !== INTAKE_SOURCE_VALIDATION_VERSION) {
-        return { ...stored, data: null, needsValidation: true, messageDigests, misheardNames, redactionAliases: [...(data.people ?? []).map(p => p.name), ...(misheardNames ?? [])] };
+        return { ...stored, data: null, translations, needsValidation: true, messageDigests, misheardNames, redactionAliases: [...(data.people ?? []).map(p => p.name), ...(misheardNames ?? [])] };
       }
       const docs = basis?.documents ?? await withDocumentRevisions(linked?.documents ?? [], db);
       const messages = openIntakeMessages(linked?.intakeMessages ?? []);
@@ -215,7 +222,20 @@ export default class ClientIntakeRepo {
         }) };
       }
     }
-    return { ...stored, summaryDocumentIds, wording, misheardNames, messageDigests, needsValidation: (stored.data as unknown as CaseIntake | null)?.status === "STALE", redactionAliases: [...redactionAliases] };
+    return { ...stored, translations, summaryDocumentIds, wording, misheardNames, messageDigests, needsValidation: (stored.data as unknown as CaseIntake | null)?.status === "STALE", redactionAliases: [...redactionAliases] };
+  }
+
+  /** Keeps translated lines with the file they were made from. Nothing is saved when the case has been
+   * read again since: the new file has its own lines. */
+  static async saveTranslations(caseId: string, generatedAt: Date | null, language: TranslationLanguage, lines: LineTranslations): Promise<void> {
+    await prisma.$transaction(async db => {
+      await db.$queryRaw`SELECT "caseId" FROM "CaseClientIntake" WHERE "caseId" = ${caseId} FOR UPDATE`;
+      const row = await db.caseClientIntake.findUnique({ where: { caseId }, select: { data: true, generatedAt: true } });
+      if (!row?.data || row.generatedAt?.getTime() !== generatedAt?.getTime()) return;
+      const data = row.data as { translations?: SavedTranslations };
+      const translations = { ...data.translations, [language]: { ...data.translations?.[language], ...lines } };
+      await db.caseClientIntake.update({ where: { caseId }, data: { data: { ...data, translations } as Prisma.InputJsonValue } });
+    });
   }
 
   /** Whether the saved file was made by a reader that was given the case form's note. */

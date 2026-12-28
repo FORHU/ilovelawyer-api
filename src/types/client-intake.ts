@@ -137,6 +137,9 @@ export interface CaseIntake {
   storyLanguage?: "en" | "ko" | "tl";
   generatedAt: string | null;
   status: IntakeStatus;
+  /** KR only: the file isn't fully in the app's language yet. PENDING while it is being translated, FAILED
+   * when that didn't work this time. Beside `status`, which says whether the file itself is up to date. */
+  translation?: "PENDING" | "FAILED";
   updates: { allowed: boolean; leftToday: number };
   /** Overview assembled from sourced statements in this version of the intake. */
   summary: string | null;
