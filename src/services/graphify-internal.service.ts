@@ -4,6 +4,7 @@ import { emitToUser } from "../lib/socket";
 import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import logger from "../utils/logger";
 import { parseGraphifyCallback, GRAPHIFY_USAGE_FEATURES } from "../utils/graphify-callback";
+import { isBedrockModel } from "../constants/ai-model-policy.constants";
 import ConsentSvc from "./consent.service";
 import LlmUsageSvc from "./llm-usage.service";
 
@@ -15,6 +16,14 @@ const SERVABLE_DOCUMENT = {
 };
 
 export { GRAPHIFY_USAGE_FEATURES };
+
+/** Who served a graphify report's calls. graphify reports its Bedrock backup as "bedrock/<profile id>"
+ * ("bedrock/global.anthropic.claude-haiku-5-5"); versions before that sent the bare Claude name ("claude-haiku-5-5"),
+ * and graphify reaches Claude only through Bedrock. Anything else is OpenAI. */
+export function graphifyProvider(model: string): LlmProvider {
+  if (isBedrockModel(model) || /^claude-/i.test(model.trim())) return LlmProvider.BEDROCK;
+  return LlmProvider.OPENAI;
+}
 
 export const GRAPHIFY_CASE_EVENT = "case:documents-graph-updated";
 
@@ -29,7 +38,7 @@ export default class GraphifyInternalSvc {
       },
     });
     if (!doc?.caseId) return null;
-    // Graphify sends the text to OpenAI (gpt-5.6-luna) only while the case owner lets the AI read their case.
+    // Graphify sends the text to OpenAI (gpt-5.6-luna), or Bedrock as its backup, only while the case owner lets the AI read their case.
     const owner = doc.case?.userId ?? doc.userId;
     return {
       id: doc.id,
@@ -51,7 +60,7 @@ export default class GraphifyInternalSvc {
   }
 
   /** Graphify finished a change to a case's graph: tells the client's open app to fetch it again, and records
-   * luna's tokens when the callback carries them. `rawBody` is already signature-checked. False for a body that
+   * the LLM tokens when the callback carries them. `rawBody` is already signature-checked. False for a body that
    * isn't a graph.updated callback. A report with a `usageId` is recorded once however often graphify resends it,
    * and a failed write throws (the callback answers 500, so graphify sends it again). A report without one, from
    * an older graphify, is recorded as before, without waiting. */
@@ -62,9 +71,10 @@ export default class GraphifyInternalSvc {
     if (owner?.userId) emitToUser(owner.userId, GRAPHIFY_CASE_EVENT, { caseId: value.caseId, documentId: value.documentId ?? null });
     else logger.info("Graphify: callback for a case with no owner", { caseId: value.caseId });
     if (value.usage) {
-      // Graphify calls OpenAI directly (not through Chat Wonder), so these are the provider's own numbers.
+      // Graphify calls OpenAI, or Bedrock when OpenAI can't answer, directly (not through Chat Wonder), so these are
+      // the provider's own numbers.
       const entry = {
-        provider: LlmProvider.OPENAI,
+        provider: graphifyProvider(value.usage.model),
         via: value.usage.batch ? "batch" : "direct",
         source: LlmUsageSource.REPORTED,
         feature: GRAPHIFY_USAGE_FEATURES[value.usage.purpose],

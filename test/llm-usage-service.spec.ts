@@ -314,6 +314,18 @@ describe("estimateCostUsd", () => {
       expect(estimateCostUsd("bedrock/us-gov.openai.gpt-5.6-terra", tokens)).to.equal(null);
     });
 
+    it("prices graphify's Bedrock backup (Claude Haiku 5.5) at Anthropic's list, with 10% on a geographic profile", () => {
+      const tokens = { inputTokens: 1_000_000, cachedInputTokens: 400_000, outputTokens: 100_000 };
+      const global = 0.6 * 0.1 + 0.4 * 0.01 + 0.1 * 0.5;
+      expect(estimateCostUsd("bedrock/global.anthropic.claude-haiku-5-5", tokens)).to.be.closeTo(global, 1e-9);
+      // graphify versions that report the bare name.
+      expect(estimateCostUsd("claude-haiku-5-5", tokens)).to.be.closeTo(global, 1e-9);
+      expect(estimateCostUsd("bedrock/us.anthropic.claude-haiku-5-5", tokens)).to.be.closeTo(global * 1.1, 1e-9);
+      expect(estimateCostUsd("bedrock/global.anthropic.claude-haiku-5-5:0", tokens)).to.be.closeTo(global, 1e-9);
+      expect(estimateCostUsd("bedrock/us-gov.anthropic.claude-haiku-5-5", tokens)).to.equal(null);
+      expect(estimateCostUsd("bedrock/global.anthropic.claude-some-new-model", tokens)).to.equal(null);
+    });
+
     it("still gives a model nobody has priced a null cost, not zero", () => {
       for (const model of ["gpt-5.6-lunar", "gpt-4o-audio-preview", "some-new-model"]) {
         expect(estimateCostUsd(model, { inputTokens: 1000, outputTokens: 1000 }), model).to.equal(null);

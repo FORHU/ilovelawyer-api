@@ -1,6 +1,6 @@
 import Joi from "joi";
 
-/** The LlmUsage features graphify's luna calls are recorded under: reading documents, naming groups. */
+/** The LlmUsage features graphify's LLM calls (OpenAI, or its Bedrock backup) are recorded under: reading documents, naming groups. */
 export const GRAPHIFY_USAGE_FEATURES = { entities: "graphifyEntities", clusters: "graphifyClusters" } as const;
 
 // One backfill batch reports a whole case at once (up to 20,000 calls), so the limits are wide; the
@@ -10,8 +10,9 @@ const callbackSchema = Joi.object({
   type: Joi.string().valid("graph.updated").required(),
   caseId: Joi.string().max(64).required(),
   documentId: Joi.string().max(64),
-  /** luna's tokens for this document's entity extraction (Phase 2), or for a case's groups or backfill batch, summed over its calls. */
+  /** The LLM's tokens for this document's entity extraction (Phase 2), or for a case's groups or backfill batch, summed over its calls. */
   usage: Joi.object({
+    /** OpenAI's model name, or "bedrock/<profile id>" for graphify's Bedrock backup. */
     model: Joi.string().max(100).required(),
     calls: Joi.number().integer().min(1).max(100_000).required(),
     inputTokens: tokens.required(),

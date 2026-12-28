@@ -8,7 +8,7 @@ import prisma from "../src/lib/prisma";
 import * as socket from "../src/lib/socket";
 import LlmUsageRepo from "../src/repositories/llm-usage.repository";
 import EngagementAiBudgetSvc from "../src/services/engagement-ai-budget.service";
-import GraphifyInternalSvc from "../src/services/graphify-internal.service";
+import GraphifyInternalSvc, { graphifyProvider } from "../src/services/graphify-internal.service";
 import { parseGraphifyCallback } from "../src/utils/graphify-callback";
 import logger from "../src/utils/logger";
 
@@ -119,5 +119,34 @@ describe("graphify usage callback", () => {
     expect(plain).to.have.length(1);
     expect(plain[0]).to.include({ feature: "graphifyEntities", caseId: "case-1", tenantId: null });
     expect(plain[0].graphifyUsageId).to.equal(undefined);
+  });
+
+  it("records OpenAI's calls as OPENAI, at luna's price", async () => {
+    await GraphifyInternalSvc.graphUpdated(body({ usageId: "report-1" }));
+    expect(once[0]).to.include({ provider: "OPENAI", model: "gpt-5.6-luna" });
+    expect(once[0].estimatedCostUsd).to.be.closeTo((1800 * 0.2 + 240 * 1.2) / 1e6, 1e-12);
+  });
+
+  it("records the Bedrock backup's calls as BEDROCK, with Haiku 5.5's price", async () => {
+    const bedrock = { model: "bedrock/global.anthropic.claude-haiku-5-5", calls: 2, inputTokens: 1800, cachedInputTokens: 800, outputTokens: 240 };
+    await GraphifyInternalSvc.graphUpdated(body({ usage: bedrock, usageId: "report-1" }));
+    expect(once[0]).to.include({ provider: "BEDROCK", model: "bedrock/global.anthropic.claude-haiku-5-5", via: "direct", feature: "graphifyEntities" });
+    expect(once[0].estimatedCostUsd).to.be.closeTo((1000 * 0.1 + 800 * 0.01 + 240 * 0.5) / 1e6, 1e-12);
+  });
+
+  it("records an older graphify's bare Claude name as BEDROCK too, priced", async () => {
+    await GraphifyInternalSvc.graphUpdated(body({ usage: { ...usage, model: "claude-haiku-5-5", purpose: "clusters" }, usageId: "report-1" }));
+    expect(once[0]).to.include({ provider: "BEDROCK", model: "claude-haiku-5-5", feature: "graphifyClusters" });
+    expect(once[0].estimatedCostUsd).to.be.closeTo((1800 * 0.1 + 240 * 0.5) / 1e6, 1e-12);
+  });
+});
+
+describe("graphifyProvider", () => {
+  it("names Bedrock for a bedrock/ or bare Claude name, and OpenAI for anything else", () => {
+    expect(graphifyProvider("bedrock/global.anthropic.claude-haiku-5-5")).to.equal("BEDROCK");
+    expect(graphifyProvider("Bedrock/us.anthropic.claude-haiku-5-5")).to.equal("BEDROCK");
+    expect(graphifyProvider("claude-haiku-5-5")).to.equal("BEDROCK");
+    expect(graphifyProvider("gpt-5.6-luna")).to.equal("OPENAI");
+    expect(graphifyProvider("gpt-5.6-luna-2026-09-01")).to.equal("OPENAI");
   });
 });
