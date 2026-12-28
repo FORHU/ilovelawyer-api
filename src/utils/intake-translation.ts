@@ -109,7 +109,7 @@ export function translateFile(file: CaseIntake, lines: LineTranslations, languag
 
 const MONTH = /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b/gu;
 const MONTH_ORDER = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const FOREIGN_MONEY = /\$|\bdollars?\b|\bUSD\b|달러/iu;
+const FOREIGN_MONEY = /\$|\bdollars?\b|\bUSD\b|달러|\d\s?[십백천만]*(?:불|\s불(?!\p{Script=Hangul}{2}))/iu;
 const HANGUL_DIGITS = "일이삼사오육칠팔구";
 /** Small numbers are often written out in the other language. */
 const SMALL: Record<number, RegExp> = {
@@ -148,13 +148,17 @@ function figures(line: string) {
     .replace(/(?<!\d)(\d{4})\s?[./-]\s?(\d{1,2})\s?[./-]\s?(\d{1,2})(?!\d)/gu, "$1년 $2월 $3일")
     .replace(/(?<![\d.])(\d{2})\.\s?(\d{1,2})\.\s?(\d{1,2})(?!\d)/gu, "20$1년 $2월 $3일")
     .replace(/(?<![\d.])((?:19|20)\d{2})\.\s?(0?[1-9]|1[0-2])(?!\d)/gu, "$1년 $2월 ").replace(/'(\d{2})년/gu, "20$1년")
+    // "300 만 원", "2천 만 원": the unit belongs to the figure before the space.
+    .replace(/(\d)\s+(?=[십백천만억]+\s?원)/gu, "$1").replace(/(\d[십백천])\s+(?=[만억]\s?원)/gu, "$1")
     // Ranges share their unit: "3~5월", "300~350만 원", "3 to 3.5 million".
     .replace(/(\d+)(\s?[~∼-]\s?)(?=\d+월)/gu, "$1월$2")
     .replace(/(\d+(?:\.\d+)?)(\s?[~∼-]\s?)(?=\d+(?:\.\d+)?\s?([천만억조]+)\s?원)/gu, "$1$3$2")
-    .replace(/(\d+(?:\.\d+)?)(\s?(?:to|and|or|-|–)\s?)(?=\d+(?:\.\d+)?\s?(thousand|million|billion|trillion)\b)/giu, "$1 $3$2")
+    .replace(/(\d+(?:\.\d+)?)(\s?(?:to|or|-|–|(?<=\bbetween\s\d+(?:\.\d+)?\s)and)\s?)(?=\d+(?:\.\d+)?\s?(thousand|million|billion|trillion)\b)/giu, "$1 $3$2")
+    // Hours too, but not 오전 or p.m.: "오전 9시부터 6시까지" ends in the evening.
+    .replace(/(?<!\d|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s)(\d{1,2})(\s?(?:to|-|–|(?<=\bbetween\s\d{1,2}\s)and)\s?)(?=\d{1,2}(?:\s?[ap]\.?m\b|\s?o['’]clock))/giu, "$1 o'clock$2").replace(/(?<!\d)(\d{1,2})(\s?[~∼-]\s?)(?=\d{1,2}시(?!간))/gu, "$1시$2")
     .replace(/(\d)\s?M(?=\s?(?:won|KRW)\b)/gu, "$1 million")
     // Amounts in Hangul alone: "삼백만 원", "천만 원".
-    .replace(/(?<![\d일이삼사오육칠팔구십백천만억\p{Script=Hangul}])[일이삼사오육칠팔구십백천만억]*[십백천만억](?=\s?원)/gu, m => m.replace(/[일이삼사오육칠팔구]/gu, d => String(HANGUL_DIGITS.indexOf(d) + 1)).replace(/^(?=[십백천만억])/u, "1"))
+    .replace(/(?<![\d\p{Script=Hangul}])(?<!(?<!\p{Script=Hangul})(?:몇|수|여러)\s)[일이삼사오육칠팔구십백천만억]*[십백천만억](?=\s?원)/gu, m => m.replace(/[일이삼사오육칠팔구]/gu, d => String(HANGUL_DIGITS.indexOf(d) + 1)).replace(/^(?=[십백천만억])/u, "1"))
     .replace(/\bMay(?=\s(?:I|we|he|she|they|you|it|the)\b)/gu, " ").replace(MONTH, m => { months.add(MONTH_ORDER.indexOf(m.slice(0, 3)) + 1); return " "; })
     .replace(/(?<!\d)(\d{1,2})월/gu, (_, m: string) => { months.add(Number(m)); return " "; })
     .replace(/(오전|오후)?\s?(?<!\d)(\d{1,2}):(\d{2})(?!\d)(?:\s?([ap])\.?m\b\.?)?/giu, (_, ko: string | undefined, h: string, m: string, en?: string) => at(h, Number(m), ko ?? en))
