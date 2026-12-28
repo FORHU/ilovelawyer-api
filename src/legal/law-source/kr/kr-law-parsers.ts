@@ -255,6 +255,22 @@ export function decisionHitToCreateInput(hit: KrDecisionHit, tenantId: string): 
   };
 }
 
+/**
+ * A decision law.go.kr lists but doesn't hold: its precedent page forwards to the National Tax
+ * Service's 국세법령정보시스템 (taxlaw.nts.go.kr), so get_decision_text has no text for it. law.go.kr
+ * gives these the NTS's own case-number form, court-year-kind-number ("대법원-2026-두-31386",
+ * "서울중앙지방법원-2025-가소-329585"), unlike its own ("2025다220329").
+ */
+export function isNtsDecision(caseNumber: string | null | undefined): boolean {
+  return !!caseNumber && /^[가-힣]+-\d{4}-[가-힣]+-\d+$/.test(caseNumber.trim());
+}
+
+/** An NTS-held decision (isNtsDecision) marked as filled with no text, so opening it again doesn't
+ * call the MCP again; the detail page links to the NTS's page instead. */
+export function ntsDecisionDetailInput(): Prisma.LawUpdateInput {
+  return { detailFetchedAt: new Date(), keywords: [], fullText: null, fullTextFetchedAt: new Date() };
+}
+
 const SUMMARY_MAX = 600;
 
 export function decisionDetailInput(d: KrDecisionText): Prisma.LawUpdateInput {
