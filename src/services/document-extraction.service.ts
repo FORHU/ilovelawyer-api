@@ -117,6 +117,23 @@ export default class DocumentExtractionSvc {
   ): Promise<void> {
     const doc = await DocumentRepo.updateRagStatus(documentId, ragStatus, failureReason);
     DocumentExtractionSvc.emit(doc, event, ragStatus);
+    if (ragStatus === "FAILED" && doc.caseId) DocumentExtractionSvc.rereadClientIntake(doc.caseId, doc.userId);
+  }
+
+  /** A READY document re-reads a client case's overview through scheduleCasePostExtraction; a FAILED
+   * one went nowhere near it. The overview counts every file's state in its fingerprint, so a file
+   * that failed left the client's overview stale for good ("Your latest message isn't included yet")
+   * until something else happened on the case (client#443). A failure takes the same road as a READY
+   * file: the quiet period, waiting until no file on the case is still being read, and the consent
+   * check, so a bulk upload with an early failure still reads the case once at the end. Client cases
+   * only: a lawyer's case refresh counts READY files alone, which a failure doesn't change. */
+  private static rereadClientIntake(caseId: string, userId: string): void {
+    void (async () => {
+      const { default: CaseRepo } = await import("../repositories/case.repository");
+      if (!(await CaseRepo.isClientWorkspaceCase(caseId))) return;
+      const { scheduleCasePostExtraction } = await import("../queues/case-post-extraction");
+      scheduleCasePostExtraction(caseId, userId);
+    })().catch((err) => logger.warn("Client intake: re-read after a failed document couldn't start", { err, caseId }));
   }
 
   /**

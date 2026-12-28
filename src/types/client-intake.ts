@@ -140,7 +140,9 @@ export interface CaseIntake {
   /** KR only: the file isn't fully in the app's language yet. PENDING while it is being translated, FAILED
    * when that didn't work this time. Beside `status`, which says whether the file itself is up to date. */
   translation?: "PENDING" | "FAILED";
-  updates: { allowed: boolean; leftToday: number };
+  /** `budgetReached`: the case has used its AI budget (CLIENT_INTAKE_AI_BUDGET_USD), so Update would
+   * be refused (402 INTAKE_BUDGET_REACHED) and no automatic re-read starts (client#443). Never on KR. */
+  updates: { allowed: boolean; leftToday: number; budgetReached?: boolean };
   /** Overview assembled from sourced statements in this version of the intake. */
   summary: string | null;
   /** The saved case name cites a superseded fact. Use a neutral heading for the brief. */
