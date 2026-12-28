@@ -33,6 +33,7 @@ import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import DocumentRepo from "../repositories/document.repository";
 import { registerTurnDocuments } from "../services/case-document-callback-scope.service";
 import { embedText } from "./embedding";
+import { keywordChunkIdsForDocuments } from "./keyword-chunk-rank";
 import { getPresignedGetUrl } from "./s3";
 import {
   parseStructuredDataPayload,
@@ -60,17 +61,27 @@ export interface CaseDocumentGrounding {
   caseDocumentChunkIds?: string[];
 }
 
+// As many chunks as findRelevantByDocument's default, for the keyword fallback below.
+const KEYWORD_DOCUMENT_CHUNK_LIMIT = 10;
+
 /** Chunk ids to send Chat Wonder for a given (document, question) pair. Embeds the
  * user's question and ranks this document's chunks by cosine similarity — this is what
- * actually uses the `embedding` column each chunk was stored with. Falls back to every
- * chunk (unfiltered, chunkIndex order) if embedding/similarity search fails for any
- * reason — a degraded but still-correct result, never a broken chat turn. */
+ * actually uses the `embedding` column each chunk was stored with. If embedding/similarity
+ * search fails (OpenAI out of credits, a refused key, an outage), ranks the chunks by keywords
+ * (BM25, keyword-chunk-rank.ts); with no keyword match, every chunk in chunkIndex order — a
+ * degraded but still-correct result, never a broken chat turn. */
 async function relevantChunkIdsFor(caseDocumentId: string, query: string): Promise<string[]> {
   try {
     const queryEmbedding = await embedText(query);
     return await DocumentChunkRepo.findRelevantByDocument(caseDocumentId, queryEmbedding);
   } catch {
-    return DocumentChunkRepo.findIdsByDocument(caseDocumentId);
+    const keywordIds = await keywordChunkIdsForDocuments(
+      [caseDocumentId],
+      query,
+      KEYWORD_DOCUMENT_CHUNK_LIMIT,
+      KEYWORD_DOCUMENT_CHUNK_LIMIT,
+    ).catch(() => [] as string[]);
+    return keywordIds.length ? keywordIds : DocumentChunkRepo.findIdsByDocument(caseDocumentId);
   }
 }
 

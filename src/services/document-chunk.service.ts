@@ -3,7 +3,8 @@ import { redis } from "../lib/redis";
 import DocumentChunkRepo, { CHUNK_TEXT, DocumentChunkRow } from "../repositories/document-chunk.repository";
 import CaseRepo from "../repositories/case.repository";
 import HttpError from "../utils/http-error";
-import { embedText } from "../utils/embedding";
+import { embedText, isEmbeddingUnavailable } from "../utils/embedding";
+import { keywordChunkIdsForDocuments } from "../utils/keyword-chunk-rank";
 import { rank as bm25Rank } from "../utils/bm25";
 import { RagStatus } from "@prisma/client";
 import { OMIT_EMBEDDING_RANKING } from "../constants";
@@ -35,6 +36,15 @@ const FALLBACK_CHUNKS_PER_DOCUMENT = 2;
 // grounding source (relevantChunksForDocument), where the "many documents crowd out a few"
 // failure mode this plan targets doesn't apply.
 const DEFAULT_SINGLE_DOCUMENT_CHUNK_LIMIT = 20;
+// The case-wide cap on chunks picked by keyword ranking when the question can't be embedded: the
+// same 24 as the embedding search's GLOBAL_RELEVANT_CHUNK_LIMIT (document-chunk.repository).
+const KEYWORD_CASE_CHUNK_LIMIT = 24;
+
+/** Why a search fell back to keyword ranking, for the log: OpenAI out of credits or a refused key
+ * (embedding.ts's cool-down), or any other failure of the embedding search. */
+function fallbackReason(err: unknown): string {
+  return isEmbeddingUnavailable(err) ? err.reason : "embedding_search_failed";
+}
 const cacheKey = (caseDocumentId: string) => `case_document_chunks:masked:${caseDocumentId}`;
 const filterCacheKey = (filter: { caseId?: string; consultationId?: string }) =>
   filter.caseId ? `case_document_chunks:masked:case:${filter.caseId}` : `case_document_chunks:masked:consultation:${filter.consultationId}`;
@@ -232,27 +242,48 @@ export default class DocumentChunkSvc {
       // against a short or non-speech transcript. Returning no chunks made formatGroundingContext
       // emit nothing, so the model claimed no files were attached even though they were READY.
       // Fall back to each document's opening chunks so it at least knows what the files are.
-      const chunkIds = rows.length
-        ? rows.map((r) => r.id)
-        : (
-            await Promise.all(
-              readyDocIds.slice(0, FALLBACK_DOCUMENT_LIMIT).map(async (id) =>
-                (await DocumentChunkRepo.findIdsByDocument(id)).slice(0, FALLBACK_CHUNKS_PER_DOCUMENT),
-              ),
-            )
-          ).flat();
+      const chunkIds = rows.length ? rows.map((r) => r.id) : await DocumentChunkSvc.openingChunkIds(readyDocIds);
       return {
         caseDocumentIds: readyDocIds,
         // Already similarity-desc (and globally capped) from findRelevantByCase/Consultation —
         // formatGroundingContext relies on this order when filling the char budget.
         caseDocumentChunkIds: chunkIds,
       };
-    } catch {
-      return {
-        caseDocumentIds: readyDocIds,
-        caseDocumentChunkIds: [],
-      };
+    } catch (err) {
+      // The question couldn't be embedded or searched (OpenAI out of credits, a refused key, an
+      // outage). Rank the same documents' chunks by keywords instead, so the turn is still grounded
+      // in excerpts; with no keyword match, each document's opening chunks, as above.
+      try {
+        const keywordIds = await keywordChunkIdsForDocuments(readyDocIds, query, perDocumentFloor, KEYWORD_CASE_CHUNK_LIMIT);
+        logger.warn("Case search: ranked by keywords (BM25), embedding search unavailable", {
+          reason: fallbackReason(err),
+          documents: readyDocIds.length,
+          chunks: keywordIds.length,
+        });
+        return {
+          caseDocumentIds: readyDocIds,
+          caseDocumentChunkIds: keywordIds.length ? keywordIds : await DocumentChunkSvc.openingChunkIds(readyDocIds),
+        };
+      } catch (keywordErr) {
+        logger.error("Case search: keyword fallback failed too", { reason: fallbackReason(err), keywordErr });
+        return {
+          caseDocumentIds: readyDocIds,
+          caseDocumentChunkIds: [],
+        };
+      }
     }
+  }
+
+  /** Each document's opening chunks, for a turn no ranking matched: the model at least learns what
+   * the files are. */
+  private static async openingChunkIds(readyDocIds: string[]): Promise<string[]> {
+    return (
+      await Promise.all(
+        readyDocIds.slice(0, FALLBACK_DOCUMENT_LIMIT).map(async (id) =>
+          (await DocumentChunkRepo.findIdsByDocument(id)).slice(0, FALLBACK_CHUNKS_PER_DOCUMENT),
+        ),
+      )
+    ).flat();
   }
 
   /** Rank chunks for one READY document (same shape as case/consultation helpers). */
@@ -268,7 +299,20 @@ export default class DocumentChunkSvc {
       const queryEmbedding = await embedText(query);
       const chunkIds = await DocumentChunkRepo.findRelevantByDocument(caseDocumentId, queryEmbedding, limit);
       return { caseDocumentIds: chunkIds.length ? [caseDocumentId] : [], caseDocumentChunkIds: chunkIds };
-    } catch {
+    } catch (err) {
+      // As in relevantChunksForScope: keyword ranking when the question can't be embedded, then
+      // the document's first chunks when no keyword matches.
+      const keywordIds = await keywordChunkIdsForDocuments([caseDocumentId], query, limit, limit).catch((keywordErr) => {
+        logger.error("Document search: keyword fallback failed too", { reason: fallbackReason(err), keywordErr });
+        return [] as string[];
+      });
+      if (keywordIds.length) {
+        logger.warn("Document search: ranked by keywords (BM25), embedding search unavailable", {
+          reason: fallbackReason(err),
+          chunks: keywordIds.length,
+        });
+        return { caseDocumentIds: [caseDocumentId], caseDocumentChunkIds: keywordIds };
+      }
       const chunkIds = await DocumentChunkRepo.findIdsByDocument(caseDocumentId);
       return {
         caseDocumentIds: chunkIds.length ? [caseDocumentId] : [],
