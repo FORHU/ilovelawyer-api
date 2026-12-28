@@ -16,6 +16,8 @@ import {
   attachItemSources,
   pickStrategy,
   strategyNeedsRetry,
+  pickKeyDates,
+  wrongLanguageKeyDates,
 } from "../utils/case-strategy-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import CaseTimelineSvc from "./case-timeline.service";
@@ -129,13 +131,19 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     // blank. Whatever the first reply did get right is kept; the retry only fills the gaps. This
     // is a second full round-trip — the likeliest place for a slow run to double its own latency,
     // hence the explicit timing.
+    // A key date titled in another language than the one asked for (a KR case read in English
+    // given Korean titles, ilovelawyer-api#920) counts as incomplete too: the titles go straight
+    // onto the client's timeline.
     let datesRetryMs: number | null = null;
-    if (parsed && (parsed.dates === undefined || strategyNeedsRetry(parsed))) {
+    const wrongLanguageDates = wrongLanguageKeyDates(parsed?.dates, replyLanguage);
+    if (parsed && (parsed.dates === undefined || strategyNeedsRetry(parsed) || wrongLanguageDates > 0)) {
       logger.warn("Chat Wonder case strategy reply: incomplete, retrying once", {
         caseId,
         datesMissing: parsed.dates === undefined,
         strategyMissing: parsed.strategy === undefined,
         strategyEmpty: parsed.strategy?.length === 0,
+        wrongLanguageDates,
+        replyLanguage,
       });
       const tRetryStart = Date.now();
       try {
@@ -146,7 +154,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
           parsed = {
             strategy: pickStrategy(parsed.strategy, retryParsed.strategy),
             todos: parsed.todos ?? retryParsed.todos,
-            dates: parsed.dates ?? retryParsed.dates,
+            dates: pickKeyDates(parsed.dates, retryParsed.dates, replyLanguage),
           };
         }
       } catch (err) {
@@ -196,6 +204,13 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     } else {
       if (parsed.dates.length === 0 && ready.length > 0) {
         logger.warn("Chat Wonder case strategy: DATES block parsed but empty", { caseId, readyCount: ready.length });
+      }
+      // Still in the wrong language after the retry: saved all the same, since a dated event from the
+      // documents is worth more on the timeline than its title's language, and the next run titles it
+      // again. Logged so it shows up.
+      const stillWrong = wrongLanguageKeyDates(parsed.dates, replyLanguage);
+      if (stillWrong) {
+        logger.warn("Chat Wonder case strategy: key date titles not in the requested language", { caseId, replyLanguage, count: stillWrong, total: parsed.dates.length });
       }
       const dates = attachKeyDateDocuments(parsed.dates, ready);
       const unsourced = dates.filter((d) => !d.documentId).length;
