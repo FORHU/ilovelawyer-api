@@ -3,6 +3,9 @@ import prisma from "../lib/prisma";
 import CaseAccess from "../utils/case-access";
 import { scopeWhere, type Workspace } from "../utils/workspace";
 
+/** findForMatter: the caller can open the matter, and no client is linked to it. */
+export const UNLINKED = "UNLINKED" as const;
+
 const WITH_PEOPLE = {
   author: { select: { id: true, name: true, username: true } },
   document: { select: { id: true, name: true, userId: true, createdAt: true, user: { select: { name: true, username: true } } } },
@@ -44,13 +47,17 @@ export default class EngagementMessageRepo {
     return threadOf(requestId, { lawyerId }, { claimedAt: "desc" });
   }
 
+  /** The client thread linked to the lawyer's matter. UNLINKED when the caller can open the matter
+   * but no client claim is linked to it (a case they made, or a portfolio copy); null when they
+   * can't open it, or the link is ambiguous or doesn't check out (FORHU/ilovelawyer-app#1211). */
   static async findForMatter(ws: Workspace, caseId: string) {
     if (ws.guest) return null;
     const matter = await prisma.case.findFirst({
       where: { id: caseId, status: "ACTIVE", ...scopeWhere(ws), ...CaseAccess.visibleWhere(ws.userId) },
       select: { copiedFromCaseId: true },
     });
-    if (!matter?.copiedFromCaseId) return null;
+    if (!matter) return null;
+    if (!matter.copiedFromCaseId) return UNLINKED;
 
     // Test uniqueness before applying participant or request filters. Even a caller
     // who supplies a claim ID cannot disambiguate a multiply-linked matter.
@@ -66,6 +73,7 @@ export default class EngagementMessageRepo {
         } },
       },
     });
+    if (links.length === 0) return UNLINKED;
     if (links.length !== 1) return null;
     const { request, ...claim } = links[0];
     if (claim.lawyer.id !== ws.userId || claim.lawyer.role !== "LAWYER" || claim.organizationId !== ws.organizationId ||
