@@ -1,4 +1,4 @@
-import DocumentChunkRepo from "../repositories/document-chunk.repository";
+import DocumentChunkRepo, { type VectorSet } from "../repositories/document-chunk.repository";
 import { BM25 } from "./bm25";
 
 /**
@@ -52,7 +52,7 @@ export function keywordRankedChunkIds(
 
 /** The embedding search's chunk ids, plus keyword picks from any of `documentIds` that still has
  * chunks without a vector (indexed while OpenAI embeddings were unavailable, not yet reached by
- * the backfill). The vector search can't see those chunks, so without this a document uploaded
+ * the backfill), in the vector set `set` that was searched. The vector search can't see those chunks, so without this a document uploaded
  * during an outage would be left out of chat while the rest of the case is searched by meaning.
  * One cheap query when every document is embedded. */
 export async function withKeywordPicksForUnembedded(
@@ -61,8 +61,9 @@ export async function withKeywordPicksForUnembedded(
   query: string,
   perDocumentFloor: number,
   limit: number,
+  set: VectorSet = "openai",
 ): Promise<string[]> {
-  const missing = await DocumentChunkRepo.findIdsWithMissingEmbeddings([...documentIds]);
+  const missing = await DocumentChunkRepo.findIdsWithMissingEmbeddings([...documentIds], undefined, set);
   if (!missing.size) return [...vectorIds];
   const picks = await keywordChunkIdsForDocuments(documentIds.filter((id) => missing.has(id)), query, perDocumentFloor, limit);
   const seen = new Set(vectorIds);

@@ -2532,6 +2532,9 @@ model CaseDocumentChunk {
   charCount      Int
   pageNumber     Int?
   embedding      Unsupported("vector(1536)")?
+  /// Cohere Embed v4 on Bedrock: the second vector set, searched only while OpenAI embeddings are
+  /// unavailable (src/utils/bedrock-embedding.ts). Never compared with `embedding`.
+  embeddingBedrock Unsupported("vector(1536)")?
   createdAt      DateTime                     @default(now())
 
   caseDocument Document @relation(fields: [caseDocumentId], references: [id], onDelete: Cascade)
@@ -2972,6 +2975,8 @@ model TranscriptionChunk {
   chunkText       String
   charCount       Int
   embedding       Unsupported("vector(1536)")?
+  /// Cohere Embed v4 on Bedrock, as CaseDocumentChunk.embeddingBedrock.
+  embeddingBedrock Unsupported("vector(1536)")?
   createdAt       DateTime                     @default(now())
 
   transcription Transcription @relation(fields: [transcriptionId], references: [id], onDelete: Cascade)

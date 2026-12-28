@@ -34,6 +34,7 @@ import DocumentRepo from "../repositories/document.repository";
 import { registerTurnDocuments } from "../services/case-document-callback-scope.service";
 import { embedText } from "./embedding";
 import { keywordChunkIdsForDocuments, withKeywordPicksForUnembedded } from "./keyword-chunk-rank";
+import { bedrockDocumentChunkIds } from "./bedrock-search";
 import { getPresignedGetUrl } from "./s3";
 import {
   parseStructuredDataPayload,
@@ -78,6 +79,9 @@ async function relevantChunkIdsFor(caseDocumentId: string, query: string): Promi
     return await withKeywordPicksForUnembedded(vectorIds, [caseDocumentId], query, KEYWORD_DOCUMENT_CHUNK_LIMIT, KEYWORD_DOCUMENT_CHUNK_LIMIT)
       .catch(() => vectorIds);
   } catch {
+    // Bedrock embeddings when they're on (bedrock-search.ts), then keywords.
+    const bedrockIds = await bedrockDocumentChunkIds(caseDocumentId, query, KEYWORD_DOCUMENT_CHUNK_LIMIT);
+    if (bedrockIds?.length) return bedrockIds;
     const keywordIds = await keywordChunkIdsForDocuments(
       [caseDocumentId],
       query,
