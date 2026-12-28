@@ -1,7 +1,6 @@
 import type { AudioOverviewLanguage } from "@prisma/client";
 import { maskForAi } from "./personal-number-mask";
 import type { DraftRequest } from "../types/draft-request";
-import { maskResidentNumbers } from "./kr-resident-number";
 import type { CaseDamagesChatContext } from "../services/damage-claim.service";
 import axios from "axios";
 import WebSocket from "ws";

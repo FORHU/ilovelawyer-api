@@ -4333,6 +4333,8 @@ model AiRedactionCount {
   @@index([consultationId])
   @@index([messageId])
   @@index([userId])
+}
+
 enum SavedPromptScope {
   PERSONAL
   FIRM
