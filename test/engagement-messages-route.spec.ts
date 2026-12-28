@@ -145,6 +145,27 @@ describe("engagement thread (#517)", () => {
       expect(await prisma.engagementMessage.count({ where: { claimId } })).to.equal(0);
     });
 
+    it("answers null, not 404, for an open case with no client, and 404 for one the lawyer can't open (#1211)", async () => {
+      const ownId = crypto.randomUUID();
+      const copyId = crypto.randomUUID();
+      await prisma.case.createMany({ data: [
+        { id: ownId, caseName: "Lawyer-made matter", userId: lawyerId },
+        { id: copyId, caseName: "Portfolio copy", userId: lawyerId, copiedFromCaseId: caseId },
+      ] });
+      try {
+        for (const id of [ownId, copyId]) {
+          const empty = await lookup(id).expect(200).expect("Cache-Control", "private, no-store");
+          expect(empty.body).to.equal(null);
+          await lookup(id, otherLawyerId).expect(404);
+          await lookup(id, clientId).expect(404);
+        }
+        await lawyer.list().query({ caseId: ownId, claimId }).expect(404);
+        await lookup().expect(200);
+      } finally {
+        await prisma.case.deleteMany({ where: { id: { in: [ownId, copyId] } } });
+      }
+    });
+
     it("rejects guessed matters, other participants, mismatched tenants and ambiguous links", async () => {
       await lookup(crypto.randomUUID()).expect(404);
       await lookup(matterId, otherLawyerId).expect(404);

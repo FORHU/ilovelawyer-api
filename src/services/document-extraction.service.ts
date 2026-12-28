@@ -11,7 +11,7 @@ import { TRANSCRIBE_JOB_FAILED, transcribeS3Media } from "./transcription.servic
 import { isRecording, RECORDING_LANGUAGES, RECORDINGS_CATEGORY } from "../utils/recording";
 import { isTenantCode } from "../types/tenant-code";
 import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
-import { embedTexts, isRateLimit } from "../utils/embedding";
+import { embeddingsPaused, embedTexts, isEmbeddingUnavailable, isRateLimit } from "../utils/embedding";
 import { categorizeDocument, describeImage, extractEvidenceFacts } from "../utils/chatWonder";
 import FolderSvc from "./folder.service";
 import { VISION_FALLBACK_MAX_BYTES } from "../utils/ocr";
@@ -168,6 +168,15 @@ export default class DocumentExtractionSvc {
       // and nothing leaves; ConsentSvc.set queues it again once they agree.
       if (doc.userId && !(await ConsentSvc.mayRunAi(doc.userId))) {
         logger.info("Document extraction: held, the owner hasn't consented to the AI reading it", { documentId, userId: doc.userId });
+        if (doc.ragStatus !== "PENDING") await DocumentRepo.updateRagStatus(documentId, "PENDING");
+        return;
+      }
+
+      // OpenAI embeddings are unavailable right now (no credits or a refused key; embedding.ts's
+      // cool-down). Reading the file again would only fail at the embedding step after paying for
+      // OCR, so the document waits as PENDING and the sweep picks it up once the cool-down ends.
+      if (embeddingsPaused()) {
+        logger.info("Document extraction: held, OpenAI embeddings are unavailable", { documentId });
         if (doc.ragStatus !== "PENDING") await DocumentRepo.updateRagStatus(documentId, "PENDING");
         return;
       }
@@ -515,9 +524,10 @@ export default class DocumentExtractionSvc {
           logger.error("Failed to delete partial chunks after extraction error", { cleanupErr, documentId });
         });
       }
-      // 429 is transient — leave PENDING so the next boot/retry can embed instead of
-      // permanently skipping RAG for this document.
-      const ragStatus = isRateLimit(err) ? "PENDING" : "FAILED";
+      // A rate limit is transient, and so is OpenAI running out of credits or refusing the key
+      // (EmbeddingUnavailableError) once someone tops up or fixes it — leave PENDING so the sweep
+      // embeds it later instead of permanently skipping RAG for this document.
+      const ragStatus = isRateLimit(err) || isEmbeddingUnavailable(err) ? "PENDING" : "FAILED";
       await DocumentExtractionSvc.setStatus(
         documentId,
         ragStatus,

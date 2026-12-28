@@ -5,6 +5,7 @@ import type { Request, Response } from "express";
 import prisma from "../lib/prisma";
 import { approvalPermissions, krSharingVersion } from "../markets/kr/consultation";
 import CaseAccess from "../utils/case-access";
+import { scopeWhere, type WorkspaceScope } from "../utils/workspace";
 import { contentDisposition } from "../utils/content-disposition";
 import HttpError from "../utils/http-error";
 import { clientEvidenceWithdrawalEnabled, studioOutlookEnabled, supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
@@ -422,7 +423,11 @@ export default class EngagementEvidenceSvc {
     return { items: rows.filter(row => row !== null), nextCursor: shares.length > limit ? page.at(-1)?.id : null };
   }
 
-  static async listForMatter(actor: EvidenceActor, matterId: string, limit: number, cursor?: string) {
+  /** The client's files shared into the lawyer's matter, for Studio. `engaged: false` with no
+   * items when the lawyer can open the matter but no client is engaged on it, so Studio stops
+   * polling; 404 when they can't open it, or the engagement doesn't check out
+   * (FORHU/ilovelawyer-app#1211). */
+  static async listForMatter(actor: EvidenceActor & WorkspaceScope, matterId: string, limit: number, cursor?: string) {
     if (actor.side !== "LAWYER") throw notFound();
     const claims = await prisma.clientRequestClaim.findMany({
       where: {
@@ -432,6 +437,19 @@ export default class EngagementEvidenceSvc {
       select: { id: true, requestId: true },
       take: 2,
     });
+    if (claims.length === 0) {
+      // A matter with any client claim on it (a closed or not-yet-engaged one included) keeps its
+      // 404, so the existing withdrawal and close rules stand.
+      const [matter, linked] = await Promise.all([
+        prisma.case.findFirst({
+          where: { id: matterId, status: "ACTIVE", ...scopeWhere(actor), ...CaseAccess.visibleWhere(actor.userId) },
+          select: { id: true },
+        }),
+        prisma.clientRequestClaim.count({ where: { lawyerCaseId: matterId } }),
+      ]);
+      if (!matter || linked > 0) throw notFound();
+      return { items: [], nextCursor: null, engaged: false };
+    }
     if (claims.length !== 1) throw notFound();
     const claim = claims[0];
     const engagement = await activeEngagement(actor, claim.requestId, claim.id);
@@ -456,6 +474,7 @@ export default class EngagementEvidenceSvc {
     return {
       items: rows.flatMap(row => row?.availability === "available" ? [{ ...row, requestId: engagement.id }] : []),
       nextCursor: revisions.length > limit ? page.at(-1)?.revisionId : null,
+      engaged: true,
     };
   }
 
