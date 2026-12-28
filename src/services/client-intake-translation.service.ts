@@ -123,7 +123,8 @@ ${JSON.stringify(numbered)}`;
   }
 }
 
-function batches(lines: string[]): string[][] {
+/** `lines` split into what one AI call takes. */
+export function batches(lines: string[]): string[][] {
   const all: string[][] = [];
   let size = 0;
   for (const line of lines) {

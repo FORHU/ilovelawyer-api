@@ -1,5 +1,7 @@
+import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { openMessages } from "../utils/message-content";
+import type { StepTranslations, TranslationLanguage } from "../utils/trace-translation";
 
 export interface TraceEventInsert {
   /** Null for a run that belongs to a pane, not a chat. */
@@ -13,6 +15,8 @@ export interface TraceEventInsert {
   sessionId: string;
   type: string;
   summary: string;
+  summaryLanguage?: string | null;
+  translations?: StepTranslations;
   createdAt: Date;
 }
 
@@ -62,8 +66,18 @@ export default class TraceRepo {
     return prisma.consultationTraceEvent.findMany({
       where: { caseId, turnId, seq: { gt: afterSeq } },
       orderBy: { seq: "asc" },
-      select: { seq: true, type: true, summary: true, userId: true, createdAt: true },
+      select: { id: true, seq: true, type: true, summary: true, summaryLanguage: true, translations: true, userId: true, createdAt: true },
     });
+  }
+
+  /** Adds each step's text in `language` to its row, beside any other language already there. */
+  static async saveTranslations(language: TranslationLanguage, texts: ReadonlyMap<string, string>): Promise<void> {
+    if (texts.size === 0) return;
+    await prisma.$executeRaw`
+      UPDATE "ConsultationTraceEvent" AS e
+      SET "translations" = COALESCE(e."translations", '{}'::jsonb) || jsonb_build_object(${language}::text, t.text)
+      FROM (VALUES ${Prisma.join([...texts].map(([id, text]) => Prisma.sql`(${id}::text, ${text}::text)`))}) AS t(id, text)
+      WHERE e."id" = t.id`;
   }
 
   /** Display data for the pane's turn headers: what was asked (the user Message's text) and
