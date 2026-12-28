@@ -76,6 +76,7 @@ function turnMessages(turn: ClientConversationTurn) {
       role: "assistant",
       replyToId: turn.id,
       replyNeedsRetry: turn.replyNeedsRetry,
+      replyUnavailable: turn.replyUnavailable,
       text: answer.content,
       documentIds: [],
       suggestions: answer.suggestions,
@@ -85,6 +86,17 @@ function turnMessages(turn: ClientConversationTurn) {
     },
   ];
 }
+
+/** The recorded note of each turn filed in this case whose reply couldn't be written. The note is never
+ * copied into the case (#926), so it is shown from the turn itself, right after the client's message. */
+export function recordedNotes(turns: ClientConversationTurn[], caseId: string, onCase: Set<string>) {
+  return turns
+    .filter(t => t.filedCaseId === caseId && t.replyUnavailable && onCase.has(t.id) && !onCase.has(t.replyId))
+    .flatMap(t => turnMessages(t).flatMap(m => "replyToId" in m ? [m] : []));
+}
+
+/** A recorded note says nothing about the case, so it is never history for a model to read (#926). */
+const spoken = (m: object) => !("replyUnavailable" in m && m.replyUnavailable);
 
 export async function conversationState(scope: Scope, id: string, viewCaseId?: string, includeHistoricalChoices = false) {
   const row = await ownConversation(scope, id);
@@ -112,8 +124,10 @@ export async function conversationState(scope: Scope, id: string, viewCaseId?: s
   const caseDrafts = new Map(turns.filter(t => t.filedCaseId === viewCaseId && t.filedDraft).map(t => [t.replyId, t.filedDraft]));
   const filedAnswers = new Map(turns.filter(t => t.filedCaseId === viewCaseId).map(t => [t.replyId, t]));
   const visible = new Set(recorded.map((m) => m.id));
+  const notes = viewCaseId ? recordedNotes(turns, viewCaseId, new Set(legacy.map(m => m.id))) : [];
   const messages = [
     ...recorded,
+    ...notes,
     ...legacy
       .filter((m) => (m.role === "user" || m.role === "assistant") && !visible.has(m.id))
       .map((m) => ({
@@ -122,6 +136,7 @@ export async function conversationState(scope: Scope, id: string, viewCaseId?: s
         text: m.content,
         replyToId: filedAnswers.get(m.id)?.id,
         replyNeedsRetry: filedAnswers.get(m.id)?.replyNeedsRetry ?? false,
+        replyUnavailable: false,
         documentIds: m.documentIds,
         suggestions: m.suggestions,
         draft: openIntakeField(caseDrafts.get(m.id) ?? null, draftLabel),
@@ -234,7 +249,8 @@ async function fileTurns(tx: Db, scope: Scope, caseId: string, turns: ClientConv
     } });
     const applied = await fileConversationEdits(tx, scope, caseId, t.id, t.corrections);
     if (onFiled) await onFiled(t, applied);
-    const copyAnswer = includeReplies && approval.full;
+    // The recorded note is never part of the case, so it never reaches the story or its facts (#926).
+    const copyAnswer = includeReplies && approval.full && !t.replyUnavailable;
     const answer = copyAnswer && onFiled ? await tx.clientConversationTurn.findUniqueOrThrow({ where: { id: t.id } }) : t;
     if (copyAnswer) await tx.intakeMessage.create({ data: {
       id: t.replyId, caseId, role: "assistant", content: answer.reply, suggestions: answer.suggestions,
@@ -327,7 +343,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   // case-visible history and attachments. Unattached account uploads are never implicit evidence.
   const available = ownedDocuments.filter(d => d.caseId === state.caseId && d.caseId !== null || docIds.includes(d.id));
   const caseView = state.caseId ? await conversationState(scope, id, state.caseId, true) : null;
-  const history = (caseView?.messages ?? candidateHistory).filter(m => m.id !== input.id && (m.text || m.documentIds.length)).slice(-80)
+  const history = (caseView?.messages ?? candidateHistory).filter(m => m.id !== input.id && spoken(m) && (m.text || m.documentIds.length)).slice(-80)
     .map(m => ({ id: m.id, role: m.role, text: m.text, draft: m.draft, documentIds: m.documentIds }));
   const intake = state.caseId ? await ClientIntakeSvc.get(scope.workspace, state.caseId) : null;
   const facts = intake ? intakeFacts(intake) : undefined;
@@ -357,7 +373,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   // Private chat can refer back to earlier questions and replies. This context is only used
   // after the filing decision, and a reply that reads it is never copied into a case.
   const earlierMessages = state.messages.filter(m => !prior || m.createdAt < prior.createdAt);
-  const accountHistory = earlierMessages.slice(-80).map(m => ({ id: m.id, role: m.role, text: m.text, draft: m.draft, documentIds: m.documentIds }));
+  const accountHistory = earlierMessages.filter(spoken).slice(-80).map(m => ({ id: m.id, role: m.role, text: m.text, draft: m.draft, documentIds: m.documentIds }));
   // Previous account attachments are useful in private chat, including when this same
   // turn opens a case. They are never added to the filing decision or the selected IDs.
   const suppliedIds = new Set(earlierMessages.filter(m => m.role === "user").flatMap(m => m.documentIds));
@@ -400,10 +416,18 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
           where: { id: prior.replyId, caseId: prior.filedCaseId, parentMessageId: prior.id, role: "assistant" },
           data: { content: reply, suggestions },
         }) : null;
+        // A recorded note was never copied into the case (#926). A reply written now from the case alone
+        // goes in its place, as fileTurns would have copied it.
+        const added = !!copied && !copied.count && prior.replyUnavailable && !accountContext &&
+          !!storedScope(prior.filingScope, opened(prior.text), prior.documentIds)?.full;
+        if (added) await tx.intakeMessage.create({ data: {
+          id: prior.replyId, caseId: prior.filedCaseId!, role: "assistant", content: reply, suggestions,
+          parentMessageId: prior.id, createdAt: new Date(prior.createdAt.getTime() + 1),
+        } });
         const draftNeedsRetry = !!revised.incompleteDraft && !prior.draft;
         await tx.clientConversationTurn.update({ where: { id: prior.id },
-          data: { reply, suggestions, replyNeedsRetry: draftNeedsRetry, draftNeedsRetry, ...(!prior.draft && { draft }),
-            ...(copied?.count && !prior.filedDraft ? { filedDraft: draft } : {}) } });
+          data: { reply, suggestions, replyNeedsRetry: draftNeedsRetry, replyUnavailable: false, draftNeedsRetry, ...(!prior.draft && { draft }),
+            ...((copied?.count || added) && !prior.filedDraft ? { filedDraft: draft } : {}) } });
       });
     }
     return turnResult(scope, id, input.id, viewCaseId);
@@ -514,6 +538,11 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
     if (!assessment?.correctionRequested && !(rejected && answerUnavailable)) return;
     const receipt = appliedReceipt(scope, context, edits, !!assessment?.correctionRequested);
     if (!receipt) return;
+    // With no reply the client sees only the recorded note (#926). The receipt opens the reply once one is written.
+    if (answerUnavailable) {
+      await tx.clientConversationTurn.update({ where: { id: turn.id }, data: { appliedReceipt: sealIntakeMessageContent(receipt) } });
+      return;
+    }
     const content = sealIntakeMessageContent(redact(scope, [receipt, proposal.reply].join("\n\n")));
     await tx.clientConversationTurn.update({ where: { id: turn.id }, data: { reply: content, appliedReceipt: sealIntakeMessageContent(receipt) } });
   }
@@ -570,6 +599,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
         text: sealIntakeMessageContent(text),
         reply: sealIntakeMessageContent(redact(scope, proposal.reply)),
         replyNeedsRetry,
+        replyUnavailable: answerUnavailable,
         draftNeedsRetry,
         replyLanguage: input.language,
         suggestions: sealIntakeSuggestions(proposal.suggestions.map((s) => redact(scope, s))),

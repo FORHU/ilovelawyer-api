@@ -267,13 +267,16 @@ export function conversationLanguage(scope: Scope, context: AnswerContext) {
     languageOf(context.latest.text, scope.workspace.tenantCode);
 }
 
+/** What the client sees when no reply could be written: only that their message (and its files) was
+ * kept, since the turn is saved. Never part of the story: it isn't copied into a case (#926). */
+export const RECORDED_NOTES = {
+  en: "Your message has been recorded.",
+  ko: "메시지가 기록되었어요.",
+  tl: "Naitala na ang mensahe mo.",
+} as const;
+
 export function unavailableAnswer(scope: Scope, context: AnswerContext): Spoken {
-  const replies = {
-    en: "Your message is in the conversation. I couldn’t verify a reply this time. I can’t give legal advice, but a lawyer can tell you where you stand.",
-    ko: "말씀하신 내용은 대화에 남아 있어요. 이번에는 답변을 확인하지 못했어요. 저는 법률 자문을 드릴 수 없지만, 변호사에게 물어보면 지금 상황을 정확히 알 수 있어요.",
-    tl: "Nasa usapan ang mensahe mo. Hindi ko napatunayan ang sagot sa pagkakataong ito. Hindi ako makapagbibigay ng payong legal, pero masasabi sa iyo ng abogado kung ano ang kalagayan mo.",
-  };
-  return { reply: replies[conversationLanguage(scope, context)], draft: null, suggestions: [] };
+  return { reply: RECORDED_NOTES[conversationLanguage(scope, context)], draft: null, suggestions: [] };
 }
 
 export function appliedReceipt(scope: Scope, context: AnswerContext, edits: FactEdit[], requested: boolean): string {

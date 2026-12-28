@@ -1,7 +1,7 @@
 import { visibleIntakeReplies } from "../utils/intake-reply-choices";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
-import { openConversation, sendConversationTurn, unfiledCaseMessages, type TurnStep } from "./client-conversation.service";
+import { openConversation, recordedNotes, sendConversationTurn, unfiledCaseMessages, type TurnStep } from "./client-conversation.service";
 import { randomUUID } from "crypto";
 import prisma from "../lib/prisma";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
@@ -68,30 +68,39 @@ export default class IntakeChatSvc {
   static async listMessages(workspace: ClientWorkspace, userId: string, caseId: string, includeAccount = false) {
     const messages = await IntakeChatRepo.listByCase(caseId, prisma, true);
     const visible = messages.filter((m) => m.role === "user" || m.role === "assistant");
+    // A turn with no reply has only its recorded note, which isn't in the case: it follows the client's message (#926).
+    const unanswered = await prisma.clientConversationTurn.findMany({ where: { filedCaseId: caseId, replyUnavailable: true } });
+    const notes = new Map(recordedNotes(unanswered, caseId, new Set(visible.map(m => m.id))).map(n => [n.replyToId, n]));
     return {
       replying: visible.some((m) => m.role === "user" && m.replyStatus === "PENDING"),
-      messages: visible.map((m) => {
-        // audioKey (the client's own recording) on a user turn, replyAudioKey (the Polly
-        // synthesis) on its assistant reply — never both on the same row. Inline disposition: it's
-        // played in the chat, never offered as a download.
-        const audioKey = m.role === "user" ? m.audioKey : m.replyAudioKey;
-        return {
-          id: m.id,
-          role: m.role === "user" ? ("user" as const) : ("ai" as const),
-          text: m.content,
-          replyStatus: m.role === "user" ? m.replyStatus : null,
-          // Document names/status aren't resolved inline here (IntakeMessage carries only ids, no
-          // relation like Message.documents) — the frontend already has a document-list endpoint
-          // for a case; resolve names there rather than duplicating that join on every message read.
-          documentIds: m.role === "user" ? m.documentIds : [],
-          // #158: tappable reply suggestions for THIS question — never on the user's own turn.
-          suggestions: m.role === "assistant" ? visibleIntakeReplies(m.suggestions) : [],
-          audioUrl: audioKey ? getProxyFileUrl(audioKey, { disposition: "inline" }) : null,
-          createdAt: m.createdAt,
-        };
+      messages: visible.flatMap((m) => {
+        const note = m.role === "user" ? notes.get(m.id) : undefined;
+        return note ? [shown(m), { id: note.id, role: "ai" as const, text: note.text, replyStatus: null, documentIds: [],
+          suggestions: [], audioUrl: null, createdAt: note.createdAt, replyUnavailable: true }] : [shown(m)];
       }),
       ...(includeAccount && { accountMessages: await unfiledCaseMessages({ workspace, userId }, caseId) }),
     };
+    function shown(m: (typeof visible)[number]) {
+      // audioKey (the client's own recording) on a user turn, replyAudioKey (the Polly
+      // synthesis) on its assistant reply — never both on the same row. Inline disposition: it's
+      // played in the chat, never offered as a download.
+      const audioKey = m.role === "user" ? m.audioKey : m.replyAudioKey;
+      return {
+        id: m.id,
+        role: m.role === "user" ? ("user" as const) : ("ai" as const),
+        text: m.content,
+        replyStatus: m.role === "user" ? m.replyStatus : null,
+        // Document names/status aren't resolved inline here (IntakeMessage carries only ids, no
+        // relation like Message.documents) — the frontend already has a document-list endpoint
+        // for a case; resolve names there rather than duplicating that join on every message read.
+        documentIds: m.role === "user" ? m.documentIds : [],
+        // #158: tappable reply suggestions for THIS question — never on the user's own turn.
+        suggestions: m.role === "assistant" ? visibleIntakeReplies(m.suggestions) : [],
+        audioUrl: audioKey ? getProxyFileUrl(audioKey, { disposition: "inline" }) : null,
+        createdAt: m.createdAt,
+        replyUnavailable: false,
+      };
+    }
   }
 
   /** Queue the original account input. The case holds a neutral reservation until filing review commits. */
@@ -268,7 +277,8 @@ export default class IntakeChatSvc {
       const privateAnswer = result.accountMessages.find(m => m.role === "assistant");
       if (job.audioS3Key) {
         emit("chat:voice-transcribed");
-        if (answer) {
+        // A recorded note isn't in the case and isn't read aloud (#926).
+        if (answer && !("replyUnavailable" in answer && answer.replyUnavailable)) {
           try {
             const audio = await synthesizeSpeechToBuffer(toSpeechPlainText(answer.text));
             const key = "voice-messages/" + caseId + "/" + answer.id + "-reply.mp3";
