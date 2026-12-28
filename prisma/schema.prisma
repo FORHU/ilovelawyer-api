@@ -779,6 +779,12 @@ model MessageGeneratedDocument {
   fileId       String
   documentType String?
   documentName String?
+  // The draft's own text (markdown) and the format it was rendered in, kept so a draft can be
+  // read back after rendering (PH lawyer features plan, task 11.3). Null on drafts saved before.
+  content      String?  @db.Text
+  format       String?
+  // The "Draft a document" template it was asked for (constants/drafting-templates.ts), if any.
+  templateKey  String?
   createdAt    DateTime @default(now())
 
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)

@@ -507,7 +507,7 @@ export default class ChatRepo {
 
   static async saveGeneratedDocument(
     messageId: string,
-    data: { fileId: string; documentType?: string; documentName?: string },
+    data: { fileId: string; documentType?: string; documentName?: string; content?: string | null; format?: string | null; templateKey?: string | null },
   ) {
     return prisma.messageGeneratedDocument.create({ data: { messageId, ...data } });
   }

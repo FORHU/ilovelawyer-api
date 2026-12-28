@@ -190,6 +190,7 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "GET /admin/audit-log/export": ["export.audit_log"],
   "POST /law/:lawId/citations/expand": AI_RUN,
   "POST /my-cases/": CASE_FEED,
+  "POST /my-cases/:caseId/drafts": AI_RUN,
   "POST /saved-prompts/": { exempt: "Saves a reusable chat prompt (title and text) — firm content, not client-matter access; the activity log records it" },
   "PATCH /saved-prompts/:id": { exempt: "Edits, shares or unshares a saved prompt — firm content, not client-matter access; the activity log records it" },
   "POST /saved-prompts/:id/archive": { exempt: "Archives a saved prompt (kept, hidden) — firm content, not client-matter access; the activity log records it" },

@@ -1,4 +1,5 @@
 import type { AudioOverviewLanguage } from "@prisma/client";
+import type { DraftRequest } from "../types/draft-request";
 import { maskForAi } from "./personal-number-mask";
 import type { CaseDamagesChatContext } from "../services/damage-claim.service";
 import axios from "axios";
@@ -781,6 +782,9 @@ function streamChatWonderMessageOnce(
      * whose extra runs reliably longer than the generic budget (AudioOverviewSvc's
      * AUDIO_OVERVIEW_WAIT_MS; see its comment for the measured timings behind that number). */
     structuredDataWaitMs?: number;
+    /** Sent as `draft_request`: the "Draft a document" menu's request (DraftingSvc.request). chat-wonder
+     * forces its tool on the first model call. A chat-wonder build that doesn't know the field drops it. */
+    draftRequest?: DraftRequest;
   },
 ): Promise<ChatWonderStreamResult> {
   userInput = maskForAi(userInput, tenantCode);
@@ -946,6 +950,7 @@ function streamChatWonderMessageOnce(
             mind_map_requested?: boolean;
             case_mind_map_context?: string;
             skip_legal_verify?: boolean;
+            draft_request?: Pick<DraftRequest, "tool" | "document_type" | "pleading_type">;
             case_damages?: unknown;
             trace_turn_id?: string;
           } = {
@@ -979,6 +984,13 @@ function streamChatWonderMessageOnce(
           }
           if (opts?.skipLegalVerify) {
             payload.skip_legal_verify = true;
+          }
+          if (opts?.draftRequest) {
+            // Only which tool to force: chat-wonder reads nothing else, and the form's values are
+            // already in user_input, where they are masked like the rest of the message. Sending
+            // them here as well would carry them past that masking.
+            const { tool, document_type, pleading_type } = opts.draftRequest;
+            payload.draft_request = { tool, ...(document_type && { document_type }), ...(pleading_type && { pleading_type }) };
           }
           if (opts?.caseDamages) {
             const damages = opts.caseDamages;
