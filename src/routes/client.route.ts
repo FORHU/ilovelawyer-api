@@ -225,6 +225,7 @@ router.post("/cases/:caseId/messages", requireClientIntake, chatLimiter, require
 // Stop an answer and delete a message (#568). Neither asks the AI anything,
 // so neither needs AI-processing consent.
 router.post("/cases/:caseId/messages/:messageId/cancel", asyncHandler(ClientCaseCtrl.cancelMessage));
+router.post("/cases/:caseId/messages/:messageId/add", requireClientIntake, chatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.addMessage));
 router.delete("/cases/:caseId/messages/:messageId", asyncHandler(ClientCaseCtrl.deleteMessage));
 router.post("/cases/:caseId/voice-messages/presign", requireClientIntake, asyncHandler(ClientCaseCtrl.presignVoiceMessage));
 router.post("/cases/:caseId/voice-messages", requireClientIntake, chatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendVoiceMessage));

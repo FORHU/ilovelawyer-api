@@ -12,7 +12,7 @@ import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder"
 import { attachmentStatusReply, previousAccountAttachments } from "../utils/conversation-attachments";
 import { readConversationProposal, withoutSuggestedReplies, type ConversationProposal } from "../utils/client-conversation-turn";
 import type { FactEdit } from "../utils/client-question-turn";
-import { chooseScopedFiling, filedContent, filingPassage, refersToEarlierPassage, requestsSeparateCase, reviewedFilingPassage, storedScope } from "../utils/conversation-filing";
+import { chooseScopedFiling, filedContent, filingPassage, offCaseReason, refersToEarlierPassage, reviewedFilingPassage, storedScope, type FilingScope } from "../utils/conversation-filing";
 import { assertCaseFilingReviewed, caseFilingReviews } from "./client-filing-audit.service";
 import { intakeFacts, storyTitle } from "../utils/client-intake-extract";
 import { FORM_NOTE_ID, formNoteText } from "../utils/intake-form-note";
@@ -22,7 +22,7 @@ import { defaultCaseLanguage } from "../utils/case-analysis-language";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { conversationEvidence } from "./intake-case-map.service";
 import { visibleIntakeReplies, replyLabels } from "../utils/intake-reply-choices";
-import { conversationLanguage, appliedReceipt, assessConversation, checkedSpeech, rewriteConversationAnswer, unavailableAnswer } from "./client-conversation-answer.service";
+import { conversationLanguage, appliedReceipt, assessConversation, checkedSpeech, clarifyCaseFiling, rewriteConversationAnswer, unavailableAnswer } from "./client-conversation-answer.service";
 import {
   fileConversationEdits,
   independentConversationAnswer,
@@ -321,8 +321,10 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
       candidateHistory.push({ id: turn.id, role: "user", text: filedContent(original, approval), draft: null, documentIds: [] });
     }
   }
-  const selectedDocs = ownedDocuments.filter(d => docIds.includes(d.id));
-  let filingScope = filingPassage(text, selectedDocs, paused, privateIds);
+  const selectedDocs = ownedDocuments.filter(d => docIds.includes(d.id))
+    .map(d => ({ id: d.id, name: d.name, inCase: !!state.caseId && d.caseId === state.caseId }));
+  const offered = filingPassage(text, selectedDocs, paused, privateIds);
+  let filingScope = offered;
   // Replies to this turn may stay in the account. A reply filed in a case can only have read
   // case-visible history and attachments. Unattached account uploads are never implicit evidence.
   const available = ownedDocuments.filter(d => d.caseId === state.caseId && d.caseId !== null || docIds.includes(d.id));
@@ -442,7 +444,10 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   });
   legacy?.onStep?.("review");
   const assessment = await assessConversation(scope, state.caseId, context, filingScope.text, proposal, proposal.edits);
-  filingScope = reviewedFilingPassage(text, filingScope, assessment?.filing);
+  filingScope = reviewedFilingPassage(text, offered, assessment?.filing);
+  if (filingScope.undecided && state.caseId && proposal.connection !== "private") {
+    filingScope = reviewedFilingPassage(text, offered, await clarifyCaseFiling(scope, state.caseId, context));
+  }
   const candidates = [...new Map([...proposal.edits, ...(assessment?.missingEdits ?? [])]
     .map(edit => [JSON.stringify(edit), edit])).values()];
   const earlierSuggestions = new Set((viewCaseId && caseView ? caseView.messages : state.messages)
@@ -450,11 +455,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   const factText = withoutSuggestedReplies(filingScope.text, earlierSuggestions);
   const { accepted, rejected } = await reviewConversationEdits(scope, state.caseId, factText, factText ? candidates : [],
     assessment?.correctionRequested || candidates.some(e => e && typeof e === "object" && ("previous" in e || "replace" in e)) ? known : undefined);
-  // A verified correction to an actual source in this case resolves the writer's
-  // ambiguous "personal" classification. A separate issue still needs a destination.
-  const linkedToCase = !!state.caseId && proposal.connection === "personal" && filingScope.destination === "current" &&
-    assessment?.correctionRequested && !requestsSeparateCase(text) && accepted.some(e => e.previous?.messageId);
-  const filing = chooseScopedFiling(state.caseId, linkedToCase ? "current" : proposal.connection, filingScope);
+  const filing = chooseScopedFiling(state.caseId, proposal.connection, filingScope);
   const readAccountHistory = !viewCaseId && filing !== "new" && filing !== "current" &&
     accountHistory.some(m => !history.some(h => h.id === m.id && h.text === m.text));
   const checked = assessment ? checkedSpeech(proposal, assessment) : null;
@@ -577,7 +578,7 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
         documentIds: docIds,
         filing,
         accountAudioKey: reservation?.audioKey,
-        filingScope: filingScope.record,
+        filingScope: filing === "declined" && proposal.connection === "private" ? { ...filingScope.record, withheld: true } : filingScope.record,
         corrections,
       },
     });
@@ -616,12 +617,20 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
   return turnResult(scope, id, input.id, viewCaseId);
 }
 
+/** A turn's messages with why they, or a part of the client's, aren't on the case (#927). The
+ * reason stands on the reply too: it can be all that is left of the turn outside the case. */
+function accountTurnMessages(turn: ClientConversationTurn) {
+  const text = opened(turn.text);
+  const reason = offCaseReason(turn, storedScope(turn.filingScope, text, turn.documentIds), text);
+  return turnMessages(turn).map(m => ({ ...m, offCaseReason: reason }));
+}
+
 async function turnResult(scope: Scope, id: string, turnId: string, viewCaseId?: string) {
   const state = await conversationState(scope, id, viewCaseId);
   if (!viewCaseId) return { ...state, accountMessages: [] };
   const accountTurn = await prisma.clientConversationTurn.findFirst({ where: { id: turnId, conversationId: id } });
   const filed = new Set(state.messages.map(m => m.id));
-  const accountMessages = accountTurn ? turnMessages(accountTurn).filter(m => !filed.has(m.id))
+  const accountMessages = accountTurn ? accountTurnMessages(accountTurn).filter(m => !filed.has(m.id))
     .map(m => ({ ...m, suggestions: visibleIntakeReplies(m.suggestions) })) : [];
   return { ...state, accountMessages };
 }
@@ -646,9 +655,57 @@ export async function unfiledCaseMessages(scope: Scope, caseId: string) {
       ? onCase.has(t.id) && storedScope(t.filingScope, opened(t.text), t.documentIds)?.full === false
       // Talk from before the case was opened belongs to the account, not to this Interview.
       : !onCase.has(t.id) && t.createdAt > opening.createdAt)
-    .flatMap(turnMessages)
+    .flatMap(accountTurnMessages)
     .filter(m => !onCase.has(m.id))
     .map(m => ({ ...m, suggestions: visibleIntakeReplies(m.suggestions) }));
+}
+
+/** The client puts a message of theirs that was kept off this case, or the rest of one that was
+ * partly added, on the case (#927). Their word settles it, so nothing is reviewed. The reply stays
+ * in their account: it was written for them, not for the case. */
+export async function addTurnToCase(scope: Scope, caseId: string, turnId: string) {
+  await ClientCaseSvc.load(scope.workspace, caseId);
+  await assertCaseFilingReviewed(caseId);
+  const notFound = () => new HttpError("Message not found", 404);
+  const found = await prisma.clientConversationTurn.findFirst({ where: { id: turnId, conversation: { caseId, ...owner(scope) } }, select: { conversationId: true } });
+  if (!found) throw notFound();
+  // An answer being written reads the case as it was, and would be thrown away.
+  if (await IntakeChatRepo.hasPendingTurn(caseId)) throw new HttpError("An answer is still being written. Try again once it's done.", 409, "TURN_IN_PROGRESS");
+  const ids = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "ClientConversation" WHERE id = ${found.conversationId} FOR UPDATE`;
+    const active = await ownConversation(scope, found.conversationId, tx);
+    const turn = await tx.clientConversationTurn.findUniqueOrThrow({ where: { id: turnId } });
+    if (active.caseId !== caseId || turn.filedCaseId && turn.filedCaseId !== caseId) throw notFound();
+    const text = opened(turn.text);
+    const before = storedScope(turn.filingScope, text, turn.documentIds);
+    // Deleted from the case since: the Interview doesn't show it any more.
+    if (turn.filedCaseId && !await tx.intakeMessage.count({ where: { id: turnId, caseId } })) throw notFound();
+    if (turn.filedCaseId && (!before || before.full || before.added)) return null;
+    // A file they have deleted since, or moved to another case, doesn't come with it.
+    const documentIds = (await tx.document.findMany({ where: { id: { in: turn.documentIds }, ...owner(scope), status: "ACTIVE",
+      OR: [{ caseId }, { caseId: null, conversationUpload: { conversationId: turn.conversationId } }] }, select: { id: true } })).map(d => d.id);
+    if (!text && !documentIds.length) throw changed();
+    // A pause covers what they say next, not this message, so it holds. Older turns don't store it.
+    let paused = before?.paused;
+    if (paused === undefined) {
+      paused = false;
+      for (const t of await tx.clientConversationTurn.findMany({ where: { conversationId: turn.conversationId, createdAt: { lte: turn.createdAt } },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }] })) {
+        const said = opened(t.text);
+        paused = storedScope(t.filingScope, said, t.documentIds)?.paused ?? filingPassage(said, [], paused).record.paused;
+        if (t.id === turnId) break;
+      }
+    }
+    const filingScope: FilingScope = { version: 1, ranges: text ? [[0, text.length]] : [], documentIds, paused, full: false, added: true };
+    await tx.clientConversation.update({ where: { id: turn.conversationId }, data: { revision: { increment: 1 } } });
+    const whole = await tx.clientConversationTurn.update({ where: { id: turnId }, data: { filingScope } });
+    if (turn.filedCaseId) await tx.document.updateMany({ where: { id: { in: documentIds }, caseId: null }, data: { caseId } });
+    else await fileTurns(tx, scope, caseId, [whole], false);
+    await tx.intakeMessage.update({ where: { id: turnId }, data: { content: sealIntakeMessageContent(text), documentIds, audioKey: turn.accountAudioKey } });
+    return documentIds;
+  });
+  if (ids) await afterFiling(scope, caseId, ids);
+  return { messageId: turnId };
 }
 
 export async function chooseConversationCase(
@@ -693,7 +750,8 @@ export async function chooseConversationCase(
     }
     await tx.clientConversation.update({ where: { id }, data: { revision: { increment: 1 } } });
     if (destination === "unfiled") {
-      await tx.clientConversationTurn.update({ where: { id: turnId }, data: { filing: "declined" } });
+      const kept = storedScope(turn.filingScope, opened(turn.text), turn.documentIds);
+      await tx.clientConversationTurn.update({ where: { id: turnId }, data: { filing: "declined", ...(kept && { filingScope: { ...kept, withheld: true } }) } });
       return null;
     }
     const original = opened(turn.text);

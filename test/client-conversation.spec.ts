@@ -1,6 +1,6 @@
 import { expect } from "chai";
 import { readConversationProposal, chooseFiling, withoutSuggestedReplies } from "../src/utils/client-conversation-turn";
-import { filingPassage, filedContent, chooseScopedFiling, reviewedFilingPassage, refersToEarlierPassage } from "../src/utils/conversation-filing";
+import { filingPassage, offCaseReason, filedContent, chooseScopedFiling, reviewedFilingPassage, refersToEarlierPassage } from "../src/utils/conversation-filing";
 
 describe("account conversation filing", () => {
   it("keeps actual answers and extra client wording while excluding earlier suggested questions and actions from evidence", () => {
@@ -55,6 +55,66 @@ describe("account conversation filing", () => {
     const mixed = "Please file the invoice. Keep my calendar private.";
     expect(reviewed(mixed, "Please file the invoice.", ["Please file the invoice.\nKeep my calendar private."]).text).to.equal("");
     expect(reviewed(text, first, [first + "\nGil drove me home."]).text).to.equal("");
+  });
+  it("files a client's goal, own question or example in their open case once the reviewer quotes it (#927)", () => {
+    const inCase = (connection: any, text: string, review: object = {}) => chooseScopedFiling("case", connection,
+      reviewedFilingPassage(text, filingPassage(text, []), { destination: "current", evidence: text, passages: "all", documentIds: [], duration: "turn", ...review }));
+    const goal = "Gusto ko lang mabawi ang pera ko. Small claims ba ito?";
+    for (const connection of ["current", "general", "personal"]) expect(inCase(connection, goal)).to.equal("current");
+    expect(inCase("private", goal)).to.equal("declined");
+    expect(inCase("unclear", goal)).to.equal("pending");
+    expect(inCase("separate", goal)).to.equal("pending");
+    expect(inCase("current", goal, { destination: "general", evidence: null })).to.equal("general");
+    const example = "He insults me at work. For example, he called me useless on Monday.";
+    for (const text of [example, "What if he never pays me back?", "만약 집주인이 보증금을 안 돌려주면 어떻게 하나요?", "Paano kung hindi niya ako bayaran?"]) {
+      for (const connection of ["current", "general"]) expect(inCase(connection, text), text).to.equal("current");
+      expect(inCase("general", text, { destination: "general", evidence: null })).to.equal("general");
+    }
+    // The writer's reading of a wish for privacy holds, whatever else is asked for.
+    expect(inCase("private", "Please file the insurance claim for me. I would rather nobody knew.")).to.equal("declined");
+    expect(inCase("private", "Please file the insurance claim for me. I would rather nobody knew.", { passages: ["Please file the insurance claim for me."],
+      evidence: "Please file the insurance claim for me." })).to.equal("declined");
+    const mixed = "Please save the invoice to my case. Keep my calendar private.";
+    expect(inCase("private", mixed, { evidence: "Please save the invoice to my case.", passages: ["Please save the invoice to my case."] })).to.equal("current");
+    expect(chooseScopedFiling(null, "personal", reviewed(example, example))).not.to.equal("new");
+    expect(inCase("current", "This is hypothetical. What if a tenant lost a key?")).to.equal("general");
+    for (const greeting of ["Hello!", "안녕하세요!", "Magandang umaga!"]) expect(inCase("general", greeting)).to.equal("general");
+    for (const refusal of ["Do not add this to my case.", "제 사건 기록에 이 내용은 넣지 마세요.", "Huwag ilagay sa kaso ang sinabi ko."]) {
+      for (const connection of ["current", "general", "personal"]) expect(inCase(connection, refusal)).to.equal("declined");
+    }
+  });
+  it("tells a review it couldn't use from the client's own refusal", () => {
+    const text = "I saw a psychiatrist.", ask = "Please leave my diagnosis aside.";
+    const read = (words: string, review?: any) => reviewedFilingPassage(words, filingPassage(words, []), review && { passages: "all", documentIds: [], duration: "turn", ...review });
+    expect(read(text).undecided).to.equal(true);
+    expect(read(text, { destination: "current", evidence: "I have seen a psychiatrist" }).undecided).to.equal(true);
+    const refused = read(ask, { destination: "unfiled", evidence: ask });
+    expect([refused.undecided, refused.record.withheld]).to.deep.equal([undefined, true]);
+    // A reader that was limiting the scope is never followed by one who could widen it.
+    const pause = read(text, { destination: "current", evidence: "not their words", duration: "pause" });
+    expect([pause.undecided, pause.record.withheld, pause.text]).to.deep.equal([undefined, true, ""]);
+    expect(read(text + " " + ask, { destination: "current", evidence: text, passages: ["I saw a Psychiatrist."] }).undecided).to.equal(undefined);
+    expect(read(text, { destination: "current", evidence: "not their words", passages: [text] }).undecided).to.equal(true);
+    const rule = read("Keep this private. " + text);
+    expect([rule.undecided, rule.record.withheld]).to.deep.equal([undefined, true]);
+    const why = (filing: string, passage: any, words: string, filedCaseId: string | null = null) => offCaseReason({ filing, filedCaseId }, passage?.record ?? null, words);
+    expect(why("declined", read(text), text)).to.equal("unsure");
+    expect(why("declined", refused, ask)).to.equal("private");
+    expect(why("declined", null, "Keep this private.")).to.equal("private");
+    expect(why("general", read(text), text)).to.equal("general");
+    expect(why("general", read("Keep this private. " + text, { destination: "general", evidence: null }), text)).to.equal("private");
+    expect(why("pending", read(text), text)).to.equal("unsure");
+    expect(why("pending", rule, "Keep this private. " + text)).to.equal("unsure");
+    expect(why("filed", read(text, { destination: "current", evidence: text }), text, "case")).to.equal(null);
+    expect(why("filed", read(text + " " + ask, { destination: "current", evidence: text, passages: [text] }), text + " " + ask, "case")).to.equal("partial");
+  });
+  it("keeps a file that is on the case already with a message filed whole, unless it was withheld", () => {
+    const text = "I was diagnosed with adjustment disorder.", doc = { id: "a", name: "certificate.pdf" };
+    const review: any = { destination: "current", evidence: text, passages: "all", documentIds: [], duration: "turn" };
+    const read = (d: object, held = new Set<string>()) => reviewedFilingPassage(text, filingPassage(text, [{ ...doc, ...d }], false, held), review);
+    expect([read({ inCase: true }).full, read({ inCase: true }).documentIds]).to.deep.equal([true, ["a"]]);
+    expect(read({}).documentIds).to.deep.equal([]);
+    expect(read({ inCase: true }, new Set(["a"])).documentIds).to.deep.equal([]);
   });
   it("recovers provider prose containing literal line breaks without accepting malformed structure", () => {
     const reply = '자료를 "확인"해요.\n다음\t단계는 C:\\docs 입니다.';

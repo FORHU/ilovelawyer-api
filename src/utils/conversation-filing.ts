@@ -2,8 +2,14 @@ import { chooseFiling, type ConversationProposal, type Filing } from "./client-c
 import type { ConversationFilingReview } from "../services/client-conversation-answer.service";
 
 type Range = [number, number];
-type Attachment = { id: string; name: string };
-export type FilingScope = { version: 1; ranges: Range[]; documentIds: string[]; paused: boolean; full: boolean };
+/** `inCase`: the file is on the open case already, so naming it again asks for no new permission. */
+type Attachment = { id: string; name: string; inCase?: boolean };
+/** `withheld`: the client asked to keep this out. `added`: they put the whole message on the case
+ * themselves afterwards; `full` stays false then, as the reply was never copied with it. */
+export type FilingScope = { version: 1; ranges: Range[]; documentIds: string[]; paused: boolean; full: boolean;
+  withheld?: boolean; added?: boolean };
+/** Why a message, or part of it, isn't on the case (#927). */
+export type OffCaseReason = "general" | "private" | "unsure" | "partial";
 
 // These are instructions addressed to intake. Merely discussing privacy law or private property
 // does not withdraw the client's filing permission.
@@ -32,7 +38,6 @@ const resume = /\b(?:resume|restart|start|continue)\s+(?:saving|filing|recording
 
 const excludes = (s: string) => exclusion.some(rx => rx.test(s));
 const affirms = (s: string) => affirmative.some(rx => rx.test(s));
-export const requestsSeparateCase = (s: string) => separate.test(s);
 
 /** The persisted scope contains offsets into the original, never a model paraphrase. */
 export function filedContent(original: string, record: FilingScope): string {
@@ -53,6 +58,8 @@ type Passage = {
   record: FilingScope; text: string; documentIds: string[]; full: boolean;
   selected: Attachment[]; privateIds: Set<string>; destination?: ConversationFilingReview["destination"];
   destinationEvidence?: string;
+  /** The review gave no usable decision (missing, malformed or misquoted), so nothing was filed. */
+  undecided?: boolean;
 };
 export function filingPassage(original: string, attachments: Attachment[], paused = false, privateIds = new Set<string>()): Passage {
   const refusal = excludes(original);
@@ -83,6 +90,7 @@ export function filingPassage(original: string, attachments: Attachment[], pause
     return true;
   }).map(doc => doc.id);
   record.full &&= record.documentIds.length === attachments.length;
+  if (restricted) record.withheld = true;
   return { record, text, documentIds: record.documentIds, full: record.full, selected: attachments, privateIds };
 }
 
@@ -92,58 +100,85 @@ export function reviewedFilingPassage(original: string, base: Passage, review?: 
   const deny = (paused: boolean, destination: ConversationFilingReview["destination"] = "unfiled"): Passage => ({
     ...base, record: { version: 1, ranges: [], documentIds: [], full: false, paused }, text: "", documentIds: [], full: false, destination,
   });
-  if (!review) return deny(base.record.paused);
+  // A reader that was limiting the scope, however badly it quoted, may have seen a wish for privacy:
+  // that is never put to a second reader who could widen it.
+  const undecided = () => {
+    if (base.record.withheld) return withheld(base.record.paused);
+    const denied = deny(base.record.paused);
+    const limited = review && review.passages !== "all" && !(Array.isArray(review.passages) && review.passages.length === 1 && review.passages[0] === original);
+    return limited ? denied : { ...denied, undecided: true };
+  };
+  const withheld = (paused: boolean) => {
+    const denied = deny(paused);
+    return { ...denied, record: { ...denied.record, withheld: true } };
+  };
+  if (!review) return undecided();
   const hasEvidence = typeof review.evidence === "string" && !!review.evidence.trim() && original.includes(review.evidence);
-  if (review.duration === "pause" && hasEvidence) return deny(true);
+  if (review.duration === "pause") return withheld(hasEvidence || base.record.paused);
   if (review.duration === "resume" && hasEvidence && !excludes(original)) {
     base = filingPassage(original, base.selected, false, base.privateIds);
   }
-  if (review.destination === "unfiled" || review.destination === "general") return deny(base.record.paused, review.destination);
-  if (base.record.paused || original && !hasEvidence || !original && !base.selected.length) return deny(base.record.paused);
+  if (review.destination === "unfiled") return hasEvidence || base.record.withheld ? withheld(base.record.paused) : deny(base.record.paused);
+  if (review.destination === "general") return { ...(base.record.withheld ? withheld(base.record.paused) : deny(base.record.paused)), destination: "general" };
+  if (base.record.paused) return withheld(true);
+  if (original && !hasEvidence || !original && !base.selected.length) return undecided();
   let ranges = base.record.ranges;
   if (review.passages !== "all") {
-    if (!Array.isArray(review.passages)) return deny(base.record.paused);
+    if (!Array.isArray(review.passages)) return undecided();
     ranges = [];
     const quotes: string[] = [];
     for (const item of review.passages) {
-      if (typeof item !== "string" || !item.trim()) return deny(base.record.paused);
+      if (typeof item !== "string" || !item.trim()) return undecided();
       // Some providers combine separate verbatim passages using line breaks. Store each
       // verified source range, preserving the original separators between approved ranges.
       quotes.push(...(original.includes(item) ? [item] : item.split(/\r?\n/u).map(line => line.trim()).filter(Boolean)));
     }
     for (const quote of quotes) {
-      if (typeof quote !== "string" || !quote.trim()) return deny(base.record.paused);
+      if (typeof quote !== "string" || !quote.trim()) return undecided();
       const start = original.indexOf(quote), end = start + quote.length;
       if (start === -1 || original.indexOf(quote, start + 1) !== -1 ||
-          !base.record.ranges.some(([a,b]) => a <= start && end <= b)) return deny(base.record.paused);
+          !base.record.ranges.some(([a,b]) => a <= start && end <= b)) return undecided();
       ranges.push([start, end]);
     }
     ranges.sort((a,b) => a[0] - b[0]);
-    if (ranges.some((r,i) => i > 0 && ranges[i - 1][1] > r[0])) return deny(base.record.paused);
+    if (ranges.some((r,i) => i > 0 && ranges[i - 1][1] > r[0])) return undecided();
     const complete = ranges.length && !original.slice(0, ranges[0][0]).trim() && !original.slice(ranges.at(-1)![1]).trim() &&
       ranges.every(([start], i) => i === 0 || !original.slice(ranges[i - 1][1], start).trim());
     if (complete) ranges = [[0, original.length]];
   }
   if (!Array.isArray(review.documentIds) || review.documentIds.some(id => !base.selected.some(d => d.id === id)))
-    return deny(base.record.paused);
-  const documentIds = base.documentIds.filter(id => review.documentIds.includes(id));
-  const full = base.full && (!original || ranges.length === 1 && ranges[0][0] === 0 && ranges[0][1] === original.length) &&
-    documentIds.length === base.selected.length;
+    return undecided();
+  const whole = !original || ranges.length === 1 && ranges[0][0] === 0 && ranges[0][1] === original.length;
+  const inCase = new Set(base.selected.filter(d => d.inCase).map(d => d.id));
+  const documentIds = base.documentIds.filter(id => review.documentIds.includes(id) || base.full && whole && inCase.has(id));
+  const full = base.full && whole && documentIds.length === base.selected.length;
   const record = { ...base.record, ranges, documentIds, full };
   const includedText = filedContent(original, record);
   const evidence = review.evidence?.trim() ?? "";
   const support = evidence && ranges.some(([start, end]) => original.slice(start, end).includes(evidence)) ? evidence :
     // A reader can quote the whole input for its decision. Keep only the approved portion as its support.
     evidence === original.trim() && ranges.length ? includedText : undefined;
-  if (original && !support) return deny(base.record.paused);
+  if (original && !support) return undecided();
   return { ...base, text: includedText, documentIds, record, full, destination: review.destination, destinationEvidence: support };
+}
+
+/** Why what the client wrote isn't on the case, or null when it all is. */
+export function offCaseReason(turn: { filing: string; filedCaseId: string | null }, record: FilingScope | null, text: string): OffCaseReason | null {
+  if (turn.filedCaseId) return record?.full === false && !record.added ? "partial" : null;
+  // Turns from before the reason was kept: only the client's own words can show they asked.
+  if (turn.filing !== "pending" && record?.withheld || turn.filing === "declined" && (record?.paused || excludes(text))) return "private";
+  return turn.filing === "general" ? "general" : "unsure";
 }
 
 export function chooseScopedFiling(caseId: string | null, connection: ConversationProposal["connection"], scope: ReturnType<typeof filingPassage>): Filing {
   if (scope.destination === "general") return "general";
   if (scope.destination === "unfiled") return "declined";
   if (!scope.full && !scope.text && !scope.documentIds.length) return "declined";
-  if ((hypothetical.test(scope.text) || imaginary.test(scope.text)) && !affirms(scope.text)) return "general";
+  // The writer read a wish for privacy that no rule caught: "file this insurance claim for me" doesn't lift it.
+  if (caseId && connection === "private" && !scope.record.withheld) return "declined";
+  // Placed on the open case, "for example" or "what if he never pays?" is about that case (#927).
+  const aboutCase = !!caseId && scope.destination === "current" && ["current", "personal", "general"].includes(connection);
+  if ((hypothetical.test(scope.text) || imaginary.test(scope.text) && !aboutCase) && !affirms(scope.text)) return "general";
   if (!affirms(scope.text) && (salutation.test(scope.text) || bareUpload.test(scope.text) && !scope.documentIds.length)) return "general";
   if (caseId && separate.test(scope.text)) return "pending";
   if (scope.destination === "ask") return "pending";
@@ -152,8 +187,9 @@ export function chooseScopedFiling(caseId: string | null, connection: Conversati
   if (scope.destination === "current" && !caseId) return "candidate";
   if (scope.destination === "current" && connection !== "current" && !affirms(scope.text)) {
     if (connection === "private") return "declined";
-    if (connection === "general") return "general";
-    return "pending";
+    // The reviewer quoted the client's own words for this case. "general" (a goal, or a question such
+    // as "is this small claims?") and "personal" (their own matter) don't dispute that (#927).
+    return connection === "general" || connection === "personal" ? "current" : "pending";
   }
   if (scope.destination === "new" && !affirms(scope.text)) {
     const support = scope.destinationEvidence;

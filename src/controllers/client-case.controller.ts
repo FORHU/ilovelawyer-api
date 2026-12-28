@@ -6,6 +6,7 @@ import { Request, Response } from "express";
 import type { ObjectSchema } from "joi";
 import { reviewDocumentNote, type NoteDecision } from "../services/client-note-review.service";
 import ClientCaseSvc, { type ClientCaseChanges, type NewClientCase } from "../services/client-case.service";
+import { addTurnToCase } from "../services/client-conversation.service";
 import CaseAreaSvc from "../services/case-area.service";
 import ClientOverviewSvc from "../services/client-overview.service";
 import ClientCaseOverviewSvc from "../services/client-case-overview.service";
@@ -248,6 +249,10 @@ export default class ClientCaseCtrl {
 
   static async cancelMessage(req: Request, res: Response) {
     res.status(200).json(await ClientCaseSvc.cancelMessage(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.messageId));
+  }
+
+  static async addMessage(req: Request, res: Response) {
+    res.json(await addTurnToCase({ workspace: clientWorkspaceOf(req), userId: req.user.userId }, req.params.caseId, req.params.messageId));
   }
 
   static async deleteMessage(req: Request, res: Response) {
