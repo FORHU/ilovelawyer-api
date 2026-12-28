@@ -1,5 +1,6 @@
 import type { AudioOverviewLanguage } from "@prisma/client";
 import { maskForAi } from "./personal-number-mask";
+import { runInAiMaskScope } from "../lib/ai-mask-scope";
 import type { CaseDamagesChatContext } from "../services/damage-claim.service";
 import axios from "axios";
 import WebSocket from "ws";
@@ -533,7 +534,9 @@ export async function generateTitleViaWs(
     ws.onopen = () => {
       ws.send(JSON.stringify({
         type: "chat",
-        user_input: maskForAi(prompt),
+        // Masked but not counted: the title prompt repeats earlier messages, so counting it would
+        // show numbers from past turns under this turn's reply.
+        user_input: runInAiMaskScope({ tally: undefined }, () => maskForAi(prompt)),
         session_id: sessionId,
         use_full_legal_chain: false,
       }));

@@ -27,5 +27,7 @@ export function runInAiMaskScope<T>(scope: AiMaskScope, fn: () => T): T {
   const next: AiMaskScope = { ...storage.getStore(), ...scope };
   // A new tally starts its own count of distinct numbers.
   if (scope.tally) next.seen = scope.seen ?? new Set<string>();
+  // `{ tally: undefined }` masks without counting (the title prompt, which repeats past turns).
+  if ("tally" in scope && !scope.tally) next.seen = undefined;
   return storage.run(next, fn);
 }

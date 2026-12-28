@@ -98,6 +98,13 @@ describe("PH ID number masking (feature 13)", () => {
       const next = new Map();
       runInAiMaskScope({ tenantCode: "PH", tally: next }, () => maskForAi("TIN 123-456-789"));
       expect(Object.fromEntries(next)).to.deep.equal({ TIN: 1 });
+      // A call made with the tally switched off (the title prompt) still masks, and counts nothing.
+      const quiet = new Map();
+      const out = runInAiMaskScope({ tenantCode: "PH", tally: quiet }, () =>
+        runInAiMaskScope({ tally: undefined }, () => maskForAi("TIN 123-456-789")),
+      );
+      expect(out).to.equal("TIN [TIN hidden]");
+      expect(quiet.size).to.equal(0);
     });
 
     it("maskForAiDeep masks strings in plain objects and arrays and keeps other values", () => {
