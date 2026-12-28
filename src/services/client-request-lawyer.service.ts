@@ -1,3 +1,4 @@
+import { assertCaseFilingReviewed, caseFilingReviews } from "./client-filing-audit.service";
 import { approvalPermissions, isKrConsultationVersion, krSharingVersion } from "../markets/kr/consultation";
 import logger from "../utils/logger";
 import KrApprovalEmail from "../markets/kr/approval-alert";
@@ -34,6 +35,7 @@ import EngagementAiBudgetSvc, { meteredCaseIdOf } from "./engagement-ai-budget.s
 import SecurityAuditSvc from "./security-audit.service";
 import AccountLimitsSvc from "./account-limits.service";
 import { emitToUser } from "../lib/socket";
+import NotificationSvc from "./notification.service";
 import HttpError from "../utils/http-error";
 import type { TenantCode } from "../types/tenant-code";
 import type { ClientRequestTakenEvent, ClientRequestUpdatedEvent, CloseOutcome, LawyerExitForLawyer, QuotationInvoice, QuoteTerms } from "../types/client-handoff";
@@ -176,6 +178,7 @@ function assertScopedWorkspace(request: LawyerRequest, lawyer: LawyerContext) {
 }
 
 async function toDto(r: LawyerRequest, lawyerId: string, terms: LawyerTerms, brief: unknown = r.brief, money: EngagementMoney | null = null) {
+  if (brief && (await caseFilingReviews([r.caseId])).get(r.caseId)?.quarantine) brief = null;
   const mine = r.claims.find((c) => c.lawyerId === lawyerId);
   return {
     id: r.id,
@@ -308,7 +311,8 @@ export default class ClientRequestLawyerSvc {
         ClientRequestLawyerSvc.offeredTo(r, lawyer.userId, profile, now),
     );
     const start = (query.page - 1) * query.limit;
-    return { total: inbox.length, data: await Promise.all(inbox.slice(start, start + query.limit).map((r) => toDto(r, lawyer.userId, fee))) };
+    return { total: inbox.length, data: await Promise.all(inbox.slice(start, start + query.limit).map(async r =>
+      toDto(r, lawyer.userId, fee, r.brief ? await ClientRequestBriefSvc.current(r.id, false) : null))) };
   }
 
   /** One request: routed to them and still open to joining (inside its 48h, with a place free), or
@@ -405,7 +409,7 @@ export default class ClientRequestLawyerSvc {
       clientId: request.clientId, lawyerId: lawyer.userId, organizationId: claim.organizationId });
     if (notification) {
       const updated: ClientRequestUpdatedEvent = { requestId: id, status: "ENGAGED", updatedAt: new Date().toISOString() };
-      emitToUser(request.clientId, "notification:new", notification);
+      NotificationSvc.announce(notification);
       emitToUser(request.clientId, "client-request:updated", updated);
       emitToUser(lawyer.userId, "client-request:updated", updated);
       void KrApprovalEmail.deliver(notification.id).catch((err) => logger.error("Korean approval email dispatch failed", { err, notificationId: notification.id }));
@@ -477,6 +481,7 @@ export default class ClientRequestLawyerSvc {
    */
   static async parties(lawyer: LawyerContext, id: string) {
     const { request, claim } = await ClientRequestLawyerSvc.heldClaim(lawyer, id, ["ROUTED"]);
+    await assertCaseFilingReviewed(request.caseId);
     if (isKrConsultationVersion(request.consentVersion)) {
       const granted = await ClientRequestRepo.consentedConflictNames(id, lawyer.userId, krSharingVersion(!!request.disclosure));
       if (!granted) throw new HttpError("이름 제공 동의가 필요합니다.", 403, "CONSENT_REQUIRED");
@@ -516,6 +521,7 @@ export default class ClientRequestLawyerSvc {
    */
   static async intakePackage(lawyer: LawyerContext, id: string): Promise<IntakePackageForLawyer> {
     const request = await ClientRequestLawyerSvc.engagedRequest(lawyer, id, "This request isn't engaged.");
+    await assertCaseFilingReviewed(request.caseId);
     if (request.disclosure) {
       const disclosure = readDisclosure(request.disclosure);
       if (disclosure.lawyerId !== lawyer.userId) throw NOT_FOUND();
@@ -563,14 +569,17 @@ export default class ClientRequestLawyerSvc {
         }
       }
     }
+    const caseAreas = (await CaseAreaSvc.refsOf(found.case.caseAreas)).map((a) => a.name);
+    const supersededNames = new Set((stored?.redactionAliases ?? []).map(name => name.toLowerCase()));
     const caseDetails: IntakePackageCaseDetails = {
-      title: found.case.caseName,
-      caseAreas: (await CaseAreaSvc.refsOf(found.case.caseAreas)).map((a) => a.name),
+      title: intake.useCaseAreaForBriefTitle ? caseAreas.join(", ") || (lawyer.tenantCode === "KR" ? "사건 요약" : "Case summary") : found.case.caseName,
+      caseAreas,
       ukJurisdiction: found.case.ukJurisdiction,
       town: found.case.jurisdiction,
       side: found.case.clientSide,
       otherParties: Array.from(new Map([
-        ...found.case.parties.filter((party) => !intake.people?.some((p) => p.name.toLowerCase() === party.name.toLowerCase() && p.kind === "client"))
+        ...found.case.parties.filter((party) => !supersededNames.has(party.name.toLowerCase()) && !intake.people?.some((p) => p.name.toLowerCase() === party.name.toLowerCase() &&
+          (p.kind === "client" || (party.designation === "Opposing party" && p.kind && p.kind !== "opponent"))))
           .map((p) => ({ name: p.name, role: p.designation })),
         ...(intake.formFields?.opponents ?? []).map(({ name, role }) => ({ name, role })),
       ].map((p) => [p.name.toLowerCase(), p])).values()),

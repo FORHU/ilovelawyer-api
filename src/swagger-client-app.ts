@@ -24,19 +24,7 @@ const json = (schema: object) => ({ "application/json": { schema } });
 const err = (description: string) => ({ description, content: json({ $ref: "#/components/schemas/Error" }) });
 
 const money = { type: "object", properties: { amountMinor: { type: "integer", description: "Cents" }, currency: { type: "string", example: "USD" } } };
-const testOutcome = { type: "string", enum: ["decline"], description: "Dummy provider only: decline, to test the failure screen" };
 const paymentStatus = { type: "string", enum: ["PENDING", "SUCCEEDED", "FAILED"] };
-/** Null when the payment already settled (the dummy); otherwise what Stripe.js needs to show the form. */
-const checkout = {
-  type: "object",
-  nullable: true,
-  description: "Mount Stripe's embedded checkout with these (Stripe.js initEmbeddedCheckout). When it completes, poll GET /client/payments/{paymentId} until it isn't PENDING.",
-  properties: {
-    provider: { type: "string", enum: ["STRIPE"] },
-    clientSecret: { type: "string" },
-    publishableKey: { type: "string" },
-  },
-};
 
 const documentId = { name: "documentId", in: "path", required: true, schema: { type: "string" } };
 const messageId = { name: "messageId", in: "path", required: true, schema: { type: "string" } };
@@ -66,6 +54,10 @@ const intakeSource = {
     documentId: { type: "string", nullable: true },
     documentName: { type: "string", nullable: true },
     page: { type: "integer", nullable: true },
+    quote: { type: "string" },
+    extractionRevision: { type: "string" },
+    chunkIds: { type: "array", items: { type: "string" } },
+    noteRevision: { type: "string", description: "CASE_DETAILS only: set when the item comes from the note on the case form" },
   },
 };
 const intakeItem = { type: "object", properties: { id: { type: "string" }, text: { type: "string" }, sources: { type: "array", items: intakeSource } } };
@@ -104,7 +96,8 @@ const caseIntake = {
   properties: {
     generatedAt: { type: "string", format: "date-time", nullable: true },
     status: { type: "string", enum: ["EMPTY", "RUNNING", "READY", "FAILED", "STALE"] },
-    updates: { type: "object", properties: { allowed: { type: "boolean" }, leftToday: { type: "integer" } } },
+    translation: { type: "string", enum: ["PENDING", "FAILED"], description: "KR only, absent when nothing is waiting: the overview is being translated into the app's language (X-App-Language), or couldn't be this time. Lines without a translation are shown as written" },
+    updates: { type: "object", properties: { allowed: { type: "boolean" }, leftToday: { type: "integer" }, budgetReached: { type: "boolean", description: "The case has used its AI budget: Update is refused (402) and no automatic re-read starts" } } },
     summary: { type: "string", nullable: true, description: "AI-written; always shown labelled as an AI summary, never established fact" },
     people: { type: "array", items: intakePerson },
     timeline: { type: "array", items: intakeEvent },
@@ -115,7 +108,7 @@ const caseIntake = {
     deadlines: { type: "array", items: { type: "object", properties: { ...intakeItem.properties, date: { type: "string", nullable: true } } } },
     missing: {
       type: "array",
-      items: { type: "object", properties: { id: { type: "string" }, question: { type: "string" }, why: { type: "string" } } },
+      items: { type: "object", properties: { id: { type: "string" }, question: { type: "string" }, why: { type: "string" }, recording: { type: "boolean", description: "Asks to check what a recording says" } } },
       description: "Open gaps the AI found in the conversation/documents — not sourced the way other items are",
     },
     conflicts: { type: "array", items: { type: "object", properties: { id: { type: "string" }, description: { type: "string" }, sources: { type: "array", items: intakeSource } } } },
@@ -162,7 +155,17 @@ const clientCase = {
       items: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, role: { type: "string", enum: [...CLIENT_PARTY_ROLES] } } },
     },
     documents: { type: "array", items: clientDocument },
-    credits: { type: "integer", description: "Chat credits left; each message to the AI uses one" },
+    chosenLawyer: {
+      type: "object",
+      nullable: true,
+      description: "The lawyer the client chose for the case before sending a request; the lawyer isn't told. Null when there's none, they're no longer listed, or a request has been sent",
+      properties: {
+        id: { type: "string" },
+        name: { type: "string" },
+        caseAreas: { type: "array", items: { type: "string" }, description: "Case area codes they take" },
+        qualifiedJurisdictions: { type: "array", items: { type: "string" }, description: "Parts of the UK; empty on other sites" },
+      },
+    },
     createdAt: { type: "string", format: "date-time" },
     updatedAt: { type: "string", format: "date-time" },
   },
@@ -354,65 +357,10 @@ const paymentPage = {
 };
 
 export const clientAppPaths: Paths = {
-  "/client/pricing": {
-    get: {
-      tags: [TAG],
-      summary: "The chat credits a new (free) case starts with, and the top-up packs",
-      security,
-      responses: {
-        200: {
-          description: "Pricing",
-          content: json({
-            type: "object",
-            properties: {
-              case: { type: "object", properties: { credits: { type: "integer", description: "Chat credits a new case starts with. Cases are free." } } },
-              topUpPacks: {
-                type: "array",
-                items: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, credits: { type: "integer" }, price: money } },
-              },
-              defaultPackId: { type: "string" },
-            },
-          }),
-        },
-      },
-    },
-  },
-  "/client/payments/top-up/quote": {
-    post: {
-      tags: [TAG],
-      summary: "What a top-up pack costs, with a promo code applied if it can be",
-      security,
-      requestBody: {
-        required: true,
-        content: json({ type: "object", required: ["packId"], properties: { packId: { type: "string" }, promoCode: { type: "string" } } }),
-      },
-      responses: {
-        200: {
-          description: "Quote",
-          content: json({
-            type: "object",
-            properties: {
-              packId: { type: "string" },
-              price: money,
-              discount: money,
-              total: money,
-              credits: { type: "integer" },
-              promo: {
-                type: "object",
-                nullable: true,
-                properties: { code: { type: "string" }, applied: { type: "boolean" }, message: { type: "string" } },
-              },
-            },
-          }),
-        },
-        400: err("No such pack"),
-      },
-    },
-  },
   "/client/payments/{paymentId}": {
     get: {
       tags: [TAG],
-      summary: "Where one of the client's payments stands",
+      summary: "Where one of the client's past payments stands (clients can't buy anything now)",
       description:
         "A PENDING Stripe payment is checked with Stripe first and settled if the client has paid (or the page expired), so the app learns the outcome straight away instead of waiting for the webhook.",
       security,
@@ -489,40 +437,6 @@ export const clientAppPaths: Paths = {
       },
     },
   },
-  "/client/cases/{caseId}/top-ups": {
-    post: {
-      tags: [TAG],
-      summary: "Buy chat credits for a case",
-      description:
-        "With the dummy the credits are added at once. With Stripe the payment starts PENDING with a `checkout`, and the credits are added when it settles (webhook, or GET /client/payments/{paymentId}). A promo code that brings the total to 0 settles at once (provider FREE). No card details reach this API either way.",
-      security,
-      parameters: [caseId],
-      requestBody: {
-        required: true,
-        content: json({ type: "object", required: ["packId"], properties: { packId: { type: "string" }, promoCode: { type: "string" }, testOutcome } }),
-      },
-      responses: {
-        201: {
-          description: "Credits added",
-          content: json({
-            type: "object",
-            properties: {
-              paymentId: { type: "string" },
-              status: paymentStatus,
-              credits: { type: "integer", description: "The case's balance now (unchanged while a Stripe payment is PENDING)" },
-              added: { type: "integer" },
-              amount: money,
-              checkout,
-            },
-          }),
-        },
-        400: err("No such pack, or PROMO_NOT_APPLIED: the code doesn't apply (nothing charged)"),
-        402: err("PAYMENT_DECLINED"),
-        404: err("Not one of this client's cases"),
-        502: err("PAYMENT_PROVIDER_ERROR: Stripe couldn't open the payment page (the payment is marked FAILED)"),
-      },
-    },
-  },
   "/client/cases": {
     get: {
       tags: [TAG],
@@ -534,7 +448,7 @@ export const clientAppPaths: Paths = {
     post: {
       tags: [TAG],
       summary: "Create a case (and its AI chat)",
-      description: "Free. The case starts with the chat credits set for the client's tenant (GET /client/pricing `case.credits`).",
+      description: "Free, and so is the AI chat in it (no credits).",
       security,
       requestBody: {
         required: true,
@@ -560,6 +474,7 @@ export const clientAppPaths: Paths = {
             side: { type: "string", enum: ["CLAIMANT", "RESPONDENT"], nullable: true },
             others: { type: "array", items: { type: "object", properties: { name: { type: "string" }, role: { type: "string", enum: [...CLIENT_PARTY_ROLES] } } } },
             notes: { type: "string", maxLength: 12000, description: "What happened and what the client wants. Limit: 12000 characters for KR, 2000 elsewhere." },
+            chosenLawyerId: { type: "string", format: "uuid", nullable: true, description: "The lawyer the client chose before the case existed (Find a lawyer). Ignored when they aren't listed on this site" },
           },
         }),
       },
@@ -747,13 +662,32 @@ export const clientAppPaths: Paths = {
     delete: {
       tags: [TAG],
       summary: "Delete the case, its chat and documents",
-      description: "Withdraws an open lawyer request first. Payments stay on record and credits are not refunded. On KR (#1087) the case must be archived first, nothing is withdrawn, and it is deleted for good at once (no 30-day hold, with or without ?now); a 503 CASE_ERASURE_UNAVAILABLE leaves it archived to try again.",
+      description: "Withdraws an open lawyer request first. Payments stay on record. The same on every tenant (#902): the case is held for 30 days and can be restored, whether it was active or archived, and ?now ends the hold at once; a 503 CASE_ERASURE_UNAVAILABLE leaves it pending deletion to try again.",
       security,
       parameters: [caseId],
       responses: {
         204: { description: "Deleted" },
         404: err("Not one of this client's cases"),
-        409: err("CASE_HAS_ACTIVE_ENGAGEMENT: a lawyer is confirmed or engaged; end the engagement first. KR only: CASE_NOT_ARCHIVED (archive it first), CASE_HAS_OPEN_REQUEST"),
+        409: err("CASE_HAS_ACTIVE_ENGAGEMENT: a lawyer is confirmed or engaged; end the engagement first"),
+      },
+    },
+  },
+  "/client/cases/{caseId}/chosen-lawyer": {
+    put: {
+      tags: [TAG],
+      summary: "Set or clear the lawyer the client chose for the case",
+      description: "Null clears it: the client went another way. Nothing is sent to the lawyer. Sending a lawyer request clears it too.",
+      security,
+      parameters: [caseId],
+      requestBody: {
+        required: true,
+        content: json({ type: "object", required: ["lawyerId"], properties: { lawyerId: { type: "string", format: "uuid", nullable: true } } }),
+      },
+      responses: {
+        200: { description: "The updated case", content: json(clientCase) },
+        400: err("Validation error"),
+        404: err("Not one of this client's cases; LAWYER_NOT_FOUND: that lawyer isn't listed on this site"),
+        409: err("REQUEST_ALREADY_OPEN: a request is open, so a lawyer can't be chosen"),
       },
     },
   },
@@ -763,7 +697,7 @@ export const clientAppPaths: Paths = {
       summary: "Set the case aside (out of the list, restorable)",
       security,
       parameters: [caseId],
-      responses: { 204: { description: "Archived" }, 404: err("Not one of this client's cases"), 409: err("CASE_HAS_ACTIVE_ENGAGEMENT; KR only: CASE_HAS_OPEN_REQUEST (a request is still up, withdraw it first; KR never withdraws it for you)") },
+      responses: { 204: { description: "Archived" }, 404: err("Not one of this client's cases"), 409: err("CASE_HAS_ACTIVE_ENGAGEMENT: a lawyer is confirmed or engaged; end the engagement first. An open request nobody has committed to is withdrawn, on every tenant (#902)") },
     },
   },
   "/client/cases/{caseId}/unarchive": {
@@ -781,7 +715,8 @@ export const clientAppPaths: Paths = {
       summary: "The case's AI chat, oldest first",
       description: "Poll while `replying` is true: the answer is generated in the background.",
       security,
-      parameters: [caseId],
+      parameters: [caseId, { in: "query", name: "account", schema: { type: "string", enum: ["true"] },
+        description: "Also return accountMessages: what was said here but not added to the case. For its writer only." }],
       responses: {
         200: {
           description: "Messages",
@@ -814,6 +749,36 @@ export const clientAppPaths: Paths = {
                   },
                 },
               },
+              accountMessages: {
+                type: "array",
+                description:
+                  "Only with account=true. Messages and replies kept in the client's account and never added to the case. A lawyer never sees them.",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string" },
+                    role: { type: "string", enum: ["user", "assistant"] },
+                    text: { type: "string" },
+                    replyToId: { type: "string", description: "On a reply: the client message it answers" },
+                    suggestions: { type: "array", items: { type: "string" } },
+                    documentIds: { type: "array", items: { type: "string" } },
+                    filingPending: { type: "boolean", description: "The client can still choose where this message goes" },
+                    offCaseReason: {
+                      type: "string",
+                      enum: ["general", "private", "unsure", "partial"],
+                      nullable: true,
+                      description:
+                        "Why the client's message isn't on the case: it reads as a general question, they asked to keep it out, or it wasn't clear. `partial` is only on a reply: part of the message it answers is on the case. Null on the reply to a message the client added themselves.",
+                    },
+                    leftOut: {
+                      type: "string",
+                      description: "Only with `partial`: the words of the client's message that aren't on the case. Empty when only a file was left out.",
+                    },
+                    audioUrl: { type: "string", description: "The client's own recording, on a voice message" },
+                    createdAt: { type: "string", format: "date-time" },
+                  },
+                },
+              },
             },
           }),
         },
@@ -837,12 +802,11 @@ export const clientAppPaths: Paths = {
         }),
       },
       responses: {
-        202: { description: "Queued; the answer appears in GET messages. Uses one chat credit, given back if the answer fails or is stopped" },
-        402: err("OUT_OF_CREDITS: top up the case"),
+        202: { description: "Queued; the answer appears in GET messages. 429 CHAT_RATE_LIMITED after too many messages in a short time" },
         403: err("CONSENT_REQUIRED (AI processing withdrawn)"),
         404: err("Not one of this client's cases, or a documentId that isn't on this case"),
         409: err(
-          "DOCUMENTS_NOT_READY: a document is still being read or couldn't be read; `message` names them and `documents` lists { id, name, status }. Otherwise a reply is already generating. Neither uses a credit",
+          "DOCUMENTS_NOT_READY: a document is still being read or couldn't be read; `message` names them and `documents` lists { id, name, status }. Otherwise a reply is already generating.",
         ),
       },
     },
@@ -876,11 +840,10 @@ export const clientAppPaths: Paths = {
         content: json({ type: "object", required: ["key"], properties: { key: { type: "string", description: "From voice-messages/presign" } } }),
       },
       responses: {
-        202: { description: "Queued; the transcript and then the answer appear in GET messages. Uses one chat credit, given back if the answer fails or is stopped" },
-        402: err("OUT_OF_CREDITS: top up the case"),
+        202: { description: "Queued; the transcript and then the answer appear in GET messages. 429 CHAT_RATE_LIMITED after too many messages in a short time" },
         403: err("CONSENT_REQUIRED (AI processing withdrawn)"),
         404: err("Not one of this client's cases"),
-        409: err("A reply is already generating for this case. Doesn't use a credit"),
+        409: err("A reply is already generating for this case"),
       },
     },
   },
@@ -889,7 +852,7 @@ export const clientAppPaths: Paths = {
       tags: [TAG],
       summary: "Stop the answer to a message (the Stop button)",
       description:
-        "`messageId` is the client's own message. What was written so far is kept as the answer (`assistantMessageId`, absent when nothing was written yet), the message's credit is given back, and chat:cancelled is sent over the socket. Stopping an answer that has already finished, failed or been stopped changes nothing and gives nothing back: the response then carries its current `replyStatus`.",
+        "`messageId` is the client's own message. What was written so far is kept as the answer (`assistantMessageId`, absent when nothing was written yet), and chat:cancelled is sent over the socket. Stopping an answer that has already finished, failed or been stopped changes nothing and gives nothing back: the response then carries its current `replyStatus`.",
       security,
       parameters: [caseId, messageId],
       responses: {
@@ -909,12 +872,29 @@ export const clientAppPaths: Paths = {
       },
     },
   },
+  "/client/cases/{caseId}/messages/{messageId}/add": {
+    post: {
+      tags: [TAG],
+      summary: "Put a message that was kept off the case on it",
+      description:
+        "`messageId` is the client's own message: one from `accountMessages`, or one only part of which was added. The whole message goes on the case, with its files that still exist, and the Overview is refreshed. The AI's reply stays in the client's account. Adding a message that is on the case already changes nothing.",
+      security,
+      parameters: [caseId, messageId],
+      responses: {
+        200: { description: "On the case", content: json({ type: "object", required: ["messageId"], properties: { messageId: { type: "string" } } }) },
+        404: err("Not one of this client's cases, or not one of their messages in its chat (or deleted from it since)"),
+        403: err("CONSENT_REQUIRED: the client hasn't agreed to the AI reading their case"),
+        409: err("TURN_IN_PROGRESS: an answer in this case is still being written. CONVERSATION_CHANGED: nothing of the message is left to add, or the case changed meanwhile. FILING_REVIEW_REQUIRED: this case's older messages need a privacy review first"),
+        429: err("CHAT_RATE_LIMITED: shares the chat's limit"),
+      },
+    },
+  },
   "/client/cases/{caseId}/messages/{messageId}": {
     delete: {
       tags: [TAG],
       summary: "Delete a message from the case's chat",
       description:
-        "Deleting the client's own message deletes the answer to it too; deleting an answer deletes just that answer. A voice message's recordings are deleted with it. The AI forgets what was deleted: its next answer is based on the chat as it now stands. No credit is given back.",
+        "Deleting the client's own message deletes the answer to it too; deleting an answer deletes just that answer. A voice message's recordings are deleted with it. The AI forgets what was deleted: its next answer is based on the chat as it now stands.",
       security,
       parameters: [caseId, messageId],
       responses: {
@@ -929,7 +909,7 @@ export const clientAppPaths: Paths = {
       tags: [TAG],
       summary: "Step 1 of an upload: a URL to PUT the file to S3",
       description:
-        "#159: evidence images and PDFs use this same upload path as any other document — there is no separate evidence-only endpoint. Supported extensions: pdf, doc, docx, xlsx, xlsm, xlam, txt, jpg, jpeg, png, webp, heic, mp3, mp4, m4a, wav (document-upload.constants.ts's ALLOWED_DOCUMENT_EXTENSIONS, enforced server-side regardless of what the client already filters to). No size limit (decided 2026-12-07).",
+        "#159: evidence images and PDFs use this same upload path as any other document — there is no separate evidence-only endpoint. Supported extensions for clients: pdf, doc, docx, xlsx, txt, jpg, jpeg, png, webp, heic, mp3, mp4, m4a, wav (document-upload.constants.ts's CLIENT_DOCUMENT_EXTENSIONS, enforced server-side regardless of what the client already filters to). No size limit (decided 2026-12-07).",
       security,
       parameters: [caseId],
       requestBody: {
@@ -1032,7 +1012,7 @@ export const clientAppPaths: Paths = {
                     detail: { type: "string", nullable: true },
                     severity: { type: "string", enum: ["CRITICAL", "MODERATE", "MINOR"] },
                     suggestedSource: { type: "string", nullable: true },
-                    filledByDocumentId: { type: "string", nullable: true, description: "Set once a document has been uploaded for this gap via missingEvidenceId" },
+                    filledByDocumentId: { type: "string", nullable: true, description: "The document attached to this gap. For a client intake suggestion, a filename, uploader-supplied document type, or client-confirmed caption can also identify the matching case document, and so can what the file says once it is read (matched when its note is drafted)." },
                     filledAt: { type: "string", format: "date-time", nullable: true },
                   },
                 },
@@ -1175,7 +1155,7 @@ export const clientAppPaths: Paths = {
       tags: [TAG],
       summary: "Download the case summary: the client's case as a PDF they can keep or take to any lawyer",
       description: [
-        "Built at request time from the stored intake (GET /client/cases/{caseId}/intake) and the case details — a plain read: never starts an AI run, never spends chat credits, needs no AI-processing consent.",
+        "Built at request time from the stored intake (GET /client/cases/{caseId}/intake) and the case details — a plain read: never starts an AI run, needs no AI-processing consent.",
         "",
         "Contains only what the client entered or uploaded and what the intake gathered from it: title, type of issue, part of the UK (UK site only), where, the intake's summary paragraph (tagged \"AI-written · check it against what you said\", as on the Overview), the client's own description, people and organisations, timeline, facts, what they want, concerns, questions for a lawyer, deadlines exactly as stated (with their sources, never computed), missing information, conflicting accounts, uploaded document names (not the files), an \"as of\" date and the line \"Prepared from the information you gave us. It isn't legal advice.\" Never an assessment (ADR 0018): no strengths, weaknesses, strategy, outlook or chat transcript.",
         "",
@@ -1262,7 +1242,7 @@ export const clientAppPaths: Paths = {
               counts: statusCounts,
               cases: {
                 type: "array",
-                items: { type: "object", properties: { id: { type: "string" }, title: { type: "string" }, credits: { type: "integer" }, createdAt: { type: "string", format: "date-time" } } },
+                items: { type: "object", properties: { id: { type: "string" }, title: { type: "string" }, createdAt: { type: "string", format: "date-time" } } },
               },
               payments: paymentPage,
             },
@@ -1287,7 +1267,7 @@ export const clientAppPaths: Paths = {
       tags: [ADMIN_TAG],
       summary: "Refund a client app payment through Stripe",
       description:
-        "Full when amountMinor is left out, otherwise partial; more partial refunds may follow until nothing is left. Only a SUCCEEDED STRIPE payment: DUMMY and FREE took no money. Gives back money only: the case and its credits stay. A refund Stripe hasn't finished stays PENDING until its refund.updated webhook. Audited as admin.client_payment.refunded, a failure included.",
+        "Full when amountMinor is left out, otherwise partial; more partial refunds may follow until nothing is left. Only a SUCCEEDED STRIPE payment: DUMMY and FREE took no money. Gives back money only: the case stays. A refund Stripe hasn't finished stays PENDING until its refund.updated webhook. Audited as admin.client_payment.refunded, a failure included.",
       security,
       parameters: [{ name: "paymentId", in: "path", required: true, schema: { type: "string" } }],
       requestBody: {
@@ -1346,22 +1326,26 @@ export const clientAppPaths: Paths = {
   "/client/cases/story": {
     post: {
       tags: [TAG],
-      summary: "The story-first way in: make a case from the client's story and start reading it",
+      summary: "Send a typed or dictated opening message",
       description:
-        "Creates a case with placeholder details (area OTHER, place not known yet) and keeps the story as its first chat message, with no AI reply. The Intake extraction then reads it in the background: poll GET /client/cases/{caseId}/intake until READY or FAILED. No chat credit is spent; the reading counts toward the case's AI budget, never the daily Update limit.",
+        "The conversation reviews the client's filing instructions and returns a conversationId. An authorized new case includes the approved text and begins its background reading. A greeting, general request or private story can remain in the account. The Idempotency-Key header identifies a retried submission.",
       security,
       requestBody: {
         required: true,
         content: json({
           type: "object",
           required: ["text"],
-          properties: { text: { type: "string", minLength: CLIENT_STORY_MIN_LENGTH, maxLength: CLIENT_STORY_MAX_LENGTH, description: "What happened, typed or dictated" } },
+          properties: {
+            text: { type: "string", minLength: CLIENT_STORY_MIN_LENGTH, maxLength: CLIENT_STORY_MAX_LENGTH, description: "What happened, typed or dictated" },
+            chosenLawyerId: { type: "string", format: "uuid", nullable: true, description: "The lawyer the client chose before the case existed (Find a lawyer). Ignored when they aren't listed on this site" },
+          },
         }),
       },
       responses: {
         202: {
-          description: "The case, the story's message id, and the intake (RUNNING once the reading is queued)",
-          content: json({ type: "object", properties: { case: clientCase, messageId: { type: "string" }, intake: caseIntake } }),
+          description: "The account turn, and the case and intake when filed",
+          content: json({ type: "object", properties: { case: { ...clientCase, nullable: true }, messageId: { type: "string" },
+            intake: { ...caseIntake, nullable: true }, conversationId: { type: "string" }, accountMessages: { type: "array", items: { type: "object" } } } }),
         },
         400: err("Validation error"),
         403: err("CLIENT_AI_NOT_OPEN: the AI isn't available on this site yet; CONSENT_REQUIRED: AI processing or sensitive information isn't agreed to"),
@@ -1374,7 +1358,7 @@ export const clientAppPaths: Paths = {
       tags: [TAG],
       summary: "The story's key facts, as chips to show while it's read",
       description:
-        "One small AI call, apart from the full reading, picking out up to 6 short labelled facts in the story's language (\"Date\" \"Mar 3, 2026\", \"Owed\" \"2 months' pay\"), only what the story says. Nothing is stored. Never fails for the AI: a call that doesn't work gives an empty list. No chat credit is spent.",
+        "One small AI call, apart from the full reading, picking out up to 6 short labelled facts in the story's language (\"Date\" \"Mar 3, 2026\", \"Owed\" \"2 months' pay\"), only what the story says. Nothing is stored. Never fails for the AI: a call that doesn't work gives an empty list.",
       security,
       parameters: [caseId],
       responses: {
@@ -1404,7 +1388,7 @@ export const clientAppPaths: Paths = {
       tags: [TAG],
       summary: "The evidence step: suggest the proof the case needs, or return what was suggested",
       description:
-        "The first call asks the AI once, reading the client's story and answers, for 2 to 5 pieces of proof in the story's language, saved as the case's evidence gaps (the lawyer sees them too). A reply with too few usable ones gets the app's general suggestions. Later calls return the same ones, with whether a document fills each (an upload sending its id as missingEvidenceId) or the client said they don't have it. No chat credit is spent.",
+        "The first call asks the AI once, reading the client's story and answers, for 2 to 5 pieces of proof in the story's language, saved as the case's evidence gaps (the lawyer sees them too). A reply with too few usable ones gets the app's general suggestions. Later calls return the same ones, with whether a document fills each (an upload sending its id as missingEvidenceId) or the client said they don't have it.",
       security,
       parameters: [caseId],
       responses: {
@@ -1434,7 +1418,7 @@ export const clientAppPaths: Paths = {
         },
         403: err("CLIENT_AI_NOT_OPEN or CONSENT_REQUIRED"),
         404: err("Case not found"),
-        429: err("Too many tries in a short time"),
+        429: err("EVIDENCE_RATE_LIMITED: too many starts in a short time (30 in ten minutes per account)"),
         502: err("EVIDENCE_FAILED: suggestions couldn't be written just now (nothing is saved; try again)"),
       },
     },

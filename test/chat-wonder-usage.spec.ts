@@ -400,6 +400,19 @@ describe("Chat Wonder LlmUsage rows", () => {
       expect(rows[0]).to.include({ provider: "DEEPSEEK", model: "deepseek-reasoner" });
     });
 
+    it("records a call Chat Wonder's Bedrock backup served as BEDROCK, keeping the Bedrock model name and its cost", () => {
+      recordChatWonderUsage({
+        usage: { feature: "chat" },
+        startedAt: Date.now(),
+        inputChars: 0,
+        outputChars: 0,
+        traceStarts: null,
+        success: true,
+        reported: { model: "bedrock/global.openai.gpt-6.2-astra", inputTokens: 1_000_000, cachedInputTokens: null, outputTokens: 100_000, passCount: null, routingMode: "AUTO", decisionSource: "auto", byModel: [] },
+      });
+      expect(rows[0]).to.include({ provider: "BEDROCK", model: "bedrock/global.openai.gpt-6.2-astra" });
+    });
+
     it("writes one row per by_model entry, each with its own provider, instead of folding them into the dominant model's row", () => {
       recordChatWonderUsage({
         usage: { feature: "chat", caseId: "case-9" },
@@ -429,6 +442,12 @@ describe("Chat Wonder LlmUsage rows", () => {
       expect(providerForModel("deepseek-reasoner")).to.equal("DEEPSEEK");
       expect(providerForModel("deepseek-chat")).to.equal("DEEPSEEK");
       expect(providerForModel("DeepSeek-Chat")).to.equal("DEEPSEEK");
+    });
+
+    it("maps a bedrock/ model (Chat Wonder's Bedrock backup) to BEDROCK, case-insensitively", () => {
+      expect(providerForModel("bedrock/global.openai.gpt-6.2-astra")).to.equal("BEDROCK");
+      expect(providerForModel("bedrock/global.openai.gpt-5.6-luna")).to.equal("BEDROCK");
+      expect(providerForModel(" Bedrock/us.openai.gpt-6-sol")).to.equal("BEDROCK");
     });
 
     it("defaults everything else, including null, to OPENAI", () => {

@@ -24,11 +24,20 @@ export interface IntakeSource {
   documentId: string | null;
   documentName: string | null;
   page: number | null;
+  extractionRevision?: string;
+  /** Ordered chunks in the cited passage, including passages without page numbers. */
+  chunkIds?: string[];
+  /** Set for CASE_DETAILS when it cites the note on the case form: which wording of it was read. */
+  noteRevision?: string;
+  quote?: string;
 }
 
 export interface IntakeItem {
   id: string;
+  /** For a client-sourced account item, the client's exact clause: corrections and citations match on it. */
   text: string;
+  /** The same fact as a short third-person sentence, for showing. Absent on older files: show text. */
+  display?: string;
   sources: IntakeSource[];
 }
 
@@ -55,6 +64,8 @@ export interface IntakeGap {
   id: string;
   question: string;
   why: string;
+  /** Asks to check what a recording says, so it can quote a name nobody else gave. */
+  recording?: boolean;
 }
 
 /** Two or more sources disagreeing on a fact, date or detail. Never resolved silently: surfaced
@@ -120,11 +131,22 @@ export interface IntakeFormFields {
 }
 
 export interface CaseIntake {
+  sourceValidationVersion?: number;
+  basics?: IntakeCompleteness["criteria"];
+  /** Original account language for exports, absent on older case files. */
+  storyLanguage?: "en" | "ko" | "tl";
   generatedAt: string | null;
   status: IntakeStatus;
-  updates: { allowed: boolean; leftToday: number };
-  /** AI-written, neutral. Always shown labelled as an AI summary, never as established fact. */
+  /** KR only: the file isn't fully in the app's language yet. PENDING while it is being translated, FAILED
+   * when that didn't work this time. Beside `status`, which says whether the file itself is up to date. */
+  translation?: "PENDING" | "FAILED";
+  /** `budgetReached`: the case has used its AI budget (CLIENT_INTAKE_AI_BUDGET_USD), so Update would
+   * be refused (402 INTAKE_BUDGET_REACHED) and no automatic re-read starts (client#443). Never on KR. */
+  updates: { allowed: boolean; leftToday: number; budgetReached?: boolean };
+  /** Overview assembled from sourced statements in this version of the intake. */
   summary: string | null;
+  /** The saved case name cites a superseded fact. Use a neutral heading for the brief. */
+  useCaseAreaForBriefTitle?: boolean;
   people: IntakePerson[];
   timeline: IntakeEvent[];
   facts: IntakeItem[];

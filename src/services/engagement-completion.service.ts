@@ -5,7 +5,7 @@ import WalletRepo from "../repositories/wallet.repository";
 import EngagementAccessSvc from "./engagement-access.service";
 import NotificationSvc from "./notification.service";
 import PayoutSettingsSvc from "./payout-settings.service";
-import ClientPricingSvc from "./client-pricing.service";
+import { clientTenantId } from "./client-tenant";
 import SecurityAuditSvc from "./security-audit.service";
 import WalletSvc from "./wallet.service";
 import { emitToUser } from "../lib/socket";
@@ -157,7 +157,7 @@ export default class EngagementCompletionSvc {
     if (!request || !lawyer || request.status !== "ENGAGED" || !request.completionRequestedAt) return false;
     if (clientId && request.clientId !== clientId) return false;
     if (by === "AUTO" && completionAutoClosesAt(request.completionRequestedAt) > now) return false;
-    const terms = await PayoutSettingsSvc.forTenant(await ClientPricingSvc.tenantIdForClient(request.clientId));
+    const terms = await PayoutSettingsSvc.forTenant(await clientTenantId(request.clientId));
     const closed = await ClientRequestRepo.close(requestId, "LAWYER", now, {
       holdUntil: new Date(now.getTime() + terms.earningsHoldDays * DAY_MS),
       completion: { by, requestedAt: request.completionRequestedAt },

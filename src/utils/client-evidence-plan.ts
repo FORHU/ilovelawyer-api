@@ -8,7 +8,7 @@
  * general suggestions are used.
  */
 import type { TenantCode } from "../types/tenant-code";
-import { fitsLanguage, type PlanLanguage } from "./client-questions-plan";
+import { LANGUAGE_NAME, fitsLanguage, type PlanLanguage } from "./client-questions-plan";
 
 /** How a proof is best added, and so which button its card shows. */
 export const EVIDENCE_SOURCES = ["photos", "files", "email", "memo"] as const;
@@ -25,11 +25,14 @@ export interface EvidenceSuggestion {
   source: EvidenceSource;
 }
 
-const LANGUAGE_NAME: Record<PlanLanguage, string> = { en: "English", ko: "Korean" };
-
 /** The app's own suggestions, for when the AI's are missing or unusable: general proof most cases
  * have, rather than none. */
 const GENERAL: Record<PlanLanguage, EvidenceSuggestion[]> = {
+  tl: [
+    { title: "Mga mensahe sa kabilang panig", why: "Makikita kung ano ang sinabi at kailan.", source: "email" },
+    { title: "Kontrata o nakasulat na kasunduan", why: "Makikita kung ano ang napagkasunduan.", source: "files" },
+    { title: "Mga kaugnay na larawan", why: "Makakatulong ang mga ito sa paglalarawan ng nangyari.", source: "photos" },
+  ],
   en: [
     { title: "Messages with the other side", why: "Shows what was said, and when.", source: "email" },
     { title: "Any contract or written agreement", why: "Shows what was agreed.", source: "files" },
@@ -99,20 +102,41 @@ export function buildNotePrompt(input: {
   /** The client's story, for who's who and the dates. */
   story: string;
   language: PlanLanguage;
+  /** Its content is an automatic transcript of someone speaking. */
+  recording?: boolean;
+  /** The suggestions still open that it might be, by title: the reply says which one it is, by its
+   * number here (readFits). */
+  open?: string[];
 }): string {
   const language = LANGUAGE_NAME[input.language];
-  return `A client has added a document to their legal case. Write the short note they'd write about it: what it is and what it shows about their case, so their lawyer understands it at a glance.
+  const task = input.recording
+    ? "A client has added a recording to their legal case. Write a short note about it: that it is a recording and what is said in it, so their lawyer understands it at a glance. Its text is an automatic transcript, so names and numbers may be misheard: use the story's spelling and amounts for the same person or payment. A document someone talks about in it is not what the file is."
+    : "A client has added a document to their legal case. Write the short note they'd write about it: what it is and what it shows about their case, so their lawyer understands it at a glance.";
+  const voice = input.recording
+    ? 'in the third person ("The client says they sent a certified letter on 5 November."), naming the client as the speaker only when the recording or the story makes that clear, otherwise "the speaker"'
+    : 'in the first person as the client ("My last payslip, for December 2025.")';
+  const open = input.open ?? [];
+  const what = input.recording ? "recording" : "document";
+  const fits = open.length
+    ? `
+
+We asked the client for these pieces of proof:
+${open.map((title, i) => `${i + 1}. ${title}`).join("\n")}
+
+Also give "fits": the number of the one this ${what} is, judged by its content and its name. Give 0 when it is none of them, when it only mentions one, or when you aren't sure. Several photos of the same thing each fit a request for photos of it.`
+    : "";
+  return `${task}
 
 Their story: ${input.story || "(none)"}
 
-The document: ${input.name}${input.category ? ` (${input.category})` : ""}${input.fills ? `, added as: ${input.fills}` : ""}
+${input.recording ? "The recording" : "The document"}: ${input.name}${input.category ? ` (${input.category})` : ""}${input.fills ? `, added as: ${input.fills}` : ""}
 What it says:
 ${input.content || "(nothing could be read from it)"}
 
-Write one or two short sentences, ${NOTE_TARGET_CHARS} characters at most, in ${language} only, in the first person as the client ("My last payslip, for December 2025."), in plain everyday words with no legal terms, saying only what the document itself shows. Never a legal conclusion, an outcome, or advice. When nothing could be read from it, give an empty note.
+Write one or two short sentences, ${NOTE_TARGET_CHARS} characters at most, in ${language} only, ${voice}, in plain everyday words with no legal terms, saying only what the ${input.recording ? "recording" : "document"} itself shows. Never a legal conclusion, an outcome, or advice. When nothing could be read from it, give an empty note.${fits}
 
 Reply with only this JSON and nothing else:
-{"note": ""}`;
+${open.length ? '{"note": "", "fits": 0}' : '{"note": ""}'}`;
 }
 
 /** A note longer than NOTE_MAX_CHARS kept to its whole sentences that fit; null when even the first
@@ -146,6 +170,21 @@ export function readNoteReply(reply: string, language: PlanLanguage): { note: st
   if (!note) return { note: null, why: "too-long" };
   if (!fitsLanguage(note, language)) return { note: null, why: "wrong-language" };
   return { note };
+}
+
+/** Which of the `count` open suggestions the note's reply says the document is, as an index into
+ * them; null for none, or anything that isn't one of their numbers. */
+export function readFits(reply: string, count: number): number | null {
+  const start = reply.indexOf("{");
+  const end = reply.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    const value = (JSON.parse(reply.slice(start, end + 1)) as Record<string, unknown>).fits;
+    const fits = typeof value === "number" || typeof value === "string" ? Number(value) : 0;
+    return Number.isInteger(fits) && fits >= 1 && fits <= count ? fits - 1 : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The drafted note, or null: none, too long, or in another language than the case's. */

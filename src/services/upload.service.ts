@@ -169,4 +169,13 @@ export default class UploadSvc {
     await UploadSvc.assertFoldersFit(items.map((i) => i.folderId), caseId, consultationId);
     return DocumentSvc.createMany(scope, userId, items, caseId, consultationId);
   }
+
+  /** POST /lawyer/uploads/confirm: like `confirm`, but each file is checked on its own (#888), so
+   * one file that isn't what its extension says doesn't keep the others out. Returns the
+   * documents made and the files refused, each with its reason; a refused file's grant stays
+   * open for the client to release. */
+  static async confirmEach(scope: WorkspaceScope, userId: string, items: LawyerConfirmItem[], caseId?: string, consultationId?: string) {
+    await UploadSvc.assertFoldersFit(items.map((i) => i.folderId), caseId, consultationId);
+    return DocumentSvc.createEach(scope, userId, items, caseId, consultationId);
+  }
 }

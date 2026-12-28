@@ -23,10 +23,12 @@ import CaseMindMapSvc from "../services/case-mind-map.service";
 import CaseStrategySvc from "../services/case-strategy.service";
 import ClientOverviewSvc from "../services/client-overview.service";
 import ClientIntakeSvc from "../services/client-intake.service";
+import ClientIntakeTranslationSvc from "../services/client-intake-translation.service";
 import ConsentSvc from "../services/consent.service";
 import { sendMessage, receiveMessages, deleteMessage, withVisibilityHeartbeat } from "../lib/sqs";
 import { AI_GENERATION_QUEUE_URL } from "../config";
 import logger from "../utils/logger";
+import { parseAppLanguage } from "../context/app-language";
 
 export type QueuedAiGenerationKind =
   | "caseRefresh"
@@ -61,7 +63,8 @@ export type QueuedAiGenerationKind =
   | "missingEvidence"
   | "crossExamination"
   | "clientOverview"
-  | "clientIntake";
+  | "clientIntake"
+  | "clientIntakeTranslation";
 
 export interface QueuedAiGenerationJob {
   /** Only set by lawyer-facing Generate actions. Old messages and automatic jobs inherit routing. */
@@ -69,6 +72,7 @@ export interface QueuedAiGenerationJob {
   tenantCode?: TenantCode;
   sharedOutlookWorkspace?: { organizationId: string | null; tenantCode: TenantCode };
   citationGroundsStartedAt?: string;
+  intakeStartedAt?: string;
   kind: QueuedAiGenerationKind;
   caseId: string;
   userId: string;
@@ -79,6 +83,10 @@ export interface QueuedAiGenerationJob {
   theoryBId?: string;
   // crossExamination only — the witness to prepare for.
   witnessId?: string;
+  // clientIntake and clientIntakeTranslation only — the app language the client chose ("en" | "ko" | "tl"), when the request sent one.
+  language?: string;
+  // clientIntake only — the run reads a new story (or a fix to it), so the client is told when it is done.
+  storyRead?: boolean;
 }
 
 // Each of caseRefresh/redTeam/caseReconstruction/caseTheoryPropose/theoryDiff/
@@ -153,7 +161,9 @@ const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Pr
   clientOverview: (job) => ClientOverviewSvc.runQueued(job.caseId, job.userId),
   // The client app's Intake tab: the controller (beginQueued) or one of the automatic triggers
   // (scheduleAuto) already claimed the "clientIntake" lock.
-  clientIntake: (job) => ClientIntakeSvc.runQueued(job.caseId, job.userId),
+  clientIntake: (job) => ClientIntakeSvc.runQueued(job.caseId, job.userId, job.intakeStartedAt, parseAppLanguage(job.language), job.storyRead),
+  // Opening the case (ClientIntakeTranslationSvc.start) already claimed the lock.
+  clientIntakeTranslation: (job) => ClientIntakeTranslationSvc.runQueued(job.caseId, job.userId, job.intakeStartedAt, job.language),
 };
 
 // caseRefresh chains three sequential Chat Wonder calls (contradictions scan, case strategy,
@@ -207,7 +217,7 @@ export default class AiGenerationQueue {
   /** Delayed post-extraction retries also wait in the in-memory fallback, where an immediate
    * delivery would arrive before the persisted backoff has expired. */
   static enqueue(job: QueuedAiGenerationJob, delaySeconds?: number): void {
-    if (job.kind === "clientIntake" && !AI_GENERATION_QUEUE_URL) {
+    if ((job.kind === "clientIntake" || job.kind === "clientIntakeTranslation") && !AI_GENERATION_QUEUE_URL) {
       throw new Error("The intake worker has no generation queue configured.");
     }
     const body = JSON.stringify(job);

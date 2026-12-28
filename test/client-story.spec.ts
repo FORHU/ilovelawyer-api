@@ -1,3 +1,4 @@
+import LegacyConversationSvc from "../src/services/client-legacy-conversation.service";
 /** ClientStorySvc: the story-first way into a case (POST /api/client/cases/story and
  * POST /api/client/cases/:caseId/story). No live Postgres: repositories and services are
  * monkeypatched on their CommonJS module objects, same idiom as test/client-intake.spec.ts. */
@@ -160,6 +161,23 @@ describe("Client story", () => {
       expect(parseStoryFactsReply("{not json", "en")).to.deep.equal([]);
     });
 
+    it("leaves out a chip that repeats its label or gives no detail (#921)", () => {
+      const facts = parseStoryFactsReply(
+        reply([
+          { label: "Landlord", value: "Landlord" },
+          { label: "Location", value: "New place" },
+          { label: "Issue", value: "issue" },
+          { label: "Other side", value: "My landlord" },
+          { label: "Tenant", value: "Lee Su-jin" },
+          { label: "Place", value: "Company House" },
+        ]),
+        "en",
+      );
+      expect(facts).to.deep.equal([{ label: "Tenant", value: "Lee Su-jin" }, { label: "Place", value: "Company House" }]);
+      const korean = [{ label: "장소", value: "새 집" }, { label: "상대방", value: "집주인" }, { label: "회사", value: "회사" }, { label: "임대인", value: "강만호" }];
+      expect(parseStoryFactsReply(reply(korean), "ko")).to.deep.equal([{ label: "임대인", value: "강만호" }]);
+    });
+
     it("lets a Korean story's fact keep a name as it was told, never Chinese", () => {
       const facts = parseStoryFactsReply(
         reply([
@@ -225,8 +243,8 @@ describe("Client story", () => {
         expect(calls).to.be.empty;
       });
 
-      it("is refused on a site whose AI isn't open, and 404s for another client's case", async () => {
-        expect((await errorOf(ClientStorySvc.facts({ ...workspace, tenantCode: "PH" }, "user-1", CASE_ID)))?.status).to.equal(403);
+      it("reads PH story facts and enforces case ownership", async () => {
+        await ClientStorySvc.facts({ ...workspace, tenantCode: "PH" }, "user-1", CASE_ID);
         expect((await errorOf(ClientStorySvc.facts(workspace, "user-1", "someone-elses")))?.status).to.equal(404);
       });
     });
@@ -246,10 +264,11 @@ describe("Client story", () => {
       expect(result).to.deep.equal({ case: { id: CASE_ID, title: created[0].title }, messageId: "msg-1", intake: runningIntake });
     });
 
-    it("is refused on a site whose AI isn't open, before anything is made", async () => {
-      const error = await errorOf(ClientStorySvc.start({ ...workspace, tenantCode: "PH" }, "user-1", STORY));
-      expect(error).to.deep.equal({ status: 403, code: "CLIENT_AI_NOT_OPEN" });
-      expect(created).to.deep.equal([]);
+    it("starts Philippine intake from the client's own words", async () => {
+      const story = "Ako si Mara. Sa Cebu City ang inuupahan ko. Gusto kong maghanda.";
+      await ClientStorySvc.start({ ...workspace, tenantCode: "PH" }, "user-1", story);
+      expect(messages[0]!.content).to.equal(story);
+      expect(scheduled).to.have.length(1);
     });
 
     it("removes the case again when the story couldn't be saved", async () => {
@@ -373,7 +392,8 @@ describe("Client story", () => {
       (AiGenerationQueue as any).enqueue = (job: unknown) => void enqueued.push(job);
 
       await ClientIntakeSvc.scheduleAuto(CASE_ID, "user-1", "story");
-      expect(enqueued).to.deep.equal([{ kind: "clientIntake", caseId: CASE_ID, userId: "user-1" }]);
+      // storyRead: the client is told when the story has been read (ClientJobNoticesSvc.storyRead).
+      expect(enqueued).to.deep.equal([{ kind: "clientIntake", caseId: CASE_ID, userId: "user-1", storyRead: true }]);
       expect(claimed).to.equal(false);
     });
   });
@@ -543,6 +563,22 @@ describe("Client story", () => {
       expect(saved[0]!.data.storySoFar.map((l: { text: string }) => l.text)).to.deep.equal(["You were let go on **3 March**."]);
     });
 
+    it("keeps the documents actually read when a receipt arrives while case details are being updated", async () => {
+      const update = ClientCaseSvc.update;
+      ClientCaseSvc.update = async (...args) => {
+        const result = await update(...args);
+        caseRow = { ...caseRow, documents: [{ id: "new-receipt", name: "receipt.pdf", ragStatus: "READY" }] };
+        return result;
+      };
+      stash(ClientIntakeSvc, ["scheduleAuto"]);
+      ClientIntakeSvc.scheduleAuto = async () => false;
+      await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
+      expect(prompts[0]).to.include("Attached files: 0");
+      expect(saved[0]).to.have.property("summaryDocumentIds").that.deep.equals([]);
+      expect(saved[0]!.fingerprint).to.equal(await fingerprintOf({ ...caseRow, documents: [] }, "m1"));
+      expect(saved[0]!.fingerprint).not.to.equal(await fingerprintOf(caseRow, "m1"));
+    });
+
     it("writes the Korean incident town during the story reading, accepts a sourced correction, and preserves a newer manual edit", async () => {
       stash(ClientCaseSvc, ["load", "prepareChanges"]);
       stash(CaseAccess, ["assertCanEdit"]);
@@ -561,11 +597,12 @@ describe("Client story", () => {
       expect(caseRow.jurisdiction).to.equal("부산");
       const correction = "정정합니다. 대구에서 받았어요.";
       accounts.push({ id: "m2", role: "user", content: correction, createdAt: new Date(3) });
+      caseRow.updatedAt = new Date(4); // Unrelated case activity after the correction.
       aiReply = { incidentTown: [{ text: "대구", sources: ["M2"], correctionQuote: correction }] };
       await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
       expect(caseRow.jurisdiction).to.equal("대구");
       expect(saved.at(-1)?.data.formFields.venue).to.equal("대구");
-      Object.assign(caseRow, { jurisdiction: "광주", updatedAt: new Date(4) });
+      Object.assign(caseRow, { jurisdiction: "광주", updatedAt: new Date(5), clientLocationUpdatedAt: new Date(5) });
       await ClientIntakeSvc.runQueued(CASE_ID, "user-1");
       expect(caseRow.jurisdiction).to.equal("광주");
       expect(writes).to.equal(2);
@@ -597,6 +634,10 @@ describe("Client story", () => {
 
     beforeEach(() => {
       stubStoryDeps();
+      stash(LegacyConversationSvc, ["story"]);
+      (LegacyConversationSvc as any).story = async (_ws: unknown, _u: string, text: string, caseId?: string) => ({
+        ...(caseId ? {} : { case: { id: CASE_ID } }), messageId: "msg-1", intake: runningIntake, text,
+      });
       stash(prisma.user as any, ["findUnique"]);
       stash(ClientCaseSvc, ["workspaceFor"]);
       stash(ConsentRepo, ["find"]);
@@ -613,13 +654,12 @@ describe("Client story", () => {
       expect(res.body.case.id).to.equal(CASE_ID);
       expect(res.body.messageId).to.equal("msg-1");
       expect(res.body.intake.status).to.equal("RUNNING");
-      expect(messages[0]!.content).to.equal(STORY);
+      expect(res.body.text).to.equal(STORY);
     });
 
-    it("POST /cases/story refuses a story that's too short or too long", async () => {
-      const short = await post("/cases/story", "story-client-2", { text: "fired" });
-      expect(short.status).to.equal(400);
-      expect(short.body.message).to.equal("Tell us a little more: a sentence or two is enough.");
+    it("POST /cases/story accepts a greeting and rejects empty or oversized input", async () => {
+      expect((await post("/cases/story", "story-client-2", { text: "Hi" })).status).to.equal(202);
+      expect((await post("/cases/story", "story-client-2", { text: " " })).status).to.equal(400);
       expect((await post("/cases/story", "story-client-2", { text: "a".repeat(CLIENT_STORY_MAX_LENGTH + 1) })).status).to.equal(400);
       expect(created).to.deep.equal([]);
     });
@@ -632,10 +672,10 @@ describe("Client story", () => {
       expect(created).to.deep.equal([]);
     });
 
-    it("POST /cases/story is refused on a site whose AI isn't open", async () => {
-      const res = await post("/cases/story", "ph-client", { text: STORY });
-      expect(res.status).to.equal(403);
-      expect(res.body.code).to.equal("CLIENT_AI_NOT_OPEN");
+    it("POST /cases/story accepts PH after consent and enforces a withdrawal", async () => {
+      expect((await post("/cases/story", "ph-client", { text: STORY })).status).to.equal(202);
+      sensitiveAgreed = false;
+      expect((await post("/cases/story", "ph-client", { text: STORY })).body.code).to.equal("CONSENT_REQUIRED");
     });
 
     it("POST /cases/story refuses a lawyer", async () => {
@@ -648,7 +688,7 @@ describe("Client story", () => {
     it("POST /cases/:caseId/story adds the fix and answers 202", async () => {
       const res = await post(`/cases/${CASE_ID}/story`, "story-client-4", { text: "It was 4 March." });
       expect(res.status).to.equal(202);
-      expect(res.body).to.deep.equal({ messageId: "msg-1", intake: runningIntake });
+      expect(res.body).to.deep.include({ messageId: "msg-1", intake: runningIntake });
     });
 
     it("POST /cases/:caseId/story refuses an empty fix", async () => {

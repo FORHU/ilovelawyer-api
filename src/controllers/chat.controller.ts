@@ -2,6 +2,7 @@ import { workspaceOf } from "../utils/workspace";
 import { Request, Response } from "express";
 import ChatSvc from "../services/chat.service";
 import MindMapSvc from "../services/mind-map.service";
+import ChatTerminalEditSvc from "../services/chat-terminal-edit.service";
 import DocumentChunkSvc from "../services/document-chunk.service";
 import { getChatWonderSessionId } from "../utils/chatWonder";
 import HttpError from "../utils/http-error";
@@ -130,9 +131,9 @@ export default class ChatCtrl {
    */
   static async sendMessage(req: Request, res: Response) {
     const { consultationId } = req.params;
-    const { message, sessionId, documentContext, caseDocumentId, caseId, documentIds } = req.body;
+    const { message, sessionId, documentContext, caseDocumentId, caseId, documentIds, uiLanguage } = req.body;
 
-    const { error } = sendMessageSchema.validate({ message, sessionId, documentContext, caseDocumentId, caseId, documentIds });
+    const { error } = sendMessageSchema.validate({ message, sessionId, documentContext, caseDocumentId, caseId, documentIds, uiLanguage });
     if (error) {
       throw new HttpError(error.message, 400);
     }
@@ -148,6 +149,7 @@ export default class ChatCtrl {
       caseDocumentId,
       caseId,
       documentIds,
+      { uiLanguage },
     );
 
     return res.status(202).json(result);
@@ -166,6 +168,26 @@ export default class ChatCtrl {
       messageId,
     );
     return res.status(200).json(result);
+  }
+
+  /** The confirm card under a case chat reply that offered a Terminal edit: Apply, Dismiss, Undo.
+   * Each returns the card's new state; a stale edit is a 409 the card shows as is. */
+  static async applyProposedEdit(req: Request, res: Response) {
+    const { consultationId, messageId } = req.params;
+    const consultation = await ChatSvc.assertConsultationWritable(workspaceOf(req), req.user.userId, consultationId);
+    return res.status(200).json(await ChatTerminalEditSvc.apply(consultation, req.user.userId, messageId));
+  }
+
+  static async dismissProposedEdit(req: Request, res: Response) {
+    const { consultationId, messageId } = req.params;
+    const consultation = await ChatSvc.assertConsultationWritable(workspaceOf(req), req.user.userId, consultationId);
+    return res.status(200).json(await ChatTerminalEditSvc.dismiss(consultation, messageId));
+  }
+
+  static async undoProposedEdit(req: Request, res: Response) {
+    const { consultationId, messageId } = req.params;
+    const consultation = await ChatSvc.assertConsultationWritable(workspaceOf(req), req.user.userId, consultationId);
+    return res.status(200).json(await ChatTerminalEditSvc.undo(consultation, req.user.userId, messageId));
   }
 
   static async expandMindMapNode(req: Request, res: Response) {

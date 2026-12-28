@@ -1,3 +1,4 @@
+import LegacyConversationSvc from "../src/services/client-legacy-conversation.service";
 /** The Questions step's list (ClientQuestionsSvc.start, POST /api/client/cases/:caseId/questions)
  * and its pure half (utils/client-questions-plan.ts). No live Postgres: repositories and services are
  * monkeypatched on their CommonJS module objects, same idiom as test/client-story.spec.ts. */
@@ -7,7 +8,7 @@ import request from "supertest";
 import app from "../src/app";
 import prisma from "../src/lib/prisma";
 import loginToken from "../src/utils/loginToken";
-import ClientQuestionsSvc, { stateOf } from "../src/services/client-questions.service";
+import ClientQuestionsSvc, { recordConversationEdits, stateOf } from "../src/services/client-questions.service";
 import ClientCaseSvc, { type ClientWorkspace } from "../src/services/client-case.service";
 import ClientIntakeSvc from "../src/services/client-intake.service";
 import CaseAccess from "../src/utils/case-access";
@@ -17,6 +18,10 @@ import ClientCaseRepo from "../src/repositories/client-case.repository";
 import IntakeChatSvc from "../src/services/intake-chat.service";
 import ConsentRepo from "../src/repositories/consent.repository";
 import * as chatWonder from "../src/utils/chatWonder";
+import GraphifyClient from "../src/lib/graphify-client";
+import * as graphify from "../src/lib/graphify-client";
+import * as excerpts from "../src/utils/case-document-excerpts";
+import { intakeDocumentContext } from "../src/services/intake-document-context";
 import { decryptIntakeField, encryptIntakeField } from "../src/utils/intake-field-crypto";
 import {
   MAX_QUESTIONS,
@@ -36,8 +41,9 @@ import {
   type QuestionDetail,
   type QuestionPlan,
 } from "../src/utils/client-questions-plan";
-import { applyFactEdits, parseTurn } from "../src/utils/client-question-turn";
-import { deriveFormFields, parseIntakeReply } from "../src/utils/client-intake-extract";
+import { applyFactEdits, parseTurn, resolveParticipantEdit, type FactEdit } from "../src/utils/client-question-turn";
+import { buildIntakePrompt, deriveFormFields, parseIntakeReply } from "../src/utils/client-intake-extract";
+import { currentTerms, rewordingOf } from "../src/utils/intake-money";
 import LlmUsageRepo from "../src/repositories/llm-usage.repository";
 
 const stashed: (() => void)[] = [];
@@ -86,34 +92,453 @@ describe("Client questions", () => {
   });
 
   describe("conversation", () => {
+    it("reopens the old question plan with a current terms value and the original answer in history", () => {
+      const words = "I paid £165, not £150.";
+      const plan: QuestionPlan = { version: 2, questions: [], dropped: [], turns: [{
+        id: "terms", question: "What was paid?", why: "", answer: words, value: words, messageId: "correction", skipped: false,
+      }] };
+      const state = stateOf({ status: "DONE", total: 0, plan });
+      expect(state.correctedDetails?.terms).to.equal("The speaker reports they paid £165");
+      expect(state.history[0]?.answer).to.equal(words);
+    });
+    it("resolves a nested, sourced town without treating a supervisor as another opponent", () => {
+      const words = "I worked for Bay Freight in Seo-gu, Incheon. Jo managed the team.";
+      const edits = [
+        { field: "where", value: "Incheon", town: "Incheon", evidence: words },
+        { detail: "relationship", value: "Jo managed the team.", evidence: "Jo managed the team." },
+      ];
+      const parse = (town: string) => parseTurn(JSON.stringify({ reply: "When was the pay due?", edits: [{ ...edits[0], town }, edits[1]] }), words, "en", words, words, true);
+      expect(parse("Seo-gu, Incheon")?.town).to.equal("Seo-gu, Incheon");
+      expect(parse("Incheon")?.edits.map(e => e.detail)).to.deep.equal(["place", "relationship"]);
+      expect(parse("Seoul")?.town).to.equal(undefined);
+    });
+    it("continues the Korean interview when the field review fails, without saving an unsupported edit", async () => {
+      const story = "My final wages are unpaid. I want them back.";
+      const text = "I worked at Bay Freight in Incheon. Jo managed shifts and Kim was the director.";
+      const next = "You worked for Bay Freight in Incheon. When was your final pay due?";
+      const parsed = parseIntakeReply(JSON.stringify({ summary: "Unpaid wages" }), [], [])!;
+      const intake = { ...parsed, missing: [{ question: "When was your final pay due?" }], formFields: deriveFormFields({ ...parsed, typeOfAction: ["Employment"], venue: null }) };
+      const rows = [{ id: "s", role: "user", content: story }, { id: "q", role: "assistant", content: "Where did you work?" }];
+      stash(ClientCaseSvc, ["load"]); stash(ClientIntakeSvc, ["get", "scheduleAuto"]); stash(IntakeChatSvc, ["forgetSession"]);
+      stash(IntakeChatRepo, ["listByCase", "hasPendingTurn"]); stash(CaseQuestionsRepo, ["find", "saveConversation"]);
+      stash(chatWonder, ["getChatWonderSessionId", "callChatWonderRest"]);
+      (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, documents: [], parties: [], caseAreas: [] });
+      (ClientIntakeSvc as any).get = async () => intake;
+      (ClientIntakeSvc as any).scheduleAuto = (IntakeChatSvc as any).forgetSession = async () => {};
+      (IntakeChatRepo as any).listByCase = async () => rows;
+      (IntakeChatRepo as any).hasPendingTurn = async () => false;
+      (CaseQuestionsRepo as any).find = async () => null;
+      (CaseQuestionsRepo as any).saveConversation = async (_c: string, _o: string, _u: string, exchange: Parameters<typeof CaseQuestionsRepo.saveConversation>[3]) => {
+        expect(exchange.plan).to.equal(undefined);
+        rows.push({ id: exchange.messageId, role: "user", content: exchange.text! }, { id: "next", role: "assistant", content: exchange.reply });
+        return true;
+      };
+      (chatWonder as any).getChatWonderSessionId = async () => "session";
+      (chatWonder as any).callChatWonderRest = async (prompt: string) => {
+        if (prompt.includes("Review only the client-facing prose")) return { response: JSON.stringify({ accepted: false, reason: "Focus on one date.", corrected: { reply: next } }) };
+        if (prompt.includes("Write a reply only")) return { response: JSON.stringify({ reply: "When did you quit and when was pay due?" }) };
+        return { response: JSON.stringify({ reply: "Your manager owes the wages.", edits: [{ detail: "terms", value: "£6,000", evidence: text }] }) };
+      };
+      const result = await ClientQuestionsSvc.conversation(KR, "user", CASE_ID, { after: "q", text });
+      expect(result.messages?.at(-1)?.text).to.equal(next);
+      expect(rows.at(-2)?.content).to.equal(text);
+    });
+    for (const replyStatus of [null, "DONE"]) {
+      it(`applies a later ${replyStatus ? "Interview" : "Story"} correction once without inserting a conversation reply`, async () => {
+        const old = "£360 withheld", text = "I checked the statement. It was £385, not £360.";
+        const rows = [{ id: "old", role: "user", content: old }, { id: "reply", role: "assistant", content: "Understood.", parentMessageId: "old" },
+          { id: "latest", role: "user", content: text, replyStatus }, ...(replyStatus ? [{ id: "assistant", role: "assistant", content: "I understand.", parentMessageId: "latest" }] : [])];
+        let plan: QuestionPlan = { version: 2, questions: [], dropped: [], turns: [{ id: "conversation", messageId: "old", question: "", why: "", answer: old, skipped: false, edits: [{ detail: "terms", value: old }] }] };
+        const parsed = parseIntakeReply(JSON.stringify({ summary: old }), [], [])!;
+        const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: "York" }) };
+        stash(IntakeChatRepo, ["listByCase"]); stash(CaseQuestionsRepo, ["find", "saveReviewed"]); stash(ClientCaseSvc, ["workspaceFor", "load"]);
+        stash(ClientIntakeSvc, ["get"]); stash(chatWonder, ["callChatWonderRest", "getChatWonderSessionId"]);
+        (IntakeChatRepo as any).listByCase = async () => rows;
+        (ClientCaseSvc as any).workspaceFor = async () => UK;
+        (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, documents: [] });
+        (ClientIntakeSvc as any).get = async () => applyFactEdits(structuredClone(intake) as any, plan.turns!);
+        (CaseQuestionsRepo as any).find = async () => ({ plan: structuredClone(plan), updatedAt: new Date(1) });
+        (CaseQuestionsRepo as any).saveReviewed = async (_id: string, _org: string, _seen: Date, updated: QuestionPlan) => { plan = updated; return true; };
+        const replies = [JSON.stringify({ reply: "Updated to £385.", edits: [{ detail: "terms", value: text, evidence: text, replace: { before: "£360", after: "£385" } }] }), JSON.stringify({ accepted: true })];
+        (chatWonder as any).getChatWonderSessionId = async () => "session";
+        (chatWonder as any).callChatWonderRest = async () => ({ response: replies.shift() });
+        expect(await ClientQuestionsSvc.reviewSavedMessages(CASE_ID, "user", "latest", plan)).to.equal(true);
+        expect(await ClientQuestionsSvc.reviewSavedMessages(CASE_ID, "user", "latest", plan)).to.equal(false);
+        expect(plan.turns?.map(t => t.messageId)).to.deep.equal(["old", "latest"]);
+        expect(plan.turns?.at(-1)?.edits?.[0]).to.include({ value: "£385 withheld", evidence: text });
+        expect(plan.turns?.at(-1)?.answer).to.equal(text);
+        const file = await ClientIntakeSvc.get(UK, CASE_ID);
+        expect(file.formFields.roleAndTerms.map(t => t.text)).to.deep.equal(["£385 withheld"]);
+      });
+    }
+
+    it("keeps document evidence when the graph is disabled, down or belongs to another case", async () => {
+      stash(GraphifyClient, ["caseGraph"]); stash(graphify, ["graphifyEnabled"]); stash(excerpts, ["buildFactExcerptPack"]);
+      const ready = [{ id: "doc", name: "계약서.txt" }];
+      let enabled = false, calls = 0;
+      (graphify as any).graphifyEnabled = () => enabled;
+      (excerpts as any).buildFactExcerptPack = async () => ({ text: "[doc p.2] Signed in Busan." });
+      (GraphifyClient as any).caseGraph = async () => {
+        if (++calls === 1) throw Error("index offline");
+        return { attributes: { caseId: "different" }, edges: [], nodes: [{ key: "doc", attributes: { entities: [{ type: "PERSON", name: "Unrelated person" }] } }] };
+      };
+      for (const mode of ["chat", "extraction", "chat"] as const) {
+        const context = await intakeDocumentContext(CASE_ID, ready, mode);
+        expect(context).to.include("[D1 p.2] Signed in Busan.").and.not.include("Unrelated person");
+        enabled = true;
+      }
+      expect(calls).to.equal(2);
+    });
+
+    it("puts the text of a document attached to a chat message ahead of the case-wide excerpts", async () => {
+      stash(GraphifyClient, ["caseGraph"]); stash(graphify, ["graphifyEnabled"]); stash(excerpts, ["buildFactExcerptPack", "attachedDocumentText"]);
+      const ready = [{ id: "ledger", name: "ledger.pdf" }, { id: "shot", name: "texts.png" }];
+      (graphify as any).graphifyEnabled = () => false;
+      // The pack fills its budget with the ledger, as on a big case, and never reaches the screenshot.
+      (excerpts as any).buildFactExcerptPack = async () => ({ text: "[ledger] Rent paid.\n".repeat(2_000) });
+      const asked: string[][] = [];
+      (excerpts as any).attachedDocumentText = async (docs: { id: string }[]) => {
+        asked.push(docs.map(d => d.id));
+        return "[shot]\nThe deposit stays with me until you pay the cleaning.";
+      };
+      const chat = await intakeDocumentContext(CASE_ID, ready, "chat", ["shot", "not-on-this-case"]);
+      expect(asked).to.deep.equal([["shot"]]);
+      expect(chat).to.include("Attached to this message: D2. Their text:\n[D2]\nThe deposit stays with me");
+      expect(chat.indexOf("The deposit stays")).to.be.lessThan(chat.indexOf("[D1] Rent paid."));
+      // Without an attachment, and in extraction mode, nothing changes.
+      expect(await intakeDocumentContext(CASE_ID, ready, "chat")).not.to.include("Attached to this message");
+      expect(await intakeDocumentContext(CASE_ID, ready, "extraction", ["shot"])).not.to.include("Attached to this message");
+      expect(asked).to.have.length(1);
+    });
+
+    it("preserves a witness when a separate clause excludes that person from a payment", () => {
+      const evidence = "Jan witnessed the delivery. The payment went to Vera, not Morgan.";
+      const update = resolveParticipantEdit({ detail: "witnesses", evidence, value: "Jan",
+        people: [{ name: "Jan", kind: "witness" }] }, [{ name: "Morgan", kind: "witness", role: "witness" }]);
+      expect(update.value).to.equal("Morgan, Jan");
+      expect(update.replace).to.be.undefined;
+    });
+
+    it("applies a reviewed literal replacement only to its prior claim even within one source message", () => {
+      const room = "I paid 82 for the room.", chairs = "I rented 82 chairs.";
+      const raw = parseIntakeReply(JSON.stringify({ facts: [room, chairs].map(text => ({ text, sources: ["M1"] })), roleAndTerms: [
+        {text: room, sources:["M1"]}, {text: chairs, sources:["M1"]},
+      ] }), [], [{ id: "old", role: "user", text: room + " " + chairs, at: new Date() }])!;
+      const file = { ...raw, formFields: deriveFormFields({ ...raw, typeOfAction: [], venue: null }) };
+      file.missing = [{id:"chairs",question:"When were the 82 chairs returned?",why:"Identify the return date."}];
+      const evidence = "The room cost 86, not 82.";
+      const change: FactEdit = { detail: "terms", evidence, value: evidence, replace: {before:"82", after:"86"}, previous:{messageId:"old", quote:room} };
+      const updated = applyFactEdits(file as any, [{ id: "turn", messageId: "current", answer: evidence, skipped: false, question: "", why: "", edits: [change] }]);
+      expect(updated.facts.map(f => f.text)).to.have.members([room.replace("82", "86"), chairs]);
+      expect(updated.formFields.roleAndTerms.map(f => f.text)).to.have.members([evidence, chairs]);
+      expect(updated.missing[0]?.question).to.include("82 chairs");
+      const q = { id:"reasonGiven", detail:"reasonGiven", question:"Which venue issued the 82 chairs?", why:"Confirm the inventory.",
+        status:"OPEN", answer:null, chips:[], followUps:{} } as const;
+      const plan: QuestionPlan = { version:2, questions:[{...q, chips:[]},
+        { ...q, id:"terms", detail:"terms", chips:[], question:"When did you pay 82 for the room?" }], dropped:[] };
+      recordConversationEdits(plan, UK, evidence, "current", [change]);
+      expect(plan.questions[0].question).to.include("82 chairs");
+      expect(plan.questions[1].question).to.include("86 for the room");
+    });
+    it("distinguishes a name replacement from adding an opponent or assigning an existing person another role", () => {
+      const participants = ["North Ltd", "East Ltd"].map(name => ({ name, role: "employer", kind: "opponent" as const }));
+      const addition: FactEdit = { detail: "otherSide", value: "West Ltd", evidence: "West Ltd was also involved.", people: [{ name: "West Ltd", kind: "opponent" }] };
+      expect(resolveParticipantEdit(addition, participants).value).to.equal("North Ltd, East Ltd, West Ltd");
+      const rename = resolveParticipantEdit({ ...addition, evidence: "I used the wrong name. The company is West Ltd.", replace: { before: "North Ltd", after: "West Ltd" } }, participants);
+      expect(rename.value).to.equal("East Ltd, West Ltd");
+      expect(rename.people).to.deep.include({ name: "North Ltd", kind: "unknown" });
+      const early = resolveParticipantEdit({ ...addition, evidence: "It is West Ltd, not North Ltd.",
+        replace: { before: "North Ltd", after: "West Ltd" } }, []);
+      expect(early.replace).to.deep.equal({ before: "North Ltd", after: "West Ltd" });
+      expect(early.people).to.deep.include({ name: "North Ltd", kind: "unknown" });
+      expect(parseTurn(JSON.stringify({ reply: "Мы исправили название.", edits: [] }), "Please correct it.", "en", "", "", true)).to.equal(null);
+      const roleChange = resolveParticipantEdit({ ...addition, people: [...addition.people!, { name: "North Ltd", kind: "witness" }] }, participants);
+      expect(roleChange.value).to.equal("East Ltd, West Ltd");
+      expect(roleChange.replace).to.be.undefined;
+    });
+
+    it("reopens an old conversation with the same opponents as the case file", async () => {
+      stash(ClientCaseSvc, ["load"]); stash(ClientIntakeSvc, ["get"]);
+      stash(IntakeChatRepo, ["listByCase"]); stash(CaseQuestionsRepo, ["find"]);
+      (ClientCaseSvc as any).load = async () => ({});
+      (IntakeChatRepo as any).listByCase = async () => [{ id: "client", role: "user", content: "I corrected the employer's name." }];
+      (CaseQuestionsRepo as any).find = async () => ({ plan: { questions: [], turns: [{ id: "conversation", edits: [
+        { detail: "otherSide", value: "North Ltd, West Ltd", people: [{ name: "West Ltd", kind: "opponent" }] },
+      ] }] } });
+      for (const names of [["West Ltd"], []]) {
+        (ClientIntakeSvc as any).get = async () => ({ formFields: { opponents: names.map(name => ({ name })) } });
+        const state = await ClientQuestionsSvc.read(UK, "case-1", true);
+        expect(state?.correctedDetails?.otherSide).to.equal(names.join(", "));
+      }
+    });
+
+    it("saves a known speaker's disavowal even if the model twice returns unusable JSON", async () => {
+      const text = "I'm Morgan. I am not the other side.";
+      const story = "Morgan and Gray Ltd are on the other side.";
+      const parsed = parseIntakeReply(JSON.stringify({ people: ["Morgan", "Gray Ltd"].map(name => ({ name, kind: "opponent", sources: ["M1"] })) }),
+        [], [{ id: "opening", role: "user", text: story, at: new Date() }])!;
+      const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: "York" }) };
+      const rows = [{ id: "opening", role: "user", content: story }, { id: "previous", role: "assistant", content: "What happened?" }];
+      let plan: QuestionPlan | undefined;
+      stash(ClientCaseSvc, ["load"]); stash(ClientIntakeSvc, ["get", "scheduleAuto"]); stash(LlmUsageRepo, ["sumCostUsd"]);
+      stash(IntakeChatRepo, ["listByCase", "hasPendingTurn"]); stash(CaseQuestionsRepo, ["find", "saveConversation"]);
+      stash(chatWonder, ["getChatWonderSessionId", "callChatWonderRest"]); stash(IntakeChatSvc, ["forgetSession"]);
+      (ClientCaseSvc as any).load = async () => ({ jurisdiction: "York", documents: [] });
+      (ClientIntakeSvc as any).get = async () => applyFactEdits(structuredClone(intake) as any, plan?.turns ?? []);
+      (ClientIntakeSvc as any).scheduleAuto = (IntakeChatSvc as any).forgetSession = async () => {};
+      (LlmUsageRepo as any).sumCostUsd = async () => 0;
+      (IntakeChatRepo as any).listByCase = async () => rows;
+      (IntakeChatRepo as any).hasPendingTurn = async () => false;
+      (CaseQuestionsRepo as any).find = async () => plan ? { plan } : null;
+      (CaseQuestionsRepo as any).saveConversation = async (_c: string, _o: string, _u: string, exchange: Parameters<typeof CaseQuestionsRepo.saveConversation>[3]) => {
+        plan = exchange.plan;
+        rows.push({ id: exchange.messageId, role: "user", content: text }, { id: "receipt", role: "assistant", content: exchange.reply });
+        return true;
+      };
+      (chatWonder as any).getChatWonderSessionId = async () => "session";
+      (chatWonder as any).callChatWonderRest = async () => ({ response: "invalid" });
+      const result = await ClientQuestionsSvc.conversation(UK, "user", CASE_ID, { after: "previous", text });
+      expect(result.correctedDetails?.otherSide).to.equal("Gray Ltd");
+      expect(result.messages?.at(-1)?.text).to.include("removed Morgan");
+      expect(result.current).to.be.null;
+      expect((await ClientIntakeSvc.get(UK, CASE_ID)).formFields.venue).to.equal("York");
+    });
+
+    it("recovers a sourced role correction split across two JSON objects and rejects an ambiguous attachment", () => {
+      const text = "I'm Morgan. I am not the other side.";
+      const known = "Morgan and Gray Ltd";
+      const change = { detail: "otherSide", value: "Gray Ltd", evidence: text };
+      const roles = { people: [{ name: "Morgan", kind: "client" }, { name: "Gray Ltd", kind: "opponent" }] };
+      const read = (edits: unknown[]) => parseTurn(JSON.stringify({ edits, reply: "I have corrected your role." }), text, "en", known, known, true);
+      expect(read([change, roles])?.edits[0]?.people).to.deep.equal(roles.people);
+      expect(read([change, { ...change, detail: "witnesses" }, roles])).to.be.null;
+      expect(read([change, { people: [{ name: "Invented", kind: "opponent" }] }])).to.be.null;
+    });
+
+    it("keeps an accepted rename when a later extraction lists the old spelling as a contact", () => {
+      const text = "Landlord: Mina Vale, not Mina Reyes.";
+      const people = [{ name: "Mina Reyes", kind: "other", role: "contact", sources: ["M1"] }];
+      const parsed = parseIntakeReply(JSON.stringify({ people }), [], [{ id: "story", role: "user", text: "My landlord is Mina Reyes.", at: new Date() }])!;
+      const file = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) };
+      const edit = { detail: "otherSide" as const, value: "Mina Vale", evidence: text, replace: { before: "Mina Reyes", after: "Mina Vale" },
+        people: [{ name: "Mina Vale", kind: "opponent" as const }, { name: "Mina Reyes", kind: "unknown" as const }] };
+      const result = applyFactEdits(file as any, [{ id: "turn", messageId: "correction", answer: text, skipped: false, question: "", why: "", edits: [edit] }]);
+      expect(result.people.map(p => p.name)).to.deep.equal(["Mina Vale"]);
+    });
+
+    describe("case-file wording (#879)", () => {
+      const story = "I paid a £1,200 deposit. He kept £300 for cleaning and a scuffed wall. The flat was clean and the scuff was there when I moved in.";
+      const correction = "he actually kept £340, not £300.";
+      const messages = [
+        { id: "story", role: "user" as const, text: story, at: new Date(1) },
+        { id: "fix", role: "user" as const, text: correction, at: new Date(2) },
+      ];
+
+      it("shows a third-person fact while keeping the client's exact clause for citations and corrections", () => {
+        const parsed = parseIntakeReply(JSON.stringify({
+          accountDetails: [
+            { kind: "actualPayment", text: "I paid a £1,200 deposit.", display: "The client paid a £1,200 deposit.", sources: ["M1"] },
+            { kind: "laterDevelopment", text: "the scuff was there when I moved in", display: "The client says the scuff was there when they moved in.", sources: ["M1"] },
+            // An amount nobody stated is never shown: the exact clause is shown instead.
+            { kind: "amountInDispute", text: "He kept £300 for cleaning and a scuffed wall.", display: "The landlord kept £3,000.", sources: ["M1"] },
+          ],
+          reasonGiven: [{ text: "cleaning and a scuffed wall", display: "The landlord cited cleaning and a scuffed wall.", sources: ["M1"] }],
+        }), [], messages)!;
+        expect(parsed.roleAndTerms.map(i => [i.text, i.display])).to.deep.equal([
+          ["I paid a £1,200 deposit.", "The client paid a £1,200 deposit."],
+          ["He kept £300 for cleaning and a scuffed wall.", undefined],
+        ]);
+        expect(parsed.currentStatus.map(i => i.display)).to.deep.equal(["The client says the scuff was there when they moved in."]);
+        expect(parsed.reasonGiven[0]!.display).to.equal("The landlord cited cleaning and a scuffed wall.");
+      });
+
+      it("corrects the shown wording with the clause, and keeps a reading's own wording for a correction it already read", () => {
+        const kept = { kind: "amountInDispute", text: "He kept £300 for cleaning and a scuffed wall.", display: "The landlord kept £300 for cleaning and a scuffed wall.", sources: ["M1"] };
+        const edit = { detail: "terms" as const, value: "he actually kept £340", evidence: correction, replace: { before: "£300", after: "£340" } };
+        const turns = [{ id: "fix", messageId: "fix", answer: correction, skipped: false, question: "", why: "", edits: [edit] }];
+        const order = new Map(messages.map((m, i) => [m.id, i]));
+        const fileOf = (accountDetails: unknown[], reasonGiven: unknown[] = []) => {
+          const parsed = parseIntakeReply(JSON.stringify({ accountDetails, reasonGiven }), [], messages)!;
+          return { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) };
+        };
+        // A stale reading: the edit stands in, and the old amount is replaced in the shown wording too.
+        const stale = applyFactEdits(fileOf([kept]) as any, turns, order);
+        // The cited quote keeps the client's own words; only the shown wording changes.
+        expect(JSON.stringify(stale.formFields.roleAndTerms.map(i => i.display ?? i.text))).to.not.include("£300");
+        // A reading written with the correction already has the worded fact: it is shown as it is, once.
+        const reason = { text: "cleaning and a scuffed wall", display: "The landlord cited cleaning and a scuffed wall.", sources: ["M1", "M2"] };
+        const read = applyFactEdits(fileOf([{ kind: "amountInDispute", text: "he actually kept £340, not £300", display: "The landlord kept £340 of the deposit.", sources: ["M2"] }],
+          [reason, { ...reason, text: "for cleaning and a scuffed wall" }]) as any,
+          [{ ...turns[0]!, edits: [edit, { detail: "reasonGiven" as const, value: "cleaning and a scuffed wall", evidence: correction }] }], order);
+        expect(read.formFields.roleAndTerms.map(i => i.display ?? i.text)).to.deep.equal(["The landlord kept £340 of the deposit."]);
+        // Seen live: the rest of the reading's field stays. An edit's value stood for the whole field.
+        const paid = { kind: "actualPayment", text: "I paid a £1,200 deposit.", display: "The client paid a £1,200 deposit.", sources: ["M1"] };
+        const whole = applyFactEdits(fileOf([paid, { kind: "amountInDispute", text: "he actually kept £340, not £300", display: "The landlord kept £340 of the deposit.", sources: ["M2"] }]) as any, turns, order);
+        expect(whole.formFields.roleAndTerms.map(i => i.display ?? i.text)).to.deep.equal(["The client paid a £1,200 deposit.", "The landlord kept £340 of the deposit."]);
+        expect(read.formFields.reasonGiven.map(i => i.display ?? i.text)).to.deep.equal(["The landlord cited cleaning and a scuffed wall."]);
+      });
+
+      it("keeps what came of an offer in its shown wording when the quote is completed from the sentence", () => {
+        // Seen live: the outcome item was folded into the completed offer, and its wording was lost.
+        const text = "He offered to return £200 by email but never paid it.";
+        const status = (details: unknown[]) => parseIntakeReply(JSON.stringify({ accountDetails: details }), [],
+          [{ id: "u1", role: "user", text: `My landlord kept £300. ${text}`, at: new Date(1) }])!.currentStatus.map(i => [i.text, i.display]);
+        const offer = { kind: "offer", text: "He offered to return £200 by email", display: "Mr Hartley offered to return £200 by email.", sources: ["M1"] };
+        expect(status([offer, { kind: "laterDevelopment", text: "but never paid it.", display: "Mr Hartley never paid the offered £200.", sources: ["M1"] }]))
+          .to.deep.equal([[text, "Mr Hartley offered to return £200 by email. Mr Hartley never paid the offered £200."]]);
+        // With no wording for the outcome, the completed quote is shown rather than half the fact.
+        expect(status([offer])).to.deep.equal([[text, undefined]]);
+      });
+
+      it("names the client's language for the reading instead of leaving the model to guess", () => {
+        // Seen live: with "the client's language" alone, a small model wrote an English account's facts in Spanish.
+        const prompt = (text: string, tenantCode: string) => buildIntakePrompt({ tenantCode, parties: [], documents: [], documentExcerpts: "", today: "2026-12-16",
+          caseDetails: { title: "Deposit", caseAreas: [], ukJurisdiction: null, where: null, side: null, notes: null },
+          messages: [{ id: "u1", role: "user", text, at: new Date(1) }] });
+        expect(prompt("I paid a £1,200 deposit.", "UK")).to.include("in English, whatever language the client or the documents use");
+        expect(prompt("보증금 1,200만 원을 냈어요.", "KR")).to.include("in Korean, whatever language the client or the documents use");
+      });
+
+      it("renames someone in the shown wording even when the quoted clause only says \"he\"", () => {
+        // Seen live: "He offered to return £200" was shown as "Mr Hartley offered to return £200" after the rename.
+        const parsed = parseIntakeReply(JSON.stringify({
+          people: [{ name: "Mr Hartley", role: "landlord", kind: "opponent", sources: ["M1"] }],
+          accountDetails: [{ kind: "offer", text: "He offered to return £200 by email but never paid it.", display: "Mr Hartley offered to return £200 by email but never paid it.", sources: ["M1"] }],
+        }), [], [{ id: "story", role: "user", text: "My landlord Mr Hartley kept £300. He offered to return £200 by email but never paid it.", at: new Date(1) },
+          { id: "fix", role: "user", text: "His name is Mr Hartwell, not Mr Hartley.", at: new Date(2) }])!;
+        const file = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) };
+        const edit = { detail: "otherSide" as const, value: "Mr Hartwell", evidence: "His name is Mr Hartwell, not Mr Hartley.", replace: { before: "Mr Hartley", after: "Mr Hartwell" },
+          people: [{ name: "Mr Hartwell", kind: "opponent" as const }, { name: "Mr Hartley", kind: "unknown" as const }] };
+        const result = applyFactEdits(file as any, [{ id: "fix", messageId: "fix", answer: edit.evidence, skipped: false, question: "", why: "", edits: [edit] }], new Map([["story", 0], ["fix", 1]]));
+        expect(result.formFields.currentStatus?.map(i => [i.text, i.display])).to.deep.equal([
+          ["He offered to return £200 by email but never paid it.", "Mr Hartwell offered to return £200 by email but never paid it."]]);
+      });
+
+      it("applies every correction in one message, not only the first (retest 2026-12-16: an old case exported the withdrawn £90)", () => {
+        const at = (id: string, text: string) => ({ id, text, sources: [{ kind: "CLIENT" as const, messageId: id, documentId: null, documentName: null, page: null }] });
+        const terms = currentTerms([at("m1", "The repair estimate was £210."), at("m2", "The hire fee was £90."),
+          at("m3", "The repair estimate was £240, not £210. The hire fee was £75, not £90.")], new Map([["m1", 0], ["m2", 1], ["m3", 2]]));
+        const shown = terms.map(t => t.text).join(" | ");
+        expect(shown).to.include("£240").and.include("£75");
+        expect(shown).to.not.match(/£90|£210/);
+      });
+
+      it("refuses a reworded fact that drops the amount, loses a negation or turns a payment around (retest 2026-12-16)", () => {
+        const probes = [
+          { source: "I paid a £180 deposit.", omitted: "The client paid a deposit.", reversed: "The client received £180.", control: "The client paid a £180 deposit." },
+          { source: "저는 24만 원을 지급하지 않았습니다.", omitted: "의뢰인이 지급하지 않았다.", reversed: "의뢰인이 24만 원을 지급했다.", control: "의뢰인은 24만 원을 지급하지 않았다." },
+          { source: "Hindi ko pa nababayaran ang ₱8,500.", omitted: "Hindi pa nagbabayad ang kliyente.", reversed: "Nagbayad na ang kliyente ng ₱8,500.", control: "Hindi pa nababayaran ng kliyente ang ₱8,500." },
+        ];
+        for (const { source, omitted, reversed, control } of probes) {
+          expect(rewordingOf(control, source), control).to.equal(control);
+          expect(rewordingOf(omitted, source), omitted).to.equal(undefined);
+          expect(rewordingOf(reversed, source), reversed).to.equal(undefined);
+        }
+        // A correction's retracted figure may go, and the sentence around a short clause still sources amounts.
+        expect(rewordingOf("The repair estimate is £240.", "the repair estimate was £240, not £210.")).to.equal("The repair estimate is £240.");
+        expect(rewordingOf("Mr Hartley never paid the offered £200.", "but never paid it.", "He offered to return £200 by email but never paid it."))
+          .to.equal("Mr Hartley never paid the offered £200.");
+      });
+
+      it("records an interview answer as a case fact, never one with an amount the client didn't give", () => {
+        const reply = (value: string) => JSON.stringify({ answer: "The receipt doesn't name a scheme, so I can't tell.", value, edits: [], reply: null });
+        const text = "The receipt doesn't name a scheme, so I can't tell.";
+        expect(parseTurn(reply("The client does not know which deposit scheme was used."), text, "en", "")?.value)
+          .to.equal("The client does not know which deposit scheme was used.");
+        expect(parseTurn(reply("The deposit of £900 was not protected."), text, "en", "")?.value).to.equal(undefined);
+      });
+    });
+
+    it("drops every earlier spelling after a chain of renames, even when a fresh extraction cites a later correction for it", () => {
+      // #878: Hartley -> Hartwell -> Hartwood -> Hartfield. The fresh reading lists the first spelling and
+      // cites the later corrections that mention it. A correction only reintroduces someone it gives a role.
+      const messages = [
+        { id: "story", role: "user" as const, text: "My landlord Mr Hartley kept £300 of my £1,200 deposit.", at: new Date(1) },
+        { id: "c1", role: "user" as const, text: "Sorry, his name is Mr Hartwell, not Mr Hartley.", at: new Date(2) },
+        { id: "c2", role: "user" as const, text: "Actually it's Mr Hartwood, not Mr Hartwell.", at: new Date(3) },
+        { id: "c3", role: "user" as const, text: "My mistake, it's Mr Hartfield, not Mr Hartwood.", at: new Date(4) },
+      ];
+      const rename = (messageId: string, before: string, after: string) => ({ id: messageId, messageId, answer: "", question: "", why: "", skipped: false,
+        edits: [{ detail: "otherSide" as const, value: `Mr ${after}`, evidence: messages.find(m => m.id === messageId)!.text, replace: { before, after },
+          people: [{ name: `Mr ${after}`, kind: "opponent" as const }, { name: `Mr ${before}`, kind: "unknown" as const }] }] });
+      const turns = [rename("c1", "Hartley", "Hartwell"), rename("c2", "Hartwell", "Hartwood"), rename("c3", "Hartwood", "Hartfield")];
+      const order = new Map(messages.map((m, i) => [m.id, i]));
+      for (const old of [{ role: "unknown", kind: "unknown", sources: ["M1", "M3"] }, { role: "landlord", kind: "opponent", sources: ["M1", "M4"] }]) {
+        const people = [{ name: "Mr Hartfield", role: "landlord", kind: "opponent", sources: ["M1", "M4"] }, { name: "Mr Hartley", ...old }];
+        const parsed = parseIntakeReply(JSON.stringify({ people }), [], messages)!;
+        const file = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) };
+        const result = applyFactEdits(file as any, turns, order);
+        expect(result.people.map(p => p.name)).to.deep.equal(["Mr Hartfield"]);
+        expect(result.formFields.parties.map(p => p.name)).to.deep.equal(["Mr Hartfield"]);
+      }
+      // A later message that gives the old name a role of its own still brings that person back.
+      const back = { id: "back", role: "user" as const, text: "Mr Hartley is the letting agent, he is also on the other side.", at: new Date(5) };
+      const people = [{ name: "Mr Hartfield", role: "landlord", kind: "opponent", sources: ["M1"] }, { name: "Mr Hartley", role: "letting agent", kind: "opponent", sources: ["M5"] }];
+      const parsed = parseIntakeReply(JSON.stringify({ people }), [], [...messages, back])!;
+      const file = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: null }) };
+      const result = applyFactEdits(file as any, turns, new Map([...messages, back].map((m, i) => [m.id, i])));
+      expect(result.people.map(p => p.name)).to.have.members(["Mr Hartfield", "Mr Hartley"]);
+    });
+
+    for (const [oldName, newName, evidence] of [
+      ["Oak Ltd", "Elm Ltd", "My employer is Elm Ltd, not Oak Ltd."],
+      ["문해솔", "김도윤", "집주인 이름은 문해솔이 아니라 김도윤이에요."],
+      ["Lina", "Rosa", "Si Rosa ang may-ari, hindi si Lina."],
+    ]) {
+      it(`replays the saved role change for ${newName} without removing an unrelated opponent`, () => {
+        const people = [oldName!, "River Co"].map((name) => ({ name, kind: "opponent", sources: ["M1"] }));
+        const parsed = parseIntakeReply(JSON.stringify({ people }), [], [{ id: "story", role: "user", text: people.map(p => p.name).join(", "), at: new Date() }])!;
+        const relationship = [{ id: "relationship", text: oldName!, sources: parsed.people[0]!.sources }];
+        const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, relationship, typeOfAction: [], venue: null }) };
+        // Previously saved conversations unioned the two names in value and frequently
+        // omitted the superseded name from the model's participant changes.
+        const edits = [{ detail: "otherSide" as const, value: [oldName, "River Co", newName].join(", "), evidence: evidence!, people: [{ name: newName!, kind: "opponent" as const }] }];
+        const corrected = applyFactEdits(intake as any, [{ id: "conversation", messageId: "update", answer: evidence!, question: "", why: "", skipped: false, edits }]);
+        expect(corrected.formFields.opponents?.map(p => p.name)).to.deep.equal(["River Co", newName]);
+        expect(corrected.formFields.relationship.map(item => item.text)).to.deep.equal([newName]);
+      });
+    }
+
     it("reads the opening account, handles an interruption and a correction, and resumes without replaying either", async () => {
-      const story = "Hello, I'm Mika. My employer Vale Ltd in York held back £620. I want my wages.";
+      const story = "Hello, I'm Mika. My employer Vale Ltd in Bristol held back £620. I want my wages.";
       const parsed = parseIntakeReply(JSON.stringify({
         people: [{ name: "Mika", role: "employee", kind: "client", sources: ["M1"] }, { name: "Vale Ltd", role: "employer", kind: "opponent", sources: ["M1"] }],
-        goals: [{ text: "Recover unpaid wages", sources: ["M1"] }], roleAndTerms: [{ text: "My employer Vale Ltd in York held back £620.", sources: ["M1"] }],
+        goals: [{ text: "Recover unpaid wages", sources: ["M1"] }], roleAndTerms: [{ text: "My employer Vale Ltd in Bristol held back £620.", sources: ["M1"] }],
       }), [], [{ id: "opening", role: "user", text: story, at: new Date() }])!;
-      const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: "York" }) };
-      const rows = [{ id: "opening", role: "user", content: story }];
+      const intake = { ...parsed, formFields: deriveFormFields({ ...parsed, typeOfAction: [], venue: "Bristol" }) };
+      const rows: { id: string; role: string; content: string; suggestions?: string[] }[] = [{ id: "opening", role: "user", content: story }];
       let plan: QuestionPlan | undefined;
       const response = (reply: string, edits: unknown[] = []) => JSON.stringify({ answer: null, reply, edits });
       const text = "They offered £200. Can I add the payslip tomorrow?";
       const correction = "Correction: £520 was withheld. Please pause here.";
       const outputs = [
-        response("I’ve noted the wages Vale Ltd held back in York."),
+        JSON.stringify({ reply: "I’ve noted the wages Vale Ltd held back in Bristol. When was the pay due?", suggestions: ["I need to check the date", "Last Tuesday", "I need to check the date"] }),
         JSON.stringify({ accepted: true }),
         response("Yes, you can add it later.", [{ detail: "goal", value: "Recover unpaid wages and accept £200.", evidence: "They offered £200." }]),
         JSON.stringify({ accepted: false, reason: "The offer is a status update. The client never said they accepted it or changed their goal." }),
-        response("Yes, you can add the payslip later. I’ve recorded their offer.", [{ detail: "status", value: "Vale Ltd offered £200.", evidence: "They offered £200." }]),
+        response("Yes, you can add the payslip later. I’ve recorded their offer. Have they paid any of it?", [{ detail: "status", value: "Vale Ltd offered £200.", evidence: "They offered £200." }]),
         JSON.stringify({ accepted: true }),
         response("I have corrected it.", [{ detail: "otherSide", value: "Mika", people: [{ name: "Mika", kind: "opponent" }], evidence: "Please pause here." }]),
         response("I've updated the withheld amount to £520. We can pause here.", [{ detail: "terms", value: "£520 withheld", evidence: "£520 was withheld", replace: { before: "£620", after: "£520" } }]),
-        JSON.stringify({ accepted: true }),
+        JSON.stringify({ accepted: true, endReason: "paused" }),
       ];
       const prompts: string[] = [];
       stash(ClientCaseSvc, ["load"]); stash(ClientIntakeSvc, ["get", "scheduleAuto"]);
       stash(IntakeChatRepo, ["listByCase", "hasPendingTurn"]); stash(CaseQuestionsRepo, ["find", "saveConversation"]);
       stash(chatWonder, ["callChatWonderRest", "getChatWonderSessionId"]); stash(IntakeChatSvc, ["forgetSession"]); stash(LlmUsageRepo, ["sumCostUsd"]);
-      (ClientCaseSvc as any).load = async () => ({ jurisdiction: "York", ukJurisdiction: "England and Wales", documents: [] });
+      const documents = [{ id: "doc-a", name: "letter.txt", ragStatus: "READY", extractionRevision: "v1" },
+        { id: "doc-b", name: "copy.txt", ragStatus: "READY", extractionRevision: "v2" }];
+      stash(GraphifyClient, ["caseGraph"]); stash(graphify, ["graphifyEnabled"]); stash(excerpts, ["buildFactExcerptPack"]);
+      (graphify as any).graphifyEnabled = () => true;
+      (GraphifyClient as any).caseGraph = async (caseId: string) => {
+        expect(caseId).to.equal(CASE_ID);
+        return { attributes: { caseId }, nodes: documents.map(d => ({ key: d.id, attributes: { extractionRevision: d.extractionRevision } })), edges: [
+          { source: "doc-a", target: "doc-b", attributes: { kind: "VERSION_OF" } },
+          { source: "doc-a", target: "archived", attributes: { kind: "SHARES_ENTITY" } },
+        ] };
+      };
+      (excerpts as any).buildFactExcerptPack = async () => ({ text: "[doc-a p.1] Wage statement reference W21." });
+      (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, jurisdiction: null, ukJurisdiction: null, documents });
       (ClientIntakeSvc as any).get = async () => applyFactEdits(structuredClone(intake) as any, plan?.turns ?? []);
       (ClientIntakeSvc as any).scheduleAuto = (IntakeChatSvc as any).forgetSession = async () => {};
       (IntakeChatRepo as any).listByCase = async () => structuredClone(rows);
@@ -123,7 +548,7 @@ describe("Client questions", () => {
       (CaseQuestionsRepo as any).saveConversation = async (_id: string, _org: string, _user: string, exchange: Parameters<typeof CaseQuestionsRepo.saveConversation>[3]) => {
         expect(exchange.after).to.equal(rows.at(-1)?.id);
         if (exchange.text) rows.push({ id: exchange.messageId, role: "user", content: exchange.text });
-        rows.push({ id: `reply-${rows.length}`, role: "assistant", content: exchange.reply });
+        rows.push({ id: `reply-${rows.length}`, role: "assistant", content: exchange.reply, suggestions: exchange.suggestions });
         if (exchange.plan) plan = structuredClone(exchange.plan);
         return true;
       };
@@ -135,8 +560,11 @@ describe("Client questions", () => {
       const open = () => ClientQuestionsSvc.conversation(UK, "user", CASE_ID);
       const send = (after: string, text: string) => ClientQuestionsSvc.conversation(UK, "user", CASE_ID, { after, text });
       const first = await open();
-      expect(first.messages?.map((m) => m.text)).to.deep.equal([story, "I’ve noted the wages Vale Ltd held back in York."]);
-      expect(prompts[0]).to.include(story).and.include('"opponents":["Vale Ltd"]').and.include("Recover unpaid wages");
+      expect(first.messages?.map((m) => m.text)).to.deep.equal([story, "I’ve noted the wages Vale Ltd held back in Bristol. When was the pay due?"]);
+      expect(prompts[0]).to.include("opening message").and.include(story).and.include('"opponents":["Vale Ltd"]').and.include("Recover unpaid wages");
+      expect(prompts[0]).to.include('"townNamedInStory":"Bristol"').and.not.include('"outstandingBasics"');
+      expect(prompts[0]).to.include("Wage statement reference W21").and.include("VERSION_OF").and.not.include("SHARES_ENTITY");
+      expect(first.messages?.at(-1)?.suggestions).to.deep.equal(["I need to check the date"]);
       const cursor = first.messages!.at(-1)!.id;
       const mixed = await send(cursor, text);
       expect(mixed.correctedDetails).to.deep.equal({ status: "Vale Ltd offered £200." });
@@ -145,11 +573,66 @@ describe("Client questions", () => {
       const paused = await send(mixed.messages!.at(-1)!.id, correction);
       expect(outputs).to.be.empty;
       expect(paused.messages?.at(-1)?.text).to.equal("I've updated the withheld amount to £520. We can pause here.");
+      expect(paused.messages?.at(-1)?.suggestions).to.deep.equal([]);
       expect(paused.current).to.be.null;
       expect(paused.correctedDetails).to.deep.equal({ status: "Vale Ltd offered £200.", terms: "£520 withheld" });
       expect(prompts.at(-1)).to.include("Vale Ltd offered £200.").and.include(text);
       expect(await open()).to.deep.equal(paused);
       expect(rows).to.have.length(6);
+    });
+
+    it("offers a reply to the outstanding detail without starting a second interview", () => {
+      const sample = (reply: string, labels: string[], language: "en" | "ko" | "tl") =>
+        parseTurn(JSON.stringify({ reply, suggestions: labels }), "", language, "", "", true, true)?.suggestions;
+      expect(sample("What date and time does that message show?", ["Where could I check the date if the chat view does not show it?",
+        "6 November 2026", "I need to check the date"], "en")).to.deep.equal(["I need to check the date"]);
+      expect(sample("정확한 날짜가 언제였나요?", ["어디서 확인하나요?", "날짜를 확인해 볼게요"], "ko")).to.deep.equal(["날짜를 확인해 볼게요"]);
+      expect(sample("Kailan mo ito natanggap?", ["Saan ko makikita ang petsa", "Titingnan ko muna ang petsa"], "tl"))
+        .to.deep.equal(["Titingnan ko muna ang petsa"]);
+    });
+
+    it("treats choosing to check a detail as conversation rather than evidence", async () => {
+      const choice = "I need to check the date";
+      const draft = { reply: "Of course.", edits: [{ detail: "status", value: "A date is disputed.", evidence: choice }], answer: null };
+      expect(parseTurn(JSON.stringify(draft), choice, "en", "", "", true)?.edits).to.deep.equal([]);
+
+      stash(IntakeChatRepo, ["listByCase"]);
+      (IntakeChatRepo as any).listByCase = async () => [
+        { id: "1", role: "user", content: "A delivery was delayed." },
+        { id: "2", role: "assistant", content: "When was it due?", suggestions: [choice] },
+        { id: "3", role: "user", content: choice },
+      ];
+      const source = await (ClientIntakeSvc as any).conversationOf({ id: "case" });
+      expect(source.messages.map((m: { text: string }) => m.text)).not.to.include(choice);
+      expect(source.latestMessageId).to.equal("3");
+    });
+    it("offers verbatim choices and drops unoffered answers and guessed amounts", () => {
+      const read = (options: string[]) => parseTurn(JSON.stringify({ reply: "Did they contact you by email or by phone?", options,
+        suggestions: ["Was the deduction £399?", "Where could I check the date?"] }), "My landlord contacted me.", "en", "", "", true, true)?.suggestions;
+      expect(read(["email", "by phone"])).to.deep.equal(["email", "by phone"]);
+      expect(read(["post", "by phone"])).to.deep.equal([]);
+    });
+
+    it("uses alternatives in the question when the provider sends none and removes redundant deferrals", () => {
+      const read = (reply: string, suggestions: string[]) =>
+        parseTurn(JSON.stringify({ reply, options: [], suggestions }), "", "en", "", "", true, true)?.suggestions;
+      expect(read("Did they contact you by email or by phone?", [])).to.deep.equal(["by email", "by phone"]);
+      expect(read("Did you send it by post or by courier?", ["I need to check first"])).to.deep.equal(["by post", "by courier"]);
+      expect(read("What date does the message show?", ["I need to check first", "I need to check the date"]))
+        .to.deep.equal(["I need to check the date"]);
+    });
+
+    it("offers binary answers only to a single yes/no question and never supplies a made-up numeric menu", () => {
+      const read = (reply: string, options: string[], source = "", language: "en" | "ko" | "tl" = "en") =>
+        parseTurn(JSON.stringify({ reply, options }), source, language, "", "", true, true)?.suggestions;
+      expect(read("Has any money been returned?", ["Yes", "No"])).to.deep.equal(["Yes", "No"]);
+      expect(read("What date was it?", ["Yes", "No"])).to.deep.equal(["I need to check the date"]);
+      expect(read("May natanggap ka na bang bayad?", ["Oo", "Hindi"], "Wala pa.", "tl")).to.deep.equal(["Oo", "Hindi"]);
+      expect(read("보증금을 돌려받았나요?", ["네", "아니요"], "계약이 끝났어요.", "ko")).to.deep.equal(["네", "아니요"]);
+      expect(read("Was it 6 November or 9 November?", ["6 November", "9 November"], "I have a receipt.")).to.deep.equal([]);
+      expect(read("Was it 6 November or 9 November?", ["6 November", "9 November"], "One says 6 November, the other 9 November."))
+        .to.deep.equal(["6 November", "9 November"]);
+      expect(read("How did email, phone affect the agreement?", ["email", "phone"])).to.deep.equal([]);
     });
 
     it("rejects an invented amount even when the model supplies a quote from the message", () => {
@@ -471,6 +954,12 @@ describe("Client questions", () => {
       expect(state.current!.chips).to.deep.equal([...UK_PLACE_CHIPS]);
     });
 
+    it("doesn't ask what the client wants when they wrote it on the case form", async () => {
+      intake.formFields.clientGoals = [{ id: "g", text: "My job back", sources: [{ kind: "CASE_DETAILS", messageId: null, documentId: null, documentName: null, page: null, noteRevision: "r" }] }];
+      await ClientQuestionsSvc.start(UK, "user-1", CASE_ID);
+      expect(prompts[0]).to.include("- terms:").and.not.include("- goal:");
+    });
+
     it("uses the incident town from the opening story without asking the client for it again", async () => {
       const story = "I'm Priya. My landlord, Mr Whitfield, is keeping £1,120 of my £1,450 deposit after I moved out of 14 Alder Court in Leeds on 12 March 2026. He gave no invoices.";
       (IntakeChatRepo as any).listByCase = async () => [{ id: "m1", role: "user", content: story }];
@@ -531,7 +1020,7 @@ describe("Client questions", () => {
       expect(repaired).to.deep.include({ total: 3, answered: 0, history: [] });
       expect(repaired.current?.id).to.equal("terms");
       expect(await ClientQuestionsSvc.start(UK, "user-1", CASE_ID)).to.deep.equal(repaired);
-      expect(prompts.filter((p) => p.startsWith("Extract the location"))).to.have.length(1);
+      expect(prompts.filter((p) => p.startsWith("[intake file] Extract the location"))).to.have.length(1);
       expect(refreshes).to.deep.equal(["case-details"]);
     });
 
@@ -672,8 +1161,8 @@ describe("Client questions", () => {
       expect(stored).to.equal(null);
     });
 
-    it("is refused on a site whose AI isn't open, and 404s for another client's case", async () => {
-      expect(await errorOf(ClientQuestionsSvc.start({ ...UK, tenantCode: "PH" }, "user-1", CASE_ID))).to.deep.equal({ status: 403, code: "CLIENT_AI_NOT_OPEN" });
+    it("opens PH questions and 404s for another client's case", async () => {
+      expect((await ClientQuestionsSvc.start({ ...UK, tenantCode: "PH" }, "user-1", CASE_ID)).status).to.equal("OPEN");
       expect((await errorOf(ClientQuestionsSvc.start({ ...UK, id: "org-2" }, "user-1", CASE_ID)))?.status).to.equal(404);
     });
   });
@@ -772,6 +1261,20 @@ describe("Client questions", () => {
       expect(fitsLanguage("2023", "ko", "chip")).to.equal(true);
       expect(languageOf("My manager let me go")).to.equal("en");
       expect(languageOf("팀장님이 그만 나오라고 했어요")).to.equal("ko");
+    });
+
+    it("reads the language of the account as a whole, not from one place name or business name (retest 2026-12-16)", () => {
+      // A Korean place name in English, or a business called "Ang Holdings", doesn't change the language.
+      expect(languageOf("Please answer in English. I work in 인천. My former employer Cedar Tile may dispute a shift.", "KR")).to.equal("en");
+      expect(languageOf("I paid Ang Holdings ₱18,000 for a printer in Pasay. Delivery is due next month.", "PH")).to.equal("en");
+      expect(languageOf("I rent a studio in Suwon. My landlord, Jun Han, says he will only return my deposit later.", "KR")).to.equal("en");
+      expect(languageOf("저는 서린이고 대전 유성구 한들인쇄에서 일합니다. Cedar Tile 문자를 받았어요.", "KR")).to.equal("ko");
+      // Plain Filipino with none of the old marker words, and natural Taglish, are Filipino.
+      expect(languageOf("Nagbabantang magreklamo dahil sa sirang gamit. Paano maghanda?", "PH")).to.equal("tl");
+      expect(languageOf("Magandang araw. Paano magsimula? Magtanong muna tayo.", "PH")).to.equal("tl");
+      expect(languageOf("Ako si Nena Tolosa, may-ari ng sound system sa Marikina. What should I save?", "PH")).to.equal("tl");
+      expect(languageOf("Bumili ako sa Tala Paper sa Iloilo.", "PH")).to.equal("tl");
+      expect(languageOf("Nagbabantang magreklamo dahil sa sirang gamit.", "UK")).to.equal("en");
     });
 
     it("gives each UK part its own largest towns to tap, after the part is chosen", () => {
@@ -1143,13 +1646,13 @@ describe("Client questions", () => {
       stash(prisma.user as any, ["findUnique"]);
       stash(ClientCaseSvc, ["workspaceFor"]);
       stash(ConsentRepo, ["find"]);
-      stash(ClientQuestionsSvc, ["start"]);
+      stash(LegacyConversationSvc, ["start"]);
       role = "USER";
       sensitiveAgreed = true;
       (prisma.user as any).findUnique = async () => ({ role, name: "Sam Client", username: "sam.1234" });
       (ConsentRepo as any).find = async (_userId: string, purpose: string) => (purpose === "SENSITIVE_INFO" && sensitiveAgreed ? { withdrawnAt: null } : null);
       (ClientCaseSvc as any).workspaceFor = async (userId: string) => ({ ...UK, tenantCode: userId === "ph-client" ? "PH" : "UK" });
-      (ClientQuestionsSvc as any).start = async () => ({ status: "OPEN", total: 1, answered: 0, skipped: 0, current: { id: "goal" }, history: [] });
+      (LegacyConversationSvc as any).start = async () => ({ status: "OPEN", total: 1, answered: 0, skipped: 0, current: { id: "goal" }, history: [] });
     });
 
     it("answers with where the questions are", async () => {
@@ -1165,20 +1668,20 @@ describe("Client questions", () => {
       expect(res.body.code).to.equal("CONSENT_REQUIRED");
     });
 
-    it("is refused on a site whose AI isn't open, and to a lawyer", async () => {
-      expect((await post("ph-client")).body.code).to.equal("CLIENT_AI_NOT_OPEN");
+    it("accepts a Philippine client and refuses a lawyer", async () => {
+      expect((await post("ph-client")).status).to.equal(200);
       role = "LAWYER";
       expect((await post("q-lawyer")).body.code).to.equal("CLIENT_ACCOUNT_ONLY");
     });
 
     it("answers and skips, refusing an answer with no text or an unknown way of giving it", async () => {
-      stash(ClientQuestionsSvc, ["answer", "skip"]);
+      stash(LegacyConversationSvc, ["answer", "skip"]);
       const seen: unknown[] = [];
-      (ClientQuestionsSvc as any).answer = async (_ws: unknown, _u: string, _c: string, input: unknown) => {
+      (LegacyConversationSvc as any).answer = async (_ws: unknown, _u: string, _c: string, input: unknown) => {
         seen.push(input);
         return { status: "OPEN" };
       };
-      (ClientQuestionsSvc as any).skip = async (_ws: unknown, _u: string, _c: string, input: unknown) => {
+      (LegacyConversationSvc as any).skip = async (_ws: unknown, _u: string, _c: string, input: unknown) => {
         seen.push(input);
         return { status: "OPEN" };
       };

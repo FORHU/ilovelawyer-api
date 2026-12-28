@@ -9,7 +9,7 @@ import { visitorActionSchema } from "../validation/support-action.validation";
 export default class SupportActionCtrl {
   /** GET /api/client/support/actions/deletion-check */
   static async deletionCheck(req: Request, res: Response) {
-    res.status(200).json(await SupportActionSvc.deletionCheck(req.user.userId, clientWorkspaceOf(req).id));
+    res.status(200).json(await SupportActionSvc.deletionCheck(req.user.userId));
   }
 
   /** POST /api/client/support/actions/:key */

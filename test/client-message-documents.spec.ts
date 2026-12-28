@@ -9,7 +9,6 @@ import prisma from "../src/lib/prisma";
 import loginToken from "../src/utils/loginToken";
 import DocumentRepo from "../src/repositories/document.repository";
 import ClientCaseRepo from "../src/repositories/client-case.repository";
-import ClientPaymentRepo from "../src/repositories/client-payment.repository";
 import ClientCaseSvc, { type ClientWorkspace } from "../src/services/client-case.service";
 import IntakeChatSvc from "../src/services/intake-chat.service";
 import ConsentSvc from "../src/services/consent.service";
@@ -83,7 +82,6 @@ describe("Client message documents", () => {
       stash(ConsentSvc, ["assertAllowed", "assertMayRunAi"]);
       stash(ClientCaseRepo, ["findById"]);
       stash(DocumentRepo, ["findManyForCase"]);
-      stash(ClientPaymentRepo, ["spendCredit", "addCredits"]);
       stash(IntakeChatSvc, ["enqueueIntakeGeneration"]);
       role = "USER";
       ragStatus = "READY";
@@ -95,8 +93,6 @@ describe("Client message documents", () => {
       (ClientCaseRepo as any).findById = async (id: string, orgId: string) =>
         id === "case-1" && orgId === workspace.id ? { id: "case-1", caseName: "Fired by my boss" } : null;
       (DocumentRepo as any).findManyForCase = async () => [{ id: "d1", name: "Payslip.pdf", ragStatus }];
-      (ClientPaymentRepo as any).spendCredit = async () => true;
-      (ClientPaymentRepo as any).addCredits = async () => 50;
       (IntakeChatSvc as any).enqueueIntakeGeneration = async (...args: unknown[]) => {
         enqueued = args;
         return { messageId: "m9", sessionId: "s", replyStatus: "PENDING" };

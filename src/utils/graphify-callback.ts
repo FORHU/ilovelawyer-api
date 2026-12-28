@@ -22,6 +22,10 @@ const callbackSchema = Joi.object({
     /** Spent through the OpenAI Batch API (graphify's backfill), billed at half price. */
     batch: Joi.boolean().default(false),
   }).unknown(true),
+  /** graphify's id for this usage report (its UsageReport.id), the same every time it resends the report. */
+  usageId: Joi.string().max(64).pattern(/^[A-Za-z0-9-]+$/),
+  /** The case's tenant code (Tenant.code), when graphify knows it. */
+  tenantCode: Joi.string().max(32),
 }).unknown(true);
 
 export interface GraphifyCallback {
@@ -37,6 +41,10 @@ export interface GraphifyCallback {
     purpose: "entities" | "clusters";
     batch: boolean;
   };
+  /** Sent with `usage` by graphify versions that keep a report until the API has it and resend it on failure.
+   * Older versions send neither. */
+  usageId?: string;
+  tenantCode?: string;
 }
 
 /** The body of graphify's signed callback, or null when it isn't JSON or isn't a graph.updated callback. */

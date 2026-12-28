@@ -56,6 +56,13 @@ export const READINESS_CRITERIA = [
   },
 ] as const;
 
+export function readinessCriteria(site = "UK") {
+  if (site === "UK") return READINESS_CRITERIA;
+  const place = site === "KR" ? "city or province" : "town or city";
+  return READINESS_CRITERIA.map(c => c.key === "place" ? { ...c, label: `Where it happened (${place})`,
+    question: `Is the incident ${place} clear from the case details or client’s account? Use caseDetails.where when it records the event location. A separate residence is insufficient.` } : c);
+}
+
 export type ReadinessKey = (typeof READINESS_CRITERIA)[number]["key"];
 
 /** Jev must be at least this sure a point is covered for it to count. Provisional: set it from a
@@ -80,6 +87,7 @@ const MAX_MESSAGE_CHARS = 1500;
 const ANSWERS = ["NO", "YES"] as const;
 
 export interface ReadinessInput {
+  tenantCode?: string;
   caseDetails: {
     title: string;
     /** The case areas' names, as the client picked them. */
@@ -109,7 +117,8 @@ export interface ReadinessAssessment {
 export async function assessLawyerReadiness(input: ReadinessInput): Promise<ReadinessAssessment> {
   const conversation = input.conversation.slice(-MAX_MESSAGES).map((m) => ({ from: m.from, text: m.text.slice(0, MAX_MESSAGE_CHARS) }));
   const ruling = "`caseDetails.notes` is the client's own account of what happened and what they want, and counts like the conversation. Answer YES only if `caseDetails` or `conversation` actually show it; answer NO if it is missing or would have to be guessed. A short answer is not vague just for being short — if it's a direct, on-topic reply to a question the assistant actually asked, it counts, even in one word.";
-  const question = Object.fromEntries(READINESS_CRITERIA.map((c) => [c.key, c.question])) as Record<ReadinessKey, string>;
+  const checklist = readinessCriteria(input.tenantCode);
+  const question = Object.fromEntries(checklist.map((c) => [c.key, c.question])) as Record<ReadinessKey, string>;
   const ask = (key: ReadinessKey) => choice(`${question[key]} ${ruling}`, optionsInOrder(ANSWERS));
   const areaRuling = "A problem can fall under more than one area. `caseDetails.areas` is what the client picked and may be wrong.";
 
@@ -140,7 +149,7 @@ export async function assessLawyerReadiness(input: ReadinessInput): Promise<Read
     const confidence = answer?.confidence ?? 0;
     return { met: applyFloor(raw, confidence, "YES", READINESS_MIN_CONFIDENCE, "NO").value === "YES", confidence };
   };
-  const criteria = READINESS_CRITERIA.map((c) => ({ key: c.key, label: c.label, ...yes(c.key) }));
+  const criteria = checklist.map((c) => ({ key: c.key, label: c.label, ...yes(c.key) }));
   const caseAreas = input.caseAreas
     .map((a) => ({ code: a.code, ...yes(areaKey(a.code)) }))
     .filter((a) => a.met)

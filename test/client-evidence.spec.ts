@@ -11,15 +11,17 @@ import loginToken from "../src/utils/loginToken";
 import ClientEvidenceSvc, { stateOf } from "../src/services/client-evidence.service";
 import ClientCaseSvc, { type ClientWorkspace } from "../src/services/client-case.service";
 import CaseAreaSvc from "../src/services/case-area.service";
+import HttpError from "../src/utils/http-error";
+import AiGenerationLockSvc from "../src/services/ai-generation-lock.service";
 import MissingEvidenceRepo from "../src/repositories/missing-evidence.repository";
 import IntakeChatRepo from "../src/repositories/intake-chat.repository";
 import ConsentRepo from "../src/repositories/consent.repository";
 import * as chatWonder from "../src/utils/chatWonder";
 import { CLIENT_INTAKE_EVIDENCE_NOTE } from "../src/constants/missing-evidence.constants";
-import { MAX_SUGGESTIONS, NOTE_MAX_CHARS, NOTE_TARGET_CHARS, buildEvidencePrompt, buildNotePrompt, generalSuggestions, parseEvidenceReply, parseNoteReply, readNoteReply } from "../src/utils/client-evidence-plan";
+import { MAX_SUGGESTIONS, NOTE_MAX_CHARS, NOTE_TARGET_CHARS, buildEvidencePrompt, buildNotePrompt, generalSuggestions, parseEvidenceReply, parseNoteReply, readFits, readNoteReply } from "../src/utils/client-evidence-plan";
 import ConsentSvc from "../src/services/consent.service";
 import * as noteDecisions from "../src/services/client-note-review.service";
-import DocumentNoteRepo from "../src/repositories/document-note.repository";
+import DocumentNoteRepo, { sealDocumentNote } from "../src/repositories/document-note.repository";
 import DocumentSvc from "../src/services/document.service";
 import ClientRequestRepo from "../src/repositories/client-request.repository";
 import ClientIntakeSvc, { fingerprintOf } from "../src/services/client-intake.service";
@@ -47,6 +49,7 @@ const CASE_ID = "case-1";
 const STORY = "My manager let me go on 3 March with no written notice. They still owe me two months' pay.";
 
 const row = (over: Record<string, unknown> = {}) => ({
+  status: "OPEN",
   id: "gap-1",
   caseId: CASE_ID,
   label: "Payslips",
@@ -135,6 +138,115 @@ describe("Client evidence", () => {
         ["c", "DISMISSED", "files", null],
       ]);
       expect(state).to.deep.include({ added: 1, open: 1 });
+    });
+  });
+
+  describe("independently attached proof", () => {
+    const titles = ["Deposit payment receipt", "Tenancy agreement", "Cleaning invoice", "Move-out photos", "Landlord messages"];
+    const gaps = (labels: string[]) => labels.map((label, i) => ({
+      ...row(), id: `suggestion-${i}`, label, status: "OPEN", severity: "MODERATE", createdAt: new Date(i),
+      filledAt: null, filledViaIntake: false,
+    }));
+    let suggestions = gaps(titles);
+    let files: { id: string; name: string; caseId: string; evidenceSuggestionId: string | null; createdAt: Date }[];
+    const attach = (name: string, evidenceSuggestionId: string | null = null) => {
+      const file = { id: `doc-${files.length}`, name, evidenceSuggestionId, caseId: CASE_ID, createdAt: new Date(files.length) };
+      files.push(file);
+      return file.id;
+    };
+    beforeEach(() => {
+      suggestions = gaps(titles);
+      files = [];
+      stash(ClientCaseSvc, ["load"]);
+      stash(prisma.caseMissingEvidence, ["findMany"]);
+      stash(prisma.document, ["findMany"]);
+      (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, documents: files });
+      (prisma.caseMissingEvidence as any).findMany = async () => suggestions;
+      (prisma.document as any).findMany = async () => files;
+    });
+
+    it("counts the story's deposit receipt once in the evidence banner and the overview, and reopens it after removal", async () => {
+      attach("receipt.pdf");
+      attach("electricity-payment-receipt.pdf");
+      attach("email-requesting-deposit-receipt.pdf");
+      expect(await ClientEvidenceSvc.read(UK, CASE_ID)).to.deep.include({ open: 5, added: 0 });
+      const documentId = attach("Leeds-tenancy-deposit-receipt-2026.pdf");
+      const banner = await ClientEvidenceSvc.start(UK, "user-1", CASE_ID);
+      const overview = await ClientEvidenceSvc.read(UK, CASE_ID);
+      expect(banner).to.deep.include({ open: 4, added: 1 });
+      expect(overview).to.deep.equal(banner);
+      expect(banner.suggestions[0]).to.deep.include({ state: "ADDED", documentId });
+      files = files.filter(f => f.id !== documentId);
+      expect(await ClientEvidenceSvc.read(UK, CASE_ID)).to.deep.include({ open: 5, added: 0 });
+    });
+
+    it("recognizes the proof's subject in localized labels and filenames", async () => {
+      for (const [label, name] of [
+        ["Proof of deposit payment", "tenancy-deposit-receipt.pdf"],
+        ["Deposit receipt", "Proof of deposit payment.pdf"],
+        ["Resibo ng deposito", "resibo-deposito-2026.jpg"],
+        ["보증금 납부 영수증", "보증금_영수증.pdf"],
+        ["Tenancy agreement", "Leeds tenancy agreement.pdf"],
+      ]) {
+        suggestions = gaps([label, "Cleaning invoice"]);
+        files = [];
+        const documentId = attach(name);
+        const state = await ClientEvidenceSvc.read(UK, CASE_ID);
+        expect(state!.suggestions[0], label).to.deep.include({ state: "ADDED", documentId });
+        expect(state!.open).to.equal(1);
+      }
+    });
+
+    it("leaves ambiguous files unassigned and gives the client's explicit choice priority", async () => {
+      suggestions = gaps(["Deposit receipt", "Holding deposit receipt", "Bank transfer"]);
+      attach("holding-deposit-receipt.pdf");
+      attach("tenancy-deposit-receipt.pdf", "suggestion-2");
+      const state = await ClientEvidenceSvc.read(UK, CASE_ID);
+      expect(state!.suggestions.map(s => s.documentId)).to.deep.equal([null, null, "doc-1"]);
+    });
+
+    it("does not assign generic receipt filenames to an unspecified payment or reuse a receipt claimed by another gap", async () => {
+      suggestions = gaps(["Proof of payment", "Deposit receipt", "Other proof"]);
+      attach("receipt.pdf");
+      const documentId = attach("deposit-receipt.pdf");
+      Object.assign(suggestions[2], { notes: null, filledByDocumentId: documentId });
+      const state = await ClientEvidenceSvc.read(UK, CASE_ID);
+      expect(state!.suggestions.map(s => s.documentId)).to.deep.equal([null, null]);
+    });
+
+    it("identifies an opaque scan from the uploader's document type or a client-confirmed document note", async () => {
+      for (const metadata of [
+        { documentType: "Deposit receipt" },
+        { clientNote: sealDocumentNote("This is my deposit receipt."), clientNoteBy: "CLIENT" },
+        { clientNote: sealDocumentNote("A photo of my deposit receipt. It shows the amount I paid."), clientNoteBy: "CLIENT" },
+        { clientNote: sealDocumentNote("My deposit receipt."), clientNoteBy: "CLIENT", noteDisposition: "ACCEPTED" },
+        { clientNote: sealDocumentNote("보증금 영수증입니다."), clientNoteBy: "CLIENT", noteDisposition: "EDITED" },
+      ]) {
+        files = [];
+        const documentId = attach("IMG_4821.jpg");
+        Object.assign(files[0], metadata);
+        const state = await ClientEvidenceSvc.read(UK, CASE_ID);
+        expect(state!.suggestions[0]).to.deep.include({ state: "ADDED", documentId });
+        expect(state!.open).to.equal(4);
+      }
+    });
+
+    it("ignores incidental mentions, unreviewed or declined notes, and conflicting document identities", async () => {
+      for (const metadata of [
+        { clientNote: "I asked my landlord for a deposit receipt.", clientNoteBy: "CLIENT" },
+        { clientNote: "This is not my deposit receipt.", clientNoteBy: "CLIENT" },
+        { clientNote: "Deposit receipt?", clientNoteBy: "CLIENT" },
+        { clientNote: "For the deposit receipt.", clientNoteBy: "CLIENT" },
+        { clientNote: "Deposit receipt.", clientNoteBy: "AI" },
+        { clientNote: "Deposit receipt.", clientNoteBy: "CLIENT", noteDisposition: "DECLINED" },
+        { category: "Deposit receipt" },
+        { documentType: "Cleaning invoice", clientNote: "My deposit receipt.", clientNoteBy: "CLIENT" },
+      ]) {
+        files = [];
+        attach("IMG_4821.jpg");
+        Object.assign(files[0], metadata);
+        expect(await ClientEvidenceSvc.read(UK, CASE_ID)).to.deep.include({ open: 5, added: 0 });
+      }
     });
   });
 
@@ -243,8 +355,8 @@ describe("Client evidence", () => {
       expect((await errorOf(ClientEvidenceSvc.setDismissed(UK, CASE_ID, "someone-elses", true)))?.status).to.equal(404);
     });
 
-    it("is refused on a site whose AI isn't open, and 404s for another client's case", async () => {
-      expect(await errorOf(ClientEvidenceSvc.start({ ...UK, tenantCode: "PH" }, "user-1", CASE_ID))).to.deep.equal({ status: 403, code: "CLIENT_AI_NOT_OPEN" });
+    it("opens evidence collection in PH and 404s for another client's case", async () => {
+      expect((await ClientEvidenceSvc.start({ ...UK, tenantCode: "PH" }, "user-1", CASE_ID)).suggestions).not.to.be.empty;
       expect((await errorOf(ClientEvidenceSvc.read({ ...UK, id: "org-2" }, CASE_ID)))?.status).to.equal(404);
     });
   });
@@ -300,6 +412,8 @@ describe("Client evidence", () => {
       let docs: any[];
       let saved: [string, string | null][];
       let prompts: string[];
+      let filled: [string, string][];
+      let busy: Set<string>;
       let fails: boolean;
 
       beforeEach(() => {
@@ -307,8 +421,18 @@ describe("Client evidence", () => {
         ConsentSvc.mayRunAi = async () => true;
         stash(CaseAccess, ["resolveTenantCode"]);
         CaseAccess.resolveTenantCode = async () => "UK";
-        stash(MissingEvidenceRepo, ["listClientIntake"]);
-        stash(DocumentNoteRepo, ["listNeedingDraft", "saveDraft"]);
+        stash(MissingEvidenceRepo, ["listClientIntake", "fillClientIntake"]);
+        filled = [];
+        (MissingEvidenceRepo as any).fillClientIntake = async (id: string, _caseId: string, documentId: string) => {
+          filled.push([id, documentId]);
+          return true;
+        };
+        stash(DocumentNoteRepo, ["listNeedingDraft", "needsDraft", "saveDraft"]);
+        (DocumentNoteRepo as any).needsDraft = async () => true;
+        stash(AiGenerationLockSvc, ["begin", "finish"]);
+        busy = new Set();
+        (AiGenerationLockSvc as any).begin = async (id: string) => { if (busy.has(id)) throw new HttpError("busy", 409); busy.add(id); };
+        (AiGenerationLockSvc as any).finish = async (id: string) => { busy.delete(id); };
         stash(IntakeChatRepo, ["listByCase"]);
         stash(excerpts, ["buildFactExcerptPack"]);
         stash(chatWonder, ["callChatWonderRest", "getChatWonderSessionId"]);
@@ -343,6 +467,92 @@ describe("Client evidence", () => {
           ["doc-1", "My last payslip, for December 2025."],
           ["doc-2", null],
         ]);
+      });
+
+      it("fills the open suggestion the reply says a file is, once, and never a closed one (#930)", async () => {
+        suggestions = [
+          row({ id: "gap-1", label: "Payslips", filledByDocumentId: "doc-1" }),
+          row({ id: "gap-2", label: "GP letter", clientDismissedAt: new Date() }),
+          row({ id: "gap-3", label: "Photos of the mould" }),
+          row({ id: "gap-5", label: "Bank statement", status: "RESOLVED" }),
+          row({ id: "gap-4", label: "Tenancy agreement" }),
+        ];
+        docs = [{ id: "doc-1", name: "payslip.jpg" }, { id: "doc-2", name: "IMG_1.jpg" }, { id: "doc-3", name: "IMG_2.jpg" }, { id: "doc-4", name: "x.pdf", evidenceSuggestionId: "gap-9" }];
+        (chatWonder as any).callChatWonderRest = async (prompt: string) => {
+          prompts.push(prompt);
+          return { response: '{"note": "Mould on the wall.", "fits": 1}' };
+        };
+        await ClientEvidenceSvc.draftNotes(CASE_ID, "user-1");
+        expect(prompts[0]).to.not.include('"fits"');
+        expect(prompts[1]).to.include("1. Photos of the mould\n2. Tenancy agreement").and.not.include("GP letter");
+        expect(prompts[2]).to.include("1. Tenancy agreement").and.not.include("Photos of the mould\n");
+        expect(prompts[3]).to.not.include('"fits"');
+        expect(filled).to.deep.equal([["gap-3", "doc-2"], ["gap-4", "doc-3"]]);
+      });
+
+      it("keeps the note, and goes on, when a match can't be saved, and lets every file go (#930)", async () => {
+        suggestions = [row({ id: "gap-3", label: "Photos of the mould" })];
+        (MissingEvidenceRepo as any).fillClientIntake = async () => { throw new Error("db"); };
+        (chatWonder as any).callChatWonderRest = async () => ({ response: '{"note": "Mould on the wall.", "fits": 1}' });
+        expect(await ClientEvidenceSvc.draftNotes(CASE_ID, "user-1")).to.equal(2);
+        expect(busy.size).to.equal(0);
+      });
+
+      it("goes on to the next batch after one failed call, and stops when nothing gets through", async () => {
+        stash(ClientCaseSvc, ["load"]);
+        stash(MissingEvidenceRepo, ["createClientIntakeOnce"]);
+        (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, caseName: "c", caseAreas: [], parties: [], documents: [] });
+        stash(CaseAreaSvc, ["refsOf"]);
+        (CaseAreaSvc as any).refsOf = async () => [];
+        docs = Array.from({ length: 13 }, (_, i) => ({ id: `d${i}`, name: `f${i}.pdf` }));
+        (DocumentNoteRepo as any).listNeedingDraft = async () => docs.filter((d) => !saved.some(([id]) => id === d.id)).slice(0, 10);
+        const start = async (broken: (prompt: string) => boolean) => {
+          suggestions = []; saved.length = 0; prompts.length = 0;
+          (MissingEvidenceRepo as any).createClientIntakeOnce = async () => (suggestions = [row({ id: "gap-1", label: "Payslips" })]);
+          (chatWonder as any).callChatWonderRest = async (prompt: string) => {
+            prompts.push(prompt);
+            if (broken(prompt)) throw new Error("down");
+            return { response: '{"note": "x"}' };
+          };
+          await ClientEvidenceSvc.start(UK, "user-1", CASE_ID);
+          await new Promise((r) => setTimeout(r, 60));
+        };
+        await start((prompt) => prompt.includes("f0.pdf"));
+        expect(saved).to.have.length(12);
+        await start((prompt) => prompt.includes(".pdf"));
+        expect(saved).to.have.length(0);
+        expect(prompts).to.have.length(11);
+      });
+
+      it("fills nothing when the reply isn't sure or names no such suggestion", async () => {
+        expect(readFits('{"note": "x", "fits": 2}', 2)).to.equal(1);
+        expect(readFits('{"note": "x", "fits": "1"}', 2)).to.equal(0);
+        for (const reply of ['{"fits": 0}', '{"fits": 3}', '{"fits": 1.5}', '{"fits": null}', '{"note": "x"}', "no json", "{bad}", '{"fits": true}', '{"fits": [2]}']) expect(readFits(reply, 2), reply).to.equal(null);
+      });
+
+      it("reads every file already on the case when the suggestions are first written, in batches (#930)", async () => {
+        stash(ClientCaseSvc, ["load"]);
+        stash(MissingEvidenceRepo, ["createClientIntakeOnce"]);
+        stash(CaseAreaSvc, ["refsOf"]);
+        (CaseAreaSvc as any).refsOf = async () => [];
+        (ClientCaseSvc as any).load = async () => ({ id: CASE_ID, caseName: "c", caseAreas: [], parties: [], documents: [] });
+        suggestions = [];
+        (MissingEvidenceRepo as any).createClientIntakeOnce = async () => (suggestions = [row({ id: "gap-1", label: "Payslips" })]);
+        docs = Array.from({ length: 13 }, (_, i) => ({ id: `d${i}`, name: `f${i}.pdf` }));
+        (DocumentNoteRepo as any).listNeedingDraft = async () => docs.filter((d) => !saved.some(([id]) => id === d.id)).slice(0, 10);
+        await ClientEvidenceSvc.start(UK, "user-1", CASE_ID);
+        for (let i = 0; i < 100 && saved.length < 13; i++) await new Promise((r) => setTimeout(r, 5));
+        expect(saved).to.have.length(13);
+        await ClientEvidenceSvc.start(UK, "user-1", CASE_ID);
+        await new Promise((r) => setTimeout(r, 20));
+        expect(prompts).to.have.length(14);
+      });
+
+      it("asks for a recording's note in the third person (#919)", async () => {
+        docs = [{ id: "doc-1", name: "memo", mimeType: "audio/mpeg", category: "Recordings" } as any, { id: "doc-2", name: "lease.pdf", category: null }];
+        await ClientEvidenceSvc.draftNotes(CASE_ID, "user-1");
+        expect(prompts[0]).to.include("in the third person");
+        expect(prompts[1]).to.include("in the first person as the client");
       });
 
       it("does not send evidence or save a suggestion after consent is withdrawn", async () => {

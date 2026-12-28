@@ -1,13 +1,15 @@
+import { assertCaseFilingReviewed } from "./client-filing-audit.service";
 import { createHash } from "node:crypto";
 import CaseAreaSvc from "./case-area.service";
 import prisma from "../lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { openField, encryptField } from "../utils/field-crypto";
 import HttpError from "../utils/http-error";
-import { redactBrief, labelForDesignation } from "../utils/brief-redaction";
+import { redactBrief, redactionPeople } from "../utils/brief-redaction";
 import type { ClientWorkspace } from "./client-case.service";
 import type { CaseIntake, IntakePackageMessage } from "../types/client-intake";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
+import ClientIntakeRepo from "../repositories/client-intake.repository";
 import ChatRepo from "../repositories/chat.repository";
 
 export interface DisclosureInput {
@@ -80,6 +82,7 @@ export async function excludedDocuments(workspace: ClientWorkspace, caseId: stri
     },
   });
   if (!source) throw new HttpError("Case not found", 404);
+  await assertCaseFilingReviewed(caseId);
   return { excludedDocuments: excludedFrom(source.documents) };
 }
 
@@ -106,7 +109,7 @@ export async function consultationPreview(
     },
     select: {
       caseAreas: true,
-      parties: { select: { name: true, designation: true } },
+      parties: { select: { name: true, designation: true, intakeToolDraft: true } },
       documents: {
         where: { status: "ACTIVE", organizationId: workspace.id },
         select: {
@@ -121,17 +124,10 @@ export async function consultationPreview(
     },
   });
   if (!source) throw new HttpError("Case not found", 404);
-  const stored = await db.caseClientIntake.findUnique({
-    where: { caseId },
-    select: { data: true },
-  });
+  await assertCaseFilingReviewed(caseId, db);
+  const stored = await ClientIntakeRepo.find(caseId, db);
   const intake = stored?.data as unknown as CaseIntake | null;
-  const people = source.parties.map((p) => ({
-    name: p.name,
-    label: labelForDesignation(p.designation),
-  }));
-  for (const person of intake?.people ?? [])
-    if (person.name) people.push({ name: person.name, label: "a person" });
+  const people = redactionPeople(source.parties, intake?.people ?? [], "a person", stored?.redactionAliases);
   for (const member of await db.organizationMember.findMany({
     where: { organizationId: workspace.id },
     select: { user: { select: { name: true, username: true } } },
@@ -175,6 +171,7 @@ export async function freezeDisclosure(
   names: string[],
   reviewedPreview?: Awaited<ReturnType<typeof consultationPreview>>,
 ) {
+  if (reviewedPreview) await assertCaseFilingReviewed(caseId, db);
   const preview = reviewedPreview ?? await consultationPreview(workspace, caseId, db);
   if (input.summaryVersion !== preview.summaryVersion)
     throw new HttpError(

@@ -11,17 +11,22 @@ export const unreferencedFile: Prisma.FileWhereInput = {
 export async function caseFiles(tx: Prisma.TransactionClient, where: Prisma.CaseWhereInput) {
   const cases = await tx.case.findMany({ where, select: { id: true } });
   const caseId = { in: cases.map(c => c.id) };
-  const [briefs, audio, recon, generated, voice] = await Promise.all([
+  const [briefs, audio, recon, generated, voice, accountVoice] = await Promise.all([
     tx.caseBriefExport.findMany({ where: { caseId }, select: { fileId: true } }),
     tx.messageAudioOverview.findMany({ where: { caseId }, select: { audioFileId: true } }),
     tx.caseReconstruction.findMany({ where: { caseId }, select: { audioFileId: true, tableReadFileId: true } }),
     tx.messageGeneratedDocument.findMany({ where: { message: { consultation: { caseId } } }, select: { fileId: true } }),
     tx.intakeMessage.findMany({ where: { caseId, OR: [{ audioKey: { not: null } }, { replyAudioKey: { not: null } }] },
       select: { caseId: true, audioKey: true, replyAudioKey: true } }),
+    tx.clientConversationTurn.findMany({ where: { conversation: { caseId }, accountAudioKey: { not: null } },
+      select: { accountAudioKey: true, conversation: { select: { caseId: true } } } }),
   ]);
   const ids = [...briefs.map(b => b.fileId), ...audio.map(a => a.audioFileId),
     ...recon.flatMap(r => [r.audioFileId, r.tableReadFileId]), ...generated.map(g => g.fileId)].filter((id): id is string => !!id);
   const keys = new Set(voice.flatMap(m => [m.audioKey, m.replyAudioKey].filter((k): k is string => !!k && k.startsWith(`voice-messages/${m.caseId}/`) && !k.includes(".."))));
+  for (const { accountAudioKey, conversation } of accountVoice) {
+    if (accountAudioKey?.startsWith(`voice-messages/${conversation.caseId}/`) && !accountAudioKey.includes("..")) keys.add(accountAudioKey);
+  }
   return { ids, keys };
 }
 

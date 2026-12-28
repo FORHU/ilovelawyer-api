@@ -34,6 +34,11 @@ const INTEGRATION_DRAFT: Exempt = { exempt: "Creates a disconnected connector re
 export const RETIRED_SECURITY_AUDIT_ACTIONS: readonly SecurityAuditAction[] = [
   // "Copy to my workspace" (POST /client-requests/:id/copy) is retired: seeding replaced it.
   "client_request.copied",
+  // Client credit top-up packs, promo codes and new-case credits are retired: clients have no credits.
+  "admin.settings.client_price_created",
+  "admin.settings.client_price_changed",
+  "admin.settings.client_promo_created",
+  "admin.settings.client_promo_changed",
 ];
 
 export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditAction[] | Exempt> = {
@@ -41,6 +46,7 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /organizations/invites/:id/accept": ["org.invite_accepted", "org.member_left", "org.archived"],
   "POST /organizations/invites/:id/decline": ["org.invite_declined"],
   "PATCH /organizations/:id": ["org.updated"],
+  "PUT /organizations/:id/ai-settings": ["org.ai_settings_updated"],
   "POST /organizations/:id/members": ["org.member_invited"],
   "PATCH /organizations/:id/members/:userId": ["org.member_role_changed"],
   "DELETE /organizations/:id/members/me": ["org.member_left", "org.archived"],
@@ -81,6 +87,11 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /chat/consultations/:consultationId/mind-map/expand": AI_RUN,
   "POST /chat/consultations/:consultationId/mind-map/revert": CASE_FEED,
   "PATCH /chat/consultations/:consultationId/mind-map": CASE_FEED,
+  // A chat-proposed Terminal edit. Apply and Undo can delete a case item (a removal, or undoing an
+  // add); ChatTerminalEditSvc records each such deletion itself, as the /my-cases DELETE routes do.
+  "POST /chat/consultations/:consultationId/messages/:messageId/proposed-edit/apply": ["case.item_deleted"],
+  "POST /chat/consultations/:consultationId/messages/:messageId/proposed-edit/dismiss": CASE_FEED,
+  "POST /chat/consultations/:consultationId/messages/:messageId/proposed-edit/undo": ["case.item_deleted"],
   "POST /chat/consultations/:consultationId/invites": ["consultation.invite_created"],
   "POST /chat/invites/:id/accept": ["consultation.invite_accepted"],
   "DELETE /chat/invites/:id": ["consultation.invite_deleted"],
@@ -169,10 +180,6 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "DELETE /admin/settings/tenants/:code/payment-plans/:planId": ["admin.settings.payment_plan_deactivated"],
   "PUT /admin/settings/tenants/:code/payment-plans/currency": ["admin.settings.payment_plan_currency_changed"],
   "POST /admin/tenants/:code/approve-pending": ["admin.user.approved"],
-  "PATCH /admin/settings/tenants/:code/client-pricing/case": ["admin.settings.client_price_changed"],
-  "POST /admin/settings/tenants/:code/client-pricing/packs": ["admin.settings.client_price_created"],
-  "PATCH /admin/settings/client-pricing/packs/:id": ["admin.settings.client_price_changed"],
-  "POST /admin/settings/client-pricing/packs/:id/default": ["admin.settings.client_price_changed"],
   "PATCH /admin/settings/tenants/:code/lawyer-pricing/intro-fee": ["admin.settings.lawyer_price_changed"],
   "PATCH /admin/settings/tenants/:code/payout-settings": ["admin.settings.payout_settings_changed"],
   "POST /admin/quotation-payments/:id/refund": ["admin.quotation_payment.refunded"],
@@ -180,11 +187,13 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /admin/lawyer-exits/:id/decide": ["admin.lawyer_exit.decided", "admin.quotation_payment.refunded"],
   "POST /admin/settings/tenants/:code/lawyer-pricing/packs": ["admin.settings.lawyer_price_created"],
   "PATCH /admin/settings/lawyer-pricing/packs/:id": ["admin.settings.lawyer_price_changed"],
-  "POST /admin/settings/tenants/:code/client-promos": ["admin.settings.client_promo_created"],
-  "PATCH /admin/settings/client-promos/:id": ["admin.settings.client_promo_changed"],
   "GET /admin/audit-log/export": ["export.audit_log"],
   "POST /law/:lawId/citations/expand": AI_RUN,
   "POST /my-cases/": CASE_FEED,
+  "POST /my-cases/:caseId/drafts": AI_RUN,
+  "POST /saved-prompts/": { exempt: "Saves a reusable chat prompt (title and text) — firm content, not client-matter access; the activity log records it" },
+  "PATCH /saved-prompts/:id": { exempt: "Edits, shares or unshares a saved prompt — firm content, not client-matter access; the activity log records it" },
+  "POST /saved-prompts/:id/archive": { exempt: "Archives a saved prompt (kept, hidden) — firm content, not client-matter access; the activity log records it" },
   "PATCH /my-cases/:id": CASE_FEED,
   "DELETE /my-cases/:id": ["case.deleted", "document.deleted"],
   "POST /my-cases/:id/opened": TIER2_READ,
@@ -299,6 +308,7 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /client/dictations": { exempt: "Sends a short spoken clip to be turned into text; the clip is deleted once the text is returned and no record is kept" },
   "POST /client/cases": CASE_FEED,
   "PATCH /client/cases/:caseId": CASE_FEED,
+  "PUT /client/cases/:caseId/chosen-lawyer": CASE_FEED,
   "DELETE /client/cases/:caseId": ["case.deleted", "document.deleted"],
   "POST /client/cases/:caseId/archive": CASE_FEED,
   "POST /client/cases/:caseId/unarchive": CASE_FEED,

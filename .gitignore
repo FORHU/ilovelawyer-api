@@ -31,3 +31,4 @@ scripts/seed-demo-kr-lawyer.ts
 
 # Rollback snapshot written by infra/apply-s3-cors.sh
 infra/s3-cors.previous.json
+/graphify-out

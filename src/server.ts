@@ -30,6 +30,7 @@ import { confidenceViewEnabled } from "./utils/message-confidence";
 import { verifyDocumentBucketRegion } from "./utils/s3";
 import LlmUsageSvc from "./services/llm-usage.service";
 import EngagementEvidenceSvc from "./services/engagement-evidence.service";
+import PushSvc from "./services/push.service";
 
 void verifyDocumentBucketRegion();
 
@@ -75,6 +76,9 @@ ClientRequestSweepQueue.start();
 SupportTicketSweepQueue.start();
 PlanTrialSweepQueue.start();
 DictationSweepQueue.start();
+
+// A deploy that changed a client privacy notice revision tells that market's phones (best effort).
+void PushSvc.announcePrivacyRevisions();
 
 if (FREE_CREDIT_USD === null) logger.error("FREE_CREDIT_USD is not set: new accounts get no free AI credit and are not limited");
 

@@ -128,12 +128,9 @@ export const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY?.trim() || 
 /** Who's emailed when client requests expire unclaimed 48h after routing (#510): one digest per
  * sweep run, comma-separated. Unset, the expiry is only logged. */
 export const OPS_ALERT_EMAILS = (process.env.OPS_ALERT_EMAILS || "").split(",").map((email) => email.trim()).filter(Boolean);
-/** Who takes the client app's payments (payments/client-payment-provider.ts): "stripe" (through
- * forhu-payment), or "dummy" (the default) which charges nothing. */
-export const CLIENT_PAYMENT_PROVIDER = (process.env.CLIENT_PAYMENT_PROVIDER || "dummy").trim().toLowerCase();
 /** Who saves a law firm's card on file (payments/organization-card-provider.ts): "stripe" (Stripe's
  * hosted card setup, through forhu-payment), or "dummy" (the default), which saves a test card at once.
- * Separate from CLIENT_PAYMENT_PROVIDER so each side can go live on its own. */
+ * Separate from the other providers so each side can go live on its own. */
 export const LAWYER_PAYMENT_PROVIDER = (process.env.LAWYER_PAYMENT_PROVIDER || "dummy").trim().toLowerCase();
 /** Who takes a client's payment for a lawyer's quote (payments/quotation-payment-provider.ts):
  * "stripe" (a PaymentIntent the client app confirms with Stripe's Payment Element, through
@@ -158,6 +155,10 @@ export const OWN_STRIPE_ACCOUNT_SITES = (process.env.OWN_STRIPE_ACCOUNT_SITES ||
   .split(",")
   .map((site) => site.trim().toLowerCase())
   .filter(Boolean);
+/** The service account key PushSvc sends client push notifications with (FCM HTTP v1): the
+ * key's JSON, base64-encoded on one line, since the deploy writes one line per variable. Unset,
+ * push is off (src/lib/fcm.ts). Setup: HANDOFF-firebase-push-phase0.md. */
+export const FIREBASE_SERVICE_ACCOUNT_BASE64 = process.env.FIREBASE_SERVICE_ACCOUNT_BASE64?.trim() || undefined;
 export const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID as string;
 export const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET as string;
 /** Encrypts User.googleRefreshToken at rest (src/utils/google-token-crypto.ts): 32 bytes, as

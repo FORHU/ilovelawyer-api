@@ -70,9 +70,9 @@ describe("Free AI credit", () => {
     }
   });
 
-  it("leaves the client app to its per-case chat credits, so a client can still make a case, chat and top up", async () => {
+  it("leaves the client app to its per-case chat credits, so a client can still make a case and chat", async () => {
     spend.pricedUsd = 50;
-    for (const path of ["/client/payments/top-up/quote", "/client/cases", "/client/cases/c1/messages", "/client/cases/c1/top-ups"]) {
+    for (const path of ["/client/cases", "/client/cases/c1/messages"]) {
       expect(await run(req("POST", path)), path).to.equal(null);
     }
     // Only the client app's own routes: a lookalike prefix is still limited.

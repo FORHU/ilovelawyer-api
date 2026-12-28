@@ -1,6 +1,5 @@
 export const SUPPORT_ACTION_KEYS = [
   "CHECK_PAYMENT",
-  "SHOW_CREDITS",
   "SHOW_LAWYER_REQUESTS",
   "SEND_PASSWORD_RESET",
   "RESEND_CODE",
@@ -28,7 +27,6 @@ export interface SupportActionDef {
 
 export const DELETE_ACCOUNT_SAFETY_COPY = [
   "Your account will be deleted in 30 days. Signing in again before then cancels the deletion.",
-  "Any unused Chat Credits are lost and are not refunded.",
   "If you have an open lawyer request, you need to withdraw it or end it first.",
 ];
 
@@ -36,7 +34,6 @@ export const DELETE_ACCOUNT_SAFETY_COPY = [
  * what it does. Execution is in SupportActionSvc. */
 export const SUPPORT_ACTIONS: Record<SupportActionKey, SupportActionDef> = {
   CHECK_PAYMENT: { key: "CHECK_PAYMENT", label: "Check a recent payment", audience: "IN", readsAccount: true },
-  SHOW_CREDITS: { key: "SHOW_CREDITS", label: "Show my Chat Credits", audience: "IN", readsAccount: true },
   SHOW_LAWYER_REQUESTS: { key: "SHOW_LAWYER_REQUESTS", label: "Show my lawyer requests", audience: "IN", readsAccount: true },
   SEND_PASSWORD_RESET: { key: "SEND_PASSWORD_RESET", label: "Send a password reset email", audience: "BOTH", readsAccount: false },
   RESEND_CODE: { key: "RESEND_CODE", label: "Send my sign-in code again", audience: "OUT", readsAccount: false },

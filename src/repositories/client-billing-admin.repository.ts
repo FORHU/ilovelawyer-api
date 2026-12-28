@@ -100,11 +100,11 @@ export default class ClientBillingAdminRepo {
     return new Set(rows.map((row) => row.id));
   }
 
-  /** The client's cases with a balance or a payment on them, and their credits left. */
+  /** The client's cases. */
   static async clientCases(userId: string) {
     return prisma.case.findMany({
       where: { userId, ...tenantCases(), clientPayments: { some: tenantOwnership() } },
-      select: { id: true, caseName: true, clientCredits: true, createdAt: true },
+      select: { id: true, caseName: true, createdAt: true },
       orderBy: { createdAt: "desc" },
     });
   }

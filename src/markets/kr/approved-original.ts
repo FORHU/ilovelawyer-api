@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { pipeline } from "node:stream/promises";
 import prisma from "../../lib/prisma";
+import { assertCaseFilingReviewed } from "../../services/client-filing-audit.service";
 import AuthSvc from "../../services/auth.service";
 import PlanGateSvc from "../../services/plan-gate.service";
 import LawyerAddendumSvc from "../../services/lawyer-addendum.service";
@@ -24,6 +25,7 @@ export async function streamApprovedOriginal(req: Request, res: Response) {
   await LawyerAddendumSvc.assertAccepted(userId);
   const { caseId, documentId } = req.params;
   const owned = await CaseAccess.loadAccessibleCase(caseId, userId);
+  if (owned.copiedFromCaseId) await assertCaseFilingReviewed(owned.copiedFromCaseId);
   const [mapping, doc] = await Promise.all([
     prisma.approvedHandoffTransfer.findFirst({
       where: { caseId, destinationId: documentId, status: "AVAILABLE" },

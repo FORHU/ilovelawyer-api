@@ -15,6 +15,7 @@ import AuthSvc from "../src/services/auth.service";
 import UsersSvc from "../src/services/users.service";
 import AuthRepo from "../src/repositories/auth.repository";
 import NotificationSvc from "../src/services/notification.service";
+import AccountDeletionSvc from "../src/services/account-deletion.service";
 import * as googleTokenModule from "../src/utils/googleToken";
 import * as mailerModule from "../src/utils/mailer";
 import * as templateModule from "../src/utils/template";
@@ -129,7 +130,7 @@ describe("Restore a scheduled account on sign-in", () => {
     // Linking also sends its own "Google connected" email; exactly one is the restore notice.
     expect(emails.filter((e) => e.html === "account-deletion-restored")).to.have.length(1);
     expect(notifications).to.have.length(1);
-    expect(notifications[0]).to.include({ userId: "user-1", type: "SYSTEM" });
+    expect(notifications[0]).to.include({ userId: "user-1", type: "SYSTEM", link: user.role === "USER" ? "/settings" : "/homepage/profile" });
   }
 
   describe("every sign-in path restores a scheduled account", () => {
@@ -159,6 +160,12 @@ describe("Restore a scheduled account on sign-in", () => {
     it("password reset", async () => {
       expectRestored(await AuthSvc.resetPassword("reset-token", "New-password-2"));
     });
+  });
+
+  it("a client's restore notice opens their settings in the client app", async () => {
+    expect(await AccountDeletionSvc.restoreOnSignIn({ id: "user-1", email: "client@example.test", name: null, role: "USER" })).to.equal(true);
+    expect(notifications).to.have.length(1);
+    expect(notifications[0]).to.include({ userId: "user-1", type: "SYSTEM", link: "/settings" });
   });
 
   it("does nothing for an account with no deletion scheduled", async () => {

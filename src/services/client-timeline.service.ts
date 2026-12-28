@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { CaseTimelineEvent, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import type { ClientWorkspace } from "./client-case.service";
+import ClientIntakeRepo from "../repositories/client-intake.repository";
+import { assertCaseFilingReviewed } from "./client-filing-audit.service";
 import HttpError from "../utils/http-error";
 import { openIntakeField, sealIntakeField } from "../utils/intake-field-crypto";
 import type { EventFields, EventView, Link } from "../validation/client-timeline.validation";
@@ -91,8 +94,12 @@ async function write(
   return presentClientEvent(await tx.clientTimelineEvent.findUniqueOrThrow({ where: key, include }));
 }
 
-export async function saveEvidenceDate(tx: Tx, caseId:string, documentId:string, event: {date:string;purpose:string}) {
-  return write(tx,caseId,documentId,{title:event.purpose,explanation:null,people:[],date:event.date,datePrecision:"DAY",approximate:false,disputed:false,links:[{kind:"DOCUMENT",itemId:documentId}]},"CLIENT",null);
+/** The dates the client ticked on a file they added, each an event linked to it. One alone is under
+ * the document's own id, and is the file's date for the lawyer (engagement-evidence.service.ts); a
+ * file with several has no one date. */
+export async function saveEvidenceDates(tx: Tx, caseId:string, documentId:string, events: {date:string;purpose:string}[]) {
+  for (const event of events)
+    await write(tx,caseId,events.length > 1 ? randomUUID() : documentId,{title:event.purpose,explanation:null,people:[],date:event.date,datePrecision:"DAY",approximate:false,disputed:false,links:[{kind:"DOCUMENT",itemId:documentId}]},"CLIENT",null);
 }
 
 export default class ClientTimeline {
@@ -160,7 +167,8 @@ export default class ClientTimeline {
           })
         )
           throw conflict();
-        const intake = await tx.caseClientIntake.findUnique({ where: { caseId }, select: { data: true } });
+        await assertCaseFilingReviewed(caseId, tx);
+        const intake = await ClientIntakeRepo.find(caseId, tx);
         const timeline = (intake?.data as { timeline?: { id: string }[] } | null)?.timeline;
         if (!Array.isArray(timeline) || timeline.filter((item) => item?.id === intakeItemId).length !== 1) throw conflict();
       }

@@ -6,7 +6,9 @@ import DocumentSvc from "../src/services/document.service";
 import UploadSvc, { uploadExpirySeconds, multipartPartSize } from "../src/services/upload.service";
 import requireLawyer from "../src/middleware/require-lawyer.middleware";
 import HttpError from "../src/utils/http-error";
-import { lawyerConfirmSchema, lawyerPresignSchema } from "../src/validation/lawyer-upload.validation";
+import { clientConfirmSchema, clientPresignSchema, lawyerConfirmSchema, lawyerPresignSchema } from "../src/validation/lawyer-upload.validation";
+import { addClientDocumentSchema, presignClientDocumentSchema } from "../src/validation/client-case.validation";
+import { CLIENT_DOCUMENT_EXTENSIONS } from "../src/constants";
 import { presignDocumentSchema } from "../src/validation/document.validation";
 
 // Folder upload plan, phase 2: the lawyer upload endpoints. Everything below the service is
@@ -64,6 +66,33 @@ describe("lawyer upload validation", () => {
       items: [{ key: "k", name: "a.pdf", fileSize: 3 * GB, folderId: "f1", category: "Evidence" }],
     });
     expect(error).to.equal(undefined);
+  });
+});
+
+describe("client upload validation: no macro-enabled Excel", () => {
+  const file = (filename: string) => ({ filename, contentType: "application/octet-stream", fileSize: 1 });
+
+  it("leaves xlsm and xlam out of the client list but keeps every other type", () => {
+    expect(CLIENT_DOCUMENT_EXTENSIONS).to.not.include.members(["xlsm"]);
+    expect(CLIENT_DOCUMENT_EXTENSIONS).to.not.include.members(["xlam"]);
+    expect(CLIENT_DOCUMENT_EXTENSIONS).to.include.members(["pdf", "docx", "xlsx", "jpg", "png", "mp3", "mp4", "txt"]);
+  });
+
+  for (const name of ["overtime_calc_macro.xlsm", "addin.XLAM"]) {
+    it(`refuses ${name} on the client batch presign and confirm`, () => {
+      expect(clientPresignSchema.validate({ files: [file(name)] }).error?.message).to.match(/Unsupported file type/);
+      expect(clientConfirmSchema.validate({ items: [{ key: "k", name }] }).error?.message).to.match(/Unsupported file type/);
+    });
+
+    it(`refuses ${name} on the client document presign and add`, () => {
+      expect(presignClientDocumentSchema.validate(file(name)).error?.message).to.match(/Unsupported file type/);
+      expect(addClientDocumentSchema.validate({ key: "k", name }).error?.message).to.match(/Unsupported file type/);
+    });
+  }
+
+  it("still takes an xlsx from a client, and a lawyer can still upload an xlsm", () => {
+    expect(clientPresignSchema.validate({ files: [file("pay.xlsx")] }).error).to.equal(undefined);
+    expect(lawyerPresignSchema.validate({ files: [file("model.xlsm")] }).error).to.equal(undefined);
   });
 });
 

@@ -379,6 +379,87 @@ describe("AuthSvc Google sign-in", () => {
     });
   });
 
+  describe("native app (nativeTenant)", () => {
+    const realIdToken = (googleTokenModule as any).verifyGoogleIdToken;
+    const realFindSiteCode = (AuthRepo as any).findSiteCode;
+    let site: string | null;
+    const asClient = <T>(fn: () => Promise<T>) =>
+      runWithRequestContext(
+        { requestId: "req-1", ip: null, userAgent: null, userId: () => null, organizationId: () => null, tenantCode: () => null, clientApp: "user" },
+        fn,
+      );
+
+    beforeEach(() => {
+      site = null;
+      (googleTokenModule as any).default = async () => {
+        throw new Error("the web access-token check must not be used for a native ID token");
+      };
+      (googleTokenModule as any).verifyGoogleIdToken = async () => google;
+      (AuthRepo as any).findSiteCode = async () => site;
+    });
+
+    afterEach(() => {
+      (googleTokenModule as any).verifyGoogleIdToken = realIdToken;
+      (AuthRepo as any).findSiteCode = realFindSiteCode;
+    });
+
+    it("creates a client on the app's market from the ID token and issues a session bound to it", async () => {
+      const result = await asClient(() => AuthSvc.loginWithGoogle("id-token", false, "PH", true, undefined, false, "PH"));
+      expect(createdGoogleUsers[0]).to.include({ email: "jane@firm.com", role: "USER" });
+      expect(result.isNewAccount).to.equal(true);
+      const claims = jwt.verify(result.refreshToken, REFRESH_TOKEN_SECRET) as any;
+      expect(claims).to.include({ userId: "new-user", nativeTenant: "PH", remember: false });
+    });
+
+    it("asks a new KR account for 18+ first and creates nothing", async () => {
+      await expectHttpError(asClient(() => AuthSvc.loginWithGoogle("id-token", true, "KR", true, undefined, false, "KR")), 428, "AGE_CONFIRMATION_REQUIRED");
+      expect(createdGoogleUsers).to.be.empty;
+      await asClient(() => AuthSvc.loginWithGoogle("id-token", true, "KR", true, undefined, true, "KR"));
+      expect(createdGoogleUsers[0]).to.include({ ageConfirmationVersion: AGE_CONFIRMATION_VERSION });
+    });
+
+    it("signs a returning client in only on their own market (an account with no site is UK)", async () => {
+      (AuthRepo as any).findByGoogleId = async () => row({ role: "USER", googleId: "sub-1" });
+      await expectHttpError(asClient(() => AuthSvc.loginWithGoogle("id-token", true, "KR", true, undefined, false, "KR")), 409, "WRONG_SITE");
+      const uk = await asClient(() => AuthSvc.loginWithGoogle("id-token", true, "UK", true, undefined, false, "UK"));
+      expect((jwt.verify(uk.refreshToken, REFRESH_TOKEN_SECRET) as any).nativeTenant).to.equal("UK");
+      expect(uk.isNewAccount).to.equal(false);
+    });
+
+    it("refuses a lawyer or admin account", async () => {
+      for (const role of ["LAWYER", "ADMIN"]) {
+        (AuthRepo as any).findByGoogleId = async () => row({ role, googleId: "sub-1" });
+        await expectHttpError(asClient(() => AuthSvc.loginWithGoogle("id-token", true, "UK", true, undefined, false, "UK")), 409, "WRONG_APP");
+      }
+      expect(sessions).to.be.empty;
+    });
+
+    it("offers the link step for a password client on the same market", async () => {
+      (AuthRepo as any).findByEmail = async () => row({ role: "USER", password: "hash", tenant: { code: "PH", name: "PH" } });
+      const err = await expectHttpError(asClient(() => AuthSvc.loginWithGoogle("id-token", true, "PH", true, undefined, false, "PH")), 409, "GOOGLE_LINK_REQUIRED");
+      expect(err.details).to.deep.equal({ email: "jane@firm.com" });
+    });
+
+    it("links a password client on the app's market and binds the session to it", async () => {
+      const hash = await bcrypt.hash("Correct-Horse-1", 4);
+      site = "PH";
+      (AuthRepo as any).findByEmail = async () => row({ role: "USER", password: hash });
+      const result = await asClient(() => AuthSvc.linkGoogle("id-token", "Correct-Horse-1", true, "PH", "PH"));
+      expect((jwt.verify(result.refreshToken, REFRESH_TOKEN_SECRET) as any)).to.include({ nativeTenant: "PH", remember: true });
+    });
+
+    it("won't link a client from another market", async () => {
+      const hash = await bcrypt.hash("Correct-Horse-1", 4);
+      site = "KR";
+      let linkCalled = false;
+      (AuthRepo as any).linkGoogleId = async () => (linkCalled = true);
+      (AuthRepo as any).findByEmail = async () => row({ role: "USER", password: hash });
+      await expectHttpError(asClient(() => AuthSvc.linkGoogle("id-token", "Correct-Horse-1", true, "PH", "PH")), 409, "WRONG_SITE");
+      expect(linkCalled).to.equal(false);
+      expect(sessions).to.be.empty;
+    });
+  });
+
   describe("linkGoogle", () => {
     let passwordHash: string;
 

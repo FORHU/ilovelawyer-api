@@ -1,4 +1,4 @@
-import { maskResidentNumbers } from "./kr-resident-number";
+import { maskForAi } from "./personal-number-mask";
 import WebSocket from "ws";
 import { routingTenantHeaders } from "./routing-tenant-headers";
 import { CHAT_WONDER_WS_URL } from "../config";
@@ -77,6 +77,7 @@ export function streamIntakeChatWonderMessage(
   caseId?: string,
   userId?: string,
   tenantCode?: TenantCode,
+  earlierClientMessages?: string[],
 ): Promise<IntakeChatWonderStreamResult> {
   if (signal?.aborted) return Promise.reject(new IntakeGenerationCancelledError());
   return new Promise((resolve, reject) => {
@@ -139,17 +140,19 @@ export function streamIntakeChatWonderMessage(
         session_id: string;
         use_full_legal_chain: boolean;
         document_context?: string;
+        intake_client_messages?: string[];
         case_id?: string;
         user_id?: string;
         jurisdiction?: TenantCode;
       } = {
         type: "chat",
-        user_input: `${INTAKE_TAG} ${maskResidentNumbers(userInput, tenantCode)}`,
+        user_input: `${INTAKE_TAG} ${maskForAi(userInput, tenantCode)}`,
         client_app: true,
         session_id: sessionId,
         use_full_legal_chain: false,
       };
-      if (documentContext) payload.document_context = maskResidentNumbers(documentContext, tenantCode);
+      if (documentContext) payload.document_context = maskForAi(documentContext, tenantCode);
+      if (earlierClientMessages?.length) payload.intake_client_messages = earlierClientMessages.map(text => maskForAi(text, tenantCode));
       if (caseId) payload.case_id = caseId;
       if (userId) payload.user_id = userId;
       const jurisdiction = intakeJurisdictionFor(tenantCode);

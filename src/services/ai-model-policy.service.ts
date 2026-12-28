@@ -5,6 +5,7 @@ import prisma from "../lib/prisma";
 import { type TenantCode } from "../types/tenant-code";
 import HttpError from "../utils/http-error";
 import { tierModelOptions } from "../constants/tier-model.constants";
+import PushSvc from "./push.service";
 
 export const OPENAI_MODELS = [
   "gpt-5.6-luna", "gpt-6-luna", "gpt-5.6-terra", "gpt-6.1-terra", "gpt-6-astra",
@@ -47,6 +48,14 @@ export async function modelPolicy(tenant: TenantCode, db: Prisma.TransactionClie
 
 type StoredPolicy = Policy & { deepSeekNotices: DeepSeekNotice[] };
 async function editPolicy(tenant: TenantCode, actorId: string, event: string,
+  edit: (current: StoredPolicy) => StoredPolicy) {
+  const saved = await savePolicyEdit(tenant, actorId, event, edit);
+  // PH clients' phones check their AI provider notices again (the app's ClientNotices) instead of polling.
+  if (tenant === "PH") void PushSvc.toTopic("PH", "ai");
+  return saved;
+}
+
+function savePolicyEdit(tenant: TenantCode, actorId: string, event: string,
   edit: (current: StoredPolicy) => StoredPolicy) {
   return prisma.$transaction(async tx => {
     const [row] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Tenant" WHERE code = ${tenant} FOR UPDATE`;

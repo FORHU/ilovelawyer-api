@@ -13,6 +13,7 @@ import {
   parseDecisionText,
   parseLawSearch,
   parseLawToc,
+  lawDetailInput,
 } from "../src/legal/law-source/kr/kr-law-parsers";
 import { getLawSourceProvider } from "../src/legal/law-source/law-source.registry";
 import { lawBrowseSchema, lawSearchSchema } from "../src/validation/law.validation";
@@ -56,6 +57,19 @@ describe("KR Library", () => {
       expect(toc.articles).to.have.length(133);
       expect(toc.articles[0]).to.deep.equal({ jo: "제1조", heading: "목적" });
       expect(toc.articles.map((a) => a.jo)).to.include("제100조의2");
+    });
+
+    it("stores a statute's 공포일 and 시행일 as their own dates, never as 제정일", () => {
+      const input = lawDetailInput(parseLawToc(fixture("law-toc.txt")), "본문");
+      expect(input).to.include({ datePromulgated: "2026.04.07", dateEffective: "2026.10.08" });
+      expect(input).to.not.have.property("dateEnacted");
+    });
+
+    it("keeps the one date a statute has when the other is missing", () => {
+      const onlyEffective = lawDetailInput(parseLawToc("법령명: 가나법\n시행일: 20261008\n"), null);
+      expect(onlyEffective).to.include({ datePromulgated: null, dateEffective: "2026.10.08" });
+      const onlyPromulgated = lawDetailInput(parseLawToc("법령명: 가나법\n공포일: 20260407\n"), null);
+      expect(onlyPromulgated).to.include({ datePromulgated: "2026.04.07", dateEffective: null });
     });
 
     it("keeps articles' text without the law's name or a repeated heading", () => {
@@ -170,7 +184,9 @@ describe("KR Library", () => {
       expect(batches.map((b) => b.args.params.articles.length)).to.deep.equal([50, 50, 33]);
       expect(batches[0]!.args.params.mst).to.equal("99990285279");
       expect(doc.item.full_text).to.include("제1조 목적");
-      expect(doc.detail.date_enacted).to.equal("2026.10.08");
+      expect(doc.detail.date_enacted).to.equal(null);
+      expect(doc.detail.date_promulgated).to.equal("2026.04.07");
+      expect(doc.detail.date_effective).to.equal("2026.10.08");
     });
 
     it("serves stored decisions when the MCP is down, and 502 when nothing matches", async () => {

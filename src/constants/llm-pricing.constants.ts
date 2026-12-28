@@ -34,6 +34,19 @@
  *    on 2026-12-11. gpt-6-terra does not exist as a model id (confirmed 404 against both the docs
  *    page and a live API call) -- gpt-6.1-terra is its only real "6-series" terra.
  *
+ *  - Amazon Bedrock (chat-wonder-v2-api's backup for when OpenAI is out of credits, reported as
+ *    "bedrock/<Bedrock model id>"): Global cross-Region inference ("bedrock/global.openai.<model>",
+ *    what chat-wonder calls by default) is billed at OpenAI's own Standard rates with no premium;
+ *    a geographic profile ("us.", "in.", "eu." ...) or in-Region call costs 10% more. Read from
+ *    AWS's Bedrock model cards (docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-*)
+ *    on 2026-12-28 for gpt-5.6-luna ($0.20 / $0.02 cached / $1.20), gpt-5.6-terra ($2 / $0.20 /
+ *    $12), gpt-6-luna ($0.10 / $0.01 / $0.50), gpt-6-sol ($2 / $0.20 / $10), gpt-6-astra ($10 / $1
+ *    / $50), gpt-6.2-astra ($8 / $0.40 / $40) and gpt-6.3-astra ($8 / $0.40 / $40). Any other
+ *    Bedrock OpenAI model is priced at this table's OpenAI rate for the same model (the Global
+ *    rate, per the same pages), or left null when the table has none. A GovCloud ("us-gov.")
+ *    profile is left null. Prices are the short-context rates (272K input tokens or fewer), like
+ *    the OpenAI ones above.
+ *
  * Any other model has no price, so its cost stays null until one is added.
  *
  * Reasoning tokens bill as output; Chat Wonder's reported completion_tokens is assumed to include
@@ -68,7 +81,19 @@ export const LLM_PRICES: Record<string, ModelPrice> = {
   "gpt-5.6-sol": { input: 5, cachedInput: 0.5, output: 30 },
   "gpt-6-sol": { input: 2, cachedInput: 0.2, output: 10 },
   "gpt-6.1-sol": { input: 2, cachedInput: 0.1, output: 10 },
+  // Amazon Bedrock, Global cross-Region inference (see the header). Geographic and in-Region
+  // profiles are this plus BEDROCK_REGIONAL_PREMIUM, in findPrice.
+  "bedrock/global.openai.gpt-5.6-luna": { input: 0.2, cachedInput: 0.02, output: 1.2 },
+  "bedrock/global.openai.gpt-5.6-terra": { input: 2, cachedInput: 0.2, output: 12 },
+  "bedrock/global.openai.gpt-6-luna": { input: 0.1, cachedInput: 0.01, output: 0.5 },
+  "bedrock/global.openai.gpt-6-sol": { input: 2, cachedInput: 0.2, output: 10 },
+  "bedrock/global.openai.gpt-6-astra": { input: 10, cachedInput: 1, output: 50 },
+  "bedrock/global.openai.gpt-6.2-astra": { input: 8, cachedInput: 0.4, output: 40 },
+  "bedrock/global.openai.gpt-6.3-astra": { input: 8, cachedInput: 0.4, output: 40 },
 };
+
+/** What a Bedrock geographic ("us.", "in.", "eu." ...) or in-Region call costs over the Global rate. */
+export const BEDROCK_REGIONAL_PREMIUM = 1.1;
 
 /** The rate an account's unpriced Chat Wonder rows are charged at against its free credit (LlmUsageSvc.chatWonderSpendUsd):
  * the chat model, the dearest in the table, so an unknown cost never undercounts the budget.
@@ -83,13 +108,35 @@ export interface TokenCounts {
 }
 
 /** The price for a reported model name: an exact key, then the name without a trailing snapshot
- * date ("gpt-5.6-luna-2026-09-01" → "gpt-5.6-luna"), then a "prefix*" key. */
+ * date ("gpt-5.6-luna-2026-09-01" → "gpt-5.6-luna"), then a Bedrock name priced from its model
+ * (findBedrockPrice), then a "prefix*" key. */
 export function findPrice(model: string, prices: Record<string, ModelPrice> = LLM_PRICES): ModelPrice | undefined {
   const name = model.trim().toLowerCase();
   const direct = prices[name] ?? prices[name.replace(/-\d{4}-\d{2}-\d{2}$/, "")];
   if (direct) return direct;
+  const bedrock = findBedrockPrice(name, prices);
+  if (bedrock) return bedrock;
   const wildcard = Object.keys(prices).find((key) => key.endsWith("*") && name.startsWith(key.slice(0, -1)));
   return wildcard ? prices[wildcard] : undefined;
+}
+
+/** A Bedrock OpenAI model ("bedrock/[global.|us.|in.|eu. ...]openai.<model>"): the Global price
+ * from the table, else OpenAI's own rate for <model> (which is the Global rate), plus
+ * BEDROCK_REGIONAL_PREMIUM for a geographic profile or an in-Region call. undefined for anything
+ * else, a GovCloud profile included. */
+function findBedrockPrice(name: string, prices: Record<string, ModelPrice>): ModelPrice | undefined {
+  const match = /^bedrock\/(?:([a-z]+)\.)?openai\.(.+)$/.exec(name);
+  if (!match) return undefined;
+  const [, scope, model] = match;
+  const global = prices[`bedrock/global.openai.${model}`] ?? prices[`bedrock/global.openai.${model.replace(/-\d{4}-\d{2}-\d{2}$/, "")}`] ?? findPrice(model, prices);
+  if (!global) return undefined;
+  if (scope === "global") return global;
+  const scale = (usd: number) => Math.round(usd * BEDROCK_REGIONAL_PREMIUM * 1e6) / 1e6;
+  return {
+    input: scale(global.input),
+    ...(global.cachedInput != null ? { cachedInput: scale(global.cachedInput) } : {}),
+    output: scale(global.output),
+  };
 }
 
 /** OpenAI bills Batch API calls at half the listed price. Graphify's backfill reports usage with via "batch". */

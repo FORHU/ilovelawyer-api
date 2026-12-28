@@ -65,7 +65,7 @@ export default class CaseCopySvc {
     const source = await prisma.case.findUnique({
       where: { id: request.sourceCaseId },
       include: {
-        parties: true,
+        parties: { where: filedPartyWhere },
         timelineEvents: true,
         events: true,
         documents: { include: { file: true } },
@@ -391,3 +391,4 @@ export default class CaseCopySvc {
     }
   }
 }
+import { filedPartyWhere } from "../constants/case-party.constants";

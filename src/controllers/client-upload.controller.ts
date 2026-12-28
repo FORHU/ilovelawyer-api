@@ -3,10 +3,10 @@ import ClientUploadSvc from "../services/client-upload.service";
 import HttpError from "../utils/http-error";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import {
+  clientConfirmSchema,
+  clientPresignSchema,
   lawyerCancelSchema,
   lawyerCompleteMultipartSchema,
-  lawyerConfirmSchema,
-  lawyerPresignSchema,
 } from "../validation/lawyer-upload.validation";
 import {
   clientCreateFolderSchema,
@@ -26,7 +26,7 @@ function valid<T>(schema: { validate: (v: unknown, o?: object) => { error?: Erro
  * pipeline and folders as the lawyer app (ClientUploadSvc). */
 export default class ClientUploadCtrl {
   static async presign(req: Request, res: Response) {
-    const { files } = valid<{ files: Parameters<typeof ClientUploadSvc.presign>[3] }>(lawyerPresignSchema, req.body);
+    const { files } = valid<{ files: Parameters<typeof ClientUploadSvc.presign>[3] }>(clientPresignSchema, req.body);
     res.status(200).json({ items: await ClientUploadSvc.presign(clientWorkspaceOf(req), req.user.userId, req.params.caseId, files) });
   }
 
@@ -42,7 +42,7 @@ export default class ClientUploadCtrl {
   }
 
   static async confirm(req: Request, res: Response) {
-    const body = valid<{ items: Parameters<typeof ClientUploadSvc.confirm>[3]; caseId?: string; consultationId?: string }>(lawyerConfirmSchema, req.body);
+    const body = valid<{ items: Parameters<typeof ClientUploadSvc.confirm>[3]; caseId?: string; consultationId?: string }>(clientConfirmSchema, req.body);
     const key = req.get("Idempotency-Key");
     if (key !== undefined && (!key.trim() || key.length > 200)) throw new HttpError("Invalid Idempotency-Key header", 400);
     const intent = key === undefined ? undefined : { key, caseId: body.caseId, consultationId: body.consultationId };

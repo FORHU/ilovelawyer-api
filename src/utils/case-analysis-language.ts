@@ -7,6 +7,37 @@ export async function krCaseAnalysisLanguage(caseId: string, tenantCode: TenantC
   if (tenantCode === "KR") return krAnalysisLocale((await CaseRepo.findLanguage(caseId))?.language);
 }
 
+/**
+ * The language the decision records and reasoning explanation are written in — not the chat reply
+ * language, which follows whatever language the user typed. The sender's UI language wins, since
+ * that is the language they are reading the workspace in; failing that a KR case uses its own
+ * language. Undefined leaves chat-wonder on reply_language, i.e. the previous behaviour.
+ */
+export async function resolveAnalysisLanguage(args: {
+  uiLanguage?: string;
+  caseId?: string;
+  tenantCode: TenantCode;
+}): Promise<string | undefined> {
+  if (args.uiLanguage) return args.uiLanguage;
+  if (!args.caseId) return undefined;
+  return krCaseAnalysisLanguage(args.caseId, args.tenantCode).catch(() => undefined);
+}
+
+/**
+ * The analysis language for a pane's own generation (witness scoring, case reconstruction, ...)
+ * that is traced for the AI Reasoning pane. Such a run has no chat message, so no UI language
+ * comes with it; a KR case falls back to its own language, as the rest of the KR workspace does.
+ * chat-wonder writes the run's trace steps (and its "why this answer") in that language.
+ * Undefined, never a throw: the trace just stays in chat-wonder's default.
+ */
+export async function traceRunAnalysisLanguage(
+  run: { caseId: string } | undefined,
+  tenantCode: TenantCode | undefined,
+): Promise<string | undefined> {
+  if (!run?.caseId || !tenantCode) return undefined;
+  return krCaseAnalysisLanguage(run.caseId, tenantCode).catch(() => undefined);
+}
+
 /** Case.language to stamp on a brand-new case, by the creating workspace's tenant. Only KR needs
  * one: the column's own "en" default is otherwise correct for every other tenant, and krAnalysisLocale
  * would otherwise read that default "en" as an explicit choice of English rather than "unset". */

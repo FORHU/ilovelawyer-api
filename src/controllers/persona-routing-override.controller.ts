@@ -9,7 +9,7 @@ import { supportTenant } from "../lib/support-tenant";
 // an admin should be managing here -- it was only ever offered by a since-reverted misreading.
 const sitePersonas = {
   KR: ["intake_kr", "legal_kr"],
-  PH: ["intake", "legal"],
+  PH: ["intake_ph", "legal"],
   UK: ["intake", "legal_uk"],
 };
 

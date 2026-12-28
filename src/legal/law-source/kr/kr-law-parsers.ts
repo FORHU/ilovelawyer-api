@@ -278,7 +278,9 @@ export function lawDetailInput(toc: KrLawToc, fullText: string | null): Prisma.L
   return {
     detailFetchedAt: new Date(),
     keywords: [],
-    dateEnacted: dotDate(toc.effectiveOn),
+    // 공포일 and 시행일 of this version; no source gives the original 제정일, so dateEnacted stays null.
+    datePromulgated: dotDate(toc.promulgatedOn),
+    dateEffective: dotDate(toc.effectiveOn),
     // The article list only when there's no text to read: with it, the text already holds every
     // heading, and a long code's list (민법: over 1,100 articles) would bury the page.
     ...(fullText ? {} : { sections: toc.articles.map((a) => ({ title: [a.jo, a.heading].filter(Boolean).join(" "), summary: null })) as unknown as Prisma.InputJsonValue }),

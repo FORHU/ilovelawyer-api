@@ -1,6 +1,20 @@
 import { MissingEvidenceSeverity, MissingEvidenceStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { AI_MISSING_EVIDENCE_NOTE, CLIENT_INTAKE_EVIDENCE_NOTE } from "../constants/missing-evidence.constants";
+import { withClientProof, type ProofGap } from "../utils/client-proof-matching";
+import { confirmedDocumentNote } from "./document-note.repository";
+
+async function includeCaseDocuments<T extends ProofGap>(rows: T[]): Promise<T[]> {
+  const caseIds = [...new Set(rows.filter(r => r.notes === CLIENT_INTAKE_EVIDENCE_NOTE).map(r => r.caseId))];
+  if (!caseIds.length) return rows;
+  const documents = await prisma.document.findMany({
+    where: { caseId: { in: caseIds }, status: "ACTIVE" },
+    select: { id: true, caseId: true, name: true, evidenceSuggestionId: true, createdAt: true,
+      documentType: true, clientNote: true, clientNoteBy: true, noteDisposition: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  return withClientProof(rows, documents.map(d => ({ ...d, confirmedNote: confirmedDocumentNote(d)?.note ?? null })));
+}
 
 /** One proof suggested to the client from their story, as createClientIntakeOnce stores it. */
 export interface ClientIntakeEvidenceRow {
@@ -37,19 +51,28 @@ export default class MissingEvidenceRepo {
    * case id; a case with none is left out. */
   static async topOpenForClient(caseIds: string[]): Promise<Map<string, {id:string;label:string}>> {
     if (!caseIds.length) return new Map();
-    const rows = await prisma.caseMissingEvidence.findMany({
-      where: { caseId: { in: caseIds }, status: "OPEN", filledByDocumentId: null, clientDismissedAt: null },
-      select: { id:true, caseId: true, label: true, severity: true, createdAt: true },
-    });
+    const rows = await includeCaseDocuments(await prisma.caseMissingEvidence.findMany({
+      where: { caseId: { in: caseIds }, OR: [
+        { status: "OPEN", clientDismissedAt: null },
+        { notes: CLIENT_INTAKE_EVIDENCE_NOTE },
+        { filledByDocumentId: { not: null } },
+      ] },
+      select: { id: true, caseId: true, label: true, severity: true, createdAt: true, status: true, notes: true,
+        clientDismissedAt: true, filledByDocumentId: true, filledAt: true, filledViaIntake: true },
+    }));
     const bySeverity = { CRITICAL: 0, MODERATE: 1, MINOR: 2 } as const;
     rows.sort((a, b) => bySeverity[a.severity] - bySeverity[b.severity] || b.createdAt.getTime() - a.createdAt.getTime());
     const top = new Map<string, {id:string;label:string}>();
-    for (const row of rows) if (!top.has(row.caseId)) top.set(row.caseId, {id:row.id,label:row.label});
+    for (const row of rows) {
+      if (row.status === "OPEN" && !row.filledByDocumentId && !row.clientDismissedAt && !top.has(row.caseId)) {
+        top.set(row.caseId, { id: row.id, label: row.label });
+      }
+    }
     return top;
   }
 
   static async list(caseId: string) {
-    const rows = await prisma.caseMissingEvidence.findMany({ where: { caseId } });
+    const rows = await includeCaseDocuments(await prisma.caseMissingEvidence.findMany({ where: { caseId } }));
     const byStatus = { OPEN: 0, RESOLVED: 1, DISMISSED: 2 } as const;
     const bySeverity = { CRITICAL: 0, MODERATE: 1, MINOR: 2 } as const;
     return rows.sort(
@@ -71,7 +94,12 @@ export default class MissingEvidenceRepo {
   /** The proofs suggested to the client from their story (CLIENT_INTAKE_EVIDENCE_NOTE), in the
    * order they were suggested. */
   static async listClientIntake(caseId: string) {
-    return prisma.caseMissingEvidence.findMany({ where: { caseId, notes: CLIENT_INTAKE_EVIDENCE_NOTE }, orderBy: { createdAt: "asc" } });
+    // Reserve older explicit upload links even when they point to a different kind of gap.
+    const rows = await prisma.caseMissingEvidence.findMany({
+      where: { caseId, OR: [{ notes: CLIENT_INTAKE_EVIDENCE_NOTE }, { filledByDocumentId: { not: null } }] },
+      orderBy: { createdAt: "asc" },
+    });
+    return (await includeCaseDocuments(rows)).filter(r => r.notes === CLIENT_INTAKE_EVIDENCE_NOTE);
   }
 
   /** Saves a case's suggestions unless it already has some: of two starts at once, the first set is
@@ -100,8 +128,12 @@ export default class MissingEvidenceRepo {
   /** "I don't have this" on one of the client's suggestions, or undoing it (`at` null). False when the
    * id isn't one of this case's client suggestions. */
   static async setClientDismissed(id: string, caseId: string, at: Date | null): Promise<boolean> {
-    const { count } = await prisma.caseMissingEvidence.updateMany({ where: { id, caseId, notes: CLIENT_INTAKE_EVIDENCE_NOTE }, data: { clientDismissedAt: at } });
-    return count === 1;
+    return prisma.$transaction(async (tx) => {
+      const { count } = await tx.caseMissingEvidence.updateMany({ where: { id, caseId, notes: CLIENT_INTAKE_EVIDENCE_NOTE }, data: { clientDismissedAt: at } });
+      // Their word over a file only the AI matched, which may have come while they were answering.
+      if (count && at) await tx.caseMissingEvidence.updateMany({ where: { id, filledViaIntake: false }, data: { filledByDocumentId: null, filledAt: null } });
+      return count === 1;
+    });
   }
 
   /** A document the client removed no longer fills anything: the gaps it filled are open again (an
@@ -122,6 +154,30 @@ export default class MissingEvidenceRepo {
     return prisma.caseMissingEvidence.update({
       where: { id },
       data: { filledByDocumentId: documentId, filledAt: new Date(), filledViaIntake: true },
+    });
+  }
+
+  /** Fills one of the client's suggestions with a document the AI recognised as that proof. Only a
+   * suggestion still open (not filled, nor one they said they don't have) and a document still on
+   * the case that fills nothing else: the client's own choices always win. filledViaIntake
+   * stays false, which marks the match as the AI's: a file the client chooses for the suggestion, or
+   * "I don't have this", replaces it. False when not filled. */
+  static async fillClientIntake(id: string, caseId: string, documentId: string): Promise<boolean> {
+    return prisma.$transaction(async (tx) => {
+      // Held to the end, so removing the document waits and then reopens the suggestion.
+      const [doc] = await tx.$queryRaw<{ evidenceSuggestionId: string | null }[]>`SELECT "evidenceSuggestionId" FROM "Document"
+        WHERE id = ${documentId} AND "caseId" = ${caseId} AND status = 'ACTIVE' FOR UPDATE`;
+      if (!doc || doc.evidenceSuggestionId) return false;
+      if (await tx.caseMissingEvidence.count({ where: { caseId, filledByDocumentId: documentId } })) return false;
+      const gap = await tx.caseMissingEvidence.findFirst({ where: { id, caseId, notes: CLIENT_INTAKE_EVIDENCE_NOTE }, select: { filledByDocumentId: true } });
+      if (!gap) return false;
+      // A link left by a document no longer on the case fills nothing.
+      if (gap.filledByDocumentId && await tx.document.count({ where: { id: gap.filledByDocumentId, caseId, status: "ACTIVE" } })) return false;
+      const { count } = await tx.caseMissingEvidence.updateMany({
+        where: { id, status: "OPEN", clientDismissedAt: null, filledByDocumentId: gap.filledByDocumentId },
+        data: { filledByDocumentId: documentId, filledAt: new Date(), filledViaIntake: false },
+      });
+      return count === 1;
     });
   }
 

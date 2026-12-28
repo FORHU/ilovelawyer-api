@@ -50,6 +50,13 @@ describe("Lawyer readiness", () => {
   });
 
   describe("assessLawyerReadiness", () => {
+    for (const [tenantCode, where, place] of [["KR", "Incheon", "city or province"], ["PH", "Iloilo City", "town or city"]]) {
+      it(`uses the incident place for ${tenantCode} without requiring a UK jurisdiction`, async () => {
+        const assessment = await assessLawyerReadiness({ ...input, tenantCode, caseDetails: { ...input.caseDetails, where, ukJurisdiction: null } });
+        expect(assessment.criteria.find(c => c.key === "place")).to.include({ met: true, label: `Where it happened (${place})` });
+        expect(JSON.stringify(jevCalls[0].questions.place)).to.include(place).and.not.include("England and Wales");
+      });
+    }
     it("asks one question per point, per case area and for personal injury, in a single call", async () => {
       const result = await assessLawyerReadiness(input);
       expect(jevCalls).to.have.length(1);
@@ -132,6 +139,14 @@ describe("Lawyer readiness", () => {
         [...AREAS, { code: "RETIRED", name: "Retired", description: "Old." }].map((a, sortOrder) => ({ ...a, id: a.code, country: "UK", isActive: a.code !== "RETIRED", sortOrder }));
     });
     afterEach(() => restore());
+
+    it("reads a new client correction even before the assistant has replied", async () => {
+      row.lawyerReadiness = { enabled: true, ready: true, basedOnMessageId: "m2", caseAreas: [] };
+      messages.push({ ...messages[0], id: "m3", text: "I was mistaken about who dismissed me." });
+      const result = await ClientCaseSvc.lawyerReadiness(workspace, "u1", "case-1");
+      expect(result.basedOnMessageId).to.equal("m3");
+      expect(jevCalls).to.have.length(1);
+    });
 
     it("is switched off without the flag, so the app keeps its old offer", async () => {
       process.env.USE_JEV_LAWYER_READINESS = "";

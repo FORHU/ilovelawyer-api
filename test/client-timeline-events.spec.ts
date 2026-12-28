@@ -10,6 +10,7 @@ import LegacyTimeline from "../src/repositories/case-timeline.repository";
 import { AI_KEY_DATE_STATUS } from "../src/constants";
 import { addEvent, editEvent, type EventFields } from "../src/validation/client-timeline.validation";
 import { intakeFieldEncryptionEnabled } from "../src/utils/intake-field-crypto";
+import { INTAKE_SOURCE_VALIDATION_VERSION } from "../src/utils/intake-document-provenance";
 
 const base: EventFields = {
   title: "Payment",
@@ -144,9 +145,10 @@ const isolated = ["localhost", "127.0.0.1"].includes(url.hostname) && /^\/qa_783
     await Timeline.edit(a.workspace, a.caseId, old.id, 0, { ...base, links: legacy.links });
     await LegacyTimeline.replaceAiKeyDates(a.caseId, [doc.id], []);
     const intakeKey = "abc123";
-    await prisma.caseClientIntake.create({
-      data: { caseId: a.caseId, data: { timeline: [{ id: intakeKey, text: "Initial model wording" }] } },
-    });
+    const message = await prisma.intakeMessage.create({ data: { caseId: a.caseId, role: "user", content: "The payment was late." } });
+    const source = { kind: "CLIENT", messageId: message.id, page: null, documentId: null, documentName: null };
+    await prisma.caseClientIntake.create({ data: { caseId: a.caseId, data: { sourceValidationVersion: INTAKE_SOURCE_VALIDATION_VERSION,
+      timeline: [{ id: intakeKey, text: "The payment was late.", sources: [source] }] } } });
     const promotedId = randomUUID();
     const promote = () => Timeline.add(a.workspace, a.caseId, promotedId, base, intakeKey);
     const promoted = await promote();
@@ -179,7 +181,7 @@ const isolated = ["localhost", "127.0.0.1"].includes(url.hostname) && /^\/qa_783
         venue: null,
       },
     };
-    await Intake.saveResult(a.caseId, { data: regenerated, fingerprint: "regenerated" });
+    await Intake.saveResult(a.caseId, { data: regenerated, fingerprint: "regenerated" }, null);
     assert.deepEqual(await promote(), promoted);
     const rows = await Timeline.list(a.workspace, a.caseId);
     assert.equal(rows.length, 2);

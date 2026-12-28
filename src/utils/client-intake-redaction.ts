@@ -15,7 +15,8 @@ export function toAnonymisedIntake(intake: CaseIntake, ctx: RedactionContext): A
     concerns: intake.concerns.map((c) => ({ id: c.id, text: redactBrief(c.text, ctx) })),
     questionsForLawyer: intake.questionsForLawyer.map((q) => ({ id: q.id, text: redactBrief(q.text, ctx) })),
     deadlines: intake.deadlines.map((d) => ({ id: d.id, date: d.date, text: redactBrief(d.text, ctx) })),
-    missing: intake.missing.map((m) => ({ id: m.id, question: redactBrief(m.question, ctx), why: redactBrief(m.why, ctx) })),
+    // A recording's own spelling of a name may be known nowhere else, so it couldn't be redacted here.
+    missing: intake.missing.filter((m) => !m.recording).map((m) => ({ id: m.id, question: redactBrief(m.question, ctx), why: redactBrief(m.why, ctx) })),
     completeness: intake.completeness,
   };
 }

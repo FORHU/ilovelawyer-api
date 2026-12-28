@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import HttpError from "../utils/http-error";
 import { MAX_CASES_PER_ACCOUNT, CASE_SPEND_LIMIT_USD } from "../config";
-import { emitToUser } from "../lib/socket";
+import NotificationSvc from "./notification.service";
 import AuthRepo from "../repositories/auth.repository";
 import PlanGateSvc from "./plan-gate.service";
 import { tierHoldsMicros } from "./tier-model-budget.service";
@@ -122,7 +122,7 @@ export default class AccountLimitsSvc {
         message: `Your plan includes up to ${limit} cases, and you already have ${owned}. You can keep using every case you have — to create a new one, free one up or move to a higher plan.`,
       },
     });
-    emitToUser(userId, "notification:new", notification);
+    NotificationSvc.announce(notification);
     await db.user.update({ where: { id: userId }, data: { caseLimitNotifiedAt: new Date() } });
   }
 

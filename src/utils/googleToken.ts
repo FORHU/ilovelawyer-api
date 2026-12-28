@@ -1,5 +1,30 @@
+import { OAuth2Client } from "google-auth-library";
 import { GOOGLE_CLIENT_ID } from "../config";
 import HttpError from "./http-error";
+
+const idTokenVerifier = new OAuth2Client();
+
+/** The Android/iOS app signs in with the native Google SDK, which hands back an ID token (a JWT)
+ * instead of the web's access token. The app passes our web OAuth client as its serverClientId,
+ * so a genuine token names GOOGLE_CLIENT_ID as its audience; Google's signature, issuer and
+ * expiry are checked by verifyIdToken. Same result shape as verifyGoogleToken below. */
+export async function verifyGoogleIdToken(idToken: string) {
+  try {
+    if (!GOOGLE_CLIENT_ID) throw new Error("Google sign-in is not configured");
+    const ticket = await idTokenVerifier.verifyIdToken({ idToken, audience: GOOGLE_CLIENT_ID });
+    const payload = ticket.getPayload();
+    if (!payload?.sub || !payload.email) throw new Error("Missing Google identity");
+    return {
+      googleId: payload.sub,
+      email: payload.email,
+      name: payload.name,
+      picture: payload.picture,
+      isEmailVerified: payload.email_verified ?? false,
+    };
+  } catch {
+    throw new HttpError("Invalid Google token", 401);
+  }
+}
 
 interface GoogleTokenInfo {
   aud?: string;

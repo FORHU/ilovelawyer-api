@@ -45,6 +45,10 @@ export const AI_GENERATION_KINDS = [
   // documents into a traceable CaseIntake. Never a PANE_REGENERATE_KINDS member, same reason as
   // clientOverview.
   "clientIntake",
+  // The KR client's Overview put into the language the app was switched to (ClientIntakeTranslationSvc).
+  "clientIntakeTranslation",
+  // Keyed by the document: the note drafted on one of a client's files (ClientEvidenceSvc).
+  "clientDocumentNote",
 ] as const;
 
 export type AiGenerationKind = (typeof AI_GENERATION_KINDS)[number];
