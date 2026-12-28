@@ -84,11 +84,16 @@ describe("Draft a document: POST /api/my-cases/:caseId/drafts", function () {
     expect(res.body).to.have.keys(["consultationId", "messageId"]);
     const consultation = await prisma.consultation.findUnique({ where: { id: res.body.consultationId } });
     expect(consultation?.caseId).to.equal(caseId);
+    // The chat shows the lawyer a plain request; the model gets the instruction with the tool.
     const message = await prisma.message.findUnique({ where: { id: res.body.messageId } });
-    expect(message?.content).to.contain('document_type "demand_letter"');
+    expect(message?.content.split("\n")[0]).to.equal("Draft a Demand Letter");
     expect(message?.content).to.contain("- Sender name: Juan Dela Cruz");
     expect(message?.content).to.contain("- Recipient name: Maria Santos");
+    expect(message?.content).not.to.contain("generate_legal_document");
+    expect(message?.content).not.to.contain("document_type");
     expect(enqueued).to.have.length(1);
+    expect(enqueued[0].userInput).to.contain('generate_legal_document tool with document_type "demand_letter"');
+    expect(enqueued[0].userInput).to.contain("- Sender name: Juan Dela Cruz");
     expect(enqueued[0].draftRequest).to.deep.include({ templateKey: "ph-demand-letter", tool: "generate_legal_document", document_type: "demand_letter" });
     expect(enqueued[0].draftRequest?.fields.sender_name).to.equal("Juan Dela Cruz");
     const audit = await prisma.auditEvent.findFirst({ where: { caseId, action: "draft.request" } });

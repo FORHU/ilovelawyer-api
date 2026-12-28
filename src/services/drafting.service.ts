@@ -36,20 +36,33 @@ export function caseValues(caseRecord: { caseName: string; jurisdiction: string 
   };
 }
 
-/** The chat message the draft request posts: what to draft and with which details. The forced
- * tool call fills its arguments from these lines. */
-export function draftInstruction(template: DraftingTemplate, fields: Record<string, string>): string {
+/** What to draft and with which details, shared by the model's instruction and the chat's line. */
+function draftLines(template: DraftingTemplate, fields: Record<string, string>): { what: string; lines: string[] } {
   const article = /^[aeiou]/i.test(template.name) ? "an" : "a";
   const what = template.kind === "FORM" ? `${article} ${template.name}` : `${article} ${template.name} for filing in this case`;
   const lines = template.fields
     .filter((f) => fields[f.name]?.trim())
     .map((f) => `- ${prettyField(f.name)}: ${fields[f.name].trim()}`);
+  return { what, lines };
+}
+
+/** What the model reads: the tool to use, the document type and the lawyer's details. The forced
+ * tool call fills its arguments from these lines. */
+export function draftInstruction(template: DraftingTemplate, fields: Record<string, string>): string {
+  const { what, lines } = draftLines(template, fields);
   const toolArgs = template.kind === "FORM" ? `document_type "${template.documentType}"` : `pleading_type "${template.pleadingType}"`;
   return [
     `Draft ${what}. Use the ${template.tool} tool with ${toolArgs} and these details:`,
     ...lines,
     "Use the case documents for any detail not given here, and leave a blank (___) where neither has it.",
   ].join("\n");
+}
+
+/** What the lawyer sees as their own message in the chat: the request and their details, without
+ * the instructions meant for the model (tool names, document type keys). */
+export function draftDisplayText(template: DraftingTemplate, fields: Record<string, string>): string {
+  const { what, lines } = draftLines(template, fields);
+  return [`Draft ${what}`, ...lines].join("\n");
 }
 
 /** The lawyer app's "Draft a document" menu (PH lawyer features plan, feature 11). */
@@ -123,7 +136,7 @@ export default class DraftingSvc {
       undefined,
       caseId,
       input.documentIds,
-      { uiLanguage: input.uiLanguage, draftRequest },
+      { uiLanguage: input.uiLanguage, draftRequest, displayText: draftDisplayText(template, fields) },
     );
     // Ids only: never a field value, which is case content.
     await OrganizationRepo.writeAudit({ caseId, actorId: userId, action: "draft.request", payload: { templateKey: template.key, consultationId } })

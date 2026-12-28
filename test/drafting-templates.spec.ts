@@ -5,7 +5,7 @@
 import { expect } from "chai";
 import { describe, it } from "mocha";
 import { draftingTemplatesFor, findDraftingTemplate } from "../src/constants/drafting-templates";
-import { caseValues, draftInstruction } from "../src/services/drafting.service";
+import { caseValues, draftDisplayText, draftInstruction } from "../src/services/drafting.service";
 
 const CHAT_WONDER_DOCUMENT_TEMPLATES: Record<string, { required: string[]; optional: string[] }> = {
   affidavit_of_loss: { required: ["affiant_name", "item_lost", "date_lost", "circumstances"], optional: ["affiant_address", "purpose"] },
@@ -73,5 +73,13 @@ describe("PH drafting templates (feature 11.1)", () => {
     expect(pleading).to.contain('draft_pleading tool with pleading_type "answer"');
     expect(pleading.startsWith("Draft an Answer")).to.equal(true);
     expect(text.startsWith("Draft a Demand Letter")).to.equal(true);
+  });
+
+  it("the chat's line names the document and the details, without the tool", () => {
+    const template = findDraftingTemplate("PH", "ph-affidavit-of-loss")!;
+    const shown = draftDisplayText(template, { affiant_name: "Juan", item_lost: "Driver licence", date_lost: "Dec 20", circumstances: "On a jeepney" });
+    expect(shown.split("\n")[0]).to.equal("Draft an Affidavit of Loss");
+    expect(shown).to.contain("- Item lost: Driver licence");
+    expect(shown).not.to.match(/generate_legal_document|document_type|affidavit_of_loss|___/);
   });
 });

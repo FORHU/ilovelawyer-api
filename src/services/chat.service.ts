@@ -488,7 +488,19 @@ export default class ChatSvc {
     caseDocumentId?: string,
     caseId?: string,
     documentIds?: string[],
-    { source = "lawyer", uiLanguage, draftRequest }: { source?: ChatGenerationSource; uiLanguage?: string; draftRequest?: DraftRequest } = {},
+    {
+      source = "lawyer",
+      uiLanguage,
+      draftRequest,
+      displayText,
+    }: {
+      source?: ChatGenerationSource;
+      uiLanguage?: string;
+      draftRequest?: DraftRequest;
+      /** What the chat shows as the user's message, when it differs from what the model reads (the
+       * "Draft a document" menu, whose instruction names the tool to use). The model gets userInput. */
+      displayText?: string;
+    } = {},
   ): Promise<{ messageId: string; sessionId: string; replyStatus: "PENDING" }> {
     const t0 = Date.now();
     logger.info("Chat: enqueueChatGeneration started", { consultationId });
@@ -536,7 +548,7 @@ export default class ChatSvc {
     const userMessage = await ChatRepo.createMessage(
       consultationId,
       "user",
-      userInput,
+      displayText ? maskResidentNumbers(displayText, tenantCode) : userInput,
       userId,
       undefined,
       undefined,
