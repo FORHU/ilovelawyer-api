@@ -24,8 +24,10 @@ const URL = /https?:\/\/\S+/gu;
 /** "2019다12345", "2023가합1234": written the same in both languages. */
 const CASE_NUMBER = /\d{2,4}[가-힣]{1,3}\d+/gu;
 const LETTER = /\p{L}/u;
-/** "확인했습니다.", "있어요", "검색함": how a Korean step ends. Not 임, which also ends nouns (책임) and names. */
-const KOREAN_ENDING = /(?:니다|[가-힣][다요]|[음함됨])[.!?]?\s*$/u;
+/** "확인했습니다.", "있어요": how a Korean sentence ends. Not 음, 함, 됨 or 임 ("검색함", "완료됨"): Korean steps end on
+ * them too, but so do nouns an English step can end on (층간소음, 결함, 책임), so a line ending on one of them is
+ * read by its other words. */
+const KOREAN_ENDING = /(?:니다|[가-힣][다요])[.!?]?\s*$/u;
 const ENGLISH_WORD = /\b(?:the|an?|was|were|is|are|for|to|of|and|with|in|from|on|by|has|have|it)\b/u;
 /** A word in small letters is English prose, unlike a name ("Samsung Electronics") or ".pdf". */
 const SMALL_LETTERS = /(?<![A-Za-z.])[a-z]{2,}\b/gu;

@@ -40,6 +40,13 @@ describe("AI Reasoning steps in the app's language (#943)", () => {
       ["NDA (Non-Disclosure Agreement) 및 MSA (Master Services Agreement) 검토", "ko"],
       ["AI 모델이 Samsung Electronics America Inc. and Global Holdings 계약서를 검토하고 있어요", "ko"],
       ["Reading the file: 계약서를 확인했습니다.", "ko"],
+      // An English step can end on a Korean noun that ends like a Korean step (음, 함, 됨).
+      ["Searched precedents on 층간소음.", "en"],
+      ["Checked the warranty terms on 제조물 결함", "en"],
+      ["Looked up the rules for 기한의 이익 상실 and 해제됨", "en"],
+      ["관련 판례를 검색함", "ko"],
+      ["보증금 반환 판례 검색 완료됨.", "ko"],
+      ["Lease Agreement Final.pdf 확인 결과 해당 조항 없음", "ko"],
     ]) assert.equal(stepLanguage(text!), language, text);
   });
 
