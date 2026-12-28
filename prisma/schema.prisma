@@ -2539,6 +2539,8 @@ model CaseDocumentChunk {
   // CaseDocumentChunk_embedding_hnsw_idx — see 20260820133000_add_case_document_chunk_embedding_hnsw
   // HNSW cosine index on embedding is in SQL (Prisma cannot declare pgvector opclasses):
   // CaseDocumentChunk_embedding_hnsw_idx — see 20260820133000_add_case_document_chunk_embedding_hnsw
+  // Partial index CaseDocumentChunk_missing_embedding_idx (WHERE embedding IS NULL), also in SQL:
+  // see 20261228130000_chunk_missing_embedding_index. A generated migration must not drop it.
 
   @@index([caseDocumentId])
 }

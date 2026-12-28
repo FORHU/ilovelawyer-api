@@ -4,7 +4,7 @@ import DocumentChunkRepo, { CHUNK_TEXT, DocumentChunkRow } from "../repositories
 import CaseRepo from "../repositories/case.repository";
 import HttpError from "../utils/http-error";
 import { embedText, isEmbeddingUnavailable } from "../utils/embedding";
-import { keywordChunkIdsForDocuments } from "../utils/keyword-chunk-rank";
+import { keywordChunkIdsForDocuments, withKeywordPicksForUnembedded } from "../utils/keyword-chunk-rank";
 import { rank as bm25Rank } from "../utils/bm25";
 import { RagStatus } from "@prisma/client";
 import { OMIT_EMBEDDING_RANKING } from "../constants";
@@ -242,7 +242,13 @@ export default class DocumentChunkSvc {
       // against a short or non-speech transcript. Returning no chunks made formatGroundingContext
       // emit nothing, so the model claimed no files were attached even though they were READY.
       // Fall back to each document's opening chunks so it at least knows what the files are.
-      const chunkIds = rows.length ? rows.map((r) => r.id) : await DocumentChunkSvc.openingChunkIds(readyDocIds);
+      const vectorIds = rows.map((r) => r.id);
+      // Documents indexed during an OpenAI outage have no vectors yet: rank them by keywords too.
+      const rankedIds = await withKeywordPicksForUnembedded(vectorIds, readyDocIds, query, perDocumentFloor, KEYWORD_CASE_CHUNK_LIMIT).catch((err) => {
+        logger.warn("Case search: keyword picks for documents without vectors failed", { err });
+        return vectorIds;
+      });
+      const chunkIds = rankedIds.length ? rankedIds : await DocumentChunkSvc.openingChunkIds(readyDocIds);
       return {
         caseDocumentIds: readyDocIds,
         // Already similarity-desc (and globally capped) from findRelevantByCase/Consultation —
@@ -297,7 +303,8 @@ export default class DocumentChunkSvc {
     }
     try {
       const queryEmbedding = await embedText(query);
-      const chunkIds = await DocumentChunkRepo.findRelevantByDocument(caseDocumentId, queryEmbedding, limit);
+      const vectorIds = await DocumentChunkRepo.findRelevantByDocument(caseDocumentId, queryEmbedding, limit);
+      const chunkIds = await withKeywordPicksForUnembedded(vectorIds, [caseDocumentId], query, limit, limit).catch(() => vectorIds);
       return { caseDocumentIds: chunkIds.length ? [caseDocumentId] : [], caseDocumentChunkIds: chunkIds };
     } catch (err) {
       // As in relevantChunksForScope: keyword ranking when the question can't be embedded, then
