@@ -118,6 +118,60 @@ describe("Client app sites", () => {
     });
   });
 
+  // Production's deploy never set USER_APP_URL; its CLIENT_URL lists the lawyer hosts and the
+  // *-client hosts (for CORS). Every link emailed to a client then opened the lawyer app.
+  describe("emailed links for a client when USER_APP_URL isn't set", () => {
+    let userApp: string[];
+    const PROD_CLIENT_URL = [
+      "https://uk.ilovelawyer.com",
+      "https://ph.ilovelawyer.com",
+      "https://kr.ilovelawyer.com",
+      "https://uk-client.ilovelawyer.com",
+      "https://ph-client.ilovelawyer.com",
+      "https://kr-client.ilovelawyer.com",
+    ];
+    beforeEach(() => {
+      userApp = [...USER_APP_URL];
+      USER_APP_URL.splice(0, USER_APP_URL.length);
+    });
+    afterEach(() => {
+      USER_APP_URL.splice(0, USER_APP_URL.length, ...userApp);
+      CLIENT_URL.splice(0, CLIENT_URL.length, UK_LAWYER, KR_LAWYER, PLAIN_CLIENT, UK_CLIENT, PH_CLIENT, KR_CLIENT);
+    });
+
+    it("open the client app on the client's own site, taken from CLIENT_URL", () => {
+      CLIENT_URL.splice(0, CLIENT_URL.length, ...PROD_CLIENT_URL);
+      expect(emailLinkOriginForAccount({ role: "USER", tenant: { code: "PH" } }, null)).to.equal("https://ph-client.ilovelawyer.com");
+      expect(emailLinkOriginForAccount({ role: "USER", tenant: { code: "UK" } }, null)).to.equal("https://uk-client.ilovelawyer.com");
+      expect(emailLinkOriginForAccount({ role: "USER" }, null)).to.equal("https://uk-client.ilovelawyer.com");
+    });
+
+    it("keep the client host a password reset was asked from", () => {
+      CLIENT_URL.splice(0, CLIENT_URL.length, ...PROD_CLIENT_URL);
+      expect(emailLinkOriginForAccount({ role: "USER", tenant: { code: "KR" } }, "https://kr-client.ilovelawyer.com")).to.equal(
+        "https://kr-client.ilovelawyer.com",
+      );
+      expect(emailLinkOriginForAccount({ role: "USER", tenant: { code: "PH" } }, "https://kr-client.ilovelawyer.com")).to.equal(
+        "https://ph-client.ilovelawyer.com",
+      );
+      expect(clientOriginForSite("KR")).to.equal("https://kr-client.ilovelawyer.com");
+    });
+
+    it("leave a lawyer's links on the lawyer app", () => {
+      CLIENT_URL.splice(0, CLIENT_URL.length, ...PROD_CLIENT_URL);
+      expect(emailLinkOriginForAccount({ role: "LAWYER", tenant: { code: "PH" } }, null)).to.equal("https://ph.ilovelawyer.com");
+      expect(emailLinkOriginForAccount({ role: "LAWYER", tenant: { code: "UK" } }, "https://uk-client.ilovelawyer.com")).to.equal(
+        "https://uk.ilovelawyer.com",
+      );
+    });
+
+    it("behave as before where CLIENT_URL names no client host", () => {
+      CLIENT_URL.splice(0, CLIENT_URL.length, "https://uk.ilovelawyer.com", "https://ph.ilovelawyer.com");
+      expect(emailLinkOriginForAccount({ role: "USER", tenant: { code: "PH" } }, null)).to.equal("https://ph.ilovelawyer.com");
+      expect(clientOriginForSite("PH")).to.equal(null);
+    });
+  });
+
   describe("what each site offers", () => {
     const run = (guard: typeof requireClientAi, tenantCode: string) => {
       const req = { workspace: { organizationId: "org-1", ownerId: null, userId: "u1", role: "OWNER", tenantCode } } as unknown as Request;
