@@ -296,6 +296,11 @@ jobs:
           CASE_SPEND_LIMIT_USD: ${{ vars.CASE_SPEND_LIMIT_USD }}
           # Cloudflare Turnstile secret for the signed-out Support Ticket form. Unset: signed-out tickets are refused.
           TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
+          # Video analysis (infra/video-analysis-queue.yml, deployed in eu-west-2 as the
+          # uk-video-analysis stack, Env=uk). Off unless VIDEO_ANALYSIS_ENABLED is "true".
+          # VIDEO_ANALYSIS_FOR: "lawyers" (the default when unset) or "everyone".
+          VIDEO_ANALYSIS_ENABLED: ${{ vars.VIDEO_ANALYSIS_ENABLED }}
+          VIDEO_ANALYSIS_FOR: ${{ vars.VIDEO_ANALYSIS_FOR }}
         run: |
           set -euo pipefail
           umask 077
@@ -332,6 +337,19 @@ jobs:
           # `[ -n "$x" ] && printf ...` aborts the step the first time a value is
           # empty.
           add() { [ -n "${2:-}" ] && printf '%s=%s\n' "$1" "$2" >> env.tmp; return 0; }
+
+          # Video analysis: the uk-video-analysis stack's queues and MediaConvert role, worked out
+          # from the stack's fixed names. Not read from a variable: the Singapore deploy shares
+          # this GitHub environment and needs its own stack's role.
+          if [ "${VIDEO_ANALYSIS_ENABLED:-}" = true ]; then
+            printf 'VIDEO_ANALYSIS_QUEUE_URL=https://sqs.%s.amazonaws.com/%s/uk-video-analysis\n' \
+              '${{ env.AWS_REGION }}' '${{ env.ACCOUNT_ID }}' >> env.tmp
+            printf 'VIDEO_ANALYSIS_DLQ_URL=https://sqs.%s.amazonaws.com/%s/uk-video-analysis-dlq\n' \
+              '${{ env.AWS_REGION }}' '${{ env.ACCOUNT_ID }}' >> env.tmp
+            printf 'MEDIACONVERT_ROLE_ARN=arn:aws:iam::%s:role/uk-video-analysis-mediaconvert\n' \
+              '${{ env.ACCOUNT_ID }}' >> env.tmp
+          fi
+          add VIDEO_ANALYSIS_FOR "${VIDEO_ANALYSIS_FOR:-}"
 
           add DATABASE_URL                             "${DATABASE_URL:-}"
           add SECRET_KEY                               "${SECRET_KEY:-}"
