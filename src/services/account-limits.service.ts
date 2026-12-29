@@ -53,12 +53,14 @@ export default class AccountLimitsSvc {
    * A lawyer already OVER the limit (grandfathered in from a tier backfill) gets a one-time notice
    * the first time they're turned back, but keeps every case they already have — this only ever
    * blocks creating one more. */
-  static async assertCanCreateCase(userId: string, db: typeof prisma = prisma) {
+  /** Returns the case limit that applies (null when none does), so CaseSvc.create can count again
+   * under a lock as it writes the case: two creates at once both pass this check. */
+  static async assertCanCreateCase(userId: string, db: typeof prisma = prisma): Promise<number | null> {
     const user = await db.user.findUnique({
       where: { id: userId },
       select: { role: true, tenantId: true, caseLimitNotifiedAt: true, planTrialEndsAt: true, paymentPlan: { select: { caseLimit: true } } },
     });
-    if (user?.role !== "LAWYER") return;
+    if (user?.role !== "LAWYER") return null;
     await PlanGateSvc.assertOpen(userId, db);
     if (await AccountLimitsSvc.planTrialOver(userId, user.planTrialEndsAt, db)) {
       throw new HttpError("Your free trial has ended. Choose a plan to create new cases.", 403, "PLAN_TRIAL_ENDED");
@@ -66,15 +68,18 @@ export default class AccountLimitsSvc {
 
     // No tier (no tenant, or canceled): the global MAX_CASES_PER_ACCOUNT fallback.
     const limit = user.paymentPlan?.caseLimit ?? MAX_CASES_PER_ACCOUNT;
-    if (!limit) return;
+    if (!limit) return null;
 
     const owned = await db.case.count({ where: { userId } });
     if (owned > limit && !user.caseLimitNotifiedAt) {
       await AccountLimitsSvc.notifyOverCaseLimit(userId, limit, owned, db);
     }
-    if (owned >= limit) {
-      throw new HttpError(`You can have up to ${limit} cases. Delete one to create another, or contact us if you need more.`, 403, "CASE_LIMIT_REACHED");
-    }
+    if (owned >= limit) throw AccountLimitsSvc.caseLimitReached(limit);
+    return limit;
+  }
+
+  static caseLimitReached(limit: number) {
+    return new HttpError(`You can have up to ${limit} cases. Delete one to create another, or contact us if you need more.`, 403, "CASE_LIMIT_REACHED");
   }
 
   /** Throws when a lawyer can't take on another client request (the UK client hand-off) right now:
