@@ -1,4 +1,4 @@
-import { FACTOR_DEFINITIONS, FACTOR_KEYS, type FactorAnswers, type FactorKey } from "./witness-rubric";
+import { FACTOR_KEYS, factorDefinition, type FactorAnswers, type FactorKey, type WitnessTextLanguage } from "./witness-rubric";
 
 /**
  * "What's needed" for a witness whose account couldn't be fully assessed. One flat list: the
@@ -28,39 +28,48 @@ export interface NeedsInput {
   /** Factors that have an answer Jev was unsure of. They still count in the score, so a lawyer is
    * asked to confirm them, or set the answer themselves. */
   unsure?: Partial<Record<FactorKey, boolean>>;
+  /** The language of the texts written here (Korean on a KR case). Defaults to English. */
+  language?: WitnessTextLanguage;
 }
 
-export function buildNeeds({ statementReceived, sponsoredDocumentCount, answers, aiNeeds, unsure }: NeedsInput): WitnessNeed[] {
+const NEED_TEXT = {
+  en: {
+    statement: "Obtain the witness's signed statement, then mark it as received.",
+    document: "Link the document this witness speaks to in the Evidence panel. Nothing can be assessed without one.",
+    unanswered: (question: string) => `Not shown in the papers: ${question} Add the detail to the case, or set it yourself.`,
+    unsure: (question: string) => `Jev was unsure of this answer: ${question} Confirm it against the papers, or set it yourself.`,
+  },
+  ko: {
+    statement: "증인의 서명된 진술서를 받은 뒤 받음으로 표시하세요.",
+    document: "증거 패널에서 이 증인이 진술하는 문서를 연결하세요. 연결된 문서가 없으면 아무것도 평가할 수 없습니다.",
+    unanswered: (question: string) => `서류에 나타나지 않음: ${question} 사건에 해당 내용을 추가하거나 직접 설정하세요.`,
+    unsure: (question: string) => `Jev가 이 답변을 확신하지 못했습니다: ${question} 서류와 대조해 확인하거나 직접 설정하세요.`,
+  },
+} as const;
+
+export function buildNeeds({ statementReceived, sponsoredDocumentCount, answers, aiNeeds, unsure, language = "en" }: NeedsInput): WitnessNeed[] {
+  const text = NEED_TEXT[language];
   const needs: WitnessNeed[] = [];
   if (!statementReceived) {
-    needs.push({
-      key: "STATEMENT",
-      text: "Obtain the witness's signed statement, then mark it as received.",
-      link: "STATEMENT",
-    });
+    needs.push({ key: "STATEMENT", text: text.statement, link: "STATEMENT" });
   }
   if (sponsoredDocumentCount === 0) {
     // With nothing linked every factor is unanswered; listing seven of them would bury the one fix.
-    needs.push({
-      key: "DOCUMENT",
-      text: "Link the document this witness speaks to in the Evidence panel. Nothing can be assessed without one.",
-      link: "EVIDENCE",
-    });
+    needs.push({ key: "DOCUMENT", text: text.document, link: "EVIDENCE" });
     return needs;
   }
   for (const factor of FACTOR_KEYS) {
     const unanswered = !answers[factor];
     if (!unanswered && !unsure?.[factor]) continue;
-    const fallback = unanswered
-      ? `Not shown in the papers: ${FACTOR_DEFINITIONS[factor].question} Add the detail to the case, or set it yourself.`
-      : `Jev was unsure of this answer: ${FACTOR_DEFINITIONS[factor].question} Confirm it against the papers, or set it yourself.`;
+    const definition = factorDefinition(factor, language);
+    const fallback = unanswered ? text.unanswered(definition.question) : text.unsure(definition.question);
     needs.push({
       key: `FACTOR_${factor}`,
       text: aiNeeds[factor] ?? fallback,
       link: "FACTOR",
       factor,
-      question: FACTOR_DEFINITIONS[factor].question,
-      options: Object.entries(FACTOR_DEFINITIONS[factor].options).map(([value, label]) => ({ value, label })),
+      question: definition.question,
+      options: Object.entries(definition.options).map(([value, label]) => ({ value, label })),
     });
   }
   return needs;

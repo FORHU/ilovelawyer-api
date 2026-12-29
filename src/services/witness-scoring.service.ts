@@ -88,7 +88,9 @@ export default class WitnessScoringSvc {
     if (answer === null) delete overrides[key];
     else overrides[key] = { answer, note: note.trim(), by: userId, at: new Date().toISOString() };
 
-    const next = recomputeFromStored(stored, overrides, witness.statementReceived);
+    const tenantCode = await CaseAccess.resolveTenantCode(caseId);
+    const language = (await krCaseAnalysisLanguage(caseId, tenantCode)) ?? "en";
+    const next = recomputeFromStored(stored, overrides, witness.statementReceived, language);
     await WitnessRepo.saveRecompute(witnessId, caseId, {
       aiCredibility: next.aiCredibility,
       aiSuggestedStatus: next.aiSuggestedStatus,
@@ -283,7 +285,7 @@ export default class WitnessScoringSvc {
 
         const overrides = parseOverrides(stored.get(w.id)?.factorOverrides);
         const { answers, audit } = resolveFactors(row?.factors ?? emptyFactors, jev, overrides, checkQuote);
-        const rubric = scoreWitness(answers, w.statementReceived);
+        const rubric = scoreWitness(answers, w.statementReceived, replyLanguage ?? "en");
         const reasons = row?.reasons ?? [];
         const needs = buildNeeds({
           statementReceived: w.statementReceived,
@@ -291,6 +293,7 @@ export default class WitnessScoringSvc {
           answers,
           aiNeeds: row?.needs ?? {},
           unsure: Object.fromEntries(FACTOR_KEYS.map((k) => [k, !!audit[k].lowConfidence && !audit[k].overriddenTo])),
+          language: replyLanguage ?? "en",
         });
         // Rows are only written when there is something to show for the witness.
         if (!row && !jev) return;
@@ -313,8 +316,8 @@ export default class WitnessScoringSvc {
             aiNeeds: row?.needs ?? {},
             sponsoredDocumentCount: w.sponsoredEvidence.length,
             reviewCount: FACTOR_KEYS.filter((k) => audit[k].lowConfidence && !audit[k].overriddenTo).length,
-            overrideList: describeOverrides(overrides),
-            factorView: describeFactors(audit, overrides),
+            overrideList: describeOverrides(overrides, replyLanguage ?? "en"),
+            factorView: describeFactors(audit, overrides, replyLanguage ?? "en"),
           },
           aiRubricVersion: RUBRIC_VERSION,
           scoredAt,
