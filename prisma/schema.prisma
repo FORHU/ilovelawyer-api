@@ -5513,6 +5513,8 @@ model ClientConversationTurn {
   filedDraft     String? @db.Text
   corrections    String? @db.Text
   replyNeedsRetry Boolean @default(false)
+  /// No reply could be written, so the turn holds only the short "recorded" note. It is never copied into a case (#926).
+  replyUnavailable Boolean @default(false)
   draftNeedsRetry Boolean @default(false)
   replyLanguage   String?
   appliedReceipt  String? @db.Text

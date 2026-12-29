@@ -12,6 +12,7 @@ import { fileConversationEdits } from "../src/services/client-conversation-corre
 import { buildCaseSummaryDocument } from "../src/utils/client-case-summary-document";
 import LegacyConversationSvc from "../src/services/client-legacy-conversation.service";
 import logger from "../src/utils/logger";
+import { openIntakeMessage } from "../src/utils/intake-message-content";
 
 const model = require("../src/utils/chatWonder");
 const edit = (detail: string, value: string, evidence = value) => ({ detail, value, evidence });
@@ -122,19 +123,67 @@ describe("account conversation case corrections", () => {
       await openConversation(scope, id, caseId);
       assess = data => ({ missingEdits: [], reply: data.final ? "rewrite" : "keep", draft: "omit", suggestions: [], correctionRequested: false });
       const state = await sendConversationTurn(scope, id, { id: randomUUID(), text });
-      expect(state.messages.at(-1)?.text).to.include("couldn’t verify a reply");
+      expect(state.messages.at(-1)).to.include({ text: "Your message has been recorded.", replyUnavailable: true });
       const logged = warnings.find(w => w.message === "Client conversation: reply unavailable");
       expect(logged?.meta).to.include({ review: "keep", rejectedEdit: true, independentAnswer: "unavailable", rewrite: "unavailable", keptReplyCheck: "rewrite" });
       expect(JSON.stringify(warnings)).not.to.include("September").and.not.include("labour");
 
       const read = await LegacyConversationSvc.questions(scope.workspace, scope.userId, caseId);
-      expect(read.messages.at(-1)).to.include({ role: "assistant", replyNeedsRetry: true });
+      expect(read.messages.at(-1)).to.include({ role: "assistant", replyNeedsRetry: true, replyUnavailable: true,
+        text: "Your message has been recorded." });
 
       revised = { reply: "Yes, you can complain to the labour office.", suggestions: [] };
       assess = () => ({ missingEdits: [], reply: "keep", draft: "omit", suggestions: [], correctionRequested: false });
       const after = await LegacyConversationSvc.converse(scope.workspace, scope.userId, caseId, { after: null, text });
       expect(after.messages.at(-1)).to.include({ role: "assistant", text: revised.reply, replyNeedsRetry: false });
       expect(after.messages.filter(m => m.role === "user")).to.have.length(1);
+    });
+  });
+
+  describe("a turn with no reply shows only the recorded note, kept out of the case (#926)", () => {
+    beforeEach(() => {
+      stub(logger, "warn", () => logger);
+      proposed = { connection: "current", reply: "Draft that the review rejects.", suggestions: [], edits: [] };
+      assess = () => ({ missingEdits: [], reply: "rewrite", draft: "omit", suggestions: [], correctionRequested: false });
+      revised = { reply: "" };
+    });
+
+    it("saves the client's message, shows the note after it and copies nothing else into the case", async () => {
+      const caseId = await makeCase();
+      await openConversation(scope, id, caseId);
+      const turnId = randomUUID();
+      const text = "My landlord kept my deposit after I moved out in March.";
+      const sent = await sendConversationTurn(scope, id, { id: turnId, text }, caseId);
+      expect(sent.messages.map(m => [m.role, m.text, "replyUnavailable" in m && m.replyUnavailable]))
+        .to.deep.equal([["user", text, false], ["assistant", "Your message has been recorded.", true]]);
+      expect(sent.messages.at(-1)).to.include({ replyToId: turnId, replyNeedsRetry: true });
+      const onCase = await prisma.intakeMessage.findMany({ where: { caseId } });
+      expect(onCase.map(m => [m.id, m.role])).to.deep.equal([[turnId, "user"]]);
+
+      const reloaded = await conversationState(scope, id, caseId);
+      expect(reloaded.messages.map(m => m.text)).to.deep.equal([text, "Your message has been recorded."]);
+      const read = await LegacyConversationSvc.questions(scope.workspace, scope.userId, caseId);
+      expect(read.messages.map(m => [m.role, m.text, "replyUnavailable" in m && m.replyUnavailable])).to.deep.equal([
+        ["user", text, false], ["assistant", "Your message has been recorded.", true]]);
+
+      // The next turn's model never reads the note as something the AI said.
+      proposed = { connection: "current", reply: "Did you get a deposit protection certificate?", suggestions: [], edits: [] };
+      assess = data => ({ missingEdits: [], reply: "keep", draft: "omit", suggestions: data.reviewTurn.suggestions.map((_: string, i: number) => i), correctionRequested: false });
+      const next = await sendConversationTurn(scope, id, { id: randomUUID(), text: "What should I do next?" }, caseId);
+      expect(JSON.stringify(seenContext.history)).not.to.include("recorded");
+      expect(next.messages.map(m => m.role)).to.deep.equal(["user", "assistant", "user", "assistant"]);
+      expect(next.messages.at(-1)).to.include({ text: "Did you get a deposit protection certificate?", replyUnavailable: false });
+      expect(await prisma.intakeMessage.count({ where: { caseId, role: "assistant" } })).to.equal(1);
+    });
+
+    it("words the note in Korean and Tagalog", async () => {
+      const caseId = await makeCase();
+      await openConversation(scope, id, caseId);
+      const ko = await sendConversationTurn(scope, id, { id: randomUUID(), text: "보증금을 돌려받지 못했어요.", language: "ko" }, caseId);
+      expect(ko.messages.at(-1)?.text).to.equal("메시지가 기록되었어요.");
+      const tl = await sendConversationTurn(scope, id, { id: randomUUID(), text: "Hindi ibinalik ang deposito ko.", language: "fil" }, caseId);
+      expect(tl.messages.at(-1)?.text).to.equal("Naitala na ang mensahe mo.");
+      expect(await prisma.intakeMessage.count({ where: { caseId, role: "assistant" } })).to.equal(0);
     });
   });
 
@@ -705,13 +754,15 @@ describe("account conversation case corrections", () => {
     proposed = { connection: "current", reply: "Which town?", edits: [edit("place", "York", "the depot was in York")] };
     assess = data => ({ missingEdits: [], reply: data.final ? "keep" : "rewrite", draft: "keep", suggestions: [], correctionRequested: true });
     const first = await sendConversationTurn(scope, id, input, caseId);
-    expect(first.messages.at(-1)).to.include({ replyNeedsRetry: true, replyToId: input.id });
+    expect(first.messages.at(-1)).to.include({ replyNeedsRetry: true, replyUnavailable: true, replyToId: input.id });
     expect((await ClientCaseSvc.load(scope.workspace, caseId)).jurisdiction).to.equal("York");
-    expect(first.messages.at(-1)?.text).to.include("York");
+    // Only the recorded note is shown, and it isn't copied into the case (#926).
+    expect(first.messages.at(-1)?.text).to.equal("Your message has been recorded.");
+    expect(await prisma.intakeMessage.count({ where: { caseId } })).to.equal(1);
     revised = { reply: "Subject: Request for the dispatch log" };
     const second = await sendConversationTurn(scope, id, { ...input, language: "ko" }, caseId);
     expect(seenContext.language).to.equal("en");
-    expect(second.messages.at(-1)).to.include({ replyNeedsRetry: false, id: first.messages.at(-1)?.id });
+    expect(second.messages.at(-1)).to.include({ replyNeedsRetry: false, replyUnavailable: false, id: first.messages.at(-1)?.id });
     expect(second.messages.at(-1)?.text).to.include(revised.reply).and.include("York");
     expect((await conversationState(scope, id)).messages.at(-1)?.text).to.equal(second.messages.at(-1)?.text);
     expect(await prisma.intakeMessage.count({ where: { caseId } })).to.equal(2);
@@ -790,7 +841,10 @@ describe("account conversation case corrections", () => {
     ] };
     review = data => ({ accepted: data.proposed.flatMap((e: any, i: number) => e.detail === "goal" ? [i] : []) });
     const state = await sendConversationTurn(scope, id, { id: randomUUID(), text });
-    expect(state.messages.at(-1)?.text).to.include("“I want a refund”").and.not.include("opponent").and.not.include("£200");
+    // With no reply, the client sees only the recorded note. The receipt waits for a reply (#926).
+    expect(state.messages.at(-1)?.text).to.equal("Your message has been recorded.");
+    const turn = await prisma.clientConversationTurn.findFirstOrThrow({ where: { conversationId: id } });
+    expect(openIntakeMessage({ content: turn.appliedReceipt! })?.content).to.include("“I want a refund”").and.not.include("opponent").and.not.include("£200");
     expect(state.messages.at(-1)?.suggestions).to.be.empty;
     expect(state.messages.find(m => m.role === "user")?.text).to.equal(text);
     expect(seenReview.clientMessage).to.equal(text);
@@ -859,7 +913,7 @@ describe("account conversation case corrections", () => {
     reviewAnswer = () => ({ requestQuote: "What amount did I pay?", sentences: [0] });
     const state = await sendConversationTurn(scope, id, { id: randomUUID(), text });
     expect(state.messages.at(-1)?.text).not.to.include("£200");
-    expect(state.messages.at(-1)?.text).to.include("Your message is in the conversation").and.not.include("?");
+    expect(state.messages.at(-1)?.text).to.equal("Your message has been recorded.");
   });
 
   it("defers pending corrections until the user chooses a destination and refuses a different owner or assistant message", async () => {
