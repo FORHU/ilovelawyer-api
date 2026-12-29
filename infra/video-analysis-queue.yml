@@ -7,14 +7,14 @@
 #
 #   aws cloudformation deploy --stack-name dev-video-analysis \
 #     --template-file infra/video-analysis-queue.yml --capabilities CAPABILITY_IAM \
-#     --parameter-overrides Env=dev AlertEmail=<address> DiscordWebhookParameter=/dev/video-analysis/discord-webhook \
-#       DocumentBucket=<AWS_S3_BUCKET>
+#     --parameter-overrides Env=dev AlertEmail=<address> DocumentBucket=<AWS_S3_BUCKET>
 #
 # Deploy it in the bucket's region: MediaConvert runs there (AWS_S3_REGION). If the bucket is
 # encrypted with a customer-managed KMS key, also let MediaConvertRole use that key.
 #
-# The Discord webhook URL is read from SSM Parameter Store (a SecureString you create first), never
-# written into the template. The email subscription has to be confirmed from the email AWS sends.
+# The dead-letter alert is emailed. To also post it to Discord, add
+# DiscordWebhookParameter=<name>: the SSM Parameter Store name of a SecureString holding the webhook URL
+# (create it first; the URL is never written into the template). Left empty, no Discord parts are made. The email subscription has to be confirmed from the email AWS sends.
 AWSTemplateFormatVersion: "2010-09-09"
 Description: ilovelawyer-api video analysis queue, dead-letter queue and alert
 
@@ -27,10 +27,14 @@ Parameters:
     Description: Where the dead-letter alert is emailed.
   DiscordWebhookParameter:
     Type: String
-    Description: SSM Parameter Store name of a SecureString holding the Discord channel's webhook URL.
+    Default: ""
+    Description: Optional. SSM Parameter Store name of a SecureString holding a Discord channel's webhook URL. Leave empty to send the alert by email only.
   DocumentBucket:
     Type: String
     Description: The documents bucket (AWS_S3_BUCKET). MediaConvert reads uploads from it and writes segments and audio back.
+
+Conditions:
+  HasDiscord: !Not [!Equals [!Ref DiscordWebhookParameter, ""]]
 
 Resources:
   DeadLetterQueue:
@@ -87,6 +91,7 @@ Resources:
 
   DiscordRole:
     Type: AWS::IAM::Role
+    Condition: HasDiscord
     Properties:
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -107,6 +112,7 @@ Resources:
 
   DiscordFunction:
     Type: AWS::Lambda::Function
+    Condition: HasDiscord
     Properties:
       FunctionName: !Sub "${Env}-video-analysis-dlq-discord"
       Runtime: python3.12
@@ -134,6 +140,7 @@ Resources:
 
   DiscordSubscription:
     Type: AWS::SNS::Subscription
+    Condition: HasDiscord
     Properties:
       TopicArn: !Ref AlertTopic
       Protocol: lambda
@@ -141,6 +148,7 @@ Resources:
 
   DiscordInvokePermission:
     Type: AWS::Lambda::Permission
+    Condition: HasDiscord
     Properties:
       Action: lambda:InvokeFunction
       FunctionName: !Ref DiscordFunction
