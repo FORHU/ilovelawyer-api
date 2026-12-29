@@ -1,0 +1,122 @@
+import CaseAccess from "../utils/case-access";
+import CaseAuthorityRepo from "../repositories/case-authority.repository";
+import CaseFindingRepo from "../repositories/case-finding.repository";
+import DocumentRepo from "../repositories/document.repository";
+import CitationCheckSvc from "./citation-check.service";
+import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
+import { newTraceRun } from "./trace-collector.service";
+import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
+import { extractAuthoritySuggestions, MAX_AUTHORITIES_PER_GROUND, ParsedAuthoritySuggestion } from "../utils/case-authority-parse";
+import { ukJurisdictionRoleLabel } from "../legal/uk/prompts/uk-jurisdiction-role-label";
+import { TenantCode } from "../types/tenant-code";
+import logger from "../utils/logger";
+
+/** Tenants whose citations CitationCheckSvc.resolveAuthority can check against a real source. */
+const SUGGESTING_TENANTS = new Set<TenantCode>(["UK", "PH"]);
+
+export function buildAuthoritySuggestionPrompt(
+  grounds: { label: string; detail: string | null }[],
+  tenantCode: TenantCode,
+  ukJurisdiction?: string | null,
+): string {
+  const forum = tenantCode === "UK" ? ukJurisdictionRoleLabel(ukJurisdiction) : "a Philippine";
+  const list = grounds.map((g, i) => `${i + 1}. ${g.label}${g.detail ? ` (${g.detail})` : ""}`).join("\n");
+  return `[legal ai]
+
+## ROLE
+LEGAL_REVIEW_REQUIRED: You are listing the statutes and reported cases that bear on each legal issue in ${forum} case, for a lawyer to check. Every citation you give is looked up in the official source; one that can't be found is thrown away, so give only citations you are sure exist, in their standard form.
+
+## LEGAL ISSUES
+${list}
+
+## TASK
+For each legal issue above, give up to ${MAX_AUTHORITIES_PER_GROUND} authorities that a lawyer would rely on or have to answer: the statute section that governs it first, then a leading case if one is directly on point. Leave an issue out when you don't know an authority for it. Do not invent citations.
+
+## OUTPUT
+Reply with this one block and nothing else. No markdown, no [Sources].
+
+[AUTHORITIES]
+[]
+[/AUTHORITIES]
+
+The block is a JSON array of objects: {"ground": 1, "kind": "STATUTE", "citation": "...", "title": "...", "stance": "STATUTE", "rationale": "..."}.
+- "ground": the number of the legal issue above.
+- "kind": "STATUTE" for legislation or a statutory instrument, "CASE" for a reported decision.
+- "citation": the standard citation, e.g. "Housing Act 2004, s 213" or "[2022] UKSC 34".
+- "title": the Act's short title or the case name.
+- "stance": "STATUTE" for legislation; for a case, "ON_POINT" if it supports this side on the issue, "ADVERSE" if the other side would rely on it.
+- "rationale": one line on how it bears on the issue (max 200 characters).
+If you know none: leave the array empty.
+`;
+}
+
+export default class CaseAuthorityAiSvc {
+  /**
+   * Fills Law & Precedent with AI-suggested authorities for the case's current legal issues
+   * (LEGAL_ISSUE findings), replacing the earlier AI suggestions and leaving the lawyer's own
+   * authorities alone. Only citations that CitationCheckSvc.resolveAuthority finds in the official
+   * source are kept, so nothing invented reaches the pane. Run after the legal issues are saved
+   * (CaseFindingAiSvc), so each suggestion is pinned to a ground that exists. UK and PH only.
+   * Never throws: a failure here must not fail the findings run that called it.
+   */
+  static async suggestForGrounds(caseId: string): Promise<void> {
+    try {
+      const tenantCode = await CaseAccess.resolveTenantCode(caseId);
+      if (!SUGGESTING_TENANTS.has(tenantCode)) return;
+      const grounds = await CaseFindingRepo.list(caseId, "LEGAL_ISSUE");
+      if (grounds.length === 0) {
+        await CaseAuthorityRepo.replaceAiAuthorities(caseId, []);
+        return;
+      }
+      const ukJurisdiction = tenantCode === "UK" ? await CaseAccess.resolveUkJurisdiction(caseId) : null;
+      const docs = await DocumentRepo.listAllByCase(caseId);
+      const ready = docs.filter((d) => d.ragStatus === "READY").map((d) => ({ id: d.id, name: d.name }));
+      const pack = await buildFactExcerptPack(ready);
+      const prompt = `${buildAuthoritySuggestionPrompt(grounds, tenantCode, ukJurisdiction)}${
+        pack.text ? `\n${wrapExtractedText("The facts of the case, for context only.", pack.text)}\n` : ""
+      }`;
+      const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds };
+      const trace = newTraceRun("caseFindings", caseId);
+      const sessionId = await getChatWonderSessionId();
+      const result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      const suggestions = extractAuthoritySuggestions(String(result.content || ""), grounds.length);
+      if (!suggestions) {
+        logger.warn("Law & Precedent suggestions: no usable reply", { caseId });
+        return;
+      }
+      const rows = await CaseAuthorityAiSvc.verify(suggestions, grounds, tenantCode);
+      await CaseAuthorityRepo.replaceAiAuthorities(caseId, rows);
+      logger.info("Law & Precedent suggestions saved", { caseId, suggested: suggestions.length, kept: rows.length });
+    } catch (err) {
+      logger.warn("Law & Precedent suggestions failed", { err, caseId });
+    }
+  }
+
+  /** Keeps the suggestions whose citation resolves to a real source, pinned to their ground. */
+  static async verify(
+    suggestions: ParsedAuthoritySuggestion[],
+    grounds: { id: string }[],
+    tenantCode: TenantCode,
+  ) {
+    const resolved = await Promise.all(
+      suggestions.map(async (s) => {
+        try {
+          return { s, r: await CitationCheckSvc.resolveAuthority(s.citation, tenantCode) };
+        } catch {
+          return { s, r: null };
+        }
+      }),
+    );
+    return resolved
+      .filter(({ r }) => !!r?.lawId)
+      .map(({ s, r }) => ({
+        kind: s.kind,
+        stance: s.stance,
+        title: s.title ?? r!.authority?.title ?? s.citation,
+        citation: s.citation,
+        rationale: s.rationale,
+        findingId: grounds[s.groundIndex]?.id ?? null,
+        resolvedLawId: r!.lawId,
+      }));
+  }
+}
