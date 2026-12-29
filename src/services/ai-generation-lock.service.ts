@@ -106,6 +106,30 @@ export default class AiGenerationLockSvc {
     return row;
   }
 
+  /** getStatusForCase for several kinds: one access check and one read for all of them, closing out
+   * a stale run the same way. Kinds that never ran are absent. */
+  static async getStatusesForCase(caseId: string, userId: string, kinds: AiGenerationKind[]) {
+    await CaseAccess.loadAccessibleCase(caseId, userId);
+    const rows = await AiGenerationJobRepo.listBySubjectAndKinds(caseId, kinds);
+    const out: Partial<Record<AiGenerationKind, (typeof rows)[number]>> = {};
+    for (const row of rows) {
+      const kind = row.kind as AiGenerationKind;
+      if (row.status === "IN_PROGRESS" && isJobStale(row)) {
+        logger.warn("AiGenerationLockSvc: closing a run that never finished", { caseId, kind, startedAt: row.startedAt });
+        try {
+          await this.finish(caseId, kind, "FAILED", "Interrupted: the run stopped before it finished. Try again.", undefined, row);
+        } catch (err) {
+          if (!wasReplaced(err)) throw err;
+        }
+        const fresh = await this.getStatus(caseId, kind);
+        if (fresh) out[kind] = fresh;
+        continue;
+      }
+      out[kind] = row;
+    }
+    return out;
+  }
+
   /**
    * Marks a job IN_PROGRESS, or throws HttpError(409) if one is already running and not stale.
    * The common case (no prior row for this subject+kind) is a plain INSERT, so the database's
