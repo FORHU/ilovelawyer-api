@@ -450,9 +450,13 @@ jobs:
           # ssm:GetParameter is no longer sufficient on its own, and CloudTrail
           # attributes every Decrypt to this key — which matters for a parameter
           # holding UK personal-data connection strings.
+          # Intelligent-Tiering: the Singapore production env file passed the 4,096-character
+          # Standard limit on 2026-12-29 (PutParameter ValidationException), and this one is
+          # close behind. AWS moves the parameter to the Advanced tier (8 KB) only when it needs it.
           aws ssm put-parameter \
             --name "${{ env.ENV_PARAM }}" \
             --type SecureString --overwrite \
+            --tier Intelligent-Tiering \
             --key-id "${{ env.ENV_KMS_KEY }}" \
             --value "file://env.tmp" \
             --region "${{ env.AWS_REGION }}" > /dev/null
