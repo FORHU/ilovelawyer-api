@@ -1,4 +1,4 @@
-import { FACTOR_DEFINITIONS, FACTOR_KEYS, RUBRIC, RUBRIC_VERSION, scoreWitness, type FactorAnswers, type FactorKey } from "./witness-rubric";
+import { FACTOR_KEYS, RUBRIC_VERSION, factorDefinition, factorLabel, scoreWitness, type FactorAnswers, type FactorKey, type WitnessTextLanguage } from "./witness-rubric";
 import { buildNeeds, type WitnessNeed } from "./witness-needs";
 import type { FactorAudit, FactorOverrides } from "./witness-factor-resolve";
 import { parseOverrides } from "./witness-factor-resolve";
@@ -40,20 +40,20 @@ export interface FactorView {
   override?: { answerLabel: string; note: string };
 }
 
-function optionLabel(factor: FactorKey, answer: string | null | undefined): string | null {
+function optionLabel(factor: FactorKey, answer: string | null | undefined, language: WitnessTextLanguage): string | null {
   if (!answer) return null;
-  return FACTOR_DEFINITIONS[factor].options[answer.toUpperCase()] ?? null;
+  return factorDefinition(factor, language).options[answer.toUpperCase()] ?? null;
 }
 
-export function describeFactors(factors: Record<FactorKey, FactorAudit>, overrides: FactorOverrides | null): FactorView[] {
+export function describeFactors(factors: Record<FactorKey, FactorAudit>, overrides: FactorOverrides | null, language: WitnessTextLanguage = "en"): FactorView[] {
   return FACTOR_KEYS.map((factor) => {
     const f = factors[factor];
     const overrideAnswer = f.overriddenTo ?? null;
-    const own = optionLabel(factor, f.answer);
+    const own = optionLabel(factor, f.answer, language);
     const view: FactorView = {
       factor,
-      label: RUBRIC[factor].label,
-      answerLabel: overrideAnswer ? optionLabel(factor, overrideAnswer) : own,
+      label: factorLabel(factor, language),
+      answerLabel: overrideAnswer ? optionLabel(factor, overrideAnswer, language) : own,
       by: f.by === "OVERRIDE" ? "NONE" : f.by,
       confidence: f.confidence,
       lowConfidence: !!f.lowConfidence && !overrideAnswer,
@@ -61,10 +61,10 @@ export function describeFactors(factors: Record<FactorKey, FactorAudit>, overrid
       quoteVerified: f.quoteVerified,
       documentName: f.documentName,
     };
-    const other = optionLabel(factor, f.aiAnswer);
+    const other = optionLabel(factor, f.aiAnswer, language);
     if (other && f.answer && f.aiAnswer && f.aiAnswer.toUpperCase() !== f.answer) view.otherReading = other;
     if (overrideAnswer) {
-      view.override = { answerLabel: optionLabel(factor, overrideAnswer) ?? overrideAnswer, note: overrides?.[factor]?.note ?? "" };
+      view.override = { answerLabel: optionLabel(factor, overrideAnswer, language) ?? overrideAnswer, note: overrides?.[factor]?.note ?? "" };
     }
     return view;
   });
@@ -78,15 +78,15 @@ export interface OverrideView {
   at: string;
 }
 
-export function describeOverrides(overrides: FactorOverrides | null): OverrideView[] {
+export function describeOverrides(overrides: FactorOverrides | null, language: WitnessTextLanguage = "en"): OverrideView[] {
   const out: OverrideView[] = [];
   for (const factor of FACTOR_KEYS) {
     const o = overrides?.[factor];
     if (!o?.answer) continue;
     out.push({
       factor,
-      label: RUBRIC[factor].label,
-      answerLabel: FACTOR_DEFINITIONS[factor].options[o.answer] ?? o.answer,
+      label: factorLabel(factor, language),
+      answerLabel: factorDefinition(factor, language).options[o.answer] ?? o.answer,
       note: o.note,
       at: o.at,
     });
@@ -118,6 +118,7 @@ export function recomputeFromStored(
   stored: StoredFactors,
   overridesRaw: unknown,
   statementReceived: boolean,
+  language: WitnessTextLanguage = "en",
 ): { aiCredibility: number | null; aiSuggestedStatus: "READY" | "ADVERSE" | "OUTSTANDING"; aiFactors: StoredFactors; overrides: FactorOverrides | null } {
   const overrides = parseOverrides(overridesRaw);
   const factors = {} as Record<FactorKey, FactorAudit>;
@@ -131,12 +132,12 @@ export function recomputeFromStored(
     if (overrideAnswer) entry.overriddenTo = overrideAnswer;
     factors[key] = entry;
   }
-  const rubric = scoreWitness(answers, statementReceived);
+  const rubric = scoreWitness(answers, statementReceived, language);
   const sponsoredDocumentCount =
     stored.sponsoredDocumentCount ?? ((stored.needs ?? []).some((n) => n.key === "DOCUMENT") ? 0 : 1);
   const aiNeeds = recoverAiNeeds(stored);
   const unsure = Object.fromEntries(FACTOR_KEYS.map((k) => [k, !!factors[k].lowConfidence && !factors[k].overriddenTo]));
-  const needs = buildNeeds({ statementReceived, sponsoredDocumentCount, answers, aiNeeds, unsure });
+  const needs = buildNeeds({ statementReceived, sponsoredDocumentCount, answers, aiNeeds, unsure, language });
   return {
     aiCredibility: rubric.score,
     aiSuggestedStatus: rubric.suggestedStatus,
@@ -153,8 +154,8 @@ export function recomputeFromStored(
       aiNeeds,
       sponsoredDocumentCount,
       reviewCount: FACTOR_KEYS.filter((k) => factors[k].lowConfidence && !factors[k].overriddenTo).length,
-      overrideList: describeOverrides(overrides),
-      factorView: describeFactors(factors, overrides),
+      overrideList: describeOverrides(overrides, language),
+      factorView: describeFactors(factors, overrides, language),
     },
   };
 }
