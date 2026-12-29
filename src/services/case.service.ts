@@ -28,13 +28,21 @@ export default class CaseSvc {
     role: OrganizationRole,
     data: CaseData & { caseName: string; confidential?: boolean },
   ) {
-    await AccountLimitsSvc.assertCanCreateCase(userId);
+    const caseLimit = await AccountLimitsSvc.assertCanCreateCase(userId);
     const { confidential = false, ...fields } = data;
     if (confidential && (!scope.organizationId || (await OrganizationRepo.isPersonal(scope.organizationId)))) {
       throw new HttpError("A case in your portfolio is already private to you", 400);
     }
 
-    const created = await CaseRepo.create(scope, userId, { ...fields, confidential });
+    // The check above passes for every create sent at once, so with a limit the count is taken
+    // again under a lock on the lawyer, in the same transaction as the write.
+    const created = caseLimit
+      ? await prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`case-create:${userId}`}))`;
+          if ((await tx.case.count({ where: { userId } })) >= caseLimit) throw AccountLimitsSvc.caseLimitReached(caseLimit);
+          return CaseRepo.create(scope, userId, { ...fields, confidential }, tx);
+        })
+      : await CaseRepo.create(scope, userId, { ...fields, confidential });
     const permission: CasePermission | null = confidential ? "ADMIN" : role === "MANAGER" || role === "MEMBER" ? "EDIT" : null;
     if (permission) {
       await OrganizationRepo.grantCaseAccess(created.id, userId, permission);
