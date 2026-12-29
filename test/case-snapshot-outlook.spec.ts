@@ -8,6 +8,7 @@ import CaseTimelineRepo from "../src/repositories/case-timeline.repository";
 import CaseRiskRepo from "../src/repositories/case-risk.repository";
 import EvidenceRepo from "../src/repositories/evidence.repository";
 import CitationCheckRepo from "../src/repositories/citation-check.repository";
+import CaseAuthorityRepo from "../src/repositories/case-authority.repository";
 import ProceduralDeadlineRepo from "../src/repositories/procedural-deadline.repository";
 import OrganizationRepo from "../src/repositories/organization.repository";
 import DocumentRepo from "../src/repositories/document.repository";
@@ -65,6 +66,7 @@ describe("CaseSnapshotSvc.get — outlook fields", () => {
       [EvidenceRepo, "listMatrix", empty],
       [EvidenceRepo, "listContradictions", empty],
       [CitationCheckRepo, "list", empty],
+      [CaseAuthorityRepo, "list", empty],
       [ProceduralDeadlineRepo, "list", empty],
       [ProceduralDeadlineRepo, "listProcedureItems", empty],
       [OrganizationRepo, "listCaseAccess", empty],
@@ -120,6 +122,24 @@ describe("CaseSnapshotSvc.get — outlook fields", () => {
     });
     const numeric = Object.entries(snapshot.outlook!).filter(([, value]) => typeof value === "number");
     expect(numeric).to.deep.equal([]);
+  });
+
+  it("gives no nextDate when every timeline entry and event is in the past", async () => {
+    patch([[CaseTimelineRepo, "list", async () => [
+      { id: "t1", title: "Tenancy starts", occurredOn: new Date("2025-03-01"), source: "AI", status: "pending" },
+    ]]]);
+    const snapshot = await CaseSnapshotSvc.get("case-1", "user-1");
+    expect(snapshot.nextDate).to.equal(null);
+  });
+
+  it("gives the first upcoming timeline entry as nextDate", async () => {
+    const soon = new Date(Date.now() + 5 * 86_400_000);
+    patch([[CaseTimelineRepo, "list", async () => [
+      { id: "t1", title: "Tenancy starts", occurredOn: new Date("2025-03-01"), source: "AI", status: "pending" },
+      { id: "t2", title: "Hearing", occurredOn: soon, source: "AI", status: "pending" },
+    ]]]);
+    const snapshot = await CaseSnapshotSvc.get("case-1", "user-1");
+    expect((snapshot.nextDate as { id: string } | null)?.id).to.equal("t2");
   });
 
   it("returns outlookHistory from the repository, capped at the history limit", async () => {

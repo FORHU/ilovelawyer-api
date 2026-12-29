@@ -144,10 +144,11 @@ export default class CaseSnapshotSvc {
     const activeDocuments = documents.filter((doc) => doc.status !== "ARCHIVED");
 
     const now = new Date();
-    const nextEvent = events.find((event) => event.dateTime >= now) ?? events[0] ?? null;
-    const nextTimeline = timeline.find((item) => item.occurredOn && item.occurredOn > now)
-      ?? timeline.find((item) => item.occurredOn)
-      ?? null;
+    // Upcoming only. Falling back to the earliest past entry made the Case Summary show a case's
+    // first fact (a tenancy's start, a contract's date) as its "next deadline", hundreds of days
+    // overdue. Overdue procedural deadlines are shown from `procedure.deadlines` instead.
+    const nextEvent = events.find((event) => event.dateTime >= now) ?? null;
+    const nextTimeline = timeline.find((item) => item.occurredOn && item.occurredOn > now) ?? null;
     const nextDate = nextEvent ?? nextTimeline;
     const fatalRisks = risks.filter((r) => r.severity === "FATAL" && r.status === "OPEN");
 
