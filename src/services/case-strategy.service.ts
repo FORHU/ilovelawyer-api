@@ -12,7 +12,7 @@ import { newTraceRun } from "./trace-collector.service";
 import { getCaseStrategyPromptBuilder } from "../legal/prompt-registry";
 import {
   extractCaseStrategy,
-  attachKeyDateDocuments,
+  attachKeyDateDocuments, oncePerEvent,
   attachItemSources,
   pickStrategy,
   strategyNeedsRetry,
@@ -212,14 +212,15 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       if (stillWrong) {
         logger.warn("Chat Wonder case strategy: key date titles not in the requested language", { caseId, replyLanguage, count: stillWrong, total: parsed.dates.length });
       }
-      const dates = attachKeyDateDocuments(parsed.dates, ready);
-      const unsourced = dates.filter((d) => !d.documentId).length;
+      const attached = attachKeyDateDocuments(parsed.dates, ready);
+      const dates = oncePerEvent(attached);
+      const unsourced = attached.filter((d) => !d.documentId).length;
       if (unsourced) {
         logger.info("Chat Wonder case strategy: key dates with no matching document", {
           caseId,
           unsourced,
-          total: dates.length,
-          sample: parsed.dates.filter((d, i) => !dates[i]!.documentId).slice(0, 5).map((d) => d.documentId),
+          total: attached.length,
+          sample: parsed.dates.filter((d, i) => !attached[i]!.documentId).slice(0, 5).map((d) => d.documentId),
         });
       }
       const tWriteStart = Date.now();
