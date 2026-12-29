@@ -181,6 +181,11 @@ const within = (some: Set<number>, all: Set<number>) => [...some].every(n => all
 export function isFaithful(line: string, translation: string, language: TranslationLanguage): boolean {
   if (!translation.trim() || !fitsOutputLanguage(translation, language)) return false;
   if ((translation.match(/\*\*/gu)?.length ?? 0) % 2) return false;
+  return keepsFigures(line, translation);
+}
+
+/** Whether a translation says the same amounts, years, months, times and counts as its line. */
+export function keepsFigures(line: string, translation: string): boolean {
   const [from, to] = [figures(line), figures(translation)];
   if (!within(from.large, to.large) || !within(from.months, to.months) || !within(from.times, to.times)) return false;
   // 9 a.m. isn't 9 p.m., where both say which.

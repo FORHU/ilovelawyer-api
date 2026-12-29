@@ -10,11 +10,12 @@ export default class TraceCtrl {
     return res.status(200).json({ turns });
   }
 
-  /** GET /my-cases/:caseId/trace/turns/:turnId?after=<seq> — one turn's events (only newer than `after`). */
+  /** GET /my-cases/:caseId/trace/turns/:turnId?after=<seq> — one turn's events (only newer than `after`).
+   * On a KR case they come in the app's language (X-App-Language); `translation` says when some don't yet. */
   static async listTurnEvents(req: Request, res: Response) {
     const after = req.query.after === undefined ? 0 : Number(req.query.after);
     if (!Number.isInteger(after) || after < 0) throw new HttpError("`after` must be a non-negative integer", 400);
-    const events = await TraceSvc.listTurnEvents(req.params.caseId, req.user.userId, req.params.turnId, after);
-    return res.status(200).json({ events });
+    const turn = await TraceSvc.listTurnEvents(req.params.caseId, req.user.userId, req.params.turnId, after);
+    return res.status(200).json(turn);
   }
 }

@@ -33,7 +33,8 @@ import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import DocumentRepo from "../repositories/document.repository";
 import { registerTurnDocuments } from "../services/case-document-callback-scope.service";
 import { embedText } from "./embedding";
-import { keywordChunkIdsForDocuments } from "./keyword-chunk-rank";
+import { keywordChunkIdsForDocuments, withKeywordPicksForUnembedded } from "./keyword-chunk-rank";
+import { bedrockDocumentChunkIds } from "./bedrock-search";
 import { getPresignedGetUrl } from "./s3";
 import {
   parseStructuredDataPayload,
@@ -73,8 +74,14 @@ const KEYWORD_DOCUMENT_CHUNK_LIMIT = 10;
 async function relevantChunkIdsFor(caseDocumentId: string, query: string): Promise<string[]> {
   try {
     const queryEmbedding = await embedText(query);
-    return await DocumentChunkRepo.findRelevantByDocument(caseDocumentId, queryEmbedding);
+    const vectorIds = await DocumentChunkRepo.findRelevantByDocument(caseDocumentId, queryEmbedding);
+    // A document indexed during an OpenAI outage has chunks without vectors until the backfill.
+    return await withKeywordPicksForUnembedded(vectorIds, [caseDocumentId], query, KEYWORD_DOCUMENT_CHUNK_LIMIT, KEYWORD_DOCUMENT_CHUNK_LIMIT)
+      .catch(() => vectorIds);
   } catch {
+    // Bedrock embeddings when they're on (bedrock-search.ts), then keywords.
+    const bedrockIds = await bedrockDocumentChunkIds(caseDocumentId, query, KEYWORD_DOCUMENT_CHUNK_LIMIT);
+    if (bedrockIds?.length) return bedrockIds;
     const keywordIds = await keywordChunkIdsForDocuments(
       [caseDocumentId],
       query,
@@ -271,7 +278,7 @@ export async function getChatWonderSessionId(): Promise<string> {
  * Wonder picks itself (no fixed taxonomy, never user-supplied). Best-effort: any failure
  * (Chat Wonder unreachable, malformed response) returns null rather than throwing, so a
  * categorization miss never fails the extraction pipeline that calls this alongside it. */
-async function documentRouting(userId?: string | null) {
+export async function documentRouting(userId?: string | null) {
   const user = userId && await prisma.user.findUnique({ where: { id: userId }, select: { role: true, tenant: { select: { code: true } } } });
   if (!user || !isTenantCode(user.tenant?.code)) return { fields: {}, headers: {} };
   const client = user.role === "USER";
@@ -611,10 +618,10 @@ export interface ChatWonderStreamResult {
    * Absent whenever the turn produced no legal-analysis conclusions worth recording, or
    * generation failed silently. Absence is the normal case for many turns, not an error. */
   decisions?: DecisionRecordsPayload;
-  /** From Chat Wonder's post-`__END__` `{"type":"confidence","v":1,...}` typed message (legal/
-   * legal_uk only; see confidence.py) — Confidence view's per-sentence provenance. Citation `ref`s
-   * are still chat-wonder's original hrefs here; persistAssistantTurn remaps them to the Library
-   * hrefs rewriteLegalCitationLinks writes. Absent from older chat-wonder builds, when its
+  /** From Chat Wonder's post-`__END__` `{"type":"confidence","v":1,...}` typed message (legal,
+   * legal_uk and legal_kr; see confidence.py) — Confidence view's per-sentence provenance. Citation
+   * `ref`s are still chat-wonder's original hrefs (KR: its `kr:` citation keys) here;
+   * persistAssistantTurn remaps them to the Library hrefs rewriteLegalCitationLinks writes. Absent from older chat-wonder builds, when its
    * CONFIDENCE_SPANS flag is off, or for any other persona — the normal case, not an error. */
   confidence?: ConfidencePayload;
   /** From Chat Wonder's pre-`__END__` `[GENERATED_FILE_DATA]` frame (legal persona only) — the

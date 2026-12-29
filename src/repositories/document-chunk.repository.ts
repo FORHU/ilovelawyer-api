@@ -5,12 +5,21 @@ import { openField, sealField } from "../utils/field-crypto";
 
 type DbClient = Prisma.TransactionClient | typeof prisma;
 
-interface NewChunk {
+/** Which set of chunk vectors a query uses: OpenAI's text-embedding-3-small (`embedding`, the main
+ * one) or Cohere Embed v4 on Bedrock (`embeddingBedrock`, searched while OpenAI is unavailable).
+ * The two are never compared with each other. */
+export type VectorSet = "openai" | "bedrock";
+export const vectorColumnName = (set: VectorSet) => (set === "bedrock" ? '"embeddingBedrock"' : "embedding");
+const vectorColumn = (set: VectorSet) => Prisma.raw(vectorColumnName(set));
+const chunkVectorColumn = (set: VectorSet) => Prisma.raw(`c.${vectorColumnName(set)}`);
+
+export interface NewChunk {
   caseDocumentId: string;
   chunkIndex: number;
   chunkText: string;
   charCount: number;
-  embedding: number[];
+  /** null when embeddings were unavailable at indexing time; the backfill fills it in later. */
+  embedding: number[] | null;
   pageNumber?: number | null;
 }
 
@@ -75,7 +84,7 @@ export default class DocumentChunkRepo {
           chunk.chunkIndex,
           sealField(chunk.chunkText, CHUNK_TEXT, true),
           chunk.charCount,
-          `[${chunk.embedding.join(",")}]`,
+          chunk.embedding ? `[${chunk.embedding.join(",")}]` : null,
           chunk.pageNumber ?? null,
         );
       });
@@ -156,13 +165,16 @@ export default class DocumentChunkRepo {
     queryEmbedding: number[],
     limit = 10,
     client: DbClient = prisma,
+    set: VectorSet = "openai",
   ): Promise<string[]> {
     const vectorLiteral = `[${queryEmbedding.join(",")}]`;
+    const column = vectorColumn(set);
     const rows = await client.$queryRaw<{ id: string }[]>`
       SELECT id
       FROM "CaseDocumentChunk"
       WHERE "caseDocumentId" = ${caseDocumentId}
-      ORDER BY embedding <=> ${vectorLiteral}::vector
+        AND ${column} IS NOT NULL
+      ORDER BY ${column} <=> ${vectorLiteral}::vector
       LIMIT ${limit}
     `;
     return rows.map((row) => row.id);
@@ -177,22 +189,24 @@ export default class DocumentChunkRepo {
     perDocumentFloor = 3,
     client: DbClient = prisma,
     startRank = 1,
+    set: VectorSet = "openai",
   ): Promise<{ id: string; caseDocumentId: string; similarity: number }[]> {
     const vectorLiteral = `[${queryEmbedding.join(",")}]`;
     const endRank = startRank + perDocumentFloor - 1;
+    const column = chunkVectorColumn(set);
     return client.$queryRaw<{ id: string; caseDocumentId: string; similarity: number }[]>`
       WITH ranked AS (
         SELECT c.id, c."caseDocumentId",
-               1 - (c.embedding <=> ${vectorLiteral}::vector) AS similarity,
+               1 - (${column} <=> ${vectorLiteral}::vector) AS similarity,
                ROW_NUMBER() OVER (
                  PARTITION BY c."caseDocumentId"
-                 ORDER BY c.embedding <=> ${vectorLiteral}::vector
+                 ORDER BY ${column} <=> ${vectorLiteral}::vector
                ) AS doc_rank
         FROM "CaseDocumentChunk" c
         INNER JOIN "Document" d ON d.id = c."caseDocumentId"
         WHERE d."consultationId" = ${consultationId}
           AND d."ragStatus" = 'READY'
-          AND c.embedding IS NOT NULL
+          AND ${column} IS NOT NULL
       )
       SELECT id, "caseDocumentId", similarity
       FROM ranked
@@ -251,9 +265,11 @@ export default class DocumentChunkRepo {
     perDocumentFloor = 3,
     client: DbClient = prisma,
     startRank = 1,
+    set: VectorSet = "openai",
   ): Promise<{ id: string; caseDocumentId: string; similarity: number }[]> {
     const vectorLiteral = `[${queryEmbedding.join(",")}]`;
     const endRank = startRank + perDocumentFloor - 1;
+    const column = chunkVectorColumn(set);
     // Joined to Case and, #373, required to share its organization — same null-org exception as
     // DocumentRepo.listAllByCase/relevantChunksForScope (a case with no organization has nothing to
     // match against, so every document reached by caseId stands) — so a chunk from a document
@@ -261,17 +277,17 @@ export default class DocumentChunkRepo {
     return client.$queryRaw<{ id: string; caseDocumentId: string; similarity: number }[]>`
       WITH ranked AS (
         SELECT c.id, c."caseDocumentId",
-               1 - (c.embedding <=> ${vectorLiteral}::vector) AS similarity,
+               1 - (${column} <=> ${vectorLiteral}::vector) AS similarity,
                ROW_NUMBER() OVER (
                  PARTITION BY c."caseDocumentId"
-                 ORDER BY c.embedding <=> ${vectorLiteral}::vector
+                 ORDER BY ${column} <=> ${vectorLiteral}::vector
                ) AS doc_rank
         FROM "CaseDocumentChunk" c
         INNER JOIN "Document" d ON d.id = c."caseDocumentId"
         INNER JOIN "Case" cs ON cs.id = d."caseId"
         WHERE d."caseId" = ${caseId}
           AND d."ragStatus" = 'READY'
-          AND c.embedding IS NOT NULL
+          AND ${column} IS NOT NULL
           AND (cs."organizationId" IS NULL OR d."organizationId" = cs."organizationId")
       )
       SELECT id, "caseDocumentId", similarity
@@ -431,6 +447,105 @@ export default class DocumentChunkRepo {
     }
 
     return rows;
+  }
+
+  /** READY documents with at least one chunk saved without a vector (embeddings were unavailable
+   * when it was indexed; see DocumentExtractionSvc), for the embedding backfill. Uses the partial
+   * index CaseDocumentChunk_missing_embedding_idx. */
+  static async findDocumentIdsMissingEmbeddings(limit: number, client: DbClient = prisma, set: VectorSet = "openai"): Promise<string[]> {
+    const rows = await client.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT c."caseDocumentId" AS id
+      FROM "CaseDocumentChunk" c
+      INNER JOIN "Document" d ON d.id = c."caseDocumentId"
+      WHERE ${chunkVectorColumn(set)} IS NULL AND d."ragStatus" = 'READY'
+      LIMIT ${limit}
+    `;
+    return rows.map((row) => row.id);
+  }
+
+  /** Which of `caseDocumentIds` still have chunks without a vector. Search ranks those documents
+   * by keywords alongside the embedding results, so a document indexed during an OpenAI outage
+   * isn't left out of chat until the backfill reaches it. */
+  static async findIdsWithMissingEmbeddings(caseDocumentIds: string[], client: DbClient = prisma, set: VectorSet = "openai"): Promise<Set<string>> {
+    if (!caseDocumentIds.length) return new Set();
+    const rows = await client.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT "caseDocumentId" AS id
+      FROM "CaseDocumentChunk"
+      WHERE "caseDocumentId" = ANY(${caseDocumentIds}::text[]) AND ${vectorColumn(set)} IS NULL
+    `;
+    return new Set(rows.map((row) => row.id));
+  }
+
+  /** A document's chunks that have no vector yet, in order, with their text opened. */
+  static async findChunksMissingEmbeddings(
+    caseDocumentId: string,
+    limit: number,
+    client: DbClient = prisma,
+    set: VectorSet = "openai",
+  ): Promise<{ id: string; chunkText: string }[]> {
+    const rows = await client.$queryRaw<{ id: string; chunkText: string }[]>`
+      SELECT id, "chunkText"
+      FROM "CaseDocumentChunk"
+      WHERE "caseDocumentId" = ${caseDocumentId} AND ${vectorColumn(set)} IS NULL
+      ORDER BY "chunkIndex" ASC
+      LIMIT ${limit}
+    `;
+    return rows.map((row) => ({ id: row.id, chunkText: openText(row.chunkText) }));
+  }
+
+  /** Writes vectors onto chunks that have none. A chunk already filled, or replaced by a re-index
+   * (new id), is left alone. Returns how many rows were filled. */
+  static async setEmbeddings(rows: { id: string; embedding: number[] }[], client: DbClient = prisma, set: VectorSet = "openai"): Promise<number> {
+    if (!rows.length) return 0;
+    const placeholders = rows.map((_, i) => `($${2 * i + 1}, $${2 * i + 2})`);
+    const params = rows.flatMap((row) => [row.id, `[${row.embedding.join(",")}]`]);
+    const column = vectorColumnName(set);
+    return client.$executeRawUnsafe(
+      `UPDATE "CaseDocumentChunk" AS c SET ${column} = v.embedding::vector
+       FROM (VALUES ${placeholders.join(", ")}) AS v(id, embedding)
+       WHERE c.id = v.id AND c.${column} IS NULL`,
+      ...params,
+    );
+  }
+
+  /** A document's chunk text from `fromIndex` on, joined with "\n", up to `maxChars`: the transcript
+   * under a video's analysis chunks (VideoAnalysisJob.prefixChunkCount). */
+  static async findTextFrom(caseDocumentId: string, fromIndex: number, maxChars: number, client: DbClient = prisma): Promise<string> {
+    const parts: string[] = [];
+    let chars = 0;
+    let afterIndex = fromIndex - 1;
+    while (chars < maxChars) {
+      const rows = await client.caseDocumentChunk.findMany({
+        where: { caseDocumentId, chunkIndex: { gt: afterIndex } },
+        select: { chunkIndex: true, chunkText: true },
+        orderBy: { chunkIndex: "asc" },
+        take: FULL_TEXT_PAGE_SIZE,
+      });
+      for (const r of rows) {
+        const text = openText(r.chunkText);
+        parts.push(text);
+        chars += text.length + 1;
+        if (chars >= maxChars) break;
+      }
+      if (rows.length < FULL_TEXT_PAGE_SIZE) break;
+      afterIndex = rows[rows.length - 1].chunkIndex;
+    }
+    return parts.join("\n").slice(0, maxChars);
+  }
+
+  /** Replaces the `removeCount` chunks starting at `at` with `rows` (whose chunkIndex values are
+   * ignored and renumbered from `at`), moving every later chunk along so the order stays whole.
+   * For a video's analysis and segment timelines, kept in front of its transcript. Pass a
+   * transaction client: the three steps must land together. */
+  static async spliceChunks(caseDocumentId: string, at: number, removeCount: number, rows: NewChunk[], client: DbClient = prisma): Promise<void> {
+    if (removeCount > 0) {
+      await client.$executeRaw`DELETE FROM "CaseDocumentChunk" WHERE "caseDocumentId" = ${caseDocumentId} AND "chunkIndex" >= ${at} AND "chunkIndex" < ${at + removeCount}`;
+    }
+    const shift = rows.length - removeCount;
+    if (shift !== 0) {
+      await client.$executeRaw`UPDATE "CaseDocumentChunk" SET "chunkIndex" = "chunkIndex" + ${shift} WHERE "caseDocumentId" = ${caseDocumentId} AND "chunkIndex" >= ${at + removeCount}`;
+    }
+    if (rows.length) await DocumentChunkRepo.insertMany(rows.map((row, i) => ({ ...row, caseDocumentId, chunkIndex: at + i })), client);
   }
 
   /**

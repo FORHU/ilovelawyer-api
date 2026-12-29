@@ -26,6 +26,27 @@ export interface DocumentSocketPayload {
   folderId?: string | null;
 }
 
+/** "document:video-progress" (VideoAnalysisSvc), pushed to the video's uploader as its analysis by
+ * gpt-6.3-astra moves: each finished segment (with its timeline), the final analysis starting, a
+ * wait before a retry, a hold, and done. The document itself stays READY on its transcript
+ * throughout; VideoAnalysisJob in the database holds the same state for a reload. */
+export interface VideoProgressPayload {
+  documentId: string;
+  caseId: string | null;
+  consultationId: string | null;
+  /** VideoAnalysisJob.status */
+  status: "PENDING" | "RUNNING" | "RETRY_WAIT" | "DEAD_LETTER" | "DONE";
+  /** segments: parts arriving; final: writing the final analysis; waiting: a retry is due at
+   * nextAttemptAt (or, DEAD_LETTER, waiting for a re-drive); held: see holdReason; done. */
+  stage: "segments" | "final" | "waiting" | "held" | "done";
+  segmentsDone: number;
+  segmentCount: number;
+  nextAttemptAt: string | null;
+  holdReason: string | null;
+  /** The segment that just finished, on a "segments" event. */
+  segment?: { index: number; startSec: number; endSec: number; timeline: string };
+}
+
 /** AiGenerationLockSvc's job status events — pushed to every viewer of a case, not just
  * whoever triggered the job (unlike DocumentSocketEvent/emitToUser): the lock itself is keyed
  * on caseId+kind, not userId, since the result (Legal Issues, a narrative, a red-team scan) is

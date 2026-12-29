@@ -41,12 +41,14 @@ export interface ClientIntakeCaseSource {
   id: string;
   caseName: string;
   titleTranslations?: unknown;
-  organization?: { tenant: { code: string } } | null;
+  organization?: { tenant: { code: string }; members?: { user: { name: string | null } }[] } | null;
   caseAreas: string[];
   clientCaseAreas?: string[] | null;
   ukJurisdiction: string | null;
   outsideUk: boolean;
   jurisdiction: string | null;
+  /** Off the UK site, the region the client gave (#928). */
+  region?: string | null;
   clientSide: "CLAIMANT" | "RESPONDENT" | null;
   notes: string | null;
   lawyerReadiness: unknown;
@@ -108,6 +110,19 @@ async function filterChangedClaims(data: CaseIntake, documents: DocumentRevision
 }
 
 export default class ClientIntakeRepo {
+  /** #928: the other side the case's overview names, by case, for the case list when the client
+   * entered nobody on the form. Only the names, read from the saved file without loading the rest
+   * of it; a file from before source checks names nobody. */
+  static async otherSideNames(caseIds: string[]): Promise<Map<string, string[]>> {
+    if (!caseIds.length) return new Map();
+    const rows = await prisma.$queryRaw<{ caseId: string; opponents: unknown }[]>(Prisma.sql`
+      SELECT "caseId", "data"->'formFields'->'opponents' AS "opponents" FROM "CaseClientIntake"
+      WHERE "caseId" IN (${Prisma.join(caseIds)}) AND ("data"->>'sourceValidationVersion')::text = ${String(INTAKE_SOURCE_VALIDATION_VERSION)}`);
+    return new Map(rows.map(row => [row.caseId, (Array.isArray(row.opponents) ? row.opponents : [])
+      .map(p => (p && typeof p === "object" && typeof (p as { name?: unknown }).name === "string" ? (p as { name: string }).name.trim() : ""))
+      .filter((name, i, all) => name && all.indexOf(name) === i)]));
+  }
+
   static async findCaseForIntake(caseId: string, includeFiles = false, organizationId?: string): Promise<ClientIntakeCaseSource | null> {
     const row = await prisma.case.findUnique({
       where: { id: caseId, organizationId },
@@ -115,12 +130,14 @@ export default class ClientIntakeRepo {
         id: true,
         caseName: true,
         titleTranslations: true,
-        organization: { select: { tenant: { select: { code: true } } } },
+        // The client's own account: its name can be the client's in People (#928).
+        organization: { select: { tenant: { select: { code: true } }, members: { select: { user: { select: { name: true } } }, orderBy: { createdAt: "asc" }, take: 1 } } },
         caseAreas: true,
         clientCaseAreas: true,
         ukJurisdiction: true,
         outsideUk: true,
         jurisdiction: true,
+        region: true,
         clientSide: true,
         notes: true,
         lawyerReadiness: true,

@@ -34,6 +34,9 @@
  *    on 2026-12-11. gpt-6-terra does not exist as a model id (confirmed 404 against both the docs
  *    page and a live API call) -- gpt-6.1-terra is its only real "6-series" terra.
  *
+ *  - gpt-6.3-astra ($8 in / $0.40 cached in / $40 out; $16 / $0.80 / $60 on a request over 272,000
+ *    input tokens): OpenAI's pricing page and model page, read 2026-12-18 (video analysis plan). The
+ *    only model with native video analysis (VideoAnalysisSvc); frames and audio bill as input.
  *  - Amazon Bedrock (chat-wonder-v2-api's backup for when OpenAI is out of credits, reported as
  *    "bedrock/<Bedrock model id>"): Global cross-Region inference ("bedrock/global.openai.<model>",
  *    what chat-wonder calls by default) is billed at OpenAI's own Standard rates with no premium;
@@ -61,6 +64,15 @@ export interface ModelPrice {
   cachedInput?: number;
   /** Per 1M output tokens. */
   output: number;
+  /** A dearer tier for a request over `aboveInputTokens` input tokens, which then bills whole
+   * (input and output) at these rates. A row that says which tier its calls were (TokenCounts
+   * longContext, from chat-wonder's by_model) is priced at that tier. A row that doesn't is judged
+   * by its own input count, which is right for one call; for a row summing several calls it can
+   * overcount, never undercount. */
+  longContext?: { aboveInputTokens: number; input: number; cachedInput?: number; output: number };
+  /** Per second of video read, for a model billed by video length rather than input tokens
+   * (TwelveLabs Pegasus). Added to the token price; TokenCounts.videoSeconds says how many. */
+  perVideoSecond?: number;
 }
 
 /** A key ending in "*" matches every model whose name starts with the text before it. */
@@ -81,6 +93,10 @@ export const LLM_PRICES: Record<string, ModelPrice> = {
   "gpt-5.6-sol": { input: 5, cachedInput: 0.5, output: 30 },
   "gpt-6-sol": { input: 2, cachedInput: 0.2, output: 10 },
   "gpt-6.1-sol": { input: 2, cachedInput: 0.1, output: 10 },
+  "gpt-6.3-astra": {
+    input: 8, cachedInput: 0.4, output: 40,
+    longContext: { aboveInputTokens: 272_000, input: 16, cachedInput: 0.8, output: 60 },
+  },
   // Amazon Bedrock, Global cross-Region inference (see the header). Geographic and in-Region
   // profiles are this plus BEDROCK_REGIONAL_PREMIUM, in findPrice.
   "bedrock/global.openai.gpt-5.6-luna": { input: 0.2, cachedInput: 0.02, output: 1.2 },
@@ -89,7 +105,21 @@ export const LLM_PRICES: Record<string, ModelPrice> = {
   "bedrock/global.openai.gpt-6-sol": { input: 2, cachedInput: 0.2, output: 10 },
   "bedrock/global.openai.gpt-6-astra": { input: 10, cachedInput: 1, output: 50 },
   "bedrock/global.openai.gpt-6.2-astra": { input: 8, cachedInput: 0.4, output: 40 },
-  "bedrock/global.openai.gpt-6.3-astra": { input: 8, cachedInput: 0.4, output: 40 },
+  "bedrock/global.openai.gpt-6.3-astra": {
+    input: 8, cachedInput: 0.4, output: 40,
+    // AWS's model card for GPT-6.3 Astra on Bedrock (read 2026-12-28): the same long-context rate
+    // as OpenAI's, above 272K input tokens. Video analysis on the Bedrock backup sends frames as
+    // images and can pass that line on a long part.
+    longContext: { aboveInputTokens: 272_000, input: 16, cachedInput: 0.8, output: 60 },
+  },
+  // TwelveLabs Pegasus 1.5 on Bedrock: the video analysis backup's sound notes. Billed through AWS
+  // Marketplace by seconds of video read and output tokens, with no input-token charge:
+  // $0.00049 a second and $7.50 per 1M output tokens, the same on the Global and US profiles. From
+  // AWS's price list (offer index) as LiteLLM's Bedrock table carries it (BerriAI/litellm#45477,
+  // 2026-10-09); AWS's model card points to the Bedrock pricing page, which didn't show the rate
+  // when read on 2026-12-28. Check it there before relying on it.
+  "bedrock/global.twelvelabs.pegasus-1-5-v1:0": { input: 0, output: 7.5, perVideoSecond: 0.00049 },
+  "bedrock/us.twelvelabs.pegasus-1-5-v1:0": { input: 0, output: 7.5, perVideoSecond: 0.00049 },
 };
 
 /** What a Bedrock geographic ("us.", "in.", "eu." ...) or in-Region call costs over the Global rate. */
@@ -105,6 +135,11 @@ export interface TokenCounts {
   outputTokens: number;
   /** A subset of inputTokens. */
   cachedInputTokens?: number | null;
+  /** Whether these calls were each over the model's long-context line (ModelPrice.longContext):
+   * true or false when the caller knows, null to judge by inputTokens. */
+  longContext?: boolean | null;
+  /** Seconds of video read, for a model priced per second (ModelPrice.perVideoSecond). */
+  videoSeconds?: number | null;
 }
 
 /** The price for a reported model name: an exact key, then the name without a trailing snapshot
@@ -155,10 +190,13 @@ export function estimateCostUsd(
   prices: Record<string, ModelPrice> = LLM_PRICES,
 ): number | null {
   if (!model) return null;
-  const price = findPrice(model, prices);
-  if (!price) return null;
+  const listed = findPrice(model, prices);
+  if (!listed) return null;
+  const long = tokens.longContext ?? (listed.longContext ? tokens.inputTokens > listed.longContext.aboveInputTokens : false);
+  const price = listed.longContext && long ? listed.longContext : listed;
   const cached = Math.min(Math.max(tokens.cachedInputTokens ?? 0, 0), tokens.inputTokens);
   const uncached = tokens.inputTokens - cached;
   const cachedRate = price.cachedInput ?? price.input;
-  return (uncached * price.input + cached * cachedRate + tokens.outputTokens * price.output) / 1_000_000;
+  const video = listed.perVideoSecond ? Math.max(0, tokens.videoSeconds ?? 0) * listed.perVideoSecond : 0;
+  return (uncached * price.input + cached * cachedRate + tokens.outputTokens * price.output) / 1_000_000 + video;
 }

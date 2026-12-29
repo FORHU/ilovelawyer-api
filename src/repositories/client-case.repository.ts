@@ -53,6 +53,16 @@ export default class ClientCaseRepo {
     return db.case.findFirst({ where: { id, organizationId, status: "ACTIVE", clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
   }
 
+  /** Keeps the language the client has the app in on their case (Case.clientAppLanguage), so the
+   * case's background AI runs write in it. Writes only when it changed. Scoped to the client's own
+   * workspace, so a case id from someone else's workspace changes nothing. */
+  static async recordAppLanguage(id: string, organizationId: string, language: string): Promise<void> {
+    await prisma.case.updateMany({
+      where: { id, organizationId, OR: [{ clientAppLanguage: null }, { clientAppLanguage: { not: language } }] },
+      data: { clientAppLanguage: language },
+    });
+  }
+
   /** Active or archived: for restoring and deleting an archived case. */
   static async findAnyById(id: string, organizationId: string) {
     return prisma.case.findFirst({ where: { id, organizationId, clientPurgeAt: null }, include: CLIENT_CASE_INCLUDE });
@@ -96,11 +106,25 @@ export default class ClientCaseRepo {
 
   /** A story may supply missing location fields while Questions is opened. A concurrent edit
    * invalidates the snapshot so the next start uses the client's newer case details. */
-  static async fillStoryPlace(row: ClientCaseRow, organizationId: string, town: string, region: string | null, sourceAt?: Date): Promise<boolean> {
+  /** `clientRegion` is the region off the UK site (Case.region), left alone when undefined. */
+  static async fillStoryPlace(row: ClientCaseRow, organizationId: string, town: string, region: string | null, sourceAt?: Date, clientRegion?: string | null): Promise<boolean> {
     const result = await prisma.case.updateMany({
       where: { id: row.id, organizationId, status: "ACTIVE", clientPurgeAt: null, clientLocationUpdatedAt: row.clientLocationUpdatedAt,
         jurisdiction: row.jurisdiction, ukJurisdiction: row.ukJurisdiction, outsideUk: row.outsideUk },
-      data: { jurisdiction: town, ukJurisdiction: region, outsideUk: false, clientLocationUpdatedAt: sourceAt, lawyerReadiness: Prisma.DbNull },
+      data: { jurisdiction: town, ukJurisdiction: region, outsideUk: false, clientLocationUpdatedAt: sourceAt, lawyerReadiness: Prisma.DbNull,
+        ...(clientRegion !== undefined && { region: clientRegion }) },
+    });
+    return result.count === 1;
+  }
+
+  /** #928: the region alone, when the client named it and nobody had set one: Scotland on the UK site
+   * (ukJurisdiction), a province or region elsewhere (region). The town stays as it is. Held to the
+   * location as read, like fillStoryPlace, so an edit made meanwhile wins. */
+  static async fillStoryRegion(row: ClientCaseRow, organizationId: string, region: { ukJurisdiction: string } | { region: string }, sourceAt?: Date): Promise<boolean> {
+    const result = await prisma.case.updateMany({
+      where: { id: row.id, organizationId, status: "ACTIVE", clientPurgeAt: null, clientLocationUpdatedAt: row.clientLocationUpdatedAt,
+        jurisdiction: row.jurisdiction, ukJurisdiction: row.ukJurisdiction, outsideUk: row.outsideUk, region: row.region },
+      data: { ...region, ...("ukJurisdiction" in region && { outsideUk: false }), ...(sourceAt && { clientLocationUpdatedAt: sourceAt }), lawyerReadiness: Prisma.DbNull },
     });
     return result.count === 1;
   }

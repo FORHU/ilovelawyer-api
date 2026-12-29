@@ -19,7 +19,7 @@ const model = require("../src/utils/chatWonder");
 describe("Interview replies that are not added to the case (#908)", () => {
   let scope: { workspace: ClientWorkspace; userId: string }, caseId: string, job: IntakeChatGenerationJob;
   let connection: string, destination: string, passages: "all" | string[], reply: string, rewritten: string;
-  let first: () => Promise<string> | string, firstCalls: number;
+  let first: () => Promise<string> | string, firstCalls: number, verdict: "keep" | "rewrite";
   let events: { userId: string; event: string; payload: any }[], logs: { message: string; meta: any }[];
   const restore: (() => void)[] = [];
   function stub(target: any, key: string, fn: Function) {
@@ -40,7 +40,7 @@ describe("Interview replies that are not added to the case (#908)", () => {
     caseId = (await prisma.case.create({ data: { userId: scope.userId, organizationId: scope.workspace.id, caseName: "Delivery", caseAreas: [] } })).id;
     connection = "general"; destination = "general"; passages = "all"; reply = "Courts are open on weekdays."; rewritten = "";
     first = () => JSON.stringify({ connection, reply });
-    firstCalls = 0; events = []; logs = [];
+    firstCalls = 0; events = []; logs = []; verdict = "keep";
     stub(ClientIntakeSvc, "scheduleAuto", async () => {});
     stub(ConsentSvc, "mayRunAi", async () => true);
     stub(IntakeChatGenerationQueue, "enqueue", (j: IntakeChatGenerationJob) => { job = j; });
@@ -58,7 +58,7 @@ describe("Interview replies that are not added to the case (#908)", () => {
       if ("proposedSentences" in input) {
         return { response: JSON.stringify({ requestQuote: null, sentences: [] }) };
       }
-      return { response: JSON.stringify({ reply: "keep", draft: "keep", suggestions: [], missingEdits: [], correctionRequested: false,
+      return { response: JSON.stringify({ reply: verdict, draft: "keep", suggestions: [], missingEdits: [], correctionRequested: false,
         filing: { destination, evidence: input.clientMessage, duration: "turn", passages, documentIds: [] } }) };
     });
   });
@@ -140,10 +140,22 @@ describe("Interview replies that are not added to the case (#908)", () => {
     expect(last("chat:error")).to.equal(undefined);
     const { messages, accountMessages } = await read();
     expect(messages).to.deep.equal([]);
-    expect(accountMessages!.at(-1)).to.include({ role: "assistant", replyNeedsRetry: true,
-      text: "Your message is in the conversation. I couldn’t verify a reply this time. I can’t give legal advice, but a lawyer can tell you where you stand." });
+    expect(accountMessages!.at(-1)).to.include({ role: "assistant", replyNeedsRetry: true, replyUnavailable: true,
+      text: "Your message has been recorded." });
     expect(logs.find(l => l.message === "Client conversation: reply unavailable")?.meta).to.include({ firstAnswer: "unreadable" });
     expect(JSON.stringify(logs)).not.to.include("MAPLE-13");
+  });
+
+  it("shows only the recorded note after a message on the case when no reply could be written, and keeps it off the case (#926)", async () => {
+    connection = destination = "current";
+    verdict = "rewrite";
+    const id = await ask("My parcel was left in the rain.");
+    expect(last("chat:error")).to.equal(undefined);
+    const { messages } = await read();
+    expect(messages.map(m => [m.role, m.text, m.replyUnavailable])).to.deep.equal([
+      ["user", "My parcel was left in the rain.", false], ["ai", "Your message has been recorded.", true]]);
+    expect(last("chat:done")?.payload.assistantMessageId).to.equal(messages[1].id);
+    expect((await prisma.intakeMessage.findMany({ where: { caseId } })).map(m => [m.id, m.role])).to.deep.equal([[id, "user"]]);
   });
 
   it("answers once more when the case changed while the reply was written", async () => {
