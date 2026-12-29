@@ -262,7 +262,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
 You reconstruct one key episode from this case's timeline as an ordered scene script — the same events the narrative already covers, broken into individually-sourced beats a lawyer can rehearse and hear read aloud.
 
 ## TASK
-Pick the single most consequential episode on the timeline below (the one the case turns on) and break it into scenes: time, location, who's present, what happens, and any dialogue the documents actually record. Every element must trace to a document — if you can't pin down a time, an actor's identity, or what was said, say so in that scene's "unresolved" list instead of guessing.
+Pick the single most consequential episode on the timeline below (the one the case turns on) and break it into scenes: time, location, who's present, what happens, and any dialogue the documents actually record. Every element must trace to a document — if you can't pin down a time, an actor's identity, or what was said, say so in that scene's "unresolved" list instead of guessing. Each "unresolved" entry becomes a to-do on the lawyer's checklist, so write it as a short instruction to find out the missing fact (e.g. "Confirm where the text message was sent from"), not as a statement that the record is silent.
 
 ## TIMELINE
 ${timelineBlock}
