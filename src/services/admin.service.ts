@@ -19,6 +19,7 @@ import { redis } from "../lib/redis";
 import { ListUsersParams } from "../types/admin.types";
 import { USERS_LIST_CACHE_TTL_S, USERS_LIST_VERSION_KEY, TRANSITIONS, LOGIN_LINK_EXPIRY_MS } from "../constants";
 import type { SecurityAuditAction } from "../constants/security-audit.constants";
+import { forgetAccountStatus } from "../middleware/blocked-account.middleware";
 
 const TRANSITION_AUDIT_ACTIONS: Record<keyof typeof TRANSITIONS, SecurityAuditAction> = {
   approve: "admin.user.approved",
@@ -81,6 +82,7 @@ export default class AdminSvc {
     // straight into the app once approvalStatus flips to ACTIVE). Applies uniformly to every
     // transition, not just approve.
     await AuthRepo.deleteSessionsByUserId(userId);
+    forgetAccountStatus(userId);
     await SecurityAuditSvc.record({
       action: TRANSITION_AUDIT_ACTIONS[action],
       ...(adminId && { actorId: adminId }),
