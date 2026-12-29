@@ -18,6 +18,7 @@ import SecurityAuditSvc from "./security-audit.service";
 import { transcribeS3Media } from "./transcription.service";
 import { synthesizeSpeechToBuffer } from "../utils/polly";
 import { toSpeechPlainText } from "../utils/tts-text";
+import { narrowingScope, type MessageScope } from "../utils/message-scope";
 
 /** How a running intake turn is stopped — same shape as ChatSvc's GenerationControl, its own
  * copy (see intake-field-crypto.ts's doc comment on why duplication here is deliberate). */
@@ -111,8 +112,10 @@ export default class IntakeChatSvc {
     text: string,
     documentIds?: string[],
     audioKey?: string,
+    scope?: MessageScope,
   ): Promise<{ messageId: string; sessionId: string; replyStatus: "PENDING" }> {
     const sessionId = randomUUID();
+    const about = narrowingScope(scope);
     text = maskResidentNumbers(text, workspace.tenantCode);
     const userMessage = await IntakeChatRepo.createUserMessageIfNoPendingTurn(caseId, "", userId);
     if (!userMessage) {
@@ -128,6 +131,7 @@ export default class IntakeChatSvc {
       userInput: text,
       documentIds,
       audioS3Key: audioKey,
+      ...(about && { scope: about }),
     };
     IntakeChatGenerationQueue.enqueue(job);
     return { messageId: userMessage.id, sessionId, replyStatus: "PENDING" };
@@ -262,7 +266,7 @@ export default class IntakeChatSvc {
       const thread = await openConversation(scope, randomUUID(), caseId);
       const send = () => {
         step = "read";
-        return sendConversationTurn(scope, thread.id, { id: messageId, text, documentIds: job.documentIds }, caseId,
+        return sendConversationTurn(scope, thread.id, { id: messageId, text, documentIds: job.documentIds, ...(job.scope && { scope: job.scope }) }, caseId,
           { reservation: { caseId, audioKey: job.audioS3Key }, onStep: next => { step = next; } });
       };
       const result = await send().catch(async err => {

@@ -14,6 +14,7 @@ import {
   VOICE_MESSAGE_MAX_BYTES,
 } from "../constants/client-case.constants";
 import { CLIENT_SIDES, PARTY_NAME_MAX_LENGTH, UK_JURISDICTIONS } from "./case.validation";
+import { MESSAGE_SCOPE_KINDS } from "../utils/message-scope";
 
 const referenceFields = {
   label: Joi.string().trim().min(1).max(240),
@@ -109,6 +110,17 @@ export const sendClientMessageSchema = Joi.object({
   text: Joi.string().trim().min(1).max(CLIENT_MESSAGE_MAX_LENGTH).required(),
   // The case's documents to send with it. Repeats are folded in ClientCaseSvc.sendMessage.
   documentIds: Joi.array().items(Joi.string().trim().min(1)).max(CLIENT_MESSAGE_DOCUMENTS_MAX).optional(),
+  // What the message is about (utils/message-scope.ts). No scope is the whole case.
+  scope: Joi.object({
+    kind: Joi.string()
+      .valid(...MESSAGE_SCOPE_KINDS)
+      .required(),
+    documentId: Joi.when("kind", {
+      is: "document",
+      then: Joi.string().trim().min(1).max(128).required(),
+      otherwise: Joi.forbidden(),
+    }),
+  }).optional(),
 });
 
 export const startClientStorySchema = Joi.object({

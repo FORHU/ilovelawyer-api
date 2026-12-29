@@ -4,6 +4,7 @@ import { emitToUser } from "../lib/socket";
 import { sendMessage, receiveMessages, deleteMessage, withVisibilityHeartbeat } from "../lib/sqs";
 import { INTAKE_CHAT_GENERATION_QUEUE_URL } from "../config";
 import { TenantCode } from "../types/tenant-code";
+import type { MessageScope } from "../utils/message-scope";
 import logger from "../utils/logger";
 
 /**
@@ -39,6 +40,8 @@ export interface IntakeChatGenerationJob {
   /** Set only for a voice-originated turn: the client's recorded audio, already uploaded to S3.
    * The worker transcribes this first and uses the result as userInput for the rest of the job. */
   audioS3Key?: string;
+  /** What the client said the message is about, when it isn't the whole case (utils/message-scope.ts). */
+  scope?: Exclude<MessageScope, { kind: "case" }>;
   /** The session is new and has seen none of the chat so far (the first turn, an expired session,
    * or a message the client deleted), so this turn hands it the earlier chat from the database. */
   replayHistory?: boolean;

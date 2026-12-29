@@ -21,6 +21,7 @@ import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { defaultCaseLanguage } from "../utils/case-analysis-language";
 import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { conversationEvidence } from "./intake-case-map.service";
+import { scopedDocuments, type MessageScope } from "../utils/message-scope";
 import { visibleIntakeReplies, replyLabels } from "../utils/intake-reply-choices";
 import { conversationLanguage, appliedReceipt, assessConversation, checkedSpeech, clarifyCaseFiling, rewriteConversationAnswer, unavailableAnswer } from "./client-conversation-answer.service";
 import {
@@ -34,7 +35,7 @@ import logger from "../utils/logger";
 
 type Scope = { workspace: ClientWorkspace; userId: string };
 type Destination = "current" | "new" | "unfiled" | "existing";
-type TurnInput = { id: string; text?: string; documentIds?: string[]; language?: string };
+type TurnInput = { id: string; text?: string; documentIds?: string[]; language?: string; scope?: MessageScope };
 type Db = Prisma.TransactionClient;
 const draftLabel = "ClientConversationTurn.draft";
 const titleLabel = "ClientConversation.title";
@@ -356,7 +357,9 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
     (intake?.status === "READY" && await ClientIntakeRepo.hasReadFormNote(state.caseId, formNote));
   const unreadForm = formRead ? "" : formNote;
   const known = facts && { ...facts, ...(unreadForm && { clientWroteOnCaseForm: unreadForm }) };
-  const evidence = await conversationEvidence(state.caseId, available, text, docIds, {
+  // The Interview's scope chip: one document, or a general question, reads less than the whole case.
+  const scoped = scopedDocuments(input.scope, available, docIds);
+  const evidence = await conversationEvidence(state.caseId, scoped.documents, text, docIds, {
     ...owner(scope),
     conversationId: id,
   });
@@ -366,9 +369,10 @@ export async function sendConversationTurn(scope: Scope, id: string, input: Turn
     caseTitle: caseView?.title ?? null,
     hasCase: !!state.caseId,
     ...(legacy?.question && { earlierQuestion: legacy.question }),
+    ...(scoped.askedAbout && { askedAbout: scoped.askedAbout }),
     known,
     history: prior ? history.filter(m => m.id !== prior.id && m.id !== prior.replyId) : history,
-    availableDocuments: available.map((d) => ({ id: d.id, name: d.name, status: d.ragStatus })),
+    availableDocuments: scoped.documents.map((d) => ({ id: d.id, name: d.name, status: d.ragStatus })),
     evidence,
     latest: { text, documentIds: docIds },
   };

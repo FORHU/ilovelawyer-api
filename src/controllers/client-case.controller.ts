@@ -4,6 +4,7 @@ import { MAX_EVIDENCE_DATES, realDay } from "../services/evidence-date.service";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import { Request, Response } from "express";
 import type { ObjectSchema } from "joi";
+import type { MessageScope } from "../utils/message-scope";
 import { reviewDocumentNote, type NoteDecision } from "../services/client-note-review.service";
 import ClientCaseSvc, { type ClientCaseChanges, type NewClientCase } from "../services/client-case.service";
 import { addTurnToCase } from "../services/client-conversation.service";
@@ -243,8 +244,8 @@ export default class ClientCaseCtrl {
   }
 
   static async sendMessage(req: Request, res: Response) {
-    const { text, documentIds } = validate(sendClientMessageSchema, req.body);
-    res.status(202).json(await ClientCaseSvc.sendMessage(clientWorkspaceOf(req), req.user.userId, req.params.caseId, text, documentIds));
+    const { text, documentIds, scope } = validate<{ text: string; documentIds?: string[]; scope?: MessageScope }>(sendClientMessageSchema, req.body);
+    res.status(202).json(await ClientCaseSvc.sendMessage(clientWorkspaceOf(req), req.user.userId, req.params.caseId, text, documentIds, scope));
   }
 
   static async cancelMessage(req: Request, res: Response) {

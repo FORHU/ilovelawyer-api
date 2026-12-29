@@ -53,6 +53,7 @@ import { suggestNextEvidence } from "../utils/chatWonder";
 import { supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
 import { defaultCaseLanguage } from "../utils/case-analysis-language";
 import { caseFilingReviews } from "./client-filing-audit.service";
+import { narrowingScope, type MessageScope } from "../utils/message-scope";
 
 type EngagedLawyer = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>;
 
@@ -592,16 +593,24 @@ export default class ClientCaseSvc {
    * pipeline's own queue (IntakeChatGenerationQueue — not ChatGenerationQueue/
    * ClientChatGenerationQueue, nothing shared with the lawyer side), shows up in listMessages, and
    * is announced to the client by the chat:done / chat:error socket events. `documentIds` are the
-   * case's documents sent with it, each READY. */
-  static async sendMessage(workspace: ClientWorkspace, userId: string, caseId: string, text: string, documentIds: string[] = []) {
+   * case's documents sent with it, each READY. `scope` is what the message is about
+   * (utils/message-scope.ts); a document it names must be one of the case's, READY, like a file
+   * sent with the message. */
+  static async sendMessage(workspace: ClientWorkspace, userId: string, caseId: string, text: string, documentIds: string[] = [],
+    scope?: MessageScope) {
     // The intake persona is the UK's: never let it answer a client of a site that has none yet.
     assertClientIntakeOpen(workspace.tenantCode);
     // Same ownership check consultationOf used to do as a side effect — explicit now that nothing
     // resolves a consultation here anymore.
     await ClientCaseSvc.load(workspace, caseId);
     const ids = [...new Set(documentIds)];
-    if (ids.length) await ClientCaseSvc.assertAttachable(workspace, caseId, ids);
-    return IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, text, ids.length ? ids : undefined);
+    const about = narrowingScope(scope);
+    const checked = [...new Set([...ids, ...(about?.kind === "document" ? [about.documentId] : [])])];
+    if (checked.length) await ClientCaseSvc.assertAttachable(workspace, caseId, checked);
+    const attached = ids.length ? ids : undefined;
+    return about
+      ? IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, text, attached, undefined, about)
+      : IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, text, attached);
   }
 
   /** Stops a pending Interview. Completed turns return their terminal state. */
