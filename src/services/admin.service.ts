@@ -121,7 +121,10 @@ export default class AdminSvc {
     return AdminSvc.transition("reactivate", userId);
   }
 
-  static async block(userId: string) {
+  /** `adminId`: the admin doing it. Blocking yourself is refused, as deleting yourself is: a blocked
+   * account can't reach the admin routes (blockedAccountGate), so it couldn't be undone. */
+  static async block(userId: string, adminId?: string) {
+    if (adminId && userId === adminId) throw new HttpError("You can't block your own account", 403);
     return AdminSvc.transition("block", userId);
   }
 

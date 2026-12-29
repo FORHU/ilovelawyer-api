@@ -11,6 +11,7 @@ import app from "../src/app";
 import prisma from "../src/lib/prisma";
 import loginToken from "../src/utils/loginToken";
 import { forgetAccountStatus } from "../src/middleware/blocked-account.middleware";
+import AdminSvc from "../src/services/admin.service";
 
 describe("Blocked accounts", () => {
   const password = "Blocked-Test-Pass-2026!";
@@ -61,6 +62,12 @@ describe("Blocked accounts", () => {
     expect(client.body.code).to.equal("ACCOUNT_BLOCKED");
     const lawyer = await request(app).post("/api/auth/login").send({ email: email(lawyerId), password }).expect(200);
     expect(lawyer.body.user.approvalStatus).to.equal("BLOCKED");
+  });
+
+  it("won't let an admin block their own account, which they couldn't then undo", async () => {
+    const err = await AdminSvc.block(lawyerId, lawyerId).catch((e) => e);
+    expect(err.statusCode).to.equal(403);
+    expect(err.message).to.equal("You can't block your own account");
   });
 
   it("lets the account back in once it is unblocked", async () => {
