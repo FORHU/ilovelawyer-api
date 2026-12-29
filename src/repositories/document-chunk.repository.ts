@@ -324,12 +324,17 @@ export default class DocumentChunkRepo {
    * pass it here. A document with no chunks is absent from the map, as before. */
   static async findFullTextsByDocuments(
     caseDocumentIds: string[],
-    options: { maxCharsPerDocument?: number } = {},
+    options: { maxCharsPerDocument?: number; maxTotalChars?: number } = {},
     client: DbClient = prisma,
   ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     const maxChars = options.maxCharsPerDocument ?? FULL_TEXT_MAX_CHARS_PER_DOCUMENT;
+    // `maxTotalChars`: stop reading once the documents read so far pass it. A caller that only
+    // wants the case when it fits a budget (chatWonder.ts fullTextsFor) needs no more than that to
+    // know it does not fit; it used to read up to maxChars of every document and then drop it all.
+    let total = 0;
     for (const caseDocumentId of new Set(caseDocumentIds)) {
+      if (options.maxTotalChars !== undefined && total > options.maxTotalChars) break;
       const parts: string[] = [];
       let chars = 0;
       let afterIndex = -1;
@@ -349,7 +354,11 @@ export default class DocumentChunkRepo {
         if (rows.length < FULL_TEXT_PAGE_SIZE) break;
         afterIndex = rows[rows.length - 1].chunkIndex;
       }
-      if (parts.length) out.set(caseDocumentId, parts.join("\n").slice(0, maxChars));
+      if (parts.length) {
+        const text = parts.join("\n").slice(0, maxChars);
+        out.set(caseDocumentId, text);
+        total += text.length;
+      }
     }
     return out;
   }

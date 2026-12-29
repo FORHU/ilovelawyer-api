@@ -2561,7 +2561,10 @@ model CaseDocumentChunk {
   // Partial index CaseDocumentChunk_missing_embedding_idx (WHERE embedding IS NULL), also in SQL:
   // see 20261228130000_chunk_missing_embedding_index. A generated migration must not drop it.
 
-  @@index([caseDocumentId])
+  // (caseDocumentId, chunkIndex): every read of a document's chunks filters by document and orders
+  // or pages by chunkIndex (findIdsByDocument, findFullTextsByDocuments). Also serves lookups by
+  // caseDocumentId alone, so it replaces the single-column index.
+  @@index([caseDocumentId, chunkIndex])
 }
 
 // ── Legal Source Analysis Cache ───────────────────────────────────────────────
