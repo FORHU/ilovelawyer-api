@@ -99,7 +99,7 @@ describe("organization card on file", () => {
   before(async () => {
     const tenant = await prisma.tenant.upsert({ where: { code: "UK" }, update: {}, create: { code: "UK", name: "United Kingdom" } });
     await prisma.user.createMany({
-      data: [ownerId, adminId, memberId, otherOwnerId].map((id) => ({ id, email: `card-${id}@example.com`, username: `card-${id}` })),
+      data: [ownerId, adminId, memberId, otherOwnerId].map((id) => ({ id, email: `card-${id}@example.com`, username: `card-${id}`, role: "LAWYER" as const })),
     });
     await prisma.organization.create({
       data: {

@@ -20,8 +20,8 @@ describe("Citation check — jurisdiction guard on legalRagId", () => {
   const caseBId = crypto.randomUUID();
 
   before(async () => {
-    await prisma.user.create({ data: { id: userA, email: `cite-a-${userA}@example.com`, username: `cite-a-${userA}` } });
-    await prisma.user.create({ data: { id: userB, email: `cite-b-${userB}@example.com`, username: `cite-b-${userB}` } });
+    await prisma.user.create({ data: { role: "LAWYER", id: userA, email: `cite-a-${userA}@example.com`, username: `cite-a-${userA}` } });
+    await prisma.user.create({ data: { role: "LAWYER", id: userB, email: `cite-b-${userB}@example.com`, username: `cite-b-${userB}` } });
 
     const phTenant = await prisma.tenant.upsert({ where: { code: "PH" }, update: {}, create: { code: "PH", name: "Philippines" } });
     const ukTenant = await prisma.tenant.upsert({ where: { code: "UK" }, update: {}, create: { code: "UK", name: "United Kingdom" } });
