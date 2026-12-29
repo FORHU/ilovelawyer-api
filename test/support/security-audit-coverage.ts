@@ -26,6 +26,7 @@ const SYSTEM: Exempt = { exempt: "Google Calendar push-notification plumbing, ca
 const TIER2_READ: Exempt = { exempt: "Opening a case — a read, Tier 2 (audit plan issue E)" };
 const READ: Exempt = { exempt: "Lists past exports; each download through its link is recorded as file.accessed" };
 const INTEGRATION_DRAFT: Exempt = { exempt: "Creates a disconnected connector record; connecting it is recorded" };
+const PUSH: Exempt = { exempt: "The client's own device push token and notification choices — no case data" };
 
 /** Catalog actions no code writes any more, kept in SECURITY_AUDIT_ACTIONS only so rows recorded
  * before their route was retired keep their label and can still be filtered on in the audit log.
@@ -76,6 +77,21 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /auth/native/sign-in-code/verify": ["auth.login"],
   "POST /auth/reset-password": ["auth.password_reset", "auth.login"],
   "POST /auth/login-link/consume": ["auth.login"],
+  // The app's sign-in and account steps (native-auth.route.ts): the same AuthSvc calls as the web's.
+  "POST /auth/native/login": ["auth.login"],
+  "POST /auth/native/google": ["auth.login", "auth.signup", "lawyer_invite.accepted"],
+  "POST /auth/native/google/link": ["auth.google_linked", "auth.login"],
+  "POST /auth/native/refresh": SESSION,
+  "POST /auth/native/logout": ["auth.logout"],
+  "POST /auth/native/signup": ["auth.signup"],
+  "POST /auth/native/send-otp": SESSION,
+  "POST /auth/native/cancel-signup": ["auth.signup_cancelled"],
+  "POST /auth/native/verify-otp": ["auth.email_verified", "auth.login", "lawyer_invite.accepted"],
+  "POST /auth/native/forgot-password": ["auth.password_reset_requested"],
+  // These sign nobody in: auth.login is their FAILURE row for a wrong token or password.
+  "POST /auth/native/reset-password": ["auth.password_reset", "auth.login"],
+  "POST /auth/native/update-required-password": ["auth.password_changed", "auth.login"],
+  "POST /contact/": { exempt: "The public contact form: emails the message to the ilovelawyer inbox; no account or stored data is touched" },
   "POST /trial/start": ["auth.signup"],
   "POST /chat/consultations": CASE_FEED,
   "PATCH /chat/consultations/:consultationId": CASE_FEED,
@@ -120,6 +136,11 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /users/me/setup/complete": UI_STATE,
   "POST /users/me/solo": UI_STATE,
   "POST /users/me/privacy-notice-seen": UI_STATE,
+  "POST /users/me/privacy-complaints": { exempt: "A privacy complaint to support, stored as a support ticket with its due date; no data is opened, shared or removed" },
+  "POST /users/me/lawyer-terms": { exempt: "A lawyer accepting the site's Terms; the version and time are stored on their account" },
+  "POST /users/me/lawyer-addendum": { exempt: "A lawyer accepting the data-processing addendum; each accepted version is stored with its time" },
+  "POST /tier-model-budget/authorize": { exempt: "Service-to-service AI spend accounting signed by the routing tier: holds a model call's budget; no user data is opened or changed" },
+  "POST /tier-model-budget/settle": { exempt: "Service-to-service AI spend accounting signed by the routing tier: settles a held budget; no user data is opened or changed" },
   "PUT /admin/tenants/:code/ai-model-policy": ["admin.settings.ai_model_policy_changed"],
   "POST /admin/tenants/:code/ai-model-policy/notices": ["admin.settings.ai_model_policy_changed"],
   "DELETE /admin/tenants/:code/ai-model-policy/notices/:audience/:model": ["admin.settings.ai_model_policy_changed"],
@@ -283,6 +304,10 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "GET /my-cases/:caseId/export/history": READ,
   "POST /my-cases/:caseId/audio-overview/generate": AI_RUN,
   "POST /my-cases/:caseId/audio-overview/:overviewId/recording": AI_RUN,
+  "PATCH /my-cases/:caseId/audio-overview/language": CASE_FEED,
+  "POST /my-cases/:caseId/approved-handoff/retry": {
+    exempt: "Retries copying files a KR client already approved into the lawyer's case; it shares nothing the approval didn't, and opening an approved original is recorded as file.accessed",
+  },
   "POST /my-cases/:caseId/decisions/:id/dispute": CASE_FEED,
   "POST /my-cases/:caseId/decisions/:id/reactivate": CASE_FEED,
   "POST /my-cases/:caseId/theories": CASE_FEED,
@@ -310,6 +335,22 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /documents/presign": UPLOAD,
   // The client app (client.route.ts): a client's own cases in their personal workspace.
   "POST /client/dictations": { exempt: "Sends a short spoken clip to be turned into text; the clip is deleted once the text is returned and no record is kept" },
+  "POST /client/conversations": CASE_FEED,
+  "POST /client/conversations/:id/turns": AI_RUN,
+  "POST /client/conversations/:id/filings": CASE_FEED,
+  "PATCH /client/conversations/:id/messages/:messageId/draft": CASE_FEED,
+  "POST /client/conversations/:id/uploads/presign": UPLOAD,
+  "POST /client/conversations/:id/uploads/confirm": UPLOAD,
+  "PUT /client/push-devices": PUSH,
+  "DELETE /client/push-devices/:installationId": PUSH,
+  "PUT /client/push-preferences": PUSH,
+  "POST /client/cases/:caseId/restore-deletion": { exempt: "Cancels the client's own scheduled case deletion before anything is erased; nothing is opened or removed" },
+  "POST /client/cases/story": AI_RUN,
+  "POST /client/cases/:caseId/story": AI_RUN,
+  "POST /client/cases/:caseId/story/facts": AI_RUN,
+  "POST /client/cases/:caseId/timeline-events/": CASE_FEED,
+  "PATCH /client/cases/:caseId/timeline-events/:eventId": CASE_FEED,
+  "POST /client/cases/:caseId/map/visit": UI_STATE,
   "POST /client/cases": CASE_FEED,
   "PATCH /client/cases/:caseId": CASE_FEED,
   "PUT /client/cases/:caseId/chosen-lawyer": CASE_FEED,
@@ -318,6 +359,11 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /client/cases/:caseId/unarchive": CASE_FEED,
   "POST /client/cases/:caseId/messages": AI_RUN,
   "POST /client/cases/:caseId/messages/:messageId/cancel": { exempt: "Stops an AI answer and gives back its credit — no access to or removal of data" },
+  "POST /client/cases/:caseId/messages/:messageId/add": CASE_FEED,
+  "POST /client/cases/:caseId/questions": AI_RUN,
+  "POST /client/cases/:caseId/questions/answer": AI_RUN,
+  "POST /client/cases/:caseId/questions/conversation": AI_RUN,
+  "POST /client/cases/:caseId/questions/skip": AI_RUN,
   "DELETE /client/cases/:caseId/messages/:messageId": ["case.item_deleted"],
   "POST /client/cases/:caseId/voice-messages/presign": UPLOAD,
   "POST /client/cases/:caseId/voice-messages": AI_RUN,
@@ -336,6 +382,10 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   // Each document in the folder goes through DocumentSvc.delete, which records document.deleted.
   "DELETE /client/cases/:caseId/folders/:folderId": ["document.deleted"],
   "DELETE /client/cases/:caseId/documents/:documentId": ["document.deleted"],
+  "POST /client/cases/:caseId/documents/folders": CASE_FEED,
+  "PATCH /client/cases/:caseId/documents/category": CASE_FEED,
+  "POST /client/cases/:caseId/documents/:documentId/note-review": CASE_FEED,
+  "PATCH /client/cases/:caseId/documents/:documentId/note": CASE_FEED,
   "POST /client/cases/:caseId/documents/:documentId/retry": { exempt: "Reads a document that failed again; no data is added, opened or removed" },
   // forhu-graphify document links: the client marking two of their own documents unrelated.
   "PATCH /client/cases/:caseId/document-links/:linkId": { exempt: "Hides a link between two of the client's own documents in the case document graph - editing a view of their own case content, not access to or removal of data" },
@@ -343,6 +393,17 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /client/cases/:caseId/intake/refresh": AI_RUN,
   // B4: the client's tap answer to the question about a waiting file.
   "PUT /client/cases/:caseId/evidence/drafts/:draftId/answer": CASE_FEED,
+  "POST /client/cases/:caseId/evidence/drafts": UPLOAD,
+  "POST /client/cases/:caseId/evidence/drafts/:draftId/uploaded": UPLOAD,
+  "PATCH /client/cases/:caseId/evidence/drafts/:draftId/note": CASE_FEED,
+  // Only a file staged from Gmail writes a row when it joins the case.
+  "POST /client/cases/:caseId/evidence/drafts/:draftId/confirm": ["gmail.imported_to_case"],
+  "DELETE /client/cases/:caseId/evidence/drafts/:draftId": { exempt: "Drops the client's own staged file before it joins the case; nothing on the case is opened or removed" },
+  "POST /client/cases/:caseId/evidence/references": CASE_FEED,
+  "PATCH /client/cases/:caseId/evidence/references/:referenceId": CASE_FEED,
+  "POST /client/cases/:caseId/evidence-suggestions": AI_RUN,
+  "PATCH /client/cases/:caseId/evidence-suggestions/:suggestionId": CASE_FEED,
+  "POST /client/cases/:caseId/evidence/done": AI_RUN,
   // B2: the client's own wording of the summary, beside the AI's.
   "PUT /client/cases/:caseId/intake/summary": CASE_FEED,
   // The client's Case summary PDF (ilovelawyer-client#137), sent as the response itself.
@@ -354,6 +415,7 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "GET /client/gmail/messages/:messageId/attachments/:partId/download": ["gmail.attachment_downloaded"],
   "POST /client/cases/:caseId/gmail-imports": ["gmail.imported_to_case"],
   "POST /client/cases/:caseId/gmail-suggestions": ["gmail.suggested_for_case"],
+  "POST /client/cases/:caseId/evidence/drafts/gmail": ["gmail.staged_for_case"],
   // Chat Wonder's create_case intake tool (service-to-service, apiKeyMiddleware): writes the same
   // ClientCaseSvc.update case fields as PATCH /client/cases/:caseId above, so it gets the same action.
   "PATCH /intake-cases/:caseId": CASE_FEED,
@@ -361,6 +423,10 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   // the one an admin's invite stands in for.
   "PATCH /users/me/client-request-profile": ["lawyer.application.auto_verified"],
   "POST /client/lawyer-requests": { exempt: "A client asking for a lawyer on their own case; consent and its version are stored on the request" },
+  "POST /client/cases/:caseId/consultation-consent-scope": {
+    exempt: "Issues a 15-minute signed token for the KR client's chosen sharing scope and stores nothing; the consent given with it is stored on the request",
+  },
+  "POST /client/lawyer-requests/:id/approval-consents": { exempt: "The client's approval purposes for their engaged lawyer, stored with their wording version, as the request's own consent is" },
   "POST /client/lawyer-requests/:id/withdraw": { exempt: "A client taking back their own request" },
   "POST /client/lawyer-requests/:id/confirm": {
     exempt: "A client accepting the quote they chose; nothing is charged yet. The access their payment leads to is granted and audited with the engagement (#514)",
@@ -400,6 +466,9 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /client/lawyer-requests/:id/feedback": { exempt: "The client's own rating of the lawyer after the engagement closes; no access change" },
   "POST /client/lawyer-requests/:id/messages": { exempt: "A message to the engaged lawyer in their thread; it changes nobody's access (sharing a document only points at one already on the case)" },
   "POST /client/lawyer-requests/:id/messages/read": { exempt: "Marks the client's own thread read" },
+  "POST /client/lawyer-requests/:id/evidence/:shareId/withdraw": {
+    exempt: "The client taking back a file they shared with their engaged lawyer: it only narrows the lawyer's access, and the grant keeps the time it was withdrawn",
+  },
   // A client inviting their own lawyer onto their case (client-invites-own-lawyer). Issuing or
   // revoking an invite grants nobody anything: the lawyer only gets their own seeded Case once they
   // redeem it at sign-in, and redemption is recorded with that sign-in (auth.login).
@@ -469,3 +538,29 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /integrations/:id/disconnect": ["integration.disconnected"],
   "PATCH /admin/persona-routing/:persona": ["admin.persona_routing_override.updated"],
 };
+
+/** The tenant console (/admin/tenants/:code) mounts the same admin router again, so these routes
+ * are served twice by one handler. Each tenant-scoped copy takes its /admin twin's entry here, so
+ * the two can't drift apart; a tenant-only admin route is listed above in its own right. */
+const SHARED_WITH_TENANT_CONSOLE = [
+  "PUT /admin/support/content/draft", "POST /admin/support/content/draft/validate", "POST /admin/support/content/publish",
+  "POST /admin/support/content/versions/:version/rollback", "POST /admin/support/tickets/:id/replies", "POST /admin/support/tickets/:id/resolve",
+  "POST /admin/support/tickets/:id/reopen", "PATCH /admin/persona-routing/:persona", "POST /admin/users/:id/export",
+  "POST /admin/users/:id/approve", "POST /admin/users/:id/deny", "POST /admin/users/:id/reactivate",
+  "POST /admin/users/:id/block", "POST /admin/users/:id/unblock", "POST /admin/users/:id/verify-email",
+  "PATCH /admin/users/:id/tenant", "DELETE /admin/users/:id", "POST /admin/lawyer-verifications/:userId/verify",
+  "POST /admin/lawyer-verifications/:userId/reject", "POST /admin/practice-areas", "POST /admin/practice-areas/reorder",
+  "PATCH /admin/practice-areas/:id", "DELETE /admin/practice-areas/:id", "POST /admin/case-areas",
+  "POST /admin/case-areas/reorder", "PATCH /admin/case-areas/:id", "DELETE /admin/case-areas/:id",
+  "PATCH /admin/settings/tenants/:code", "POST /admin/settings/tenants/:code/payment-plans", "PUT /admin/settings/tenants/:code/payment-plans/currency",
+  "PATCH /admin/settings/tenants/:code/payment-plans/:planId", "DELETE /admin/settings/tenants/:code/payment-plans/:planId", "POST /admin/tenants/:code/approve-pending",
+  "PATCH /admin/settings/tenants/:code/lawyer-pricing/intro-fee", "POST /admin/settings/tenants/:code/lawyer-pricing/packs", "PATCH /admin/settings/lawyer-pricing/packs/:id",
+  "PATCH /admin/settings/tenants/:code/payout-settings", "GET /admin/audit-log/export", "POST /admin/video-analysis/jobs/:id/redrive",
+  "POST /admin/billing/:id/refund", "POST /admin/charges/:chargeId/refund", "POST /admin/quotation-payments/:id/refund",
+  "POST /admin/lawyer-exits/:id/decide",
+];
+for (const route of SHARED_WITH_TENANT_CONSOLE) {
+  const entry = SECURITY_AUDIT_COVERAGE[route];
+  if (!entry) throw new Error(`No coverage entry for ${route}`);
+  SECURITY_AUDIT_COVERAGE[route.replace(" /admin/", " /admin/tenants/:code/")] = entry;
+}
