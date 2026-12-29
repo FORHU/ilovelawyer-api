@@ -194,12 +194,12 @@ jobs:
           KOREAN_LAW_MCP_URL: ${{ vars.KOREAN_LAW_MCP_URL }}
           KOREAN_LAW_MCP_API_KEY: ${{ secrets.KOREAN_LAW_MCP_API_KEY }}
           # Video analysis (infra/video-analysis-queue.yml, deployed as the dev-video-analysis
-          # stack). Off unless DEV_VIDEO_ANALYSIS_ENABLED is "true": the queue URLs are written only
+          # stack). Off unless VIDEO_ANALYSIS_ENABLED is "true": the queue URLs are written only
           # then, and the deploy refuses to go on without the stack's MediaConvert role.
-          # DEV_VIDEO_ANALYSIS_FOR: "lawyers" (the default when unset) or "everyone".
-          VIDEO_ANALYSIS_ENABLED: ${{ vars.DEV_VIDEO_ANALYSIS_ENABLED }}
-          MEDIACONVERT_ROLE_ARN: ${{ vars.DEV_MEDIACONVERT_ROLE_ARN }}
-          VIDEO_ANALYSIS_FOR: ${{ vars.DEV_VIDEO_ANALYSIS_FOR }}
+          # VIDEO_ANALYSIS_FOR: "lawyers" (the default when unset) or "everyone".
+          VIDEO_ANALYSIS_ENABLED: ${{ vars.VIDEO_ANALYSIS_ENABLED }}
+          MEDIACONVERT_ROLE_ARN: ${{ vars.MEDIACONVERT_ROLE_ARN }}
+          VIDEO_ANALYSIS_FOR: ${{ vars.VIDEO_ANALYSIS_FOR }}
           # forhu-payment: this API's only way to Stripe. The URL is a container name on the
           # forhu-dev network, NOT payment.forhu.ai — that hostname only accepts Stripe's
           # inbound webhooks and 404s /v1 on purpose. The key is the test project's (fp_test_).
@@ -324,7 +324,7 @@ jobs:
           # videos queued with nothing to cut them.
           if [ "${VIDEO_ANALYSIS_ENABLED:-}" = true ]; then
             if [ -z "${MEDIACONVERT_ROLE_ARN:-}" ]; then
-              echo "::error::DEV_VIDEO_ANALYSIS_ENABLED is true but DEV_MEDIACONVERT_ROLE_ARN is unset (the dev-video-analysis stack's MediaConvertRoleArn output)."
+              echo "::error::VIDEO_ANALYSIS_ENABLED is true but MEDIACONVERT_ROLE_ARN is unset (the dev-video-analysis stack's MediaConvertRoleArn output)."
               exit 1
             fi
             printf 'VIDEO_ANALYSIS_QUEUE_URL=%s/dev-video-analysis\n'     "$Q" >> env.tmp
