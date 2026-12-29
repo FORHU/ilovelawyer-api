@@ -429,7 +429,10 @@ export function splitIntoTopics(content: string): TopicSection[] | undefined {
 
   return sections.map((section, index) => {
     const headingMatch = section.match(headingLine);
-    const title = headingMatch?.[1]?.replace(/\*\*/g, "").trim() || `Topic ${index + 1}`;
+    // A section with no heading of its own gets a numbered name in the answer's language: a Korean
+    // answer's opening paragraph showed as "Topic 1" in the topics sidebar.
+    const fallback = /[\uac00-\ud7af]/.test(content) ? `주제 ${index + 1}` : `Topic ${index + 1}`;
+    const title = headingMatch?.[1]?.replace(/\*\*/g, "").trim() || fallback;
     return { title, content: section };
   });
 }
