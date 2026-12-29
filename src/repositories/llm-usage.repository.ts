@@ -123,7 +123,7 @@ export default class LlmUsageRepo {
   /** What one case has cost in AI so far, in USD — the engagement AI budget (#515) reads this of
    * a lawyer's workspace copy, same aggregate CaseLimitsSvc reads of the internal allowance. */
   static async sumCostUsd(caseId: string): Promise<number> {
-    const { _sum } = await prisma.llmUsage.aggregate({ where: { caseId }, _sum: { estimatedCostUsd: true } });
+    const { _sum } = await prisma.llmUsage.aggregate({ where: { caseId, chargedToUser: true }, _sum: { estimatedCostUsd: true } });
     return _sum.estimatedCostUsd ?? 0;
   }
 
@@ -192,7 +192,7 @@ export default class LlmUsageRepo {
    * Calls Chat Wonder's Bedrock backup served count too: they are the same OpenAI models, billed by
    * Bedrock while OpenAI is out of credits. */
   static async chatWonderSpend(userId: string) {
-    const where = { userId, provider: { in: [LlmProvider.OPENAI, LlmProvider.BEDROCK] }, via: "chat-wonder" };
+    const where = { userId, provider: { in: [LlmProvider.OPENAI, LlmProvider.BEDROCK] }, via: "chat-wonder", chargedToUser: true };
     const [priced, unpriced] = await Promise.all([
       prisma.llmUsage.aggregate({ where: { ...where, estimatedCostUsd: { not: null } }, _sum: { estimatedCostUsd: true } }),
       prisma.llmUsage.aggregate({ where: { ...where, estimatedCostUsd: null }, _sum: { inputTokens: true, cachedInputTokens: true, outputTokens: true } }),

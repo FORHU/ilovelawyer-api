@@ -94,7 +94,7 @@ export default class TierModelBudgetSvc {
       }
       if (!(await modelPolicy(tenant)).lawyers.includes(plan.defaultAiModel)) return null;
       requireTierModel(tenant, plan.defaultAiModel);
-      const usage = await tx.llmUsage.aggregate({ where: { userId: input.userId,
+      const usage = await tx.llmUsage.aggregate({ where: { userId: input.userId, chargedToUser: true,
         ...(user.allowancePeriodStart && { createdAt: { gte: user.allowancePeriodStart } }),
       }, _sum: { estimatedCostUsd: true } });
       const held = await tierHoldsMicros(tx, input.userId, user.allowancePeriodStart);

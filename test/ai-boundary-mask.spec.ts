@@ -14,6 +14,7 @@ const ALLOWED: Record<string, string> = {
   "utils/chatWonder.ts": "the chat-wonder helpers; mask with maskForAi",
   "utils/intakeChatWonder.ts": "the client intake helper; masks with maskForAi",
   "utils/embedding.ts": "the one OpenAI client; masks every input with maskForAi",
+  "utils/chat-wonder-video.ts": "the video analysis endpoints; masks the whole request with maskForAiDeep",
   "services/legal-rag.service.ts": "formats law-library documents (public law), sends no case text",
   "services/trace-collector.service.ts": "reads chat-wonder's reasoning trace back, sends no case text",
 };
@@ -38,7 +39,7 @@ describe("AI calls go through the masking helpers", () => {
   });
 
   it("the helpers mask what they send", () => {
-    for (const path of ["utils/chatWonder.ts", "utils/intakeChatWonder.ts", "utils/embedding.ts", "utils/typesafeClient.ts"]) {
+    for (const path of ["utils/chatWonder.ts", "utils/intakeChatWonder.ts", "utils/embedding.ts", "utils/typesafeClient.ts", "utils/chat-wonder-video.ts"]) {
       expect(readFileSync(join(SRC, path), "utf8"), path).to.match(/maskForAi(Deep)?\(/);
     }
     expect(readFileSync(join(SRC, "services/document-chunk.service.ts"), "utf8")).to.match(/maskPersonalNumbers\(/);
