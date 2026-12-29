@@ -5,7 +5,7 @@ import { expect } from "chai";
 import { describe, it } from "mocha";
 import JSZip from "jszip";
 import { PDFParse } from "pdf-parse";
-import { aiBlocks, buildBriefDocument, type BriefBlock, type BriefDocument } from "../src/utils/case-brief-document";
+import { aiBlocks, briefFilename, buildBriefDocument, type BriefBlock, type BriefDocument } from "../src/utils/case-brief-document";
 import { renderBriefToPdf, usesKoreanFont } from "../src/utils/case-brief-pdf-renderer";
 import { renderBriefToDocx } from "../src/utils/case-brief-docx-renderer";
 import { inlineToPlainText, markdownToBlocks, parseInline } from "../src/utils/markdown-blocks";
@@ -421,5 +421,50 @@ describe("case brief rendering smoke test (PDF + DOCX)", function () {
     };
     // x (bullet) and y (number) sit at the same level but use different definitions.
     expect(abstractOf("x")).to.not.equal(abstractOf("y"));
+  });
+});
+
+describe("Korean case brief", () => {
+  const snapshot = {
+    case: { caseName: "[테스트] 김서연 v. 박정호 임대차보증금 반환", actionType: null, jurisdiction: "서울중앙지방법원" },
+    reconstruction: {
+      narrative: "임대차계약은 2024년 3월 1일 체결되었다.",
+      narrativeCourt: null,
+      narrativeOpposing: null,
+      gaps: [],
+      claims: [{ text: "임대차계약은 체결되었다.", category: "GROUNDED", sourceLabel: "계약서" }],
+    },
+    findings: [],
+    procedure: { items: [] },
+    redTeamAssessment: null,
+    evidence: { contradictions: [] },
+    law: { citations: [] },
+    documents: [],
+    lastRefreshedAt: null,
+  } as unknown as Parameters<typeof buildBriefDocument>[0];
+
+  it("writes its own headings, tables and empty sections in Korean", () => {
+    const brief = buildBriefDocument(snapshot, "ko");
+    const text = JSON.stringify(brief);
+    expect(brief.sections.map((s) => s.title)).to.include.members(["사실관계", "법원 제출용 / 상대방 관점", "공백 및 근거", "레드팀"]);
+    expect(text).to.include("생성되지 않았습니다.");
+    expect(text).to.include("사건 데이터에 근거함");
+    for (const english of ["For the Court", "Not generated", "GROUNDED", "Statement"]) expect(text).not.to.include(english);
+  });
+
+  it("stays English by default", () => {
+    const brief = buildBriefDocument(snapshot);
+    expect(brief.sections[0]!.title).to.equal("Facts");
+  });
+
+  it("keeps the Korean case name in the file name", () => {
+    expect(briefFilename("[테스트] 김서연 v. 박정호 임대차보증금 반환", "ko", "pdf")).to.equal("테스트-김서연-v-박정호-임대차보증금-반환-사건개요서.pdf");
+    expect(briefFilename("Doe v. Roe", "en", "docx")).to.equal("Doe-v-Roe-case-brief.docx");
+  });
+
+  it("renders a Korean PDF and DOCX", async () => {
+    const brief = buildBriefDocument(snapshot, "ko");
+    expect((await renderBriefToPdf(brief)).subarray(0, 4).toString()).to.equal("%PDF");
+    expect((await renderBriefToDocx(brief)).length).to.be.greaterThan(0);
   });
 });
