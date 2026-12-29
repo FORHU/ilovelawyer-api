@@ -31,7 +31,11 @@ export interface BriefSection {
   blocks: BriefBlock[];
 }
 
+export type BriefLanguage = "en" | "ko";
+
 export interface BriefDocument {
+  /** Language of the brief's own words (titles, headers, cover, footer). Absent means English. */
+  language?: BriefLanguage;
   cover: {
     caseName: string;
     actionType: string | null;
@@ -52,15 +56,116 @@ export function usesKoreanFont(document: BriefDocument): boolean {
   return /^\s*kr\s*$|korea/i.test(jurisdiction) || HANGUL_RE.test(JSON.stringify(document));
 }
 
-const ATTRIBUTION_HEADERS = ["Statement", "Category", "Source"];
-
-const FINDING_CATEGORY_LABELS: Record<FindingCategory, string> = {
-  LEGAL_ISSUE: "Legal Issues",
-  STRENGTH: "Strengths",
-  WEAKNESS: "Weaknesses",
-  ATTACK_STRATEGY: "Attack Strategies",
-  DEFENSE_STRATEGY: "Defense Strategies",
+/** Every word the brief writes itself, per language. The AI's own text is already in the case's
+ * language; without these a Korean brief came out with English headings around Korean prose. */
+export const BRIEF_LABELS = {
+  en: {
+    facts: "Facts",
+    courtAndOpposing: "For the Court / From the Other Side",
+    forTheCourt: "For the Court",
+    fromTheOtherSide: "From the Other Side",
+    gapsAndAttribution: "Gaps & Attribution",
+    gaps: "Gaps",
+    attribution: "Attribution",
+    findings: "Issues, Strengths, Weaknesses, Attack & Defense",
+    recommendedApproach: "Recommended Approach",
+    redTeam: "Red Team",
+    contradictions: "Contradictions",
+    citationChecks: "Citation Checks",
+    exhibitList: "Exhibit List",
+    attributionHeaders: ["Statement", "Category", "Source"],
+    contradictionHeaders: ["Fact", "Document A", "Value A", "Document B", "Value B", "Confidence"],
+    citationHeaders: ["Quoted Text", "Cited Reference", "Status", "Resolved Authority"],
+    exhibitHeaders: ["Document", "Status"],
+    unresolved: "Unresolved",
+    noExhibits: "No documents marked as exhibits.",
+    notGenerated: "Not generated.",
+    aiGroundedIn: (source: string) => ` (AI — grounded in: ${source})`,
+    actionType: "Action Type",
+    jurisdiction: "Jurisdiction",
+    generated: "Generated",
+    lastRefreshed: "Last Refreshed",
+    tableOfContents: "Table of Contents",
+    disclaimer: "AI-assisted draft — counsel must review.",
+    fileSuffix: "case-brief",
+    findingCategories: {
+      LEGAL_ISSUE: "Legal Issues",
+      STRENGTH: "Strengths",
+      WEAKNESS: "Weaknesses",
+      ATTACK_STRATEGY: "Attack Strategies",
+      DEFENSE_STRATEGY: "Defense Strategies",
+    } as Record<FindingCategory, string>,
+    claimCategories: { GROUNDED: "GROUNDED", INFERENCE: "INFERENCE", UNSUPPORTED: "UNSUPPORTED" } as Record<string, string>,
+    citationStatuses: {} as Record<string, string>,
+    ragStatuses: {} as Record<string, string>,
+    factKeys: {} as Record<string, string>,
+  },
+  ko: {
+    facts: "사실관계",
+    courtAndOpposing: "법원 제출용 / 상대방 관점",
+    forTheCourt: "법원 제출용",
+    fromTheOtherSide: "상대방 관점",
+    gapsAndAttribution: "공백 및 근거",
+    gaps: "공백",
+    attribution: "근거",
+    findings: "쟁점, 강점, 약점, 공격 및 방어",
+    recommendedApproach: "권장 전략",
+    redTeam: "레드팀",
+    contradictions: "모순",
+    citationChecks: "인용 검증",
+    exhibitList: "증거 목록",
+    attributionHeaders: ["진술", "분류", "출처"],
+    contradictionHeaders: ["사실", "문서 A", "값 A", "문서 B", "값 B", "신뢰도"],
+    citationHeaders: ["인용문", "인용 출처", "상태", "확인된 법령·판례"],
+    exhibitHeaders: ["문서", "상태"],
+    unresolved: "확인되지 않음",
+    noExhibits: "증거로 지정된 문서가 없습니다.",
+    notGenerated: "생성되지 않았습니다.",
+    aiGroundedIn: (source: string) => ` (AI — 근거: ${source})`,
+    actionType: "사건 유형",
+    jurisdiction: "관할",
+    generated: "생성일",
+    lastRefreshed: "최근 갱신일",
+    tableOfContents: "목차",
+    disclaimer: "AI 보조 초안 — 변호사의 검토가 필요합니다.",
+    fileSuffix: "사건개요서",
+    findingCategories: {
+      LEGAL_ISSUE: "법적 쟁점",
+      STRENGTH: "강점",
+      WEAKNESS: "약점",
+      ATTACK_STRATEGY: "공격 전략",
+      DEFENSE_STRATEGY: "방어 전략",
+    } as Record<FindingCategory, string>,
+    claimCategories: { GROUNDED: "사건 데이터에 근거함", INFERENCE: "AI 추론", UNSUPPORTED: "근거 없음" } as Record<string, string>,
+    citationStatuses: { VALID: "유효", INVALID: "무효", UNVERIFIED: "미확인", ADVERSE: "불리" } as Record<string, string>,
+    ragStatuses: { PENDING: "처리 중", READY: "준비됨", FAILED: "실패" } as Record<string, string>,
+    factKeys: {
+      purchase_price: "매매대금",
+      contract_amount: "계약 금액",
+      damages_claimed: "청구 손해액",
+      deposit_amount: "보증금",
+      incident_date: "사건 발생일",
+      contract_date: "계약일",
+      filing_date: "제출일",
+      party_plaintiff: "원고",
+      party_defendant: "피고",
+      other: "기타",
+    } as Record<string, string>,
+  },
 };
+
+export type BriefLabels = (typeof BRIEF_LABELS)["en"];
+
+export function briefLabels(language: BriefLanguage | undefined): BriefLabels {
+  return BRIEF_LABELS[language ?? "en"];
+}
+
+/** Download name: the case name with letters of any script kept (a Korean title used to come out
+ * as just "v", every Hangul character dropped), then the brief's own word for itself. */
+export function briefFilename(caseName: string, language: BriefLanguage | undefined, format: string): string {
+  const slug = caseName.trim().replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "") || "case";
+  return `${slug}-${briefLabels(language).fileSuffix}.${format}`;
+}
 
 const FINDING_CATEGORY_ORDER: FindingCategory[] = [
   "LEGAL_ISSUE",
@@ -147,24 +252,27 @@ function isAttributionClaim(row: unknown): row is ReconstructionClaim | RedTeamC
   );
 }
 
-function attributionRows(claims: unknown): string[][] | null {
+function attributionRows(claims: unknown, labels: BriefLabels): string[][] | null {
   if (!Array.isArray(claims)) return null;
   const rows = claims
     .filter(isAttributionClaim)
-    .map((c) => [cell(c.text), c.category, c.sourceLabel ?? "—"]);
+    .map((c) => [cell(c.text), labels.claimCategories[c.category] ?? c.category, c.sourceLabel ?? "—"]);
   return rows.length > 0 ? rows : null;
 }
 
 /** Trailing "(AI — grounded in: …)" tag for an AI-authored row grounded in a specific document.
  * Manual rows, and AI rows the model didn't attribute to a document, get no tag at all — this is
  * the AI-vs-manual distinction the ticket asks to keep, without inventing a "manual" label. */
-function aiTag(notes: string | null, aiMarker: string, sourceLabel: string | null): string {
+function aiTag(notes: string | null, aiMarker: string, sourceLabel: string | null, labels: BriefLabels): string {
   if (notes !== aiMarker || !sourceLabel) return "";
-  return ` (AI — grounded in: ${sourceLabel})`;
+  return labels.aiGroundedIn(sourceLabel);
 }
 
-export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument {
+export function buildBriefDocument(snapshot: CaseSnapshotResult, language: BriefLanguage = "en"): BriefDocument {
   const sections: BriefSection[] = [];
+  const labels = briefLabels(language);
+  // An English brief leaves the reason out, as before; the renderers then print "Not generated."
+  const ng = () => notGenerated(language === "en" ? undefined : labels.notGenerated);
 
   const reconstruction = snapshot.reconstruction;
 
@@ -172,8 +280,8 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
   {
     const narrative = reconstruction?.narrative?.trim();
     sections.push({
-      title: "Facts",
-      blocks: narrative ? aiBlocks(narrative) : [notGenerated()],
+      title: labels.facts,
+      blocks: narrative ? aiBlocks(narrative) : [ng()],
     });
   }
 
@@ -182,12 +290,12 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
     const court = reconstruction?.narrativeCourt?.trim();
     const opposing = reconstruction?.narrativeOpposing?.trim();
     sections.push({
-      title: "For the Court / From the Other Side",
+      title: labels.courtAndOpposing,
       blocks: [
-        { type: "heading2", text: "For the Court" },
-        ...(court ? aiBlocks(court) : [notGenerated()]),
-        { type: "heading2", text: "From the Other Side" },
-        ...(opposing ? aiBlocks(opposing) : [notGenerated()]),
+        { type: "heading2", text: labels.forTheCourt },
+        ...(court ? aiBlocks(court) : [ng()]),
+        { type: "heading2", text: labels.fromTheOtherSide },
+        ...(opposing ? aiBlocks(opposing) : [ng()]),
       ],
     });
   }
@@ -207,19 +315,19 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
               items: gaps.map((g) => ({ level: 0, ordered: false, runs: inlineRuns(g) })),
             },
           ]
-        : [notGenerated()];
+        : [ng()];
 
-    const rows = attributionRows(reconstruction?.claims);
+    const rows = attributionRows(reconstruction?.claims, labels);
     const attributionBlocks: BriefBlock[] = rows
-      ? [{ type: "table", headers: ATTRIBUTION_HEADERS, rows }]
-      : [notGenerated()];
+      ? [{ type: "table", headers: labels.attributionHeaders, rows }]
+      : [ng()];
 
     sections.push({
-      title: "Gaps & Attribution",
+      title: labels.gapsAndAttribution,
       blocks: [
-        { type: "heading2", text: "Gaps" },
+        { type: "heading2", text: labels.gaps },
         ...gapBlocks,
-        { type: "heading2", text: "Attribution" },
+        { type: "heading2", text: labels.attribution },
         ...attributionBlocks,
       ],
     });
@@ -235,20 +343,20 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
 
     const blocks: BriefBlock[] = [];
     for (const category of FINDING_CATEGORY_ORDER) {
-      blocks.push({ type: "heading2", text: FINDING_CATEGORY_LABELS[category] });
+      blocks.push({ type: "heading2", text: labels.findingCategories[category] });
       const items = findingsByCategory.get(category) ?? [];
       if (items.length === 0) {
-        blocks.push(notGenerated());
+        blocks.push(ng());
         continue;
       }
       for (const item of items) {
-        const tag = aiTag(item.notes, AI_FINDING_NOTE, item.sourceLabel);
+        const tag = aiTag(item.notes, AI_FINDING_NOTE, item.sourceLabel, labels);
         const notes = item.notes && item.notes !== AI_FINDING_NOTE ? item.notes : null;
         blocks.push(...labelledBlocks(item.label, notes, tag));
       }
     }
 
-    sections.push({ title: "Issues, Strengths, Weaknesses, Attack & Defense", blocks });
+    sections.push({ title: labels.findings, blocks });
   }
 
   // Recommended Approach (STRATEGY)
@@ -256,30 +364,30 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
     const strategyItems = snapshot.procedure.items.filter((i) => i.kind.trim().toUpperCase() === "STRATEGY");
     const blocks: BriefBlock[] =
       strategyItems.length === 0
-        ? [notGenerated()]
+        ? [ng()]
         : strategyItems.flatMap((item) => {
-            const tag = aiTag(item.notes, AI_PROCEDURE_NOTE, item.sourceLabel);
+            const tag = aiTag(item.notes, AI_PROCEDURE_NOTE, item.sourceLabel, labels);
             const notes = item.notes && item.notes !== AI_PROCEDURE_NOTE ? item.notes : null;
             return labelledBlocks(item.label, notes, tag);
           });
 
-    sections.push({ title: "Recommended Approach", blocks });
+    sections.push({ title: labels.recommendedApproach, blocks });
   }
 
   // Red Team memo + Attribution table
   {
     const redTeam = snapshot.redTeamAssessment;
     const content = redTeam?.content?.trim();
-    const rows = attributionRows(redTeam?.claims);
+    const rows = attributionRows(redTeam?.claims, labels);
     const blocks: BriefBlock[] = content
       ? [
           ...aiBlocks(content),
-          { type: "heading2", text: "Attribution" },
-          rows ? { type: "table", headers: ATTRIBUTION_HEADERS, rows } : notGenerated(),
+          { type: "heading2", text: labels.attribution },
+          rows ? { type: "table", headers: labels.attributionHeaders, rows } : ng(),
         ]
-      : [notGenerated()];
+      : [ng()];
 
-    sections.push({ title: "Red Team", blocks });
+    sections.push({ title: labels.redTeam, blocks });
   }
 
   // Contradictions
@@ -288,13 +396,13 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
     const contradictions = snapshot.evidence.contradictions;
     const blocks: BriefBlock[] =
       contradictions.length === 0
-        ? [notGenerated()]
+        ? [ng()]
         : [
             {
               type: "table",
-              headers: ["Fact", "Document A", "Value A", "Document B", "Value B", "Confidence"],
+              headers: labels.contradictionHeaders,
               rows: contradictions.map((c) => [
-                cell(c.factKey),
+                labels.factKeys[c.factKey] ?? cell(c.factKey),
                 documentNameById.get(c.leftDocumentId) ?? c.leftDocumentId,
                 cell(c.leftValue),
                 documentNameById.get(c.rightDocumentId) ?? c.rightDocumentId,
@@ -304,7 +412,7 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
             },
           ];
 
-    sections.push({ title: "Contradictions", blocks });
+    sections.push({ title: labels.contradictions, blocks });
   }
 
   // Citation checks
@@ -312,21 +420,21 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
     const citations = snapshot.law.citations;
     const blocks: BriefBlock[] =
       citations.length === 0
-        ? [notGenerated()]
+        ? [ng()]
         : [
             {
               type: "table",
-              headers: ["Quoted Text", "Cited Reference", "Status", "Resolved Authority"],
+              headers: labels.citationHeaders,
               rows: citations.map((c) => [
                 cell(c.quotedText),
                 c.citedReference ? cell(c.citedReference) : "—",
-                c.status,
-                c.resolvedAuthority?.title ?? "Unresolved",
+                labels.citationStatuses[c.status] ?? c.status,
+                c.resolvedAuthority?.title ?? labels.unresolved,
               ]),
             },
           ];
 
-    sections.push({ title: "Citation Checks", blocks });
+    sections.push({ title: labels.citationChecks, blocks });
   }
 
   // Exhibit list — only documents explicitly marked isExhibit, never every uploaded document.
@@ -334,19 +442,20 @@ export function buildBriefDocument(snapshot: CaseSnapshotResult): BriefDocument 
     const exhibits = snapshot.documents.filter((d) => d.isExhibit);
     const blocks: BriefBlock[] =
       exhibits.length === 0
-        ? [notGenerated("No documents marked as exhibits.")]
+        ? [notGenerated(labels.noExhibits)]
         : [
             {
               type: "table",
-              headers: ["Document", "Status"],
-              rows: exhibits.map((d) => [d.name, d.ragStatus]),
+              headers: labels.exhibitHeaders,
+              rows: exhibits.map((d) => [d.name, labels.ragStatuses[d.ragStatus] ?? d.ragStatus]),
             },
           ];
 
-    sections.push({ title: "Exhibit List", blocks });
+    sections.push({ title: labels.exhibitList, blocks });
   }
 
   return {
+    language,
     cover: {
       caseName: snapshot.case.caseName,
       actionType: snapshot.case.actionType,

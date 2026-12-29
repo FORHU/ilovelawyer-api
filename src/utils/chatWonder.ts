@@ -291,6 +291,8 @@ export async function categorizeDocument(
   filename: string,
   /** Who the usage row is for; its feature is always "documentCategorize". */
   usage?: Omit<ChatWonderUsageOptions, "feature">,
+  /** The language the label is written in ("ko" for a Korean case); left out, Chat Wonder writes English. */
+  language?: string,
 ): Promise<string | null> {
   const startedAt = Date.now();
   let category = "";
@@ -300,6 +302,7 @@ export async function categorizeDocument(
     const route = await documentRouting(usage?.userId);
     const { data } = await axios.post(`${CHAT_WONDER_API_URL}/api/legal/categorize-document`, {
       text: maskForAi(text, route.fields.jurisdiction ?? null), filename: maskForAi(filename, route.fields.jurisdiction ?? null), ...route.fields,
+      ...(language ? { language } : {}),
     }, { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS });
     category = typeof data?.category === "string" ? data.category.trim() : "";
     success = true;

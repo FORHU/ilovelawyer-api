@@ -189,6 +189,20 @@ export function attachKeyDateDocuments(dates: ParsedKeyDate[], ready: CaseDoc[])
   return dates.map((item) => ({ ...item, documentId: item.documentId ? resolveDocumentRef(item.documentId, ready) : null }));
 }
 
+/** One row per event: the same event on the same date, titled alike, came back once for each
+ * document that mentions it (the KR test case's lease end date showed three times, from the lease,
+ * the demand letter and the landlord's reply). The first row is kept, with its source; titles
+ * match ignoring case, spacing and punctuation. Different events on one date all stay. */
+export function oncePerEvent(dates: ParsedKeyDate[]): ParsedKeyDate[] {
+  const seen = new Set<string>();
+  return dates.filter((item) => {
+    const key = `${item.date}|${item.title.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "")}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 const HANGUL_CHARS = /[가-힣ᄀ-ᇿ㄰-㆏]/gu;
 const LATIN_LETTERS = /[A-Za-z]/g;
 
