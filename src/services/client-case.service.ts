@@ -33,6 +33,8 @@ import logger from "../utils/logger";
 import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
 import CaseTimelineRepo from "../repositories/case-timeline.repository";
 import CaseQuestionsRepo from "../repositories/case-questions.repository";
+import ClientIntakeRepo from "../repositories/client-intake.repository";
+import { ukPlaceChipOf } from "../utils/client-questions-plan";
 import { caseProgress } from "../utils/client-case-progress";
 import { isShownTitle, shownTitle } from "../utils/intake-translation";
 import ClientIntakeSvc from "./client-intake.service";
@@ -202,6 +204,8 @@ function toDto(row: ClientCaseRow, label: (codes: string[]) => CaseAreaRef[], te
     /** True only on a case from when "outside the UK" could be picked. */
     outsideUk: row.outsideUk,
     where: row.jurisdiction ?? "",
+    /** Off the UK site, the region or province the client gave, apart from the town (#928). */
+    region: row.region ?? null,
     notes: row.notes ?? "",
     side: row.clientSide,
     others: row.parties.map((p) => ({ id: p.id, name: p.name, role: p.designation })),
@@ -312,17 +316,21 @@ export default class ClientCaseSvc {
   static async list(workspace: ClientWorkspace, archived = false) {
     const [rows, label] = await Promise.all([ClientCaseRepo.list(workspace.id, archived ? "ARCHIVED" : "ACTIVE"), CaseAreaSvc.labeller(workspace.tenantCode)]);
     const ids = rows.map((row) => row.id);
-    const [events, questions, missing, reviews] = await Promise.all([
+    const [events, questions, missing, reviews, otherSide] = await Promise.all([
       CaseTimelineRepo.countByCase(ids),
       CaseQuestionsRepo.findMany(ids),
       MissingEvidenceRepo.topOpenForClient(ids),
       caseFilingReviews(ids),
+      // #928: a case with nobody entered on the form still has an other side when its overview names one.
+      ClientIntakeRepo.otherSideNames(rows.filter((row) => !row.parties.length).map((row) => row.id)),
     ]);
     return rows.map((original) => {
       const filingReview = reviews.get(original.id);
       const row = filingReview?.quarantine ? withheldCase(original) : original;
       return {
         ...toDto(row, label, workspace.tenantCode),
+        /** The other side the overview names, for the case card when `others` is empty (#928). */
+        otherSide: row.parties.length || filingReview?.quarantine ? [] : otherSide.get(row.id) ?? [],
         filingReview,
         progress: caseProgress({
           notes: row.notes,
@@ -380,6 +388,8 @@ export default class ClientCaseSvc {
     // The site's own list: a KR case takes KR's areas.
     const caseAreas = await CaseAreaSvc.forCase(input.areas, [], workspace.tenantCode);
     const region = (workspace.tenantCode === "UK" ? regionOf(input) : undefined) ?? { ukJurisdiction: null, outsideUk: false };
+    // #928: a case placed in Glasgow is in Scotland, though the form left the part of the UK open.
+    if (workspace.tenantCode === "UK" && !region.ukJurisdiction && input.where) region.ukJurisdiction = ukPlaceChipOf(input.where);
     const language = defaultCaseLanguage(workspace.tenantCode);
     // One who isn't listed any more never stops the case being made.
     const chosenLawyerId = input.chosenLawyerId && (await ClientCaseSvc.isListed(workspace, input.chosenLawyerId)) ? input.chosenLawyerId : null;

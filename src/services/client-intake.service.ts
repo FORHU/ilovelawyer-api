@@ -27,11 +27,11 @@ import ClientIntakeTranslationSvc from "./client-intake-translation.service";
 import { supersededAccountItems } from "./intake-account-review";
 import { retainSourcedIntake } from "../utils/client-intake-retention";
 import { withoutSuggestedReplies } from "../utils/client-conversation-turn";
-import { buildIntakePrompt, parseIntakeReply, withoutMisfitLanguage, fitsOutputLanguage, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, mergeCaseParticipants, type IntakeMessageInput } from "../utils/client-intake-extract";
+import { buildIntakePrompt, parseIntakeReply, withoutMisfitLanguage, fitsOutputLanguage, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, mergeCaseParticipants, partiesOf, answeredUkRegion, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
 import { withoutKnownYears } from "../utils/intake-known-dates";
-import { withoutUnnamedTwins } from "../utils/intake-people";
+import { checkedPeople, withoutUnnamedTwins } from "../utils/intake-people";
 import { isPersonName, isRecording } from "../utils/recording";
 import type { CaseIntake, IntakeCompleteness, IntakeFormFields, IntakeItem } from "../types/client-intake";
 import logger from "../utils/logger";
@@ -392,7 +392,29 @@ export default class ClientIntakeSvc {
         logger.warn("Client intake: could not fill the case location from the story", { err, caseId });
       }
     }
-    const people = withoutUnnamedTwins(mergeCaseParticipants([
+    // #928: the region the client gave, when the case has none yet: Scotland for a form case placed
+    // in Glasgow, or for a client who answered "Scotland"; a province off the UK site.
+    const statedRegion = tenantCode === "UK"
+      ? (!source.ukJurisdiction && !source.outsideUk ? ukPlaceChipOf(source.jurisdiction ?? "") ?? answeredUkRegion(messages) : null)
+      : (!source.region && parsed.incidentTown?.region && (!source.jurisdiction || source.jurisdiction.toLowerCase() === parsed.incidentTown.text.toLowerCase()) ? parsed.incidentTown.region : null);
+    if (statedRegion) {
+      if (!await sourceStillMatches()) return;
+      try {
+        const ClientCaseSvc = (await import("./client-case.service")).default;
+        const workspace = suggestion?.workspace ?? await ClientCaseSvc.workspaceFor(userId, "");
+        const row = await ClientCaseSvc.load(workspace, caseId);
+        if (await ClientCaseRepo.fillStoryRegion(row, workspace.id, tenantCode === "UK" ? { ukJurisdiction: statedRegion } : { region: statedRegion })) {
+          if (tenantCode === "UK") source.ukJurisdiction = statedRegion;
+          else source.region = statedRegion;
+          source.lawyerReadiness = null;
+          // Saved with this run's result, rather than read again for the region alone.
+          fingerprint = await fingerprintOf(source, latestMessageId);
+        }
+      } catch (err) {
+        logger.warn("Client intake: could not fill the case region from the story", { err, caseId });
+      }
+    }
+    const people = checkedPeople(withoutUnnamedTwins(mergeCaseParticipants([
       ...caseDetailsPeople(source.parties, parsed.people).map((p) => ({
         id: crypto.createHash("sha1").update(`caseDetailsPerson:${p.name.toLowerCase()}`).digest("hex").slice(0, 16),
         name: p.name,
@@ -401,7 +423,7 @@ export default class ClientIntakeSvc {
         sources: [{ kind: "CASE_DETAILS" as const, messageId: null, documentId: null, documentName: null, page: null }],
       })),
       ...parsed.people,
-    ]));
+    ])), { messages, notes: source.notes, accountName: source.organization?.members?.[0]?.user?.name ?? null, language: outputLanguage });
 
     const intake: CaseIntake = {
       generatedAt: new Date().toISOString(),
@@ -430,7 +452,8 @@ export default class ClientIntakeSvc {
         reasonGiven: parsed.reasonGiven,
         currentStatus: parsed.currentStatus,
         typeOfAction: caseAreaNames,
-        venue: source.jurisdiction ?? (tenantCode === "UK" ? source.ukJurisdiction : null) ?? parsed.incidentTown?.text ?? null,
+        // On the UK site the venue is the part of the UK, not the town (#928).
+        venue: (tenantCode === "UK" ? source.ukJurisdiction : null) ?? source.jurisdiction ?? parsed.incidentTown?.text ?? null,
       }),
     };
 
@@ -589,7 +612,7 @@ export default class ClientIntakeSvc {
       // on the next regeneration (any chat reply, document going READY, or case-details edit).
       formFields:
         data.formFields && "relationship" in data.formFields
-          ? { ...data.formFields, parties: withOneFormSource(mergeCaseParticipants(data.formFields.parties ?? [])), witnesses: withOneFormSource(mergeCaseParticipants(data.formFields.witnesses ?? [])),
+          ? { ...data.formFields, parties: partiesOf(withOneFormSource(mergeCaseParticipants(data.formFields.parties ?? []))), witnesses: withOneFormSource(mergeCaseParticipants(data.formFields.witnesses ?? [])),
               ...(data.formFields.opponents && { opponents: withOneFormSource(data.formFields.opponents) }) }
           : deriveFormFields({ people, timeline: data.timeline, goals: data.goals, relationship: [], roleAndTerms: [], reasonGiven: [], typeOfAction: [], venue: null }),
       status,
@@ -687,13 +710,21 @@ export default class ClientIntakeSvc {
     const inferredRegion = incident.ukJurisdiction ?? townRegion;
     if (!replacing && uk && row.ukJurisdiction && inferredRegion && row.ukJurisdiction !== inferredRegion) return "known";
     const region = uk ? inferredRegion ?? (replacing && !sameTown ? null : row.ukJurisdiction) : null;
-    if (sameTown && !row.outsideUk && row.ukJurisdiction === region) return "known";
+    // Off the UK site, the province the client gave is kept apart from the town (#928).
+    const clientRegion = uk ? undefined : incident.region ?? (replacing && !sameTown ? null : row.region);
+    // "Scotland" alone is the part of the UK, not a town: the town stays as it is.
+    const town = uk && UK_REGION_ONLY.test(incident.text.trim()) ? row.jurisdiction : incident.text;
+    const sameAsBefore = town === row.jurisdiction || (!!town && town.toLowerCase() === row.jurisdiction?.toLowerCase());
+    if (sameAsBefore && !row.outsideUk && row.ukJurisdiction === region && (uk || row.region === clientRegion)) return "known";
     const ClientCaseSvc = (await import("./client-case.service")).default;
     await CaseAccess.assertCanEdit(row.id, userId);
-    await ClientCaseSvc.prepareChanges(workspace, row.id, { where: incident.text, ...(uk && { ukJurisdiction: region, outsideUk: false }) });
-    if (!await ClientCaseRepo.fillStoryPlace(row, workspace.id, incident.text, region, sourceAt)) return "changed";
-    row.jurisdiction = incident.text;
+    await ClientCaseSvc.prepareChanges(workspace, row.id, { ...(town && { where: town }), ...(uk && { ukJurisdiction: region, outsideUk: false }) });
+    if (!town) {
+      if (!region || !await ClientCaseRepo.fillStoryRegion(row, workspace.id, { ukJurisdiction: region }, sourceAt)) return "changed";
+    } else if (!await ClientCaseRepo.fillStoryPlace(row, workspace.id, town, region, sourceAt, clientRegion)) return "changed";
+    row.jurisdiction = town;
     row.ukJurisdiction = region;
+    if (clientRegion !== undefined) row.region = clientRegion;
     row.outsideUk = false;
     if (sourceAt) row.clientLocationUpdatedAt = sourceAt;
     return "saved";
@@ -731,6 +762,9 @@ export default class ClientIntakeSvc {
     return { messages, latestMessageId: userMessages.at(-1)?.id ?? null, messageDigests };
   }
 }
+
+/** A UK place answer that names only the part of the UK, with no town. */
+const UK_REGION_ONLY = /^(?:in\s+)?(?:scotland|england|wales|england and wales|northern ireland)$/iu;
 
 /** Compose a short account from the current structured fields while the generated prose is out of date.
  * Use the client's account and case details; old document-only claims can refer to a file since removed. */

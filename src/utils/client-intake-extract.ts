@@ -15,7 +15,7 @@ import type { CaseIntake, IntakeEvent, IntakeFormFields, IntakeItem, IntakePerso
 import { CLIENT_STORY_MAX_LENGTH } from "../constants/client-case.constants";
 import { UK_JURISDICTIONS } from "../types/client-handoff";
 import { CASE_FACT_WORDING, currentTerms, rewordingOf } from "./intake-money";
-import { LANGUAGE_NAME, fitsLanguage, languageOf, type PlanLanguage } from "./client-questions-plan";
+import { LANGUAGE_NAME, fitsLanguage, languageOf, ukPlaceChipOf, type PlanLanguage } from "./client-questions-plan";
 import type { TenantCode } from "../types/tenant-code";
 import type { Passage } from "./case-document-excerpts";
 import { containsSourceQuote } from "./intake-document-provenance";
@@ -52,7 +52,47 @@ function isConversationSentence(text: string): boolean {
 
 export function incidentTownInstruction(uk: boolean, numbered = false): string {
   const citation = numbered ? '"sentence":1' : '"evidence":"verbatim passage connecting the place to this dispute"';
-  return `incidentTown: return [] if the location of the dispute is uncertain, negated or more than one place is plausible. Otherwise return a single-element array containing {"text":"town, city or local area exactly as named",${citation},"sources":["M1"]${uk ? ',"ukJurisdiction":null' : ''}}. ${numbered ? "Set sentence to the number printed before the client's sentence identifying the location. " : ""}Cite the client's own account of the event or the property, workplace or transaction in dispute. A home address, mailing address or travel destination alone does not establish this. If their latest message explicitly corrects the incident location, include correctionQuote containing their exact statement of that correction.${uk ? ' Set ukJurisdiction to "England and Wales", "Scotland" or "Northern Ireland" only when that location in context establishes the region.' : ''}`;
+  return `incidentTown: return [] if the location of the dispute is uncertain, negated or more than one place is plausible. Otherwise return a single-element array containing {"text":"town, city or local area exactly as named",${citation},"sources":["M1"]${uk ? ',"ukJurisdiction":null' : ''}}. ${numbered ? "Set sentence to the number printed before the client's sentence identifying the location. " : ""}Cite the client's own account of the event or the property, workplace or transaction in dispute. A home address, mailing address or travel destination alone does not establish this. If their latest message explicitly corrects the incident location, include correctionQuote containing their exact statement of that correction.${uk ? ' Set ukJurisdiction to "England and Wales", "Scotland" or "Northern Ireland" when the client names that part of the UK or the location in context establishes it (Glasgow is in Scotland). When the client names only the part of the UK ("Scotland"), return it as text with ukJurisdiction set.' : ' Also set "region" to the province, region or first-level division the client names for that place, exactly as named (for example "Rizal", "Metro Manila", "Gyeonggi-do" or "서울특별시"), or null when they name none.'}`;
+}
+
+/** The AI asked where the case is: a reply naming one part of the UK answers it. */
+const ASKS_PLACE = /\b(?:part of the uk|where in the uk|which part|which country|scotland|england|wales|northern ireland|where (?:is|was|are|were|did|does|do)|what (?:town|city|area))\b/iu;
+
+/** #928: the part of the UK the client gave in a reply ("Scotland", "It's in Glasgow"), the latest
+ * one. Only a reply to the AI asking where, or a reply that is only the place, counts: a place named
+ * in passing ("my sister lives in England") says nothing about the case. */
+export function answeredUkRegion(messages: IntakeMessageInput[]): (typeof UK_JURISDICTIONS)[number] | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.role !== "user") continue;
+    const region = ukPlaceChipOf(message.text);
+    if (!region) continue;
+    const asked = messages.slice(0, i).reverse().find((m) => m.role === "ai");
+    if (message.text.trim().split(/\s+/u).length <= 4 || (asked && ASKS_PLACE.test(asked.text) && message.text.trim().split(/\s+/u).length <= 25)) {
+      return UK_JURISDICTIONS.find((r) => r === region) ?? null;
+    }
+  }
+  return null;
+}
+
+/** Korea's first-level divisions, as written in a town ("서울특별시 강남구", "Suwon, Gyeonggi-do"). */
+const KR_DIVISIONS = /서울특별시|서울|부산광역시|부산|대구광역시|대구|인천광역시|인천|광주광역시|대전광역시|대전|울산광역시|울산|세종특별자치시|세종|경기도|경기|강원특별자치도|강원도|강원|충청북도|충북|충청남도|충남|전북특별자치도|전라북도|전북|전라남도|전남|경상북도|경북|경상남도|경남|제주특별자치도|제주도|제주|\b(?:Seoul|Busan|Daegu|Incheon|Gwangju|Daejeon|Ulsan|Sejong|Gyeonggi(?:-do)?|Gangwon(?:-do)?|(?:North|South) (?:Chungcheong|Jeolla|Gyeongsang)|Chungcheong(?:buk|nam)-do|Jeolla(?:buk|nam)-do|Gyeongsang(?:buk|nam)-do|Jeju(?:-do)?)\b/u;
+const PH_REGIONS = /\b(?:Metro Manila|National Capital Region|NCR|CALABARZON|MIMAROPA|Central Luzon|Cordillera|BARMM|SOCCSKSARGEN|Caraga|Bicol|Ilocos|Cagayan Valley|Western Visayas|Central Visayas|Eastern Visayas|Zamboanga Peninsula|Northern Mindanao|Davao Region)\b/iu;
+
+/** #928: the region the client gave for the place, apart from the town, off the UK site: the one the
+ * AI read, when the client's cited words say it; else one the town itself names ("Antipolo City,
+ * Rizal" is in Rizal, "서울특별시 강남구" in 서울특별시). Null when nothing names one. */
+export function statedRegion(read: string, town: string, said: string[]): string | null {
+  const says = (name: string) => said.some((text) => /[가-힣]/u.test(name)
+    ? text.includes(name.replace(/(?:특별자치시|특별자치도|특별시|광역시|도)$/u, ""))
+    : new RegExp(`(?<![\\p{L}\\p{M}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{M}])`, "iu").test(text));
+  if (read && isLocalityName(read) && read.toLowerCase() !== town.toLowerCase() && says(read)) return read;
+  const parts = town.split(/,\s*/u);
+  if (parts.length > 1) return parts.at(-1)!;
+  const named = KR_DIVISIONS.exec(town)?.[0] ?? PH_REGIONS.exec(town)?.[0];
+  if (named) return named;
+  if (read && isLocalityName(read) && read.toLowerCase() === town.toLowerCase() && (KR_DIVISIONS.test(read) || PH_REGIONS.test(read))) return read;
+  return null;
 }
 
 export interface IntakeDocumentInput {
@@ -235,6 +275,44 @@ export function introducesSelf(text: string, name: string): boolean {
  * areas (not employment-specific), per the ticket's screenshot: e.g. "tenant and landlord" /
  * "contract value and deliverables" / "the reason the other side gave" read just as naturally for
  * a housing or contract case as for a dismissal. */
+/** A family member, a doctor or a clinic: someone the story is about, or who treated someone, but
+ * not on a side of the dispute. Read from the role, and for a clinic from the name as well. */
+const FAMILY = /\b(?:son|daughter|child|children|kid|baby|infant|toddler|grand(?:son|daughter|child|mother|father|parent)|wife|husband|spouse|fianc[eé]e?|mother|mum|mom|father|dad|brother|sister|sibling|aunt|uncle|nephew|niece|cousin|relative|family(?: member)?|in-law|anak|asawa|nanay|tatay|kapatid|lola|lolo|pamangkin|pinsan|tito|tita)s?\b|아들|딸|자녀|아기|남편|아내|배우자|어머니|아버지|엄마|아빠|부모|형제|자매|누나|언니|오빠|여동생|남동생|할머니|할아버지|손자|손녀|가족|친척/iu;
+const MEDICAL = /\b(?:doctors?|dr|gps?|general practi(?:ce|tioner)|physicians?|psychiatr\w*|psycholog\w*|therapists?|nurses?|surgeons?|paediatrician|pediatrician|dentists?|medical|clinics?|hospitals?|health (?:cent(?:re|er)|board)|doktor|ospital|klinika|nars)\b|의사|병원|의원|클리닉|정신과|정신건강의학과|한의원|치과|간호사|보건소/iu;
+/** Words that put someone on a side even when they are family or a clinic ("my brother, the borrower"). */
+const ON_A_SIDE = /\b(?:landlord|landlady|letting|agent|employer|opposing|opponent|other side|defendant|respondent|borrower|debtor|lender|creditor|seller|buyer|contractor|accused|harasser|negligen\w*|may-ari|amo|kalaban|umutang|nangutang)\b|집주인|임대인|고용주|사업주|상대방|피고|피신청인|가해자|채무자|채권자/iu;
+/** "the client's son", "son of the tenant": someone else's relative, never the client themselves. */
+const SOMEONE_ELSES = /(?:['’]s\s+\S+|\bof (?:the|my|our) (?:client|tenant|speaker|employee|claimant)|(?:의뢰인|세입자|임차인|신청인)의|\bng (?:kliyente|nangungupahan))/iu;
+
+/** Whether `person` is a relative, a doctor or a clinic who isn't on a side by what the source says. */
+export function isNonPartyRelation(person: Pick<IntakePerson, "name" | "role">): boolean {
+  if (ON_A_SIDE.test(person.role)) return false;
+  return FAMILY.test(person.role) || MEDICAL.test(person.role) || MEDICAL.test(person.name);
+}
+
+/** #928: a child, relative, doctor or clinic is never a party unless a source puts them on a side.
+ * One the AI left unknown becomes "other". One it called the other side stays there only when
+ * nobody else is, as a clinic can be the other side in its own case. The client's relative, read
+ * as the client ("the client's son"), is "other" too: the client is found by withClient. Doesn't
+ * change its input. */
+export function withoutNonParties<T extends IntakePerson>(people: T[]): T[] {
+  const relation = (p: T) => isNonPartyRelation(p);
+  const otherSide = people.filter((p) => participantKind(p) === "opponent" && !relation(p));
+  return people.map((p) => {
+    const kind = participantKind(p);
+    if (!relation(p)) return p;
+    if (kind === "unknown" || (kind === "opponent" && otherSide.length > 0)) return { ...p, kind: "other" as const };
+    if (kind === "client" && SOMEONE_ELSES.test(p.role) && FAMILY.test(p.role)) return { ...p, kind: "other" as const };
+    return p;
+  });
+}
+
+/** Case draft > Parties: the client and the people or organisations on a side of the dispute, once
+ * each. Witnesses and others (a relative, a doctor, the other side's staff) are People, not Parties. */
+export function partiesOf<T extends IntakePerson>(people: T[]): T[] {
+  return mergeSameEntities(withoutNonParties(people).filter((p) => ["client", "opponent", "unknown"].includes(participantKind(p))));
+}
+
 export function deriveFormFields(input: {
   people: IntakePerson[];
   timeline: IntakeEvent[];
@@ -246,7 +324,7 @@ export function deriveFormFields(input: {
   typeOfAction: string[];
   venue: string | null;
 }): IntakeFormFields {
-  const parties = mergeSameEntities(input.people.filter((p) => participantKind(p) !== "witness"));
+  const parties = partiesOf(input.people);
   const clientNames = new Set(input.people.filter((p) => participantKind(p) === "client").map((p) => normaliseEntityName(p.name)));
   const opponents = mergeSameEntities(input.people.filter((p) => participantKind(p) === "opponent" && !clientNames.has(normaliseEntityName(p.name))));
   const witnesses = mergeSameEntities(input.people.filter((p) => participantKind(p) === "witness"));
@@ -429,7 +507,7 @@ From the conversation${formNote ? `, the client's case form (${FORM_NOTE_HANDLE}
 - Distinguish what has happened from what the client anticipates, who made each allegation, and what they want to prepare for. A threatened claim, hearing or complaint is not filed or scheduled unless the source says so.
 - ${incidentTownInstruction((input.tenantCode ?? "UK") === "UK", true)}
 - Apply the client's latest explicit correction to their own account across all fields, including storySoFar. A chat correction replaces the earlier detail${formNote ? `, including one in ${FORM_NOTE_HANDLE}` : ""}. Describe the underlying event once with the corrected facts. Editing the case file is not an event in the dispute or an unresolved conflict. Preserve disagreements with independent sources. An assistant question repeating an earlier assumption is not evidence. Distinguish a total from a deduction, and missing supporting evidence from the explanation someone gave.
-- people: include every named person, company or organisation from the conversation${formNote ? ", case form" : ""} and documents, even when their role is unclear. All names are needed for redaction. List each person or organisation once: if the same entity is written differently (for example with or without "Co., Ltd."), give one entry with its full name and cite all its sources. Always include the client, with kind "client", when the conversation or a document gives their name. When a source names the person someone else only calls "the landlord" or "the CEO", give one entry under that name. Use the role as the name only when nothing names them. Give each their name as written without an attached grammatical particle, their role in ${language}, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
+- people: include every named person, company or organisation from the conversation${formNote ? ", case form" : ""} and documents, even when their role is unclear. All names are needed for redaction. List each person or organisation once: if the same entity is written differently (for example with or without "Co., Ltd."), give one entry with its full name and cite all its sources. Always include the client, with kind "client", when the conversation, the case form or a document gives their name; the client is the person telling the story or the person it is told for, never their child or relative. A child, relative or family member, a doctor, a GP practice, a clinic or a hospital is not on a side of the dispute unless the client or a document says so: give them kind "other", or "witness" when they saw what happened, never "opponent". When a source names the person someone else only calls "the landlord", "the CEO", "the letting agent" or "my son", give one entry under that name, never a second entry for the word. Use the role as the name only when nothing names them. Write roles without a gendered word the source doesn't use for that person: "the client's son", not "his son". Give each their name as written without an attached grammatical particle, their role in ${language}, and source handles. For someone who observed events without bringing or defending the claim, set kind to "witness" and describe only what the source says they observed.
 - timeline: dated events, each with a date (YYYY-MM-DD if a full date is given, or null if not), datePrecision ("DAY"/"MONTH"/"YEAR"/"UNKNOWN"), and its source handle(s). Never work out a date yourself — only use one that is actually stated or computable from a stated relative date ("last Tuesday") against today's date.
 - facts: other important factual statements, each with its source handle(s).
 - goals: what the client said they want to happen. Keep the other side's offer or demand in attributed facts, even when it concerns money the client wants to recover.
@@ -572,9 +650,13 @@ export function parseIncidentTown(value: unknown, messages: IntakeMessageInput[]
   const quote = str(raw.correctionQuote);
   const correctionMessageId = last && quote && named.test(quote) && last.text.includes(quote) && sources.some((s) => s.messageId === last.id) ? last.id : undefined;
   const item = { id: stableId("town", town), text: town, sources, ...(correctionMessageId && { correctionMessageId }) };
-  return "ukJurisdiction" in raw
-    ? { ...item, ukJurisdiction: UK_JURISDICTIONS.find((region) => region === raw.ukJurisdiction) ?? null }
-    : item;
+  if ("ukJurisdiction" in raw) {
+    // "Glasgow" or "Scotland" with no region set: the place itself says which part of the UK it is.
+    return { ...item, ukJurisdiction: UK_JURISDICTIONS.find((region) => region === raw.ukJurisdiction) ?? ukPlaceChipOf(town) };
+  }
+  const said = messages.filter((m) => m.role === "user" && sources.some((s) => s.messageId === m.id)).map((m) => m.text);
+  const region = statedRegion(str(raw.region), town, said);
+  return region ? { ...item, region } : item;
 }
 
 /** Whether a client-visible line is in the file's one language. Names and quotations may stay in
@@ -625,6 +707,25 @@ function dedupe<T extends { id: string; sources?: IntakeSource[] }>(items: T[]):
     }
   }
   return [...seen.values()];
+}
+
+/** #928: five clauses can be reworded into one sentence ("The client rents the flat."), which the
+ * client sees five times. Items shown the same are one item, keeping the first and every source. */
+export function onceAsShown<T extends IntakeItem & { display?: string }>(items: T[]): T[] {
+  const key = (item: T) => (item.display ?? item.text).normalize("NFKC").toLowerCase().replace(/[\s.。!！]+$/u, "").replace(/\s+/gu, " ").trim();
+  const seen = new Map<string, T>();
+  const kept: T[] = [];
+  for (const item of items) {
+    const first = seen.get(key(item));
+    if (!first) {
+      seen.set(key(item), item);
+      kept.push(item);
+      continue;
+    }
+    const known = new Set(first.sources.map((s) => JSON.stringify(s)));
+    for (const s of item.sources) if (!known.has(JSON.stringify(s))) first.sources.push(s);
+  }
+  return kept;
 }
 
 function str(v: unknown): string {
@@ -762,8 +863,8 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
   const goals = simpleList("goals", "goal");
   const concerns = simpleList("concerns", "concern");
   const questionsForLawyer = simpleList("questionsForLawyer", "question");
-  const relationship = simpleList("relationship", "relationship");
-  const reasonGiven = simpleList("reasonGiven", "reasonGiven");
+  const relationship = onceAsShown(simpleList("relationship", "relationship"));
+  const reasonGiven = onceAsShown(simpleList("reasonGiven", "reasonGiven"));
   const quotedByClient = (source: IntakeSource, text: string) => accountText(source, messages, notes).includes(text);
   const details = Array.isArray(parsed.accountDetails) ? arr(parsed.accountDetails) : null;
   const statedStatus = simpleList("currentStatus", "currentStatus",
@@ -794,12 +895,12 @@ export function parseIntakeReply(reply: string, docs: IntakeDocumentInput[], mes
     if (offer.display && outcome.length && outcome.every(Boolean)) offer.display = [offer.display, ...outcome].join(" ");
     else delete offer.display;
   }
-  const currentStatus = statedStatus.filter((item) => !foldedInto(item));
+  const currentStatus = onceAsShown(statedStatus.filter((item) => !foldedInto(item)));
   const quotedTerms = simpleList("roleAndTerms", "roleAndTerms",
     details?.filter((item) => item.kind === "originalTerms" || item.kind === "actualPayment" || item.kind === "amountInDispute"),
     details ? (source, text) => source.kind === "DOCUMENT" || (quotedByClient(source, text) &&
       !offers.some((offer) => offer.text.includes(text) && offer.sources.some((s) => s.messageId === source.messageId))) : undefined);
-  const roleAndTerms = currentTerms(quotedTerms, new Map(messages.map((m, index) => [m.id, index])));
+  const roleAndTerms = onceAsShown(currentTerms(quotedTerms, new Map(messages.map((m, index) => [m.id, index]))));
   const incidentTown = parseIncidentTown(parsed.incidentTown, messages);
 
   const deadlinesAll = arr(parsed.deadlines)

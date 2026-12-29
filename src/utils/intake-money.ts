@@ -39,7 +39,7 @@ export function moneyKey(literal: string): string {
 }
 
 /** How every case fact shown to the client is worded, wherever it is written. */
-export const CASE_FACT_WORDING = "a short third-person case fact in the client's language that reads on its own as a complete sentence, not their words as typed: no first person, no conversational phrasing, no retracted figure. Keep names and amounts exactly as written";
+export const CASE_FACT_WORDING = "a short third-person case fact in the client's language that reads on its own as a complete sentence, not their words as typed: no first person, no conversational phrasing, no retracted figure, and no he, she, his or her that the client didn't use (“the client’s son”, not “his son”). Keep names and amounts exactly as written";
 
 /** A reworded fact for showing must say what the client's clause says. It keeps the clause's amounts
  * (a retracted figure may go) and states none the context doesn't, and it keeps a negation and the
@@ -59,7 +59,35 @@ export function rewordingOf(display: unknown, clause: string, context = clause):
   if (NEGATION.test(affirmed) !== NEGATION.test(text)) return undefined;
   const paid = PAID.test(affirmed), received = RECEIVED.test(affirmed);
   if (paid !== received && (paid ? RECEIVED.test(text) && !PAID.test(text) : PAID.test(text) && !RECEIVED.test(text))) return undefined;
-  return text;
+  return withoutGuessedGender(text, `${clause}\n${context}`);
+}
+
+const GENDERED = /\b(?:he|she|his|her|hers|him|himself|herself)\b/iu;
+/** Words after "her" that make it "the client" rather than "the client's" ("told her that"). */
+const NOT_A_NOUN = /^(?:to|and|or|but|that|about|on|in|into|for|with|by|at|from|again|back|up|off|out|so|because|if|when|until|after|before|the|a|an|this|these|those|it|was|is|had|has|would|could|should|will|can|did|not|any|anything|nothing|money|[.,;:!?])$/iu;
+
+/** #928: a client who wrote "my son" didn't say whether they are a man or a woman, so "his son" is
+ * a guess. In a reworded English fact, a gendered word the source never uses becomes "the client"
+ * ("the client's son"). A source that uses one ("my landlord said he…") keeps the wording as is. */
+export function withoutGuessedGender(text: string, source: string): string {
+  if (!GENDERED.test(text) || GENDERED.test(source)) return text;
+  const words = text.split(/(\s+)/u);
+  const out = words.map((word, i) => {
+    const match = /^(\W*)(he|she|his|her|hers|him|himself|herself)(\W*)$/iu.exec(word);
+    if (!match) return word;
+    const [, before, pronoun, after] = match as unknown as [string, string, string, string];
+    const lower = pronoun.toLowerCase();
+    const next = words.slice(i + 1).find(w => w.trim())?.replace(/^\W+/u, "") ?? "";
+    let replacement: string;
+    if (lower === "himself" || lower === "herself") replacement = "themselves";
+    else if (lower === "his" || lower === "hers") replacement = "the client's";
+    else if (lower === "her") replacement = !after && next && !NOT_A_NOUN.test(next.replace(/\W+$/u, "")) ? "the client's" : "the client";
+    else replacement = "the client";
+    const atStart = i === 0 || /[.!?]\s*$/u.test(words.slice(0, i).join("").trimEnd().slice(-1));
+    if (pronoun[0] === pronoun[0]!.toUpperCase() || atStart) replacement = replacement[0]!.toUpperCase() + replacement.slice(1);
+    return before + replacement + after;
+  });
+  return out.join("");
 }
 
 // English, Korean and Filipino. Words for "no", "not", "never" and "not yet".

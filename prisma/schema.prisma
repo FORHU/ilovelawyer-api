@@ -1168,6 +1168,10 @@ model Case {
   /// Client app only: the client said the case is outside the UK. False with no ukJurisdiction means
   /// nobody has said where it is yet (a case started from the first message).
   outsideUk             Boolean                  @default(false)
+  /// Client app only, outside the UK site: the region or province the client gave for the case
+  /// ("Rizal", "Metro Manila", "Gyeonggi-do", "서울특별시"), kept apart from the town in jurisdiction
+  /// (#928). On the UK site ukJurisdiction holds the region. Null when the client hasn't given one.
+  region                String?
   /// Last change to the location itself. Unrelated case edits must not invalidate a chat correction.
   clientLocationUpdatedAt DateTime?
   clientPartiesUpdatedAt  DateTime?
