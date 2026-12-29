@@ -736,6 +736,25 @@ export default class AuthRepo {
     return user.emailVerificationAttempts;
   }
 
+  /** B3: a new sign-in code (its hash) replaces any earlier one, with the attempts reset. */
+  static async setSignInCode(userId: string, hash: string, expiresAt: Date) {
+    await prisma.user.update({ where: { id: userId }, data: { signInCodeHash: hash, signInCodeExpiry: expiresAt, signInCodeAttempts: 0, signInCodeSentAt: new Date() } });
+  }
+
+  /** B3: only the cooldown stamp, for a Google account sent a "use Google" note instead of a code. */
+  static async markSignInCodeSent(userId: string) {
+    await prisma.user.update({ where: { id: userId }, data: { signInCodeSentAt: new Date() } });
+  }
+
+  static async incrementSignInCodeAttempts(userId: string) {
+    await prisma.user.update({ where: { id: userId }, data: { signInCodeAttempts: { increment: 1 } } });
+  }
+
+  /** B3: spent, or given up on after too many wrong tries. */
+  static async clearSignInCode(userId: string) {
+    await prisma.user.update({ where: { id: userId }, data: { signInCodeHash: null, signInCodeExpiry: null, signInCodeAttempts: 0 } });
+  }
+
   static async invalidateEmailVerificationCode(userId: string) {
     return prisma.user.update({
       where: { id: userId },

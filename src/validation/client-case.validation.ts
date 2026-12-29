@@ -16,6 +16,7 @@ import {
 import { CLIENT_SIDES, PARTY_NAME_MAX_LENGTH, UK_JURISDICTIONS } from "./case.validation";
 import { MESSAGE_SCOPE_KINDS } from "../utils/message-scope";
 import { ANSWER_MAX_CHARS } from "../utils/evidence-question-plan";
+import { CLIENT_SUMMARY_MAX_LENGTH } from "../utils/client-summary";
 
 const referenceFields = {
   label: Joi.string().trim().min(1).max(240),
@@ -128,6 +129,17 @@ export const sendClientMessageSchema = Joi.object({
  * against the answers offered in ClientEvidenceDraftSvc.answer. */
 export const evidenceAnswerSchema = Joi.object({
   answer: Joi.string().trim().min(1).max(ANSWER_MAX_CHARS).allow(null).required(),
+});
+
+/** The case summary in the client's own words (B2); null or empty goes back to the AI's. */
+export const clientSummarySchema = Joi.object({
+  summary: Joi.string().trim().max(CLIENT_SUMMARY_MAX_LENGTH).allow(null, "").required(),
+});
+
+/** B6: the client's answer to a lawyer's comment on one of their documents. */
+export const documentCommentReplySchema = Joi.object({
+  replyTo: Joi.string().uuid().required(),
+  body: Joi.string().trim().min(1).max(2000).required(),
 });
 
 export const startClientStorySchema = Joi.object({

@@ -201,6 +201,11 @@ export const lawyerMatterBindingSchema = engagementThreadSchema.keys({ caseId: J
 
 /** POST .../messages (#517). The lawyer sends text; the client may also share a case document, once
  * that lawyer is hired. */
+/** B6: the engaged lawyer's comment on one of the client's documents. */
+export const documentCommentSchema = Joi.object({
+  body: Joi.string().trim().min(1).max(2000).required(),
+});
+
 export const postEngagementMessageSchema = Joi.object({
   body: Joi.string().trim().allow("").max(5000).optional(),
   documentId: Joi.string().uuid().optional(),

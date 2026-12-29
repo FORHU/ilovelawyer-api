@@ -45,6 +45,8 @@ import ChatRepo from "../repositories/chat.repository";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
 import { openDocumentNote } from "../repositories/document-note.repository";
+import { answeredQuestion } from "./evidence-question.service";
+import { openClientSummary } from "../utils/client-summary";
 import { evidenceStateOf } from "../utils/client-evidence-plan";
 import ClientIntakeRepo from "../repositories/client-intake.repository";
 import { documentFileUrl } from "./document.service";
@@ -548,7 +550,7 @@ export default class ClientRequestLawyerSvc {
       const note = openDocumentNote(d.clientNote);
       return { id: d.id, name: d.name, status: d.ragStatus, category: d.category,
         url: d.file?.s3Key ? documentFileUrl(d.file.s3Key, d.file.filename, { id: d.id, caseId: found.caseId }) : null,
-        note, noteBy: note ? d.clientNoteBy ?? null : null };
+        note, noteBy: note ? d.clientNoteBy ?? null : null, clientAnswer: answeredQuestion(d.evidenceQuestion) };
     });
 
     // A suggestion counts as added only while its document is still on the case.
@@ -596,7 +598,9 @@ export default class ClientRequestLawyerSvc {
       payload: { requestId: id },
     });
 
-    return { requestId: id, caseId: found.caseId, caseDetails, intake, transcript, documents, evidence };
+    const own = openClientSummary(stored?.clientSummary);
+    const clientSummary = own && stored?.clientSummaryAt ? { text: own, editedAt: stored.clientSummaryAt.toISOString() } : null;
+    return { requestId: id, caseId: found.caseId, caseDetails, intake, transcript, documents, evidence, clientSummary };
   }
 
   /** The client's Interview, oldest first, client and AI turns only: the case's intake messages (the
@@ -963,7 +967,7 @@ export default class ClientRequestLawyerSvc {
 
   /** `id` is ENGAGED and `lawyer` is the one it's engaged on — what both copy() and close() need
    * before touching the live case. 404 when they've never held it; 409 `message` otherwise. */
-  private static async engagedRequest(lawyer: LawyerContext, id: string, message: string) {
+  static async engagedRequest(lawyer: LawyerContext, id: string, message: string) {
     await ClientRequestLawyerSvc.assertVerifiedLawyer(lawyer);
     const request = await ClientRequestRepo.findForLawyer(id);
     if (!request || !request.claims.some((c) => c.lawyerId === lawyer.userId)) throw NOT_FOUND();

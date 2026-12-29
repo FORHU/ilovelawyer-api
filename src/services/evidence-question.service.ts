@@ -46,6 +46,13 @@ export function openEvidenceQuestion(stored: string | null | undefined): Evidenc
   }
 }
 
+/** The question and the client's tap answer, for the lawyer and the AI case reading: only once the
+ * client has answered, since an unanswered question is the AI's, not something the client said. */
+export function answeredQuestion(stored: string | null | undefined): { question: string; answer: string } | null {
+  const q = openEvidenceQuestion(stored);
+  return q?.answer ? { question: q.text, answer: q.answer } : null;
+}
+
 /** What kind of file the prompt is told it is, from its type and name. */
 export function fileKind(contentType: string, filename: string): string {
   const type = contentType.toLowerCase();

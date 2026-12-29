@@ -12,6 +12,8 @@ import MissingEvidenceRepo from "../src/repositories/missing-evidence.repository
 import LawyerProfileRepo from "../src/repositories/lawyer-profile.repository";
 import SecurityAuditSvc from "../src/services/security-audit.service";
 import CaseAreaSvc from "../src/services/case-area.service";
+import { sealEvidenceQuestion } from "../src/services/evidence-question.service";
+import { sealClientSummary } from "../src/utils/client-summary";
 
 function stash<T extends object>(target: T, keys: (keyof T)[]) {
   const saved = keys.map((k) => [k, target[k]] as const);
@@ -162,6 +164,26 @@ describe("ClientRequestLawyerSvc.intakePackage", () => {
       ["i3", "CLIENT", "England and Wales"],
     ]);
     expect(consultationReads).to.equal(0);
+  });
+
+  it("carries the client's own summary beside the AI's, and none when they never edited it", async () => {
+    expect((await ClientRequestLawyerSvc.intakePackage(me, REQUEST_ID)).clientSummary).to.equal(null);
+    intakeStored.clientSummary = sealClientSummary("In my own words.");
+    intakeStored.clientSummaryAt = new Date("2026-12-20T10:00:00Z");
+    const pkg = await ClientRequestLawyerSvc.intakePackage(me, REQUEST_ID);
+    expect(pkg.clientSummary).to.deep.equal({ text: "In my own words.", editedAt: "2026-12-20T10:00:00.000Z" });
+    expect(pkg.intake.summary).to.equal("An employment dismissal.");
+  });
+
+  it("gives each document the client's tap answer to the question asked about it, once they answered", async () => {
+    const seal = (answer: string | null) => sealEvidenceQuestion({ text: "Who sent it?", answers: ["My employer", "Their solicitor"], answer });
+    found.case.documents = [
+      { id: "d1", name: "letter.pdf", ragStatus: "READY", category: null, clientNote: null, clientNoteBy: null, evidenceQuestion: seal("My employer"), file: null },
+      { id: "d2", name: "photo.jpg", ragStatus: "READY", category: null, clientNote: null, clientNoteBy: null, evidenceQuestion: seal(null), file: null },
+      { id: "d3", name: "older.pdf", ragStatus: "READY", category: null, clientNote: null, clientNoteBy: null, file: null },
+    ];
+    const pkg = await ClientRequestLawyerSvc.intakePackage(me, REQUEST_ID);
+    expect(pkg.documents.map((d) => d.clientAnswer)).to.deep.equal([{ question: "Who sent it?", answer: "My employer" }, null, null]);
   });
 
   it("gives each document the client's note, and no author when there's no note", async () => {

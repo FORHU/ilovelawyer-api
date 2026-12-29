@@ -245,3 +245,19 @@ describe("Evidence question (B4)", () => {
     expect(toDocumentDto(base, "UK").question).to.equal(null);
   });
 });
+
+describe("Evidence question for the lawyer and the AI case reading (B4)", () => {
+  it("passes on the question only once the client answered it", () => {
+    const { answeredQuestion } = require("../src/services/evidence-question.service");
+    expect(answeredQuestion(sealEvidenceQuestion({ text: "Who sent it?", answers: ["A", "B"], answer: "B" }))).to.deep.equal({ question: "Who sent it?", answer: "B" });
+    expect(answeredQuestion(sealEvidenceQuestion({ text: "Who sent it?", answers: ["A", "B"] }))).to.equal(null);
+    expect(answeredQuestion(null)).to.equal(null);
+  });
+
+  it("puts the client's answer beside the document's name in the case reading's prompt", () => {
+    const { documentRemarks } = require("../src/utils/client-intake-extract");
+    expect(documentRemarks({ id: "d1", name: "letter.pdf", note: "My dismissal letter.", answered: { question: "Who sent it?", answer: "My employer" } }))
+      .to.equal(' (the client\'s note: My dismissal letter.) (asked "Who sent it?", the client answered: My employer)');
+    expect(documentRemarks({ id: "d1", name: "letter.pdf" })).to.equal("");
+  });
+});

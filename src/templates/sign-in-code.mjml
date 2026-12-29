@@ -1,0 +1,5 @@
+<mj-text font-size="22px" line-height="30px" font-weight="bold" color="#0b0b0f">Your sign-in code</mj-text>
+<mj-text>Hello {{name}},</mj-text>
+<mj-text>Use the code below to sign in to the ilovelawyer app.</mj-text>
+<mj-text align="center" font-size="32px" font-weight="bold" letter-spacing="8px">{{code}}</mj-text>
+<mj-text>This code will expire in 10 minutes. If you didn't ask to sign in, you can safely ignore this email: nobody can sign in without the code.</mj-text>

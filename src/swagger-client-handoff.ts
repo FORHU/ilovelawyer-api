@@ -289,6 +289,11 @@ export const clientHandoffSchemas: Schemas = {
             url: { type: "string", nullable: true },
             note: { type: "string", nullable: true, description: "The client's note on it from the evidence step" },
             noteBy: { type: "string", enum: ["AI", "CLIENT"], nullable: true, description: "CLIENT: in their words. AI: the AI's draft, left as it was. Null with no note." },
+            clientAnswer: {
+              type: "object", nullable: true,
+              description: "The question the AI asked the client about the file when they added it, and the answer they tapped. Null until they answered.",
+              properties: { question: { type: "string" }, answer: { type: "string" } },
+            },
           },
         },
       },
@@ -305,6 +310,11 @@ export const clientHandoffSchemas: Schemas = {
             documentId: { type: "string", nullable: true },
           },
         },
+      },
+      clientSummary: {
+        type: "object", nullable: true,
+        description: "The case summary in the client's own words, when they edited it; intake.summary stays the AI's, for comparing. Null when they never did.",
+        properties: { text: { type: "string" }, editedAt: dateTime() },
       },
     },
   },
@@ -746,6 +756,19 @@ export const clientHandoffSchemas: Schemas = {
         description: "NOT_UK_CASE (the client said it's outside the UK) shows \"Not available yet\". REGION_UNKNOWN: ask which part of the UK",
       },
       openRequestId: { type: "string", nullable: true, description: "Set with REQUEST_ALREADY_OPEN" },
+    },
+  },
+  DocumentComment: {
+    type: "object",
+    description: "B6: a lawyer's comment on one of the client's documents, or the client's answer to one (replyTo). The socket event document:comment carries {caseId, requestId, comment} to the other side.",
+    properties: {
+      id: { type: "string", format: "uuid" },
+      documentId: { type: "string", format: "uuid" },
+      side: { type: "string", enum: ["LAWYER", "CLIENT"] },
+      author: { type: "string", description: "The lawyer's name on their comments; empty on the client's" },
+      body: { type: "string" },
+      replyTo: { type: "string", format: "uuid", nullable: true },
+      createdAt: { type: "string", format: "date-time" },
     },
   },
   EngagementMessage: {
@@ -1340,6 +1363,27 @@ export const clientHandoffPaths: Paths = {
         "Only once ENGAGED, and only for the lawyer that engagement is for (404 otherwise, same as copy/close). Read-only; no redaction — the lawyer already has full case access through the engagement grant. Every read is audited (client_request.intake_package_viewed).",
       parameters: requestId,
       responses: { 200: ok("Intake package", ref("IntakePackageForLawyer")), 403: LAWYER_ONLY, 404: NOT_FOUND, 409: err("INVALID_REQUEST_STATUS: this request isn't engaged") },
+    }),
+  },
+  "/client-requests/{id}/document-comments": {
+    get: op({
+      tag: LAWYER_TAG,
+      issue: "B6", built: true,
+      summary: "The lawyer's comments on the client's documents, with the client's replies, oldest first",
+      description: "Only the engaged lawyer, while ENGAGED, as the intake package. Only this lawyer's thread. 409 DOCUMENT_COMMENTS_UNAVAILABLE on KR, whose approved hand-off shows frozen copies.",
+      parameters: requestId,
+      responses: { 200: ok("Comments", { type: "array", items: ref("DocumentComment") }), 403: LAWYER_ONLY, 404: NOT_FOUND, 409: err("INVALID_REQUEST_STATUS or DOCUMENT_COMMENTS_UNAVAILABLE") },
+    }),
+  },
+  "/client-requests/{id}/documents/{documentId}/comments": {
+    post: op({
+      tag: LAWYER_TAG,
+      issue: "B6", built: true,
+      summary: "Comment on one of the client's documents (an id from the intake package)",
+      description: "The client sees it under the document in the app's Feed and can answer it while the engagement lasts.",
+      parameters: [...requestId, idParam("documentId")],
+      body: { type: "object", required: ["body"], properties: { body: { type: "string", minLength: 1, maxLength: 2000 } } },
+      responses: { 201: ok("Comment", ref("DocumentComment")), 400: err("Empty or too long"), 403: LAWYER_ONLY, 404: err("No such request, or the document isn't on its case"), 409: err("INVALID_REQUEST_STATUS or DOCUMENT_COMMENTS_UNAVAILABLE") },
     }),
   },
   "/client-requests/{id}/release": {

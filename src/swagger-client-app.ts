@@ -98,7 +98,10 @@ const caseIntake = {
     status: { type: "string", enum: ["EMPTY", "RUNNING", "READY", "FAILED", "STALE"] },
     translation: { type: "string", enum: ["PENDING", "FAILED"], description: "KR only, absent when nothing is waiting: the overview is being translated into the app's language (X-App-Language), or couldn't be this time. Lines without a translation are shown as written" },
     updates: { type: "object", properties: { allowed: { type: "boolean" }, leftToday: { type: "integer" }, budgetReached: { type: "boolean", description: "The case has used its AI budget: Update is refused (402) and no automatic re-read starts" } } },
-    summary: { type: "string", nullable: true, description: "AI-written; always shown labelled as an AI summary, never established fact" },
+    summary: { type: "string", nullable: true, description: "AI-written (summaryBy AI), always shown labelled as an AI summary, never established fact; or the client's own version once they edited it (summaryBy CLIENT)" },
+    summaryBy: { type: "string", enum: ["AI", "CLIENT"], nullable: true },
+    aiSummary: { type: "string", nullable: true, description: "With summaryBy CLIENT: the AI's summary, for comparing" },
+    aiSummaryNewer: { type: "boolean", description: "With summaryBy CLIENT: the AI read the case again after the client's edit, so its summary may say something theirs doesn't yet" },
     people: { type: "array", items: intakePerson },
     timeline: { type: "array", items: intakeEvent },
     facts: { type: "array", items: intakeItem },
@@ -360,6 +363,20 @@ const adminClientPayment = {
 const paymentPage = {
   type: "object",
   properties: { rows: { type: "array", items: adminClientPayment }, total: { type: "integer" }, page: { type: "integer" }, pageSize: { type: "integer" }, totalPages: { type: "integer" } },
+};
+
+/** B6: a lawyer's comment on a document, or the client's answer to one. */
+const documentComment = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    documentId: { type: "string" },
+    side: { type: "string", enum: ["LAWYER", "CLIENT"] },
+    author: { type: "string", description: "The lawyer's name; empty on the client's own" },
+    body: { type: "string" },
+    replyTo: { type: "string", nullable: true, description: "On a reply: the lawyer's comment it answers" },
+    createdAt: { type: "string", format: "date-time" },
+  },
 };
 
 export const clientAppPaths: Paths = {
@@ -1313,6 +1330,37 @@ export const clientAppPaths: Paths = {
       security,
       parameters: [caseId],
       responses: { 200: { description: "Intake", content: json(caseIntake) }, 404: err("Case not found") },
+    },
+  },
+  "/client/cases/{caseId}/document-comments": {
+    get: {
+      tags: [TAG],
+      summary: "Lawyers' comments on the case's documents, and the client's replies, oldest first (B6), for the Feed",
+      security,
+      parameters: [caseId],
+      responses: { 200: { description: "Comments", content: json({ type: "array", items: documentComment }) }, 404: err("Case not found") },
+    },
+  },
+  "/client/cases/{caseId}/documents/{documentId}/comments": {
+    post: {
+      tags: [TAG],
+      summary: "Answer a lawyer's comment on one of the case's documents (B6)",
+      description: "replyTo is the lawyer's comment. The answer goes to that lawyer, while they are still engaged on the case.",
+      security,
+      parameters: [caseId, { name: "documentId", in: "path", required: true, schema: { type: "string" } }],
+      requestBody: { required: true, content: json({ type: "object", required: ["replyTo", "body"], properties: { replyTo: { type: "string", format: "uuid" }, body: { type: "string", minLength: 1, maxLength: 2000 } } }) },
+      responses: { 201: { description: "The reply", content: json(documentComment) }, 400: err("Empty or too long, or no replyTo"), 404: err("Case or comment not found"), 409: err("DOCUMENT_COMMENTS_CLOSED: that lawyer is no longer on the case") },
+    },
+  },
+  "/client/cases/{caseId}/intake/summary": {
+    put: {
+      tags: [TAG],
+      summary: "The case summary in the client's own words, shown to them in place of the AI's; the lawyer's intake package carries both",
+      description: "An empty string or null goes back to the AI's summary. No AI runs. Later readings keep rewriting the AI's summary and never touch the client's.",
+      security,
+      parameters: [caseId],
+      requestBody: { required: true, content: json({ type: "object", required: ["summary"], properties: { summary: { type: "string", nullable: true, maxLength: 2000 } } }) },
+      responses: { 200: { description: "Intake, with summaryBy CLIENT (or AI after going back)", content: json(caseIntake) }, 400: err("Invalid summary"), 404: err("Case not found") },
     },
   },
   "/client/cases/{caseId}/intake/refresh": {

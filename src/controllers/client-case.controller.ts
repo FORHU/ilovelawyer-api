@@ -12,6 +12,7 @@ import CaseAreaSvc from "../services/case-area.service";
 import ClientOverviewSvc from "../services/client-overview.service";
 import ClientCaseOverviewSvc from "../services/client-case-overview.service";
 import ClientIntakeSvc from "../services/client-intake.service";
+import DocumentCommentSvc from "../services/document-comment.service";
 import ClientBillingSvc from "../services/client-billing.service";
 import ClientCaseSummarySvc from "../services/client-case-summary.service";
 import ClientStorySvc from "../services/client-story.service";
@@ -41,6 +42,8 @@ import {
   presignVoiceMessageSchema,
   sendClientMessageSchema,
   evidenceAnswerSchema,
+  clientSummarySchema,
+  documentCommentReplySchema,
   sendVoiceMessageSchema,
   chooseLawyerSchema,
   startClientStorySchema,
@@ -350,6 +353,23 @@ export default class ClientCaseCtrl {
 
   static async intake(req: Request, res: Response) {
     res.status(200).json(shownIntake(await ClientIntakeSvc.get(clientWorkspaceOf(req), req.params.caseId, req.user.userId)));
+  }
+
+  /** B6: the lawyers' comments on the case's documents, and the client's replies, for the Feed. */
+  static async documentComments(req: Request, res: Response) {
+    res.status(200).json(await DocumentCommentSvc.listForClient(clientWorkspaceOf(req), req.params.caseId));
+  }
+
+  static async replyToDocumentComment(req: Request, res: Response) {
+    const { replyTo, body } = validate<{ replyTo: string; body: string }>(documentCommentReplySchema, req.body);
+    res.status(201).json(await DocumentCommentSvc.replyForClient(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.documentId, replyTo, body));
+  }
+
+  /** PUT /cases/:caseId/intake/summary (B2): the client's own summary in place of the AI's, or
+   * null to go back to it. Replies with the intake, as GET does. */
+  static async editIntakeSummary(req: Request, res: Response) {
+    const { summary } = validate<{ summary: string | null }>(clientSummarySchema, req.body);
+    res.status(200).json(shownIntake(await ClientIntakeSvc.setClientSummary(clientWorkspaceOf(req), req.user.userId, req.params.caseId, summary)));
   }
 
   /** The client's Case summary PDF, sent as the download itself (ClientCaseSummarySvc). */

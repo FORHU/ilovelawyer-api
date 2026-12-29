@@ -171,6 +171,14 @@ model User {
   loginLinkToken       String?
   loginLinkTokenExpiry DateTime?
 
+  // The client app's sign-in by email code (B3, /auth/native/sign-in-code): its own fields, apart
+  // from the reset, sign-up and login-link ones above, so no flow clobbers another. The code is
+  // kept only as a hash (AuthSvc.signInCodeHash); sentAt is for the resend cooldown.
+  signInCodeHash     String?
+  signInCodeExpiry   DateTime?
+  signInCodeAttempts Int       @default(0)
+  signInCodeSentAt   DateTime?
+
   sessions                 Session[]
   productTours             ProductTour[]
   traceEvents              ConsultationTraceEvent[]
@@ -215,6 +223,7 @@ model User {
   // Client cases that chose this lawyer before any request was sent (Case.chosenLawyerId).
   chosenOnCases               Case[]                           @relation("CaseChosenLawyer")
   engagementMessages          EngagementMessage[]
+  documentComments            DocumentComment[]
   clientRequestClaims         ClientRequestClaim[]
   clientRequestPasses         ClientRequestPass[]
   updatedTenantSettings       TenantSetting[]
@@ -586,6 +595,11 @@ model CaseClientIntake {
   data        Json?
   runDay      DateTime? @db.Date
   runsOnDay   Int       @default(0)
+  /// The summary in the client's own words, which replaces the AI's wherever the client sees it,
+  /// while the lawyer sees both (client-summary.ts). An AI run never touches it. Sealed with the
+  /// intake key, label "CaseClientIntake.clientSummary".
+  clientSummary   String?   @db.Text
+  clientSummaryAt DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   case        Case      @relation(fields: [caseId], references: [id], onDelete: Cascade)
@@ -1815,6 +1829,30 @@ model EngagementMessage {
   @@index([authorId])
 }
 
+/// B6: a lawyer's comment on one of the client's documents, and the client's replies, shown in the
+/// client app's Feed under the document. One thread per lawyer (claimId) and document; a CLIENT row
+/// always answers a LAWYER one (parentId). caseId is the client's case, the document's own. The body
+/// is sealed (utils/field-crypto, label "DocumentComment.body"), as EngagementMessage.body is.
+model DocumentComment {
+  id         String                @id @default(uuid())
+  documentId String
+  caseId     String
+  claimId    String
+  authorId   String?
+  side       EngagementMessageSide
+  parentId   String?
+  body       String                @db.Text
+  createdAt  DateTime              @default(now())
+
+  document Document           @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  claim    ClientRequestClaim @relation(fields: [claimId], references: [id], onDelete: Cascade)
+  author   User?              @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([caseId, createdAt])
+  @@index([claimId, createdAt])
+  @@index([documentId])
+}
+
 model EngagementEvidenceShare {
   id               String   @id @default(uuid())
   messageId        String   @unique
@@ -1959,6 +1997,7 @@ model ClientRequestClaim {
   lawyer       User                @relation(fields: [lawyerId], references: [id], onDelete: Cascade)
   organization Organization?       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   messages     EngagementMessage[]
+  documentComments DocumentComment[]
   quotation    Quotation?
 
   @@index([requestId])
@@ -2458,6 +2497,7 @@ model Document {
   crossExamQuestions CrossExamQuestion[]
   extractedDamages   DamageClaim[]
   engagementMessages EngagementMessage[]
+  comments           DocumentComment[]
 
   @@index([userId])
   @@index([organizationId])

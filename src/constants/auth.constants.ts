@@ -10,6 +10,12 @@ export const EMAIL_VERIFICATION_EXPIRY_MS = 3 * 60 * 1000; // 3 minutes
 // Same as the expiry: a new code can be asked for only once the last one has expired.
 // ilovelawyer-app and ilovelawyer-client count down the same 3 minutes (RESEND_COOLDOWN_SECONDS).
 export const EMAIL_VERIFICATION_RESEND_COOLDOWN_MS = EMAIL_VERIFICATION_EXPIRY_MS;
+
+// The client app's sign-in by email code (B3): same length and attempt cap as the sign-up code,
+// a little longer to live, since the client may be switching to their mail app to read it.
+export const SIGN_IN_CODE_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
+export const SIGN_IN_CODE_RESEND_COOLDOWN_MS = 60 * 1000;
+export const SIGN_IN_CODE_MAX_ATTEMPTS = 5;
 export const EMAIL_VERIFICATION_MAX_ATTEMPTS = 5;
 
 // Login-link token sent in the admin-approval email — longer-lived than the password-reset

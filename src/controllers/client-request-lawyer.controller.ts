@@ -2,12 +2,13 @@ import { Request, Response } from "express";
 import type { ObjectSchema } from "joi";
 import ClientRequestLawyerSvc, { type LawyerContext } from "../services/client-request-lawyer.service";
 import EngagementMessageSvc from "../services/engagement-message.service";
+import DocumentCommentSvc from "../services/document-comment.service";
 import EngagementEvidenceSvc from "../services/engagement-evidence.service";
 import { engagementEvidencePageSchema, lawyerMatterBindingSchema } from "../validation/client-request.validation";
 import { workspaceOf } from "../utils/workspace";
 import HttpError from "../utils/http-error";
 import { getTenantContext } from "../utils/tenant-context";
-import { aiTopUpSchema, approveClientRequestSchema, closeClientRequestSchema, listEngagementMessagesSchema, postEngagementMessageSchema, legacyQuoteClientRequestSchema, listLawyerClientRequestsSchema, passClientRequestSchema, quoteClientRequestSchema, releaseClientRequestSchema } from "../validation/client-request.validation";
+import { aiTopUpSchema, approveClientRequestSchema, documentCommentSchema, closeClientRequestSchema, listEngagementMessagesSchema, postEngagementMessageSchema, legacyQuoteClientRequestSchema, listLawyerClientRequestsSchema, passClientRequestSchema, quoteClientRequestSchema, releaseClientRequestSchema } from "../validation/client-request.validation";
 
 function validate<T>(schema: ObjectSchema<T>, input: unknown, code?: string): T {
   const { error, value } = schema.validate(input, { stripUnknown: true, convert: true });
@@ -61,6 +62,16 @@ export default class ClientRequestLawyerCtrl {
 
   static async intakePackage(req: Request, res: Response) {
     res.status(200).json(await ClientRequestLawyerSvc.intakePackage(lawyerOf(req), req.params.id));
+  }
+
+  /** B6: the lawyer's comments on the client's documents, with the client's replies. */
+  static async documentComments(req: Request, res: Response) {
+    res.status(200).json(await DocumentCommentSvc.listForLawyer(lawyerOf(req), req.params.id));
+  }
+
+  static async addDocumentComment(req: Request, res: Response) {
+    const { body } = validate(documentCommentSchema, req.body ?? {});
+    res.status(201).json(await DocumentCommentSvc.addForLawyer(lawyerOf(req), req.params.id, req.params.documentId, body));
   }
 
   static async release(req: Request, res: Response) {

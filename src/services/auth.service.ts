@@ -32,6 +32,9 @@ import {
   EMAIL_VERIFICATION_EXPIRY_MS,
   EMAIL_VERIFICATION_RESEND_COOLDOWN_MS,
   EMAIL_VERIFICATION_MAX_ATTEMPTS,
+  SIGN_IN_CODE_EXPIRY_MS,
+  SIGN_IN_CODE_RESEND_COOLDOWN_MS,
+  SIGN_IN_CODE_MAX_ATTEMPTS,
   GOOGLE_PHOTO_SIGNUP_WAIT_MS,
   DEFAULT_CLIENT_TENANT_CODE,
   CLIENT_SITE_NAMES,
@@ -1011,6 +1014,76 @@ export default class AuthSvc {
     }
 
     return result;
+  }
+
+  /** The hash a sign-in code is kept as (B3): bound to the account, so a hash copied to another
+   * row matches nothing. */
+  static signInCodeHash(userId: string, code: string): string {
+    return crypto.createHash("sha256").update(`${userId}:${code}`).digest("hex");
+  }
+
+  /**
+   * The client app's "Email me a sign-in code instead" (B3, /auth/native/sign-in-code). The same
+   * answer whatever the address, as forgotPassword gives, so it can't be used to learn who has an
+   * account. Sends only to a verified client account on the app's market, at most once a minute;
+   * a Google account gets the "use Continue with Google" note instead, as a reset does.
+   */
+  static async requestSignInCode(email: string, nativeTenant: TenantCode) {
+    const result = { message: "If the email can sign in here, a code will be sent" };
+    await SecurityAuditSvc.record({ action: "auth.sign_in_code_requested", actorId: null, attemptedEmail: email });
+    const user = await AuthRepo.findByEmail(email);
+    if (!user || !user.isEmailVerified) return result;
+    try {
+      await AuthSvc.assertNativeClient(user, nativeTenant);
+    } catch {
+      return result;
+    }
+    if (user.signInCodeSentAt && Date.now() - user.signInCodeSentAt.getTime() < SIGN_IN_CODE_RESEND_COOLDOWN_MS) return result;
+
+    if (isGoogleSsoAccount(user)) {
+      await AuthRepo.markSignInCodeSent(user.id);
+      const html = await renderTemplate("google-sign-in", { name: user.name || "there", loginLink: `${emailLinkOriginForAccount(user, null)}/login` });
+      await sendEmail({ to: user.email, subject: "Sign in to ilovelawyer with Google", html });
+      return result;
+    }
+
+    const code = generateOtpCode();
+    await AuthRepo.setSignInCode(user.id, AuthSvc.signInCodeHash(user.id, code), new Date(Date.now() + SIGN_IN_CODE_EXPIRY_MS));
+    const html = await renderTemplate("sign-in-code", { name: user.name || "there", code });
+    await sendEmail({ to: user.email, subject: "Your ilovelawyer sign-in code", html });
+    return result;
+  }
+
+  /** The code from requestSignInCode's email: signs in to the app's market, like a native password
+   * login, and spends the code. Every refusal is the same 400, whatever the reason, until the
+   * fifth wrong code, which spends it too. */
+  static async verifySignInCode(email: string, code: string, nativeTenant: TenantCode, remember: boolean) {
+    return AuthSvc.auditSignIn("email_code", email, () => AuthSvc.signInWithCode(email, code, nativeTenant, remember), (result) => result.user?.id);
+  }
+
+  private static async signInWithCode(email: string, code: string, nativeTenant: TenantCode, remember: boolean) {
+    const invalid = () => new HttpError("Invalid or expired code", 400, "SIGN_IN_CODE_INVALID");
+    const user = await AuthRepo.findByEmail(email);
+    if (!user?.signInCodeHash || !user.signInCodeExpiry || user.signInCodeExpiry <= new Date()) throw invalid();
+    if (user.signInCodeAttempts >= SIGN_IN_CODE_MAX_ATTEMPTS) {
+      await AuthRepo.clearSignInCode(user.id);
+      throw new HttpError("Too many incorrect attempts. Request a new code.", 400, "SIGN_IN_CODE_LOCKED");
+    }
+    const expected = Buffer.from(user.signInCodeHash, "hex");
+    const given = Buffer.from(AuthSvc.signInCodeHash(user.id, code), "hex");
+    if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
+      await AuthRepo.incrementSignInCodeAttempts(user.id);
+      throw invalid();
+    }
+    await AuthRepo.clearSignInCode(user.id);
+
+    await AuthSvc.assertNativeClient(user, nativeTenant);
+    const deletionCancelled = await AuthSvc.restoreIfScheduled(user);
+    const { accessToken, refreshToken } = loginToken(user.id, remember, nativeTenant);
+    await AuthRepo.createSession(user.id, refreshToken, new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000));
+    await AuthRepo.updateLastLogin(user.id);
+    await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: user.id, payload: { method: "email_code" } });
+    return { user: await AuthRepo.findById(user.id), accessToken, refreshToken, deletionCancelled };
   }
 
   static async validateResetToken(token: string): Promise<boolean> {

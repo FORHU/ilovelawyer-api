@@ -715,6 +715,38 @@ const swaggerSpec: OAS3Definition = {
         },
       },
     },
+    "/auth/native/sign-in-code": {
+      post: {
+        tags: ["Auth"],
+        summary: "Client app: email me a sign-in code (B3)",
+        description: "Same answer whatever the address. A six-digit code, good for 10 minutes, goes only to a verified client account on the market in X-Client-Tenant, at most once a minute; a Google account gets a note to use Continue with Google instead.",
+        parameters: [{ name: "X-Client-Tenant", in: "header", required: true, schema: { type: "string", enum: ["UK", "KR", "PH"] } }],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["email"], properties: { email: { type: "string", format: "email" } } } } } },
+        responses: {
+          200: { description: "Generic answer", content: { "application/json": { schema: { type: "object", properties: { message: { type: "string" } } } } } },
+          400: { description: "Validation error", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          429: { description: "Too many requests" },
+        },
+      },
+    },
+    "/auth/native/sign-in-code/verify": {
+      post: {
+        tags: ["Auth"],
+        summary: "Client app: sign in with the emailed code (B3)",
+        description: "Returns a native session bound to X-Client-Tenant, as /auth/native/login does. The code works once; five wrong tries spend it.",
+        parameters: [{ name: "X-Client-Tenant", in: "header", required: true, schema: { type: "string", enum: ["UK", "KR", "PH"] } }],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["email", "code"], properties: {
+          email: { type: "string", format: "email" }, code: { type: "string", pattern: "^[0-9]{6}$" }, remember: { type: "boolean", default: false } } } } } },
+        responses: {
+          200: { description: "Signed in", content: { "application/json": { schema: { type: "object", properties: {
+            user: { type: "object", properties: { id: { type: "string" }, role: { type: "string", enum: ["USER"] } } },
+            tenantCode: { type: "string" }, remember: { type: "boolean" }, accessToken: { type: "string" }, refreshToken: { type: "string" } } } } } },
+          400: { description: "SIGN_IN_CODE_INVALID (wrong, spent or expired), SIGN_IN_CODE_LOCKED (five wrong tries: ask for a new code), or a validation error", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          409: { description: "WRONG_SITE: the account is on another market", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          429: { description: "Too many requests" },
+        },
+      },
+    },
     "/auth/reset-password/validate": {
       get: {
         tags: ["Auth"],

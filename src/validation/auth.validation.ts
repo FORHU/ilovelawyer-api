@@ -78,6 +78,17 @@ export const verifyOtpSchema = Joi.object({
   caseInviteToken: Joi.string().uuid().optional(),
 });
 
+/** B3: the client app's sign-in by email code. */
+export const signInCodeRequestSchema = Joi.object({
+  email: Joi.string().trim().email().required(),
+});
+
+export const signInCodeVerifySchema = Joi.object({
+  email: Joi.string().trim().email().required(),
+  code: Joi.string().trim().pattern(/^[0-9]{6}$/).required(),
+  remember: Joi.boolean().optional(),
+});
+
 export const consumeLoginLinkSchema = Joi.object({
   token: Joi.string().required(),
 });

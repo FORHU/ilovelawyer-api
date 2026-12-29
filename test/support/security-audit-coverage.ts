@@ -71,6 +71,9 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /auth/google/link": ["auth.google_linked", "auth.login"],
   "POST /auth/google/refresh": SESSION,
   "POST /auth/forgot-password": ["auth.password_reset_requested"],
+  // B3: the client app's sign-in by email code.
+  "POST /auth/native/sign-in-code": ["auth.sign_in_code_requested"],
+  "POST /auth/native/sign-in-code/verify": ["auth.login"],
   "POST /auth/reset-password": ["auth.password_reset", "auth.login"],
   "POST /auth/login-link/consume": ["auth.login"],
   "POST /trial/start": ["auth.signup"],
@@ -338,6 +341,10 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "PATCH /client/cases/:caseId/document-links/:linkId": { exempt: "Hides a link between two of the client's own documents in the case document graph - editing a view of their own case content, not access to or removal of data" },
   "POST /client/cases/:caseId/overview/generate": AI_RUN,
   "POST /client/cases/:caseId/intake/refresh": AI_RUN,
+  // B4: the client's tap answer to the question about a waiting file.
+  "PUT /client/cases/:caseId/evidence/drafts/:draftId/answer": CASE_FEED,
+  // B2: the client's own wording of the summary, beside the AI's.
+  "PUT /client/cases/:caseId/intake/summary": CASE_FEED,
   // The client's Case summary PDF (ilovelawyer-client#137), sent as the response itself.
   "GET /client/cases/:caseId/export": ["export.case_summary"],
   // Email import (EPIC #982): the client's own Gmail connection. Searches write gmail.searched
@@ -381,6 +388,9 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /client-requests/:id/close": ["client_request.closed"],
   "POST /client-requests/:id/messages": { exempt: "A message to the client in the engagement thread; it changes nobody's access" },
   "POST /client-requests/:id/messages/read": { exempt: "Marks the lawyer's own thread read" },
+  // B6: a comment on the client's document, and the client's answer to one.
+  "POST /client-requests/:id/documents/:documentId/comments": { exempt: "A comment to the client on one of their documents; it changes nobody's access" },
+  "POST /client/cases/:caseId/documents/:documentId/comments": CASE_FEED,
   "POST /client/lawyer-requests/:id/end": ["client_request.closed"],
   // The client confirming the lawyer's "the work is finished" closes the engagement, ending their access.
   "POST /client/lawyer-requests/:id/completion/confirm": ["client_request.closed"],

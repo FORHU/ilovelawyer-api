@@ -12,6 +12,8 @@ import {
   loginSchema,
   resetPasswordSchema,
   sendOtpSchema,
+  signInCodeRequestSchema,
+  signInCodeVerifySchema,
   signupSchema,
   updateRequiredPasswordSchema,
   validateResetTokenSchema,
@@ -140,6 +142,25 @@ router.post("/forgot-password", mailLimit, asyncHandler(async (req, res) => {
   const { email } = body<{ email: string }>(forgotPasswordSchema, req.body);
   // No request origin: the emailed link points at the client app on the account's own site.
   return res.json(await AuthSvc.forgotPassword(email, null));
+}));
+
+/** "Email me a sign-in code instead" (B3): the same answer whatever the address, as forgot-password
+ * gives. The code goes only to a verified client account on this app's market. */
+router.post("/sign-in-code", mailLimit, asyncHandler(async (req, res) => {
+  const tenantCode = nativeClientTenant(req);
+  const { email } = body<{ email: string }>(signInCodeRequestSchema, req.body);
+  return res.json(await AuthSvc.requestSignInCode(email, tenantCode));
+}));
+
+/** The code from that email signs in, as /login does. `remember` (default false, as /login) keeps
+ * the session on the device. 400 SIGN_IN_CODE_INVALID for a wrong, spent or expired code, and
+ * SIGN_IN_CODE_LOCKED after five wrong tries (a new code is needed). */
+router.post("/sign-in-code/verify", loginLimit, asyncHandler(async (req, res) => {
+  const tenantCode = nativeClientTenant(req);
+  const v = body<{ email: string; code: string; remember?: boolean }>(signInCodeVerifySchema, req.body);
+  const remember = v.remember === true;
+  const session = await AuthSvc.verifySignInCode(v.email, v.code, tenantCode, remember);
+  return res.json(nativeSession(session, tenantCode, remember));
 }));
 
 router.get("/reset-password/validate", asyncHandler(async (req, res) => {

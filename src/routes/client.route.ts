@@ -211,6 +211,9 @@ router.post("/cases/:caseId/documents/folders", asyncHandler(ClientCaseCtrl.crea
 router.patch("/cases/:caseId/documents/category", asyncHandler(ClientCaseCtrl.categorizeDocuments));
 router.post("/cases/:caseId/documents/:documentId/note-review", asyncHandler(ClientCaseCtrl.reviewNote));
 router.patch("/cases/:caseId/documents/:documentId/note", asyncHandler(ClientCaseCtrl.setDocumentNote));
+// B6: lawyers' comments on the case's documents, and the client's answer to one.
+router.get("/cases/:caseId/document-comments", asyncHandler(ClientCaseCtrl.documentComments));
+router.post("/cases/:caseId/documents/:documentId/comments", asyncHandler(ClientCaseCtrl.replyToDocumentComment));
 // A plain read, for the case page's "questions left" banner: never writes a list or asks the AI.
 router.get("/cases/:caseId/questions", asyncHandler(ClientCaseCtrl.questions));
 router.post("/cases/:caseId/questions", requireClientIntake, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.startQuestions));
@@ -267,6 +270,8 @@ router.post("/cases/:caseId/overview/generate", requireClientAi, requireConsent(
 // The Intake tab (docs/plans/client-side-compressed-meteor.md): the Overview's traceable,
 // secretary-shaped replacement. Both tabs run side by side until the client app has moved over.
 router.get("/cases/:caseId/intake", asyncHandler(ClientCaseCtrl.intake));
+// The client's own wording of the summary (B2). No AI runs, so no AI consent.
+router.put("/cases/:caseId/intake/summary", asyncHandler(ClientCaseCtrl.editIntakeSummary));
 router.post("/cases/:caseId/intake/refresh", requireClientIntake, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.refreshIntake));
 // "Download case summary" (ilovelawyer-client#137): the stored intake as a PDF. A plain read — no AI,
 // no credits, so no AI consent — but each one renders a PDF, so a client gets a bounded number.

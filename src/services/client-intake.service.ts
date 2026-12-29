@@ -22,6 +22,8 @@ import { reviewDocumentClaims, sourcedOverview } from "./intake-claim-review";
 import { INTAKE_SOURCE_VALIDATION_VERSION } from "../utils/intake-document-provenance";
 import { formNoteRevision, formNoteText, withOneFormSource } from "../utils/intake-form-note";
 import { assertCaseFilingReviewed } from "./client-filing-audit.service";
+import { sealClientSummary, withClientSummary } from "../utils/client-summary";
+import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { reviewPartyRoles } from "./intake-party-review";
 import ClientIntakeTranslationSvc from "./client-intake-translation.service";
 import { supersededAccountItems } from "./intake-account-review";
@@ -30,6 +32,7 @@ import { withoutSuggestedReplies } from "../utils/client-conversation-turn";
 import { buildIntakePrompt, parseIntakeReply, withoutMisfitLanguage, fitsOutputLanguage, participantKind, caseDetailsPeople, deriveFormFields, hasStoryPlaceholderDetails, incidentTownInstruction, parseIncidentTown, mergeCaseParticipants, partiesOf, answeredUkRegion, type IntakeMessageInput } from "../utils/client-intake-extract";
 import { OTHER_CASE_AREA } from "../constants/case-area.constants";
 import { confirmedDocumentNote, openDocumentNote } from "../repositories/document-note.repository";
+import { answeredQuestion } from "./evidence-question.service";
 import { withoutKnownYears } from "../utils/intake-known-dates";
 import { checkedPeople, withoutUnnamedTwins } from "../utils/intake-people";
 import { isPersonName, isRecording } from "../utils/recording";
@@ -246,7 +249,8 @@ export default class ClientIntakeSvc {
         messages,
         documents: ready.map((d) => {
           const row = source!.documents.find((x) => x.id === d.id);
-          return { ...d, note: tenantCode === "KR" ? confirmedDocumentNote(row)?.note ?? null : openDocumentNote(row?.clientNote) };
+          return { ...d, note: tenantCode === "KR" ? confirmedDocumentNote(row)?.note ?? null : openDocumentNote(row?.clientNote),
+            answered: answeredQuestion(row?.evidenceQuestion) };
         }),
         documentExcerpts,
         attachedDocumentCount,
@@ -510,6 +514,19 @@ export default class ClientIntakeSvc {
     return (await ClientIntakeSvc.getWithSource(workspace, caseId, false, openedBy)).intake;
   }
 
+  /**
+   * The client's own version of the case summary (B2), which they see from now on in place of the
+   * AI's; null or empty goes back to the AI's. The AI's stays as it is, and keeps being rewritten
+   * by each reading, so the lawyer can compare the two. Returns the intake.
+   */
+  static async setClientSummary(workspace: ClientWorkspace, userId: string, caseId: string, summary: string | null): Promise<CaseIntake> {
+    await ClientIntakeSvc.assertOwned(workspace, caseId);
+    await assertCaseFilingReviewed(caseId);
+    const text = summary?.trim() ? maskResidentNumbers(summary.trim(), workspace.tenantCode) : null;
+    await ClientIntakeRepo.saveClientSummary(caseId, text && sealClientSummary(text));
+    return ClientIntakeSvc.get(workspace, caseId, userId);
+  }
+
   /** The file and the case fields used to check its revision travel together to exports. */
   static async getWithSource(workspace: ClientWorkspace, caseId: string, includeFiles = false, openedBy?: string) {
     await ClientIntakeSvc.assertOwned(workspace, caseId);
@@ -561,9 +578,10 @@ export default class ClientIntakeSvc {
     const withBasics = async (file: CaseIntake) => {
       const written = writtenIn(file);
       // Before the first reading there is only what the client entered on the form.
-      if (!openedBy || !data) return { source, stored, file, written, intake: currentFile(file) };
+      // The client's own summary, when they wrote one (B2), shows in place of the AI's.
+      if (!openedBy || !data) return { source, stored, file, written, intake: withClientSummary(currentFile(file), stored) };
       const { file: shown, translation } = await ClientIntakeTranslationSvc.forApp(workspace, openedBy, file, written, source, stored?.translations, !!liveJob || rereading);
-      return { source, stored, file, written, intake: { ...currentFile(shown, basicsOf(file)), ...(translation && { translation }) } };
+      return { source, stored, file, written, intake: withClientSummary({ ...currentFile(shown, basicsOf(file)), ...(translation && { translation }) }, stored) };
     };
     if (!data) {
       // No AI run yet, but parties/typeOfAction/venue are the case-creation form's own data, so

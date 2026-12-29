@@ -4,7 +4,7 @@
  * written anywhere in src/, or if a mutating route is neither mapped to one nor exempted. */
 export const SECURITY_AUDIT_ACTIONS = [
   // Authentication. auth.login carries payload.method (password, google, google_link, login_link,
-  // password_reset, password_update, email_verification) and is written as FAILURE on a refused
+  // password_reset, password_update, email_verification, email_code) and is written as FAILURE on a refused
   // attempt, with payload.reason.
   "auth.signup",
   "auth.signup_cancelled",
@@ -12,6 +12,7 @@ export const SECURITY_AUDIT_ACTIONS = [
   "auth.logout",
   "auth.email_verified",
   "auth.password_reset_requested",
+  "auth.sign_in_code_requested",
   "auth.password_reset",
   "auth.password_changed",
   "auth.google_linked",
@@ -225,6 +226,7 @@ export const SECURITY_AUDIT_ACTION_LABELS: Record<SecurityAuditAction, string> =
   "auth.logout": "Signed out",
   "auth.email_verified": "Email verified",
   "auth.password_reset_requested": "Password reset requested",
+  "auth.sign_in_code_requested": "Sign-in code requested",
   "auth.password_reset": "Password reset",
   "auth.password_changed": "Password changed",
   "auth.google_linked": "Google sign-in connected",

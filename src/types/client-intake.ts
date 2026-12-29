@@ -144,8 +144,15 @@ export interface CaseIntake {
   /** `budgetReached`: the case has used its AI budget (CLIENT_INTAKE_AI_BUDGET_USD), so Update would
    * be refused (402 INTAKE_BUDGET_REACHED) and no automatic re-read starts (client#443). Never on KR. */
   updates: { allowed: boolean; leftToday: number; budgetReached?: boolean };
-  /** Overview assembled from sourced statements in this version of the intake. */
+  /** Overview assembled from sourced statements in this version of the intake, or the client's own
+   * version once they've edited it (summaryBy CLIENT). */
   summary: string | null;
+  /** Who wrote `summary`: the AI, or the client (B2). Null with no summary. */
+  summaryBy?: "AI" | "CLIENT" | null;
+  /** With the client's summary: the AI's, for comparing; and whether the AI wrote it after the
+   * client's edit, so it may say something theirs doesn't yet. */
+  aiSummary?: string | null;
+  aiSummaryNewer?: boolean;
   /** The saved case name cites a superseded fact. Use a neutral heading for the brief. */
   useCaseAreaForBriefTitle?: boolean;
   people: IntakePerson[];
@@ -233,6 +240,9 @@ export interface IntakePackageDocument {
   note: string | null;
   noteBy: "AI" | "CLIENT" | null;
   noteDisposition?: string | null;
+  /** The question asked about it when the client added it, and the answer they tapped (B4). Null
+   * until they answered; absent from a KR approved hand-off, which keeps its own frozen copy. */
+  clientAnswer?: { question: string; answer: string } | null;
 }
 
 /** A proof the evidence step suggested to the client, and what became of it: added (the document
@@ -254,4 +264,7 @@ export interface IntakePackageForLawyer {
   documents: IntakePackageDocument[];
   /** Empty when the case never went through the evidence step. */
   evidence: IntakePackageEvidence[];
+  /** The summary in the client's own words, when they edited it (B2); `intake.summary` stays the
+   * AI's, for comparing. Null when they never did, and on a KR approved disclosure. */
+  clientSummary?: { text: string; editedAt: string } | null;
 }

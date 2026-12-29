@@ -103,6 +103,17 @@ export interface IntakeDocumentInput {
   passages?: (Passage & { handle: string })[];
   /** The client's note on it (the evidence step), opened; shown beside its name. */
   note?: string | null;
+  /** The question asked about it when it was added, and the answer the client tapped (B4). */
+  answered?: { question: string; answer: string } | null;
+}
+
+/** What the client said about a document, beside its name in the prompt: their note, and their
+ * answer to the question asked about it. */
+export function documentRemarks(d: IntakeDocumentInput | undefined): string {
+  if (!d) return "";
+  const note = d.note ? ` (the client's note: ${d.note})` : "";
+  const answered = d.answered ? ` (asked "${d.answered.question}", the client answered: ${d.answered.answer})` : "";
+  return note + answered;
 }
 
 /** M1…Mn in the order given, same idiom as documentHandles. */
@@ -484,7 +495,7 @@ suggestedTitle and suggestedAreas need no sources.`
   // Handles follow the input order, so each one's note is the input's at the same place.
   const docList =
     docsForPrompt(input.documents)
-      .map((d, i) => `${d.id}: ${nameForPrompt(input.documents[i]!)}${input.documents[i]?.note ? ` (the client's note: ${input.documents[i]!.note})` : ""}`)
+      .map((d, i) => `${d.id}: ${nameForPrompt(input.documents[i]!)}${documentRemarks(input.documents[i])}`)
       .join("\n") || "(none available to cite)";
   const recordingRules = input.documents.some(isRecording) ? `
 - A document marked as an automatic transcript is a recording that a machine wrote down. Call it "the recording", never "the document" or "the uploaded document". Its names and numbers may be misheard. When a name in it sounds like one the client typed, the case details give or another document shows, it is the same one: use that spelling in every field and do not list the misheard one. List the recording's own spelling of each misheard name in misheardNames: only names, never a number, a date or a word like "landlord". When a number in it differs from what the client typed or another document shows, use the other source's. A misheard name or number is never a conflict. When a name's spelling or an amount comes only from a recording, use it as heard, include the person in people, and also add a question to missing with "recording": true asking to check it in the recording. A different date or a different account of what happened can still be a conflict.` : "";

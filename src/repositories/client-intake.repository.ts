@@ -55,7 +55,7 @@ export interface ClientIntakeCaseSource {
   clientQuestions?: { plan: string | null } | null;
   parties: { name: string; designation: string; intakeToolDraft?: boolean | null }[];
   /** clientNote is sealed: open with openDocumentNote. */
-  documents: { id: string; name: string; mimeType?: string | null; ragStatus: string; extractionRevision?: string | null; clientNote: string | null; clientNoteBy?: "AI" | "CLIENT" | null; noteDisposition?: string | null;
+  documents: { id: string; name: string; mimeType?: string | null; ragStatus: string; extractionRevision?: string | null; clientNote: string | null; clientNoteBy?: "AI" | "CLIENT" | null; noteDisposition?: string | null; evidenceQuestion?: string | null;
     file?: { s3Key: string | null; filename: string | null } | null }[];
 }
 
@@ -143,11 +143,18 @@ export default class ClientIntakeRepo {
         lawyerReadiness: true,
         clientQuestions: { select: { plan: true } },
         parties: { select: { name: true, designation: true, intakeToolDraft: true }, orderBy: { id: "asc" } },
-        documents: { where: { status: "ACTIVE", organizationId }, select: { id: true, name: true, mimeType: true, ragStatus: true, extractionRevision: true, clientNote: true, clientNoteBy: true, noteDisposition: true,
+        documents: { where: { status: "ACTIVE", organizationId }, select: { id: true, name: true, mimeType: true, ragStatus: true, extractionRevision: true, clientNote: true, clientNoteBy: true, noteDisposition: true, evidenceQuestion: true,
           ...(includeFiles && { file: { select: { s3Key: true, filename: true } } }) }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
       },
     });
     return row && { ...row, documents: await withDocumentRevisions(row.documents) };
+  }
+
+  /** The client's own summary (sealed), or null to go back to the AI's (client-summary.ts). Made
+   * with the row when the AI hasn't read the case yet; an AI run never writes these columns. */
+  static async saveClientSummary(caseId: string, sealed: string | null) {
+    const data = { clientSummary: sealed, clientSummaryAt: sealed ? new Date() : null };
+    await prisma.caseClientIntake.upsert({ where: { caseId }, create: { caseId, ...data }, update: data });
   }
 
   static async find(caseId: string, db: Prisma.TransactionClient = prisma, basis?: ClientIntakeCaseSource) {

@@ -35,6 +35,9 @@ router.post("/:id/copy", asyncHandler(ClientRequestLawyerCtrl.copy));
 // The client's intake package (ADR 0018): the full CaseIntake, the transcript and the
 // documents, once engaged. Read-only; every read is audited.
 router.get("/:id/intake-package", asyncHandler(ClientRequestLawyerCtrl.intakePackage));
+// B6: comments on the client's documents (UK and PH; 409 DOCUMENT_COMMENTS_UNAVAILABLE on KR).
+router.get("/:id/document-comments", asyncHandler(ClientRequestLawyerCtrl.documentComments));
+router.post("/:id/documents/:documentId/comments", asyncHandler(ClientRequestLawyerCtrl.addDocumentComment));
 // The client's payment for the lawyer's quote, as the lawyer's invoice. Engaged or closed.
 router.get("/:id/invoice", asyncHandler(ClientRequestLawyerCtrl.invoice));
 // The engagement's AI budget meter (#515).
