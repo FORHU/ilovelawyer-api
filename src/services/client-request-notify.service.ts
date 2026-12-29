@@ -336,7 +336,7 @@ export default class ClientRequestNotifySvc {
         ? `We've reviewed what happened when your lawyer stopped acting on your case, and refunded ${amount} of the ${gbp(input.paidMinor)} you paid.`
         : `We've reviewed what happened when your lawyer stopped acting on your case, and refunded ${amount}.`;
     const timing = "It's gone back to the card you paid with. It can take 5 to 10 working days to show on your statement.";
-    const caseLink = clientCaseLink(input.caseId);
+    const caseLink = clientCaseLink(input.caseId, site);
 
     await NotificationSvc.create({
       userId: input.clientId,
@@ -390,7 +390,8 @@ export default class ClientRequestNotifySvc {
     lawyerName: string;
     exit: { status: "REFUNDING" | "AWAITING_REVIEW" | "WAITING_ON_DISPUTE" | "NEEDS_ATTENTION" | "SETTLED"; paid: boolean } | null;
   }) {
-    if ((await siteOfUser(input.clientId)) === "KR") return ClientRequestNotifySvc.tellClientClosedKr(input);
+    const site = await siteOfUser(input.clientId);
+    if (site === "KR") return ClientRequestNotifySvc.tellClientClosedKr(input);
     const lawyer = input.lawyerName || "Your lawyer";
     const heading = input.exit ? `${lawyer} can't continue with your case` : `${lawyer} has closed your engagement`;
     const message = input.exit
@@ -402,7 +403,7 @@ export default class ClientRequestNotifySvc {
         ? "Your bank is looking at a dispute on this payment, so it decides what you get back."
         : "We're reviewing your refund, to decide how much of your payment comes back to you. We'll let you know.";
     const next = input.exit ? "You can ask for another lawyer from your case whenever you're ready." : "You can rate your lawyer from your case.";
-    const caseLink = clientCaseLink(input.caseId);
+    const caseLink = clientCaseLink(input.caseId, site);
 
     await NotificationSvc.create({
       userId: input.clientId,

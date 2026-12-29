@@ -122,6 +122,7 @@ describe("Client app sites", () => {
   // *-client hosts (for CORS). Every link emailed to a client then opened the lawyer app.
   describe("emailed links for a client when USER_APP_URL isn't set", () => {
     let userApp: string[];
+    let clientUrl: string[];
     const PROD_CLIENT_URL = [
       "https://uk.ilovelawyer.com",
       "https://ph.ilovelawyer.com",
@@ -132,11 +133,12 @@ describe("Client app sites", () => {
     ];
     beforeEach(() => {
       userApp = [...USER_APP_URL];
+      clientUrl = [...CLIENT_URL];
       USER_APP_URL.splice(0, USER_APP_URL.length);
     });
     afterEach(() => {
       USER_APP_URL.splice(0, USER_APP_URL.length, ...userApp);
-      CLIENT_URL.splice(0, CLIENT_URL.length, UK_LAWYER, KR_LAWYER, PLAIN_CLIENT, UK_CLIENT, PH_CLIENT, KR_CLIENT);
+      CLIENT_URL.splice(0, CLIENT_URL.length, ...clientUrl);
     });
 
     it("open the client app on the client's own site, taken from CLIENT_URL", () => {
