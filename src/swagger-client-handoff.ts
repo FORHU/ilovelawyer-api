@@ -769,6 +769,7 @@ export const clientHandoffSchemas: Schemas = {
       body: { type: "string" },
       replyTo: { type: "string", format: "uuid", nullable: true },
       createdAt: { type: "string", format: "date-time" },
+      canReply: { type: "boolean", description: "On a lawyer's comment: the client can still answer it. False on a reply" },
     },
   },
   EngagementMessage: {

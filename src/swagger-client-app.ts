@@ -376,6 +376,7 @@ const documentComment = {
     body: { type: "string" },
     replyTo: { type: "string", nullable: true, description: "On a reply: the lawyer's comment it answers" },
     createdAt: { type: "string", format: "date-time" },
+    canReply: { type: "boolean", description: "On a lawyer's comment: the client can still answer it (that lawyer is still engaged on the case). False on a reply" },
   },
 };
 

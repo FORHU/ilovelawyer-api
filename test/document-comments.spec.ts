@@ -25,7 +25,7 @@ function stub(target: any, key: string, fn: unknown) {
 
 const LAWYER_ROW = {
   id: "c1", documentId: "d1", side: "LAWYER", parentId: null, body: "Is this the signed copy?", createdAt: new Date("2026-12-20T10:00:00Z"),
-  claim: { lawyer: { name: "Daniel Okafor", username: "daniel" } },
+  claim: { outcome: "ENGAGED", lawyer: { name: "Daniel Okafor", username: "daniel" }, request: { status: "ENGAGED" } },
 };
 
 describe("Document comments (B6)", () => {
@@ -39,7 +39,7 @@ describe("Document comments (B6)", () => {
     stub(prisma.documentComment, "create", async (args: any) => {
       created.push(args.data);
       return { id: "new", documentId: args.data.documentId, side: args.data.side, parentId: args.data.parentId ?? null, body: args.data.body,
-        createdAt: new Date("2026-12-21T09:00:00Z"), claim: { lawyer: { name: "Daniel Okafor", username: "daniel" } } };
+        createdAt: new Date("2026-12-21T09:00:00Z"), claim: { outcome: "ENGAGED", lawyer: { name: "Daniel Okafor", username: "daniel" }, request: { status: "ENGAGED" } } };
     });
   });
   afterEach(() => {
@@ -59,7 +59,7 @@ describe("Document comments (B6)", () => {
 
     it("comments on a document of the request's case, sealed, and tells the client", async () => {
       const comment = await DocumentCommentSvc.addForLawyer(lawyer, "req-1", "d1", "  Is this the signed copy?  ");
-      expect(comment).to.deep.equal({ id: "new", documentId: "d1", side: "LAWYER", author: "Daniel Okafor", body: "Is this the signed copy?", replyTo: null, createdAt: "2026-12-21T09:00:00.000Z" });
+      expect(comment).to.deep.equal({ id: "new", documentId: "d1", side: "LAWYER", author: "Daniel Okafor", body: "Is this the signed copy?", replyTo: null, createdAt: "2026-12-21T09:00:00.000Z", canReply: true });
       expect(created[0]).to.include({ documentId: "d1", caseId: "case-1", claimId: "claim-1", authorId: "lawyer-1", side: "LAWYER" });
       expect(openField(created[0].body, "DocumentComment.body")).to.equal("Is this the signed copy?");
       expect(emitted).to.deep.equal([["client-1", DOCUMENT_COMMENT_EVENT, { caseId: "case-1", requestId: "req-1", comment }]]);
@@ -131,7 +131,16 @@ describe("Document comments (B6)", () => {
       });
       const res = await request(app).get("/api/client/cases/case-1/document-comments").set({ Authorization: `Bearer ${loginToken("client").accessToken}` });
       expect(res.status).to.equal(200);
-      expect(res.body).to.deep.equal([{ id: "c1", documentId: "d1", side: "LAWYER", author: "Daniel Okafor", body: "Is this the signed copy?", replyTo: null, createdAt: "2026-12-20T10:00:00.000Z" }]);
+      expect(res.body).to.deep.equal([{ id: "c1", documentId: "d1", side: "LAWYER", author: "Daniel Okafor", body: "Is this the signed copy?", replyTo: null, createdAt: "2026-12-20T10:00:00.000Z", canReply: true }]);
+    });
+
+    it("says which lawyer comments can still be answered: not once the lawyer is off the case, never a reply", async () => {
+      const released = { ...LAWYER_ROW, id: "c3", claim: { ...LAWYER_ROW.claim, outcome: "RELEASED" } };
+      const closed = { ...LAWYER_ROW, id: "c4", claim: { ...LAWYER_ROW.claim, request: { status: "CLOSED" } } };
+      const reply = { ...LAWYER_ROW, id: "c5", side: "CLIENT", parentId: "c1" };
+      stub(prisma.documentComment, "findMany", async () => [LAWYER_ROW, released, closed, reply]);
+      const list = await DocumentCommentSvc.listForClient(workspace, "case-1");
+      expect(list.map((c) => [c.id, c.canReply])).to.deep.equal([["c1", true], ["c3", false], ["c4", false], ["c5", false]]);
     });
 
     it("POSTs a reply through the route, and 400s one without replyTo", async () => {

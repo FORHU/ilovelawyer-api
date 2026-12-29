@@ -28,6 +28,9 @@ export interface DocumentCommentDto {
   /** The lawyer comment a client reply answers; null on a lawyer's comment. */
   replyTo: string | null;
   createdAt: string;
+  /** On a lawyer's comment: the client can still answer it, because that lawyer is still engaged on
+   * the case. Always false on a reply. */
+  canReply: boolean;
 }
 
 export interface DocumentCommentEvent {
@@ -38,11 +41,11 @@ export interface DocumentCommentEvent {
 
 type Row = {
   id: string; documentId: string; side: string; parentId: string | null; body: string; createdAt: Date;
-  claim: { lawyer: { name: string | null; username: string } };
+  claim: { outcome: string | null; lawyer: { name: string | null; username: string }; request: { status: string } };
 };
 
 const SELECT = { id: true, documentId: true, side: true, parentId: true, body: true, createdAt: true,
-  claim: { select: { lawyer: { select: { name: true, username: true } } } } } as const;
+  claim: { select: { outcome: true, lawyer: { select: { name: true, username: true } }, request: { select: { status: true } } } } } as const;
 
 /** The comment as both apps read it, or null when its body is sealed and can't be opened (that one
  * is left out, as a thread's message is). */
@@ -60,6 +63,7 @@ function toDto(row: Row): DocumentCommentDto | null {
     body,
     replyTo: row.parentId,
     createdAt: row.createdAt.toISOString(),
+    canReply: row.side !== "CLIENT" && row.claim.outcome === "ENGAGED" && row.claim.request.status === "ENGAGED",
   };
 }
 
