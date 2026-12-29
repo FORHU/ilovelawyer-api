@@ -1,6 +1,7 @@
 import express from "express";
 import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
+import requireLawyer from "../middleware/require-lawyer.middleware";
 import resolveOrganization from "../middleware/resolve-organization.middleware";
 import quotationsRemoved from "../middleware/quotations-removed.middleware";
 import ClientRequestLawyerCtrl from "../controllers/client-request-lawyer.controller";
@@ -9,7 +10,7 @@ import ClientRequestLawyerCtrl from "../controllers/client-request-lawyer.contro
 // /client/lawyer-requests (client.route.ts). Same rows.
 const router = express.Router();
 
-router.use(validSession, asyncHandler(resolveOrganization));
+router.use(validSession, asyncHandler(requireLawyer), asyncHandler(resolveOrganization));
 
 router.get("/", asyncHandler(ClientRequestLawyerCtrl.list));
 router.get("/:id", asyncHandler(ClientRequestLawyerCtrl.get));

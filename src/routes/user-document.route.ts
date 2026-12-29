@@ -1,6 +1,7 @@
 import express from "express";
 import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
+import requireLawyer from "../middleware/require-lawyer.middleware";
 import { resolveOrganizationAllowingGuests } from "../middleware/resolve-organization.middleware";
 import { documentCaseOf, guestItemNeedsCase, guestListNeedsCase } from "../middleware/guest-case-items.middleware";
 import DocumentCtrl from "../controllers/document.controller";
@@ -8,7 +9,7 @@ import DocumentCtrl from "../controllers/document.controller";
 const router = express.Router();
 
 // Allows guests: a read-only share of a portfolio case reaches it here (see the middleware).
-router.use(validSession, asyncHandler(resolveOrganizationAllowingGuests));
+router.use(validSession, asyncHandler(requireLawyer), asyncHandler(resolveOrganizationAllowingGuests));
 router.param("id", guestItemNeedsCase(documentCaseOf));
 
 router.get("/", guestListNeedsCase, asyncHandler(DocumentCtrl.list));
