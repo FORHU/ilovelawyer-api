@@ -119,6 +119,36 @@ describe("#888 - per-file upload confirm", () => {
     expect(result.failed.map((f) => f.name)).to.deep.equal(["notes.txt"]);
   });
 
+  it("says an empty file is empty, instead of asking to retry the upload", async () => {
+    // S3 answers any byte range of a 0-byte object with 416 InvalidRange.
+    stub(s3, "getObjectHead", async (key: string) => {
+      if (key === "k/empty.txt") throw Object.assign(new Error("InvalidRange"), { $metadata: { httpStatusCode: 416 } });
+      return (objects.get(key) ?? Buffer.alloc(0)).subarray(0, 64);
+    });
+    grants.set("k/empty.txt", "empty.txt");
+    const empty = { key: "k/empty.txt", name: "empty.txt", contentType: "text/plain", fileSize: 0 };
+    const result = await DocumentSvc.createEach(scope, "user-1", [items[0], empty], "case-1");
+    expect(result.documents.map((d) => d.name)).to.deep.equal(["real.pdf"]);
+    expect(result.failed).to.deep.equal([{ key: "k/empty.txt", name: "empty.txt", error: result.failed[0].error }]);
+    expect(result.failed[0].error).to.match(/^empty\.txt is empty\./);
+    // Without a size, the 416 alone says the same.
+    const unsized = await DocumentSvc.createEach(scope, "user-1", [{ ...empty, fileSize: undefined }], "case-1");
+    expect(unsized.failed[0].error).to.match(/^empty\.txt is empty\./);
+  });
+
+  it("refuses the whole batch with the empty file's name where every file must pass", async () => {
+    grants.set("k/empty.txt", "empty.txt");
+    let err: { statusCode?: number; message?: string; code?: string } | undefined;
+    try {
+      await DocumentSvc.createMany(scope, "user-1", [items[0], { key: "k/empty.txt", name: "empty.txt", contentType: "text/plain", fileSize: 0 }], "case-1");
+    } catch (e) {
+      err = e as typeof err;
+    }
+    expect(err).to.include({ statusCode: 400, code: "EMPTY_FILE" });
+    expect(err?.message).to.match(/^empty\.txt is empty\./);
+    expect(created).to.deep.equal([]);
+  });
+
   it("still refuses the whole batch when a grant doesn't match", async () => {
     grants.set("k/real.pdf", "someone-else.pdf");
     let err: { statusCode?: number } | undefined;

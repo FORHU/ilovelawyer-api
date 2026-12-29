@@ -228,10 +228,14 @@ export default class DocumentSvc {
   /** One file's content check (see verifyUploads). Throws an HttpError naming the file when its
    * bytes are missing, don't match its extension, or a HEIC photo can't be converted. */
   private static async verifyUpload<T extends { key: string; name: string; contentType?: string; fileSize?: number }>(item: T): Promise<T> {
+    // A 0-byte file (often a cloud placeholder that was never downloaded) uploads fine, but S3
+    // refuses any byte range of an empty object (416), which read as "not uploaded yet, retry".
+    if (item.fileSize === 0) throw DocumentSvc.emptyFile(item.name);
     let head: Buffer;
     try {
       head = await getObjectHead(item.key, CONTENT_SNIFF_BYTES);
     } catch (err) {
+      if ((err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode === 416) throw DocumentSvc.emptyFile(item.name);
       throw new HttpError("Uploaded object is not available. Retry confirmation after upload completes.", 409);
     }
     if (!contentMatchesExtension(item.name, head)) {
@@ -241,6 +245,10 @@ export default class DocumentSvc {
       );
     }
     return extensionOf(item.name) === "heic" ? DocumentSvc.convertHeic(item) : item;
+  }
+
+  private static emptyFile(name: string) {
+    return new HttpError(`${name} is empty. Check that it opens on your device, then upload it again.`, 400, "EMPTY_FILE");
   }
 
   private static async convertHeic<T extends { key: string; name: string; contentType?: string; fileSize?: number }>(item: T): Promise<T> {
