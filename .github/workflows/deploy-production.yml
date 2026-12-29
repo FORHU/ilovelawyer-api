@@ -419,9 +419,13 @@ jobs:
             exit 1
           fi
 
+          # Intelligent-Tiering: the env file passed the 4,096-character Standard limit on
+          # 2026-12-29 (PutParameter ValidationException). AWS moves the parameter to the
+          # Advanced tier (8 KB) only when it needs it.
           aws ssm put-parameter \
             --name "${{ env.ENV_PARAM }}" \
             --type SecureString --overwrite \
+            --tier Intelligent-Tiering \
             --value "file://env.tmp" \
             --region "${{ env.AWS_REGION }}" > /dev/null
           rm -f env.tmp
