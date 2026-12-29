@@ -652,8 +652,6 @@ export interface ChatWonderStreamResult {
   inlinedCaseDocumentIds: string[];
 }
 
-/** Thrown by streamChatWonderMessage when its AbortSignal fires — the user pressed Stop. Not a
- * failure: callers (ChatSvc.processChatGenerationJob) treat it as a normal end of the turn. */
 /** Why a stopped AI job's call ends: the job's own reason (its timeout), or a plain error. */
 function jobStopReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error ? signal.reason : new Error("The AI job was stopped");
@@ -670,6 +668,8 @@ axios.interceptors.request.use((config) => {
   return config;
 });
 
+/** Thrown by streamChatWonderMessage when its AbortSignal fires — the user pressed Stop. Not a
+ * failure: callers (ChatSvc.processChatGenerationJob) treat it as a normal end of the turn. */
 export class GenerationCancelledError extends Error {
   constructor() {
     super("Generation cancelled");

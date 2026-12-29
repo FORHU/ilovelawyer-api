@@ -9,7 +9,6 @@ export function isJobStale(job: { startedAt: Date; heartbeatAt?: Date | null }, 
   return now.getTime() - job.startedAt.getTime() > STALE_AFTER_MS;
 }
 
-/** Whether an IN_PROGRESS job has run past AI_JOB_MAX_RUN_MINUTES since it started, alive or not. */
 /** Whether a still-alive IN_PROGRESS job has run past its kind's time limit, as the poll sees it.
  * startedAt is when the job was queued, so the poll allows the longest a job can wait in the queue
  * (STALE_AFTER_MS) on top: the worker's own timer in finishWith, which counts from when the work
