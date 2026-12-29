@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import CaseAccess from "../utils/case-access";
+import CaseRepo from "../repositories/case.repository";
 import CaseAuthorityRepo from "../repositories/case-authority.repository";
 import CaseFindingRepo from "../repositories/case-finding.repository";
 import DocumentRepo from "../repositories/document.repository";
@@ -13,6 +15,37 @@ import logger from "../utils/logger";
 
 /** Tenants whose citations CitationCheckSvc.resolveAuthority can check against a real source. */
 const SUGGESTING_TENANTS = new Set<TenantCode>(["UK", "PH"]);
+
+/** Citation lookups run at most this many at a time: one model reply can suggest several per issue. */
+const RESOLVE_CONCURRENCY = 4;
+
+/** How a suggestion run ended, for the case refresh's lawPrecedent step. */
+export type AuthoritySuggestionOutcome = "unsupported" | "noIssues" | "unchanged" | "saved" | "noUsableReply" | "failed";
+
+/** What a suggestion run is made from. The same key as the last saved run means the same legal
+ * issues, tenant, UK jurisdiction and documents, so the model would be asked the same thing again. */
+export function authorityInputKey(
+  grounds: { category?: string; label: string; detail: string | null }[],
+  tenantCode: TenantCode,
+  ukJurisdiction: string | null | undefined,
+  documentIds: string[],
+): string {
+  const issues = grounds.map((g) => [g.label.trim().toLowerCase(), (g.detail ?? "").trim()]);
+  return createHash("sha256").update(JSON.stringify([tenantCode, ukJurisdiction ?? null, issues, [...documentIds].sort()])).digest("hex");
+}
+
+async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
 
 export function buildAuthoritySuggestionPrompt(
   grounds: { label: string; detail: string | null }[],
@@ -57,20 +90,29 @@ export default class CaseAuthorityAiSvc {
    * authorities alone. Only citations that CitationCheckSvc.resolveAuthority finds in the official
    * source are kept, so nothing invented reaches the pane. Run after the legal issues are saved
    * (CaseFindingAiSvc), so each suggestion is pinned to a ground that exists. UK and PH only.
+   * Skipped when the legal issues, tenant, UK jurisdiction and documents are the same as for the
+   * last saved run (authorityInputKey): the suggestions already on the pane came from the same
+   * input, and replaceAiFindings keeps them pinned to the issues' new ids. `force` redoes it anyway.
    * Never throws: a failure here must not fail the findings run that called it.
    */
-  static async suggestForGrounds(caseId: string): Promise<void> {
+  static async suggestForGrounds(caseId: string, opts: { force?: boolean } = {}): Promise<AuthoritySuggestionOutcome> {
     try {
       const tenantCode = await CaseAccess.resolveTenantCode(caseId);
-      if (!SUGGESTING_TENANTS.has(tenantCode)) return;
+      if (!SUGGESTING_TENANTS.has(tenantCode)) return "unsupported";
       const grounds = await CaseFindingRepo.list(caseId, "LEGAL_ISSUE");
       if (grounds.length === 0) {
         await CaseAuthorityRepo.replaceAiAuthorities(caseId, []);
-        return;
+        await CaseRepo.setLawPrecedentInputKey(caseId, null);
+        return "noIssues";
       }
       const ukJurisdiction = tenantCode === "UK" ? await CaseAccess.resolveUkJurisdiction(caseId) : null;
       const docs = await DocumentRepo.listAllByCase(caseId);
       const ready = docs.filter((d) => d.ragStatus === "READY").map((d) => ({ id: d.id, name: d.name }));
+      const inputKey = authorityInputKey(grounds, tenantCode, ukJurisdiction, ready.map((d) => d.id));
+      if (!opts.force && inputKey === (await CaseRepo.getLawPrecedentInputKey(caseId))) {
+        logger.info("Law & Precedent suggestions unchanged", { caseId });
+        return "unchanged";
+      }
       const pack = await buildFactExcerptPack(ready);
       const prompt = `${buildAuthoritySuggestionPrompt(grounds, tenantCode, ukJurisdiction)}${
         pack.text ? `\n${wrapExtractedText("The facts of the case, for context only.", pack.text)}\n` : ""
@@ -82,13 +124,16 @@ export default class CaseAuthorityAiSvc {
       const suggestions = extractAuthoritySuggestions(String(result.content || ""), grounds.length);
       if (!suggestions) {
         logger.warn("Law & Precedent suggestions: no usable reply", { caseId });
-        return;
+        return "noUsableReply";
       }
       const rows = await CaseAuthorityAiSvc.verify(suggestions, grounds, tenantCode);
       await CaseAuthorityRepo.replaceAiAuthorities(caseId, rows);
+      await CaseRepo.setLawPrecedentInputKey(caseId, inputKey);
       logger.info("Law & Precedent suggestions saved", { caseId, suggested: suggestions.length, kept: rows.length });
+      return "saved";
     } catch (err) {
       logger.warn("Law & Precedent suggestions failed", { err, caseId });
+      return "failed";
     }
   }
 
@@ -98,15 +143,13 @@ export default class CaseAuthorityAiSvc {
     grounds: { id: string }[],
     tenantCode: TenantCode,
   ) {
-    const resolved = await Promise.all(
-      suggestions.map(async (s) => {
-        try {
-          return { s, r: await CitationCheckSvc.resolveAuthority(s.citation, tenantCode) };
-        } catch {
-          return { s, r: null };
-        }
-      }),
-    );
+    const resolved = await mapWithConcurrency(suggestions, RESOLVE_CONCURRENCY, async (s) => {
+      try {
+        return { s, r: await CitationCheckSvc.resolveAuthority(s.citation, tenantCode) };
+      } catch {
+        return { s, r: null };
+      }
+    });
     return resolved
       .filter(({ r }) => !!r?.lawId)
       .map(({ s, r }) => ({

@@ -1,4 +1,4 @@
-import { assertCaseRefreshCurrent } from "./case-refresh-write";
+import { assertCaseRefreshCurrent, caseRefreshInputs } from "./case-refresh-write";
 import { RefreshProgress } from "../types/case-refresh";
 import { refreshCorpus } from "../utils/case-refresh-progress";
 import { isJobStale } from "../utils/ai-generation-lock.utils";
@@ -207,16 +207,19 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     await assertCaseRefreshCurrent(caseId);
     if (only) {
       const saved = await CaseFindingRepo.replaceAiFindings(caseId, rows, only);
-      // Law & Precedent's authorities are pinned to the legal issues, so they follow them.
-      if (only === "LEGAL_ISSUE") await CaseAuthorityAiSvc.suggestForGrounds(caseId);
+      // Law & Precedent's authorities are pinned to the legal issues, so they follow them. The
+      // Legal Issues pane's own Regenerate is a request for new output, so it always redoes them.
+      if (only === "LEGAL_ISSUE") await CaseAuthorityAiSvc.suggestForGrounds(caseId, { force: true });
       return saved;
     }
     const saved = await CaseFindingRepo.replaceAiFindings(caseId, rows);
     // Only a parsed, saved batch counts as current — an unparseable reply leaves the case outdated
     // so the next load (after OUTDATED_RETRY_AFTER_MS) tries again.
     await CaseRepo.setFindingsFormatVersion(caseId, FINDINGS_FORMAT_VERSION);
-    // Never throws, so a failed suggestion run leaves the findings saved and current.
-    await CaseAuthorityAiSvc.suggestForGrounds(caseId);
+    // Never throws, so a failed suggestion run leaves the findings saved and current. Inside a case
+    // refresh it is its own step (lawPrecedent), so the steps that wait on the findings don't also
+    // wait on this second model call.
+    if (!caseRefreshInputs.getStore()) await CaseAuthorityAiSvc.suggestForGrounds(caseId);
     return saved;
   }
 }

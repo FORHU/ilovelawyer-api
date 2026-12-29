@@ -431,6 +431,17 @@ export default class CaseRepo {
     return prisma.case.updateMany({ where: { id }, data: { findingsFormatVersion: version } });
   }
 
+  /** What Law & Precedent's AI suggestions were last made from (CaseAuthorityAiSvc). */
+  static async getLawPrecedentInputKey(id: string): Promise<string | null> {
+    const row = await prisma.case.findUnique({ where: { id }, select: { lawPrecedentInputKey: true } });
+    return row?.lawPrecedentInputKey ?? null;
+  }
+
+  /** updateMany, not update — same case-deleted-mid-flight tolerance as markRefreshed above. */
+  static async setLawPrecedentInputKey(id: string, key: string | null) {
+    return prisma.case.updateMany({ where: { id }, data: { lawPrecedentInputKey: key } });
+  }
+
   /** Marks the case's findings outdated, so the next Terminal load regenerates them. */
   /** Not scoped by organizationId — the caller has already checked it may manage this case. */
   static async setConfidential(id: string, confidential: boolean) {

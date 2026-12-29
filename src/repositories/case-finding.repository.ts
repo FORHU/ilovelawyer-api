@@ -92,6 +92,12 @@ export default class CaseFindingRepo {
       });
       const keptKeys = new Set(kept.map((f) => `${f.category}:${f.label.trim().toLowerCase()}`));
       const fresh = items.filter((item) => !keptKeys.has(`${item.category}:${item.label.trim().toLowerCase()}`));
+      // Law & Precedent authorities pinned to a stale finding, read before the delete below sets their
+      // findingId to null, so they can follow it to its new id like the to-dos further down.
+      const pinned = await tx.caseAuthority.findMany({
+        where: { caseId, findingId: { in: stale.map((f) => f.id) } },
+        select: { id: true, findingId: true },
+      });
       await tx.caseGraphNode.deleteMany({ where: { nodeType: "FINDING", refId: { in: stale.map((f) => f.id) } } });
       await tx.caseFinding.deleteMany({ where: { id: { in: stale.map((f) => f.id) } } });
       if (fresh.length === 0) return;
@@ -106,6 +112,8 @@ export default class CaseFindingRepo {
       // Case Strategy to-dos raised on a finding that came back follow it to its new id.
       for (const [from, to] of matchRegeneratedFindings(stale, created)) {
         await tx.procedureItem.updateMany({ where: { caseId, sourceKind: "FINDING", sourceId: from }, data: { sourceId: to } });
+        const authorityIds = pinned.filter((a) => a.findingId === from).map((a) => a.id);
+        if (authorityIds.length) await tx.caseAuthority.updateMany({ where: { id: { in: authorityIds } }, data: { findingId: to } });
       }
     });
     return this.list(caseId);

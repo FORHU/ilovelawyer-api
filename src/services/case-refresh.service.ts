@@ -27,6 +27,7 @@ import AiGenerationJobRepo from "../repositories/ai-generation-job.repository";
 import CaseChangeReads from "./case-change-reads";
 import CaseRefreshAttempt, { missingInput } from "./case-refresh-attempt";
 import { caseRefreshInputs } from "./case-refresh-write";
+import CaseAuthorityAiSvc from "./case-authority-ai.service";
 import {
     audioOverviewDelta, diffDamages, diffFindings, diffMindMap, diffOutlook,
     diffReconstruction, diffRedTeam, diffStrategy, diffTheory, diffWitnesses,
@@ -192,6 +193,15 @@ export default class CaseRefreshSvc {
                     (before, after, { skipped }) => skipped ? { status: "skipped" } : diffTheory(before, after),
                 );
                 if (result.skipped) return missingInput;
+            })],
+            ["lawPrecedent", withDocuments(async () => {
+                switch (await CaseAuthorityAiSvc.suggestForGrounds(caseId)) {
+                    case "unsupported":
+                    case "noIssues": return missingInput;
+                    case "unchanged": return { status: "skipped", reason: "unchanged" };
+                }
+                // A failed or unusable suggestion run leaves the pane as it was, as it did when this
+                // ran inside the findings step: no retry of the whole step for it.
             })],
             ["mindMap", async () => {
                 const result = await changes.compare(

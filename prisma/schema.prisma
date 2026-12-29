@@ -1196,6 +1196,9 @@ model Case {
   confidential          Boolean                  @default(false)
   readySetFingerprint   String?
   findingsFormatVersion Int?
+  /// What Law & Precedent's AI suggestions were last made from (CaseAuthorityAiSvc.inputKey): the
+  /// legal issues, tenant, UK jurisdiction and documents. Unchanged, the suggestions are not redone.
+  lawPrecedentInputKey  String?
   clientSide            ClientSide?
   /// Client app only: the lawyer the client chose before the case existed (Find a lawyer), offered by
   /// name until a request is sent or they go another way (ilovelawyer-client#394). The lawyer isn't
