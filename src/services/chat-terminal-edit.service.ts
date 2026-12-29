@@ -11,6 +11,7 @@ import ManualEditLog from "./manual-edit-log.service";
 import CaseAccess from "../utils/case-access";
 import logger from "../utils/logger";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import type { TenantCode } from "../types/tenant-code";
 import {
   EDIT_CATALOG_VALUE_MAX_CHARS,
@@ -391,8 +392,12 @@ export default class ChatTerminalEditSvc {
       }
       const { entries, items } = await ChatTerminalEditSvc.catalog(input.caseId, input.message);
       const data = JSON.stringify({ message: input.message, terminal: entries });
+      // A KR case's new or changed values (an issue's wording, a timeline title) are written in the
+      // case's language; without it the extractor answered in English on the Korean site.
+      const language = input.tenantCode ? await krCaseAnalysisLanguage(input.caseId, input.tenantCode) : undefined;
       const reply = await callChatWonderRest(`${terminalEditInstruction()}\n${data}`, await getChatWonderSessionId(), undefined, input.tenantCode, {
         usage: { feature: "terminalEditExtract", userId: input.userId, caseId: input.caseId, consultationId: input.consultationId },
+        ...(language ? { replyLanguage: language, analysisLanguage: language } : {}),
       });
       const parsed = parseTerminalEditReply(String(reply.response ?? reply.intermediate_response ?? ""));
       const proposal = ChatTerminalEditSvc.toProposal(parsed, items);
