@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand, GetObjectCommand, CopyObjectCommand, DeleteObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, CopyObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import jwt from "jsonwebtoken";
 import type { Readable } from "stream";
@@ -26,7 +26,7 @@ const client = new S3Client({
 });
 
 // An hour, not minutes: a batch presigns up to DOCUMENT_UPLOAD_BATCH_MAX URLs at once but the
-// browser PUTs only a few at a time, so with large files (up to 1 GB each) the last PUTs in a
+// browser PUTs only a few at a time, so with large files (there is no size limit) the last PUTs in a
 // batch can start well after the first. S3 checks expiry when a PUT starts, not when it ends.
 const PRESIGN_EXPIRY_SECONDS = 3600;
 
@@ -57,6 +57,28 @@ export async function uploadToS3(key: string, body: Buffer, contentType: string)
   return s3UrlForKey(key);
 }
 
+/** The s3:// address of an object, as AWS Elemental MediaConvert takes it for input and output. */
+export function s3UriForKey(key: string): string {
+  if (!AWS_S3_BUCKET) throw new Error("AWS_S3_BUCKET is not configured");
+  return `s3://${AWS_S3_BUCKET}/${key}`;
+}
+
+/** An object's size and ETag (S3 HeadObject), without reading it. */
+export async function headObjectInfo(key: string): Promise<{ size: number | null; etag: string | null }> {
+  const res = await client.send(new HeadObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key }));
+  return { size: res.ContentLength ?? null, etag: res.ETag ? res.ETag.replace(/"/g, "") : null };
+}
+
+/** `length` bytes of an object from `offset` (a ranged read), held in memory: for reading a video's
+ * header without downloading the video. */
+export async function readObjectRange(key: string, offset: number, length: number): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0);
+  const res = await client.send(new GetObjectCommand({ Bucket: AWS_S3_BUCKET, Key: key, Range: `bytes=${offset}-${offset + length - 1}` }));
+  const chunks: Buffer[] = [];
+  for await (const chunk of res.Body as Readable) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  return Buffer.concat(chunks);
+}
+
 /** Removes one object. Callers that clean up after themselves decide what a failure means. */
 export async function deleteFromS3(key: string): Promise<void> {
   if (!AWS_S3_BUCKET) throw new Error("AWS_S3_BUCKET is not configured");
@@ -76,6 +98,39 @@ export async function listS3Objects(prefix: string): Promise<{ key: string; last
     token = page.NextContinuationToken;
   } while (token);
   return found;
+}
+
+/** The "folders" one level under a prefix (S3's CommonPrefixes, with Delimiter "/"), each ending
+ * in "/". Lists one entry per folder rather than every object in it. */
+export async function listS3Folders(prefix: string): Promise<string[]> {
+  if (!AWS_S3_BUCKET) throw new Error("AWS_S3_BUCKET is not configured");
+  const found: string[] = [];
+  let token: string | undefined;
+  do {
+    const page = await client.send(new ListObjectsV2Command({ Bucket: AWS_S3_BUCKET, Prefix: prefix, Delimiter: "/", ContinuationToken: token }));
+    for (const p of page.CommonPrefixes ?? []) if (p.Prefix) found.push(p.Prefix);
+    token = page.NextContinuationToken;
+  } while (token);
+  return found;
+}
+
+/** Removes every object under a prefix, a page (up to 1,000 keys) at a time with DeleteObjects,
+ * never holding more than one page in memory. Returns how many were removed. */
+export async function deleteS3Prefix(prefix: string): Promise<number> {
+  if (!AWS_S3_BUCKET) throw new Error("AWS_S3_BUCKET is not configured");
+  if (!prefix || !prefix.endsWith("/")) throw new Error("deleteS3Prefix needs a folder prefix ending in /");
+  let removed = 0;
+  let token: string | undefined;
+  do {
+    const page = await client.send(new ListObjectsV2Command({ Bucket: AWS_S3_BUCKET, Prefix: prefix, ContinuationToken: token }));
+    const keys = (page.Contents ?? []).map((item) => item.Key).filter((k): k is string => !!k);
+    if (keys.length) {
+      const res = await client.send(new DeleteObjectsCommand({ Bucket: AWS_S3_BUCKET, Delete: { Objects: keys.map((Key) => ({ Key })), Quiet: true } }));
+      removed += keys.length - (res.Errors?.length ?? 0);
+    }
+    token = page.NextContinuationToken;
+  } while (token);
+  return removed;
 }
 
 /** Server-side copy within the bucket — the bytes never pass through the API. */
@@ -208,7 +263,7 @@ export async function headOriginal(key: string, versionId?: string) {
   return { versionId: object.VersionId, length: object.ContentLength };
 }
 
-/** Streams an object to a temp file — document extraction reads uploads (up to 1 GB) this way
+/** Streams an object to a temp file — document extraction reads uploads (any size) this way
  * instead of getObjectBuffer, which holds every chunk plus the joined copy (about 2x the file) at
  * once. Call `cleanup` when done; it never throws. */
 export async function downloadObjectToTempFile(key: string): Promise<{ path: string; bytes: number; cleanup: () => Promise<void> }> {

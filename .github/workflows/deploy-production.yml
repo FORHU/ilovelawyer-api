@@ -292,6 +292,11 @@ jobs:
           FREE_CREDIT_USD: ${{ vars.FREE_CREDIT_USD }}
           MAX_CASES_PER_ACCOUNT: ${{ vars.MAX_CASES_PER_ACCOUNT }}
           CASE_SPEND_LIMIT_USD: ${{ vars.CASE_SPEND_LIMIT_USD }}
+          # Video analysis (infra/video-analysis-queue.yml, deployed here as the prod-video-analysis
+          # stack, Env=prod). Off unless VIDEO_ANALYSIS_ENABLED is "true". VIDEO_ANALYSIS_FOR:
+          # "lawyers" (the default when unset) or "everyone".
+          VIDEO_ANALYSIS_ENABLED: ${{ vars.VIDEO_ANALYSIS_ENABLED }}
+          VIDEO_ANALYSIS_FOR: ${{ vars.VIDEO_ANALYSIS_FOR }}
         run: |
           set -euo pipefail
           umask 077
@@ -358,6 +363,19 @@ jobs:
           do
             add "$name" "$(printenv "$name" || true)"
           done
+
+          # Video analysis: the prod-video-analysis stack's queues and MediaConvert role, worked
+          # out from the stack's fixed names. Not read from a variable: the UK deploy shares this
+          # GitHub environment and needs its own stack's role.
+          if [ "${VIDEO_ANALYSIS_ENABLED:-}" = true ]; then
+            printf 'VIDEO_ANALYSIS_QUEUE_URL=https://sqs.%s.amazonaws.com/%s/prod-video-analysis\n' \
+              '${{ env.AWS_REGION }}' '${{ env.ACCOUNT_ID }}' >> env.tmp
+            printf 'VIDEO_ANALYSIS_DLQ_URL=https://sqs.%s.amazonaws.com/%s/prod-video-analysis-dlq\n' \
+              '${{ env.AWS_REGION }}' '${{ env.ACCOUNT_ID }}' >> env.tmp
+            printf 'MEDIACONVERT_ROLE_ARN=arn:aws:iam::%s:role/prod-video-analysis-mediaconvert\n' \
+              '${{ env.ACCOUNT_ID }}' >> env.tmp
+          fi
+          add VIDEO_ANALYSIS_FOR "${VIDEO_ANALYSIS_FOR:-}"
 
           # A provider set to "stripe" needs all three forhu-payment values: refuse to
           # deploy without them rather than start an API whose every payment fails.

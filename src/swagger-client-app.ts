@@ -148,6 +148,7 @@ const clientCase = {
     ukJurisdiction: { type: "string", enum: [...UK_JURISDICTIONS], nullable: true, description: "Null: not known yet, or an older case marked outside the UK (see outsideUk)" },
     outsideUk: { type: "boolean", description: "True only on an older case, from when \"outside the UK\" could be picked; it can no longer be set. False with a null ukJurisdiction: not known yet, so ask" },
     where: { type: "string", description: "Town or city, free text" },
+    region: { type: "string", nullable: true, description: "Off the UK site, the region or province the client gave for the case (\"Rizal\", \"Gyeonggi-do\"), apart from the town; read from the story, not editable. Null when not given, and always on the UK site, where ukJurisdiction is the region" },
     notes: { type: "string", description: "What happened and what the client wants, in their words" },
     side: { type: "string", enum: ["CLAIMANT", "RESPONDENT"], nullable: true },
     others: {
@@ -178,6 +179,11 @@ const clientCaseListItem = {
     {
       type: "object",
       properties: {
+        otherSide: {
+          type: "array",
+          items: { type: "string" },
+          description: "When others is empty, the other side the case's overview names (people or organisations), for the case card. Empty when others has anyone, or the overview names nobody",
+        },
         progress: {
           type: "object",
           description:

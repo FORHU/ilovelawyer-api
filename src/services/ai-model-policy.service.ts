@@ -6,18 +6,23 @@ import { type TenantCode } from "../types/tenant-code";
 import HttpError from "../utils/http-error";
 import { tierModelOptions } from "../constants/tier-model.constants";
 import PushSvc from "./push.service";
+import { VIDEO_MODEL } from "../constants/video-analysis.constants";
 
 export const OPENAI_MODELS = [
   "gpt-5.6-luna", "gpt-6-luna", "gpt-5.6-terra", "gpt-6.1-terra", "gpt-6-astra",
   "gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol",
 ];
-const MODELS = [...OPENAI_MODELS, ...DEEPSEEK_MODELS];
+/** OpenAI models an admin may approve that are not approved by default (a tenant with no policy
+ * row gets OPENAI_MODELS). gpt-6.3-astra is here for video analysis, which never reads this policy
+ * (VIDEO_MODEL is a hard constant); listing it only lets an admin approve it for chat later. */
+export const OPT_IN_OPENAI_MODELS = [VIDEO_MODEL];
+const MODELS = [...OPENAI_MODELS, ...OPT_IN_OPENAI_MODELS, ...DEEPSEEK_MODELS];
 const KEY = "ai.approvedModels";
 export type { Audience };
 interface Policy { clients: string[]; lawyers: string[] }
 
 export function validatePolicy(tenant: TenantCode, value: unknown): Policy {
-  const models = Joi.array().items(Joi.string().valid(...((tenant === "KR" || tenant === "UK") ? OPENAI_MODELS : MODELS)))
+  const models = Joi.array().items(Joi.string().valid(...((tenant === "KR" || tenant === "UK") ? [...OPENAI_MODELS, ...OPT_IN_OPENAI_MODELS] : MODELS)))
     .unique().has(Joi.valid("gpt-5.6-luna")).required();
   const result = Joi.object({ clients: models, lawyers: models }).required().validate(value, { convert: false });
   if (result.error) throw new HttpError(`Invalid model policy: ${result.error.message}`, 400);
