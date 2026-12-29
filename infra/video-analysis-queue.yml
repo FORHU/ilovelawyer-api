@@ -160,6 +160,10 @@ Resources:
   MediaConvertRole:
     Type: AWS::IAM::Role
     Properties:
+      # A fixed name, so the production deploys can write MEDIACONVERT_ROLE_ARN themselves
+      # (arn:aws:iam::<account>:role/<Env>-video-analysis-mediaconvert). Renaming a role replaces
+      # it: a stack made before this name was added gets a new role on its next update.
+      RoleName: !Sub "${Env}-video-analysis-mediaconvert"
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
