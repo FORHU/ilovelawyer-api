@@ -60,6 +60,9 @@ function sleep(ms: number) {
 export interface CaseDocumentGrounding {
   caseDocumentIds: string[];
   caseDocumentChunkIds?: string[];
+  /** false: never inline the whole case (fullTextsFor) for this call, for a caller whose prompt
+   * already carries the excerpt pack (see PANE_FULL_TEXT_INLINE). Default: inline when it fits. */
+  inlineFullText?: boolean;
 }
 
 // As many chunks as findRelevantByDocument's default, for the keyword fallback below.
@@ -948,7 +951,7 @@ function streamChatWonderMessageOnce(
         .then(async ([chunkIds, manifest]) => {
           // Before the payload goes out: Chat Wonder may call back for these ids at once.
           await registerTurnDocuments(resolved?.caseDocumentIds ?? []);
-          const fullTexts = resolved ? await fullTextsFor(resolved.caseDocumentIds, manifest) : [];
+          const fullTexts = resolved && resolved.inlineFullText !== false ? await fullTextsFor(resolved.caseDocumentIds, manifest) : [];
           inlinedCaseDocumentIds = fullTexts.map((t) => t.id);
           const payload: {
             type: string;

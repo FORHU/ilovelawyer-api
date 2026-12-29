@@ -1,4 +1,5 @@
 import CaseAccess from "../utils/case-access";
+import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import CaseAuthorityRepo from "../repositories/case-authority.repository";
 import CaseFindingRepo from "../repositories/case-finding.repository";
 import DocumentRepo from "../repositories/document.repository";
@@ -75,7 +76,7 @@ export default class CaseAuthorityAiSvc {
       const prompt = `${buildAuthoritySuggestionPrompt(grounds, tenantCode, ukJurisdiction)}${
         pack.text ? `\n${wrapExtractedText("The facts of the case, for context only.", pack.text)}\n` : ""
       }`;
-      const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds };
+      const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
       const trace = newTraceRun("caseFindings", caseId);
       const sessionId = await getChatWonderSessionId();
       const result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });

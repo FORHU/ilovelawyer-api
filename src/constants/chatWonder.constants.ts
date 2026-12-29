@@ -26,6 +26,14 @@ export const CHAT_WONDER_VISION_TIMEOUT_MS = 20_000;
  * complete document (Brackenmoor benchmark, D01 §25 / D20.3). 200k chars ≈ 50k tokens, under
  * chat-wonder's CASE_DOCUMENT_TOKEN_BUDGET. Larger bundles fall back to on-demand fetches. */
 export const CASE_FULL_TEXT_INLINE_CHARS = Number(process.env.CASE_FULL_TEXT_INLINE_CHARS || 200_000);
+/** Whether the Legal Terminal's grounded pane calls (case strategy, legal issues, Law & Precedent,
+ * case reconstruction, missing evidence, case mind map) also get the whole case inlined as above.
+ * Their prompts already carry the excerpt pack (buildFactExcerptPack, up to 42k chars), so the
+ * whole case is a second copy of the same documents: up to ~50k more input tokens per call. On
+ * (the default) keeps today's behaviour; "false" sends the excerpt pack and the manifest only,
+ * with get_case_document still available. Lawyer chat is not affected. Compare pane output on a
+ * test case with it off before turning it off in production. */
+export const PANE_FULL_TEXT_INLINE = process.env.PANE_FULL_TEXT_INLINE !== "false";
 /** Benchmark-only: skip pgvector ranking and do not send case_document_chunk_ids, so
  * chat-wonder's get_case_document BM25 truncation path can run. Default off. */
 export const OMIT_EMBEDDING_RANKING = process.env.OMIT_EMBEDDING_RANKING === "true";
