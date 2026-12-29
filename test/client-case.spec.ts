@@ -272,7 +272,7 @@ describe("Client app cases", () => {
       expect(dto.areas).to.deep.equal([{ code: "EMPLOYMENT", name: "Employment" }]);
       expect(dto.others).to.deep.equal([{ id: "p1", name: "Acme Ltd", role: "Opposing party" }]);
       expect(dto.documents).to.deep.equal([
-        { category: null, folderId: null, folderName: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null, failureReason: null, note: null, noteBy: null, id: "d1", name: "Contract.pdf", status: "READY", syncStatus: "done", size: null, uploadedAt: new Date("2026-10-20"), createdAt: new Date("2026-10-20") },
+        { category: null, folderId: null, folderName: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null, failureReason: null, note: null, noteBy: null, question: null, id: "d1", name: "Contract.pdf", status: "READY", syncStatus: "done", size: null, uploadedAt: new Date("2026-10-20"), createdAt: new Date("2026-10-20") },
       ]);
     });
 
@@ -812,6 +812,7 @@ describe("Client app cases", () => {
       "POST /cases/:caseId/evidence/drafts/:draftId/uploaded",
       "GET /cases/:caseId/evidence/drafts/:draftId/url",
       "PATCH /cases/:caseId/evidence/drafts/:draftId/note",
+      "PUT /cases/:caseId/evidence/drafts/:draftId/answer",
       "POST /cases/:caseId/evidence/drafts/:draftId/confirm",
       "DELETE /cases/:caseId/evidence/drafts/:draftId",
       "GET /cases/:caseId/evidence-suggestions",

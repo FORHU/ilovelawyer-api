@@ -8,10 +8,20 @@ import { firmScope } from "../utils/workspace";
 import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
 import SecurityAuditSvc from "./security-audit.service";
 import DocumentSvc, { type EvidenceDraftFields } from "./document.service";
+import { openEvidenceQuestion, sealEvidenceQuestion, suggestEvidenceQuestion } from "./evidence-question.service";
+import { questionFields } from "../utils/evidence-question-plan";
 
 type Source = EvidenceDraftFields["evidenceSource"];
 type FileMetadata = { filename: string; contentType: string; fileSize: number };
 const unavailable = () => new HttpError("Pending evidence not found", 404);
+
+type GrantRow = { evidenceDraftId: string | null; filename: string; evidenceSource: string | null; evidenceSuggestionId: string | null;
+  pendingDateSuggestion: string | null; pendingClientNote: string | null; pendingQuestion: string | null };
+/** A waiting file as the evidence step shows it: its dates, note, and the AI's question (B4). */
+function view(g: GrantRow) {
+  return { ...dateSuggestionFields(g.pendingDateSuggestion), ...questionFields(openEvidenceQuestion(g.pendingQuestion)), id: g.evidenceDraftId!,
+    name: g.filename, source: g.evidenceSource, suggestionId: g.evidenceSuggestionId, note: openDocumentNote(g.pendingClientNote) };
+}
 
 export default class ClientEvidenceDraftSvc {
   static async start(workspace: ClientWorkspace, userId: string, caseId: string, file: FileMetadata, source: Source, suggestionId?: string) {
@@ -30,22 +40,40 @@ export default class ClientEvidenceDraftSvc {
     if (!grant) {
       // Another tab may already have confirmed the grant whose acknowledgement was interrupted.
       const saved = await prisma.document.findFirst({ where: { userId, caseId, evidenceDraftId: id },
-        select: { name: true, evidenceSource: true, evidenceSuggestionId: true, clientNote: true } });
-      if (saved) return { ...dateSuggestionFields(null), id, name: saved.name, source: saved.evidenceSource, suggestionId: saved.evidenceSuggestionId, note: openDocumentNote(saved.clientNote) };
+        select: { name: true, evidenceSource: true, evidenceSuggestionId: true, clientNote: true, evidenceQuestion: true } });
+      if (saved) return { ...dateSuggestionFields(null), ...questionFields(openEvidenceQuestion(saved.evidenceQuestion)), id, name: saved.name,
+        source: saved.evidenceSource, suggestionId: saved.evidenceSuggestionId, note: openDocumentNote(saved.clientNote) };
       throw new HttpError("Pending evidence not found", 404, "EVIDENCE_DRAFT_UNAVAILABLE");
     }
     await getObjectHead(grant.key, 1);
     // The PUT link expires after an hour. Give a reviewed upload a day for the Done action.
     if (!(await prisma.documentUploadGrant.updateMany({ where, data: { uploadedAt: new Date(), expiresAt: new Date(Date.now() + 86_400_000) } })).count) throw unavailable();
     void suggestEvidenceDate(workspace,userId,caseId,grant);
-    return { ...dateSuggestionFields(grant.pendingDateSuggestion), id, name: grant.filename, source: grant.evidenceSource, suggestionId: grant.evidenceSuggestionId, note: openDocumentNote(grant.pendingClientNote) };
+    void suggestEvidenceQuestion(workspace, userId, caseId, grant);
+    return view(grant);
   }
 
   static async list(workspace: ClientWorkspace, userId: string, caseId: string) {
     await ClientCaseSvc.load(workspace, caseId);
     const rows = await prisma.documentUploadGrant.findMany({ where: { userId, caseId, evidenceDraftId: { not: null },
       uploadedAt: { not: null }, cancelledAt: null, expiresAt: { gt: new Date() } }, orderBy: [{ uploadedAt: "asc" }, { key: "asc" }] });
-    return rows.map(g => ({ ...dateSuggestionFields(g.pendingDateSuggestion), id: g.evidenceDraftId!, name: g.filename, source: g.evidenceSource, suggestionId: g.evidenceSuggestionId, note: openDocumentNote(g.pendingClientNote) }));
+    return rows.map(view);
+  }
+
+  /** The client's tap answer to the question about a waiting file (one of the answers it offered),
+   * or null to take it back. 404 when the file is gone or has no question (yet). */
+  static async answer(workspace: ClientWorkspace, userId: string, caseId: string, id: string, answer: string | null) {
+    await ClientCaseSvc.load(workspace, caseId);
+    const where = { userId, caseId, evidenceDraftId: id, cancelledAt: null, uploadedAt: { not: null }, expiresAt: { gt: new Date() } };
+    const grant = await prisma.documentUploadGrant.findFirst({ where, select: { pendingQuestion: true } });
+    const question = openEvidenceQuestion(grant?.pendingQuestion);
+    if (!grant || !question) throw new HttpError("This file has no question to answer", 404, "EVIDENCE_QUESTION_UNAVAILABLE");
+    if (answer !== null && !question.answers.includes(answer)) throw new HttpError("Pick one of the answers offered", 400, "EVIDENCE_ANSWER_INVALID");
+    // Only over the question just read: the AI never writes a second one, so this guards a removed file.
+    const updated = await prisma.documentUploadGrant.updateMany({ where: { ...where, pendingQuestion: grant.pendingQuestion },
+      data: { pendingQuestion: sealEvidenceQuestion({ ...question, answer }) } });
+    if (!updated.count) throw unavailable();
+    return questionFields({ ...question, answer });
   }
 
   static async url(workspace: ClientWorkspace, userId: string, caseId: string, id: string) {

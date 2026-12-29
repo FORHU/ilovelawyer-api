@@ -272,6 +272,11 @@ model DocumentUploadGrant {
   pendingDateSuggestion String? @db.Text
   dateReviewStartedAt DateTime?
   pendingClientNote String? @db.Text
+  // The AI's question about the waiting file, its tap answers, the answer the client picked and a
+  // one-line description (evidence-question.service.ts). Sealed with Document.evidenceQuestion's
+  // label, so confirmation moves the ciphertext as it is.
+  pendingQuestion String? @db.Text
+  questionStartedAt DateTime?
   evidenceDraftId String? @unique
   evidenceSource String?
   evidenceSuggestionId String?
@@ -2429,6 +2434,10 @@ model Document {
   noteDisposition      String?
   noteSuggestionDecision String?
   noteRevision         Int                 @default(0)
+  // The question the AI asked about the file while it waited to be added, with the client's tap
+  // answer (evidence-question.service.ts). Kept beside the note; sealed with the intake key (label
+  // "Document.evidenceQuestion").
+  evidenceQuestion     String?             @db.Text
   // Archiving is a pure visibility flag, same as Case.status — an ARCHIVED document stays fully
   // intact (chunks, RAG grounding, metadata, relationships) and is only hidden from the active
   // document view by default. See DocumentRepo.list's status param and DocumentRepo.setStatus.

@@ -1459,6 +1459,28 @@ export const clientAppPaths: Paths = {
         404: err("Case or active evidence draft not found") },
     },
   },
+  "/client/cases/{caseId}/evidence/drafts/{id}/answer": {
+    put: {
+      tags: [TAG], security, summary: "Answer the AI's question about a staged file",
+      description:
+        "Once a staged file is uploaded, the AI may ask one question about it with two or three answers to tap; the drafts list shows it as " +
+        "`question` ({text, answers, answer}) with `aiDescription`, a line on what the file appears to be. The answer must be one of `answers`; " +
+        "null takes it back. Adding the file to the case keeps the question and answer on the document (its `question`).",
+      parameters: [caseId, { name: "id", in: "path", required: true, schema: { type: "string" } }],
+      requestBody: { required: true, content: json({ type: "object", required: ["answer"], properties: {
+        answer: { type: "string", maxLength: 40, nullable: true },
+      } }) },
+      responses: {
+        200: { description: "The question with its answer", content: json({ type: "object", properties: {
+          question: { type: "object", properties: { text: { type: "string" }, answers: { type: "array", items: { type: "string" } },
+            answer: { type: "string", nullable: true } } },
+          aiDescription: { type: "string", nullable: true },
+        } }) },
+        400: err("EVIDENCE_ANSWER_INVALID: not one of the answers offered"),
+        404: err("Case or active evidence draft not found, or EVIDENCE_QUESTION_UNAVAILABLE: it has no question"),
+      },
+    },
+  },
   "/client/cases/{caseId}/documents/{documentId}/note": {
     patch: {
       tags: [TAG],

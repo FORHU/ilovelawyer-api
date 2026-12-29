@@ -207,6 +207,7 @@ describe("Client document actions", () => {
         failureReason: null,
         note: null,
         noteBy: null,
+        question: null,
         category: null,
         folderId: null,
         folderName: null,
@@ -247,8 +248,8 @@ describe("Client document actions", () => {
       const ph = await ClientCaseSvc.get({ ...workspace, tenantCode: "PH" }, "case-1");
       expect(ph.documents[0]).not.to.have.property("noteReview");
       expect(dto.documents).to.deep.equal([
-        { id: "d1", name: "Payslip.pdf", status: "READY", syncStatus: "done", size: 2048, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null, category: null, folderId: null, folderName: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null },
-        { id: "d2", name: "Letter.pdf", status: "PENDING", syncStatus: "processing", size: null, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null, category: null, folderId: null, folderName: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null },
+        { id: "d1", name: "Payslip.pdf", status: "READY", syncStatus: "done", size: 2048, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null, question: null, category: null, folderId: null, folderName: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null },
+        { id: "d2", name: "Letter.pdf", status: "PENDING", syncStatus: "processing", size: null, uploadedAt, createdAt: uploadedAt, failureReason: null, note: null, noteBy: null, question: null, category: null, folderId: null, folderName: null, documentType: null, evidenceSuggestionId: null, evidenceSource: null },
       ]);
     });
   });

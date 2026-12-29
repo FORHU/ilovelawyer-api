@@ -15,6 +15,7 @@ import {
 } from "../constants/client-case.constants";
 import { CLIENT_SIDES, PARTY_NAME_MAX_LENGTH, UK_JURISDICTIONS } from "./case.validation";
 import { MESSAGE_SCOPE_KINDS } from "../utils/message-scope";
+import { ANSWER_MAX_CHARS } from "../utils/evidence-question-plan";
 
 const referenceFields = {
   label: Joi.string().trim().min(1).max(240),
@@ -121,6 +122,12 @@ export const sendClientMessageSchema = Joi.object({
       otherwise: Joi.forbidden(),
     }),
   }).optional(),
+});
+
+/** The client's tap answer to the AI's question about a waiting file; null takes it back. Checked
+ * against the answers offered in ClientEvidenceDraftSvc.answer. */
+export const evidenceAnswerSchema = Joi.object({
+  answer: Joi.string().trim().min(1).max(ANSWER_MAX_CHARS).allow(null).required(),
 });
 
 export const startClientStorySchema = Joi.object({

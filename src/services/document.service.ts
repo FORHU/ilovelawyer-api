@@ -286,9 +286,11 @@ export default class DocumentSvc {
       const file = await tx.file.create({ data: { filename: verified.name, fileUrl: s3UrlForKey(verified.key), s3Key: verified.key } });
       // The grant row is locked by checkUploads above. A successful concurrent note edit is
       // included, and a later edit sees a consumed grant. Existing drafts have no client note.
-      const grant = draft ? await tx.documentUploadGrant.findUniqueOrThrow({ where: { key: data.key }, select: { pendingClientNote: true } }) : null;
+      const grant = draft ? await tx.documentUploadGrant.findUniqueOrThrow({ where: { key: data.key }, select: { pendingClientNote: true, pendingQuestion: true } }) : null;
       const note = grant?.pendingClientNote;
-      const noteFields = note == null ? {} : { clientNote: note || null, clientNoteBy: "CLIENT" as const };
+      // The AI's question about the file and the client's tap answer stay beside the note, sealed as they were.
+      const noteFields = { ...(note == null ? {} : { clientNote: note || null, clientNoteBy: "CLIENT" as const }),
+        ...(grant?.pendingQuestion && { evidenceQuestion: grant.pendingQuestion }) };
       const {timelineEvents,...documentFields}=draft ?? {};
       // A client upload into a named folder (the old flat-folder flow the mobile app uses): the
       // case's top-level folder of that name, made for it if missing (client upload parity, phase 2).

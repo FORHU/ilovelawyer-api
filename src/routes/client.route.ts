@@ -187,6 +187,7 @@ router.post("/cases/:caseId/evidence/drafts", asyncHandler(ClientCaseCtrl.startE
 router.post("/cases/:caseId/evidence/drafts/:draftId/uploaded", asyncHandler(ClientCaseCtrl.uploadedEvidenceDraft));
 router.get("/cases/:caseId/evidence/drafts/:draftId/url", asyncHandler(ClientCaseCtrl.evidenceDraftUrl));
 router.patch("/cases/:caseId/evidence/drafts/:draftId/note", asyncHandler(ClientCaseCtrl.setEvidenceDraftNote));
+router.put("/cases/:caseId/evidence/drafts/:draftId/answer", asyncHandler(ClientCaseCtrl.answerEvidenceDraft));
 router.post("/cases/:caseId/evidence/drafts/:draftId/confirm", asyncHandler(ClientCaseCtrl.confirmEvidenceDraft));
 router.delete("/cases/:caseId/evidence/drafts/:draftId", asyncHandler(ClientCaseCtrl.removeEvidenceDraft));
 router.get("/cases/:caseId/evidence-suggestions", asyncHandler(ClientCaseCtrl.evidence));

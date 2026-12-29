@@ -40,6 +40,7 @@ import {
   presignClientDocumentSchema,
   presignVoiceMessageSchema,
   sendClientMessageSchema,
+  evidenceAnswerSchema,
   sendVoiceMessageSchema,
   chooseLawyerSchema,
   startClientStorySchema,
@@ -280,6 +281,11 @@ export default class ClientCaseCtrl {
     const { note } = validate<{ note: string }>(documentNoteSchema, req.body);
     await ClientEvidenceDraftSvc.setNote(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId, note);
     res.sendStatus(204);
+  }
+
+  static async answerEvidenceDraft(req: Request, res: Response) {
+    const { answer } = validate<{ answer: string | null }>(evidenceAnswerSchema, req.body);
+    res.json(await ClientEvidenceDraftSvc.answer(clientWorkspaceOf(req), req.user.userId, req.params.caseId, req.params.draftId, answer));
   }
 
   static async confirmEvidenceDraft(req: Request, res: Response) {

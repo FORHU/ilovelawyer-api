@@ -54,6 +54,8 @@ import { supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
 import { defaultCaseLanguage } from "../utils/case-analysis-language";
 import { caseFilingReviews } from "./client-filing-audit.service";
 import { narrowingScope, type MessageScope } from "../utils/message-scope";
+import { openEvidenceQuestion } from "./evidence-question.service";
+import { questionFields } from "../utils/evidence-question-plan";
 
 type EngagedLawyer = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>;
 
@@ -148,6 +150,7 @@ export function toDocumentDto(d: {
   createdAt: Date;
   clientNote?: string | null;
   clientNoteBy?: DocumentNoteAuthor | null;
+  evidenceQuestion?: string | null;
 }, tenantCode: TenantCode) {
   return {
     // The evidence step's note on it: drafted by the AI ("AI") until the client writes their own
@@ -163,6 +166,8 @@ export function toDocumentDto(d: {
     evidenceSource: d.evidenceSource ?? null,
     note: openDocumentNote(d.clientNote),
     noteBy: d.clientNoteBy ?? null,
+    // The AI's question asked while the file waited to be added, with the client's tap answer (B4).
+    question: questionFields(openEvidenceQuestion(d.evidenceQuestion)).question,
     ...(tenantCode === "KR" && { noteReview: noteReviewOf(d) }),
     id: d.id,
     name: d.name,
