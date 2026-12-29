@@ -20,6 +20,7 @@ import { extractCaseFindings } from "../utils/case-finding-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import FindingJevSvc from "./finding-jev.service";
+import CaseAuthorityAiSvc from "./case-authority-ai.service";
 import logger from "../utils/logger";
 
 // A findings run that failed this recently isn't retried on open — a case whose documents keep
@@ -204,11 +205,18 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     const rows = await FindingJevSvc.verifyParsed(caseId, batch);
     logger.info("Case findings verified", { caseId, only: only ?? null, jevChecked: rows.filter((r) => r.jev !== undefined).length });
     await assertCaseRefreshCurrent(caseId);
-    if (only) return CaseFindingRepo.replaceAiFindings(caseId, rows, only);
+    if (only) {
+      const saved = await CaseFindingRepo.replaceAiFindings(caseId, rows, only);
+      // Law & Precedent's authorities are pinned to the legal issues, so they follow them.
+      if (only === "LEGAL_ISSUE") await CaseAuthorityAiSvc.suggestForGrounds(caseId);
+      return saved;
+    }
     const saved = await CaseFindingRepo.replaceAiFindings(caseId, rows);
     // Only a parsed, saved batch counts as current — an unparseable reply leaves the case outdated
     // so the next load (after OUTDATED_RETRY_AFTER_MS) tries again.
     await CaseRepo.setFindingsFormatVersion(caseId, FINDINGS_FORMAT_VERSION);
+    // Never throws, so a failed suggestion run leaves the findings saved and current.
+    await CaseAuthorityAiSvc.suggestForGrounds(caseId);
     return saved;
   }
 }

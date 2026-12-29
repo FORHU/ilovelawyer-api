@@ -57,6 +57,18 @@ export default class CaseAuthorityRepo {
     return count > 0;
   }
 
+  /** Swaps the case's AI-suggested authorities for `rows` in one transaction. The lawyer's own
+   * (MANUAL) authorities are never touched. */
+  static async replaceAiAuthorities(caseId: string, rows: Omit<CaseAuthorityInput, "source">[]) {
+    return prisma.$transaction(async (tx) => {
+      await tx.caseAuthority.deleteMany({ where: { caseId, source: "AI" } });
+      if (rows.length) {
+        await tx.caseAuthority.createMany({ data: rows.map((row) => ({ ...row, caseId, source: "AI" as const })) });
+      }
+      return tx.caseAuthority.findMany({ where: { caseId }, orderBy: { createdAt: "asc" } });
+    });
+  }
+
   /** A ground is a LEGAL_ISSUE finding on the same case — anything else must not be linkable.
    * Returns its label (what Jev reads as the ground), or null when it isn't one. */
   static async findGroundLabel(findingId: string, caseId: string) {
