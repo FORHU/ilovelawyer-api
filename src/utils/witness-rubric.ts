@@ -27,6 +27,9 @@ export type FactorAnswers = Partial<Record<FactorKey, string | null>>;
 /** Without these two the score would rest on too little to mean anything. */
 const REQUIRED_FACTORS: FactorKey[] = ["A", "D"];
 const MIN_ASSESSABLE_POINTS = 60;
+/** Below this many assessable points (A and D together are worth 35) no number is given at all:
+ * one or two answered factors turn into a 0 or a 100 that reads as a verdict on the witness. */
+const MIN_PROVISIONAL_POINTS = 35;
 
 export type CredibilityBand = "HIGH" | "MODERATE" | "LOW" | "WEAK";
 const BANDS: { min: number; band: CredibilityBand }[] = [
@@ -96,8 +99,9 @@ export function scoreWitness(answers: FactorAnswers, statementReceived: boolean)
 
   // A thin record still gets a number — what the assessable factors show — but it stays provisional:
   // `insufficientReason` is kept, and no band is given, so the suggested status doesn't lean on it.
-  // Null only when not a single factor could be assessed.
-  const score = assessable > 0 ? Math.round((earned / assessable) * 100) : null;
+  // Null when fewer than MIN_PROVISIONAL_POINTS could be assessed: a 0 or 100 from 10 points of 100
+  // says nothing about the witness, and the panel then shows "Not enough data to score".
+  const score = assessable >= MIN_PROVISIONAL_POINTS ? Math.round((earned / assessable) * 100) : null;
   const band = score === null || insufficientReason ? null : bandFor(score);
 
   const flags: WitnessFlag[] = [];

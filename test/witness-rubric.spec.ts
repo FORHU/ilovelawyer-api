@@ -47,6 +47,25 @@ describe("witness rubric", () => {
     expect(r.suggestedStatus).to.equal("OUTSTANDING");
   });
 
+  it("gives no score when fewer than 35 points are assessable", () => {
+    // Only B (10) and C (10) answered: a 0 or a 100 from these would read as a verdict.
+    const low = scoreWitness({ B: "VAGUE", C: "OVER_YEAR" }, true);
+    expect(low.assessable).to.equal(20);
+    expect(low.score).to.equal(null);
+    expect(low.band).to.equal(null);
+    expect(low.insufficientReason).to.contain("could not be assessed");
+    expect(low.suggestedStatus).to.equal("OUTSTANDING");
+    const high = scoreWitness({ B: "SPECIFIC" }, true);
+    expect(high.score).to.equal(null);
+  });
+
+  it("still gives a provisional score at 35 assessable points", () => {
+    const r = scoreWitness({ A: "OWN", D: "MATERIAL" }, true);
+    expect(r.assessable).to.equal(35);
+    expect(r.score).to.equal(57);
+    expect(r.band).to.equal(null);
+  });
+
   it("gives no score when no factor is assessable", () => {
     const r = scoreWitness({}, true);
     expect(r.score).to.equal(null);
