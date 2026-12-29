@@ -132,7 +132,7 @@ export default class AdminCtrl {
   }
 
   static async blockUser(req: Request, res: Response) {
-    const user = await AdminSvc.block(req.params.id);
+    const user = await AdminSvc.block(req.params.id, req.user.userId);
     return res.status(200).json(user);
   }
 
