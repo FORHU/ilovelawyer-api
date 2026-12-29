@@ -225,8 +225,9 @@ export default class DocumentSvc {
     return checked;
   }
 
-  /** One file's content check (see verifyUploads). Throws an HttpError naming the file when its
-   * bytes are missing, don't match its extension, or a HEIC photo can't be converted. */
+  /** One file's content check (see verifyUploads). Throws an HttpError naming the file when it is
+   * empty (400 EMPTY_FILE), its bytes are missing (409, the apps retry), they don't match its
+   * extension, or a HEIC photo can't be converted. */
   private static async verifyUpload<T extends { key: string; name: string; contentType?: string; fileSize?: number }>(item: T): Promise<T> {
     // A 0-byte file (often a cloud placeholder that was never downloaded) uploads fine, but S3
     // refuses any byte range of an empty object (416), which read as "not uploaded yet, retry".
