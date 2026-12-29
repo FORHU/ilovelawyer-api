@@ -179,6 +179,7 @@ const isolated = ["localhost", "127.0.0.1"].includes(url.hostname) && /^\/qa_783
         reasonGiven: [],
         typeOfAction: [],
         venue: null,
+        missing: [],
       },
     };
     await Intake.saveResult(a.caseId, { data: regenerated, fingerprint: "regenerated" }, null);

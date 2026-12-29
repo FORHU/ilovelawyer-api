@@ -3,6 +3,7 @@ import request from "supertest";
 import crypto from "crypto";
 import { describe, it, after } from "mocha";
 import app from "../src/app";
+import { Prisma } from "@prisma/client";
 import prisma from "../src/lib/prisma";
 import { CHAT_WONDER_API_KEY } from "../src/config";
 import ClientCaseSvc from "../src/services/client-case.service";
@@ -96,8 +97,10 @@ describe("PATCH /api/v1/intake-cases/:caseId", () => {
     const workspace = await ClientCaseSvc.workspaceFor(userId, "Client");
     const empty = await ClientIntakeSvc.get(workspace, caseId);
     const { sourceValidationVersion, ...old } = empty;
+    // A case file is plain JSON, but CaseIntake is an interface with no index signature, so it
+    // reaches Prisma's JSON column through unknown, as the repository's own writes do.
     await prisma.caseClientIntake.create({ data: { caseId, fingerprint: "historical", generatedAt: new Date(1),
-      data: { ...old, summary: "The court charged £912.", facts: [{ id: "old", text: "The court charged £912.", sources: [] }] } } });
+      data: { ...old, summary: "The court charged £912.", facts: [{ id: "old", text: "The court charged £912.", sources: [] }] } as unknown as Prisma.InputJsonValue } });
     const current = await ClientIntakeSvc.get(workspace, caseId);
     expect(current.status).to.equal("STALE");
     expect(current.facts).to.be.empty;
@@ -105,7 +108,7 @@ describe("PATCH /api/v1/intake-cases/:caseId", () => {
     const timeline = (await import("../src/services/client-timeline.service")).default;
     await prisma.caseClientIntake.update({ where: { caseId }, data: { data: {
       ...old, timeline: [{ id: "superseded", text: "The court charged £912." }],
-    } } });
+    } as unknown as Prisma.InputJsonValue } });
     const promotion = await timeline.add(workspace, caseId, crypto.randomUUID(), {
       title: "Review", date: null, datePrecision: "UNKNOWN", approximate: false, disputed: false, people: [], links: [], explanation: "",
     }, "superseded").catch(err => err.code);

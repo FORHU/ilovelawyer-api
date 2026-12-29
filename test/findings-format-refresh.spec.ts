@@ -11,7 +11,6 @@ import AiGenerationQueue from "../src/queues/ai-generation.queue";
 import CaseAccess from "../src/utils/case-access";
 import HttpError from "../src/utils/http-error";
 import { FINDINGS_FORMAT_VERSION } from "../src/constants";
-import CaseAccess from "../src/utils/case-access";
 import ConsentSvc from "../src/services/consent.service";
 
 describe("CaseFindingAiSvc.scheduleIfOutdated", () => {
