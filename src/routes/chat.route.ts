@@ -4,6 +4,7 @@ import requireConsent from "../middleware/require-consent.middleware";
 import { blockTrialWrites, trialMessageLimit } from "../middleware/trial.middleware";
 import { consultationSpendLimit } from "../middleware/account-spend-limit.middleware";
 import validSession from "../middleware/valid-session.middleware";
+import requireLawyer from "../middleware/require-lawyer.middleware";
 import { resolveOrganizationAllowingGuests } from "../middleware/resolve-organization.middleware";
 import { consultationCaseOf, guestItemNeedsCase, guestListNeedsCase, guestRefused } from "../middleware/guest-case-items.middleware";
 import ChatCtrl from "../controllers/chat.controller";
@@ -14,7 +15,7 @@ const router = express.Router();
 
 // Allows guests: someone a portfolio case was shared with reads its consultations (never a
 // standalone one, and never writes — see the middleware).
-router.use(validSession, asyncHandler(resolveOrganizationAllowingGuests));
+router.use(validSession, asyncHandler(requireLawyer), asyncHandler(resolveOrganizationAllowingGuests));
 router.param("consultationId", guestItemNeedsCase(consultationCaseOf));
 router.use("/invites", guestRefused);
 

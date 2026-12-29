@@ -29,8 +29,8 @@ describe("Citation check — update and delete", () => {
   };
 
   before(async () => {
-    await prisma.user.create({ data: { id: userA, email: `cite-upd-a-${userA}@example.com`, username: `cite-upd-a-${userA}` } });
-    await prisma.user.create({ data: { id: userB, email: `cite-upd-b-${userB}@example.com`, username: `cite-upd-b-${userB}` } });
+    await prisma.user.create({ data: { role: "LAWYER", id: userA, email: `cite-upd-a-${userA}@example.com`, username: `cite-upd-a-${userA}` } });
+    await prisma.user.create({ data: { role: "LAWYER", id: userB, email: `cite-upd-b-${userB}@example.com`, username: `cite-upd-b-${userB}` } });
 
     const phTenant = await prisma.tenant.upsert({ where: { code: "PH" }, update: {}, create: { code: "PH", name: "Philippines" } });
 

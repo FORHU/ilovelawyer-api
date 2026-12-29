@@ -1,6 +1,7 @@
 import express from "express";
 import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
+import requireLawyer from "../middleware/require-lawyer.middleware";
 import resolveOrganization from "../middleware/resolve-organization.middleware";
 import SavedPromptCtrl from "../controllers/saved-prompt.controller";
 
@@ -8,7 +9,7 @@ import SavedPromptCtrl from "../controllers/saved-prompt.controller";
  * the firm whose shared prompts are listed or written. */
 const router = express.Router();
 
-router.use(validSession, asyncHandler(resolveOrganization));
+router.use(validSession, asyncHandler(requireLawyer), asyncHandler(resolveOrganization));
 
 router.get("/", asyncHandler(SavedPromptCtrl.list));
 router.post("/", asyncHandler(SavedPromptCtrl.create));

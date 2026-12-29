@@ -21,8 +21,8 @@ describe("Tenant + jurisdiction isolation across a PH org and a UK org", () => {
   const caseBId = crypto.randomUUID();
 
   before(async () => {
-    await prisma.user.create({ data: { id: userA, email: `iso-a-${userA}@example.com`, username: `iso-a-${userA}` } });
-    await prisma.user.create({ data: { id: userB, email: `iso-b-${userB}@example.com`, username: `iso-b-${userB}` } });
+    await prisma.user.create({ data: { role: "LAWYER", id: userA, email: `iso-a-${userA}@example.com`, username: `iso-a-${userA}` } });
+    await prisma.user.create({ data: { role: "LAWYER", id: userB, email: `iso-b-${userB}@example.com`, username: `iso-b-${userB}` } });
 
     const phTenant = await prisma.tenant.upsert({ where: { code: "PH" }, update: {}, create: { code: "PH", name: "Philippines" } });
     const ukTenant = await prisma.tenant.upsert({ where: { code: "UK" }, update: {}, create: { code: "UK", name: "United Kingdom" } });

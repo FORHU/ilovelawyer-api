@@ -22,7 +22,7 @@ describe("Organization invites", () => {
   async function makeUser() {
     const userId = crypto.randomUUID();
     await prisma.user.create({
-      data: { id: userId, email: `invite-${userId}@example.com`, username: `invite-${userId}` },
+      data: { role: "LAWYER", id: userId, email: `invite-${userId}@example.com`, username: `invite-${userId}` },
     });
     createdUserIds.push(userId);
     return userId;
