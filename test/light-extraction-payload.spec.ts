@@ -2,11 +2,11 @@
  * for its light extraction mode (one plain model call, no tools); everything else does not. */
 import { expect } from "chai";
 import { after, before, beforeEach, describe, it } from "mocha";
-import { readFileSync } from "node:fs";
 import { AddressInfo } from "net";
 import WebSocket, { WebSocketServer } from "ws";
 import * as config from "../src/config";
-import { streamChatWonderMessage } from "../src/utils/chatWonder";
+import { streamChatWonderMessage, wantsLightExtraction } from "../src/utils/chatWonder";
+import type { TraceSource } from "../src/constants/trace.constants";
 
 describe("Chat Wonder WS payload: light_extraction", () => {
   let server: WebSocketServer;
@@ -42,14 +42,20 @@ describe("Chat Wonder WS payload: light_extraction", () => {
     expect(received[1]).not.to.have.property("light_extraction");
   });
 
-  it("is asked for by the text-only extraction panes, never by a grounded one", () => {
-    const uses = (file: string) => (readFileSync(`src/services/${file}.service.ts`, "utf8").match(/lightExtraction: true/g) ?? []).length;
-    for (const file of ["witness-extract", "claim-extract", "citation-ground", "theory-diff", "witness-scoring"]) expect(uses(file), file).to.equal(2);
-    expect(uses("damages-extract")).to.equal(1);
-    // Scenes and events read their own prompt; the narrative is grounded in the documents.
-    expect(uses("case-reconstruction")).to.equal(4);
-    const narrative = readFileSync("src/services/case-reconstruction.service.ts", "utf8").split("\n").filter((l) => l.includes("undefined, grounding,"));
-    expect(narrative.some((l) => l.includes("lightExtraction"))).to.equal(false);
-    for (const file of ["case-strategy", "case-finding-ai", "missing-evidence-ai", "case-theory", "cross-examination", "red-team"]) expect(uses(file), file).to.equal(0);
+  it("is set for the text-only JSON panes by their trace, never for a grounded call or another pane", async () => {
+    const trace = (source: TraceSource) => ({ source, caseId: "c1", userId: null, turnId: "t1" });
+    for (const source of ["witnessExtract", "claimExtract", "damagesExtract", "citationGround", "theoryDiff", "witnessScoring", "caseScenes", "caseEvents"] as const) {
+      expect(wantsLightExtraction({ trace: trace(source) }), source).to.equal(true);
+    }
+    for (const source of ["caseStrategy", "caseFindings", "caseReconstruction", "caseTheory", "crossExamination", "redTeam"] as const) {
+      expect(wantsLightExtraction({ trace: trace(source) }), source).to.equal(false);
+    }
+    expect(wantsLightExtraction({ trace: trace("witnessExtract") }, ["doc-1"]), "attaches documents").to.equal(false);
+    expect(wantsLightExtraction({ trace: trace("witnessExtract"), lightExtraction: false })).to.equal(false);
+    expect(wantsLightExtraction(undefined)).to.equal(false);
+
+    await streamChatWonderMessage("s3", "Extract the witnesses.", () => {}, undefined, undefined, undefined, "UK", undefined, undefined, undefined,
+      { resolveOnAnswerEnd: true, trace: trace("witnessExtract") });
+    expect(received[0].light_extraction).to.equal(true);
   });
 });

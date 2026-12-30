@@ -12,6 +12,7 @@ import { CHAT_WONDER_API_URL, CHAT_WONDER_WS_URL } from "../config";
 import HttpError from "./http-error";
 import logger from "./logger";
 import TraceCollectorSvc, { TraceRun } from "../services/trace-collector.service";
+import type { TraceSource } from "../constants/trace.constants";
 import { traceRunAnalysisLanguage } from "./case-analysis-language";
 import prisma from "../lib/prisma";
 import { isTenantCode, TenantCode } from "../types/tenant-code";
@@ -53,6 +54,22 @@ import {
   DecisionRecordsPayload,
   TraceStep,
 } from "./response-parser";
+
+/** The panes that send the case text in their own prompt and want a tagged JSON block back: they
+ * ask Chat Wonder for one plain model call (short prompt, no tools, an output cap) instead of the
+ * full legal research agent (Legal Terminal plan, change 9; chat-wonder-v2-api light_extraction.py).
+ * Grounded panes and those that need legal judgment (strategy, findings, theory, cross-examination,
+ * red team) are not here and keep the full agent. */
+export const LIGHT_EXTRACTION_SOURCES: ReadonlySet<TraceSource> = new Set<TraceSource>([
+  "witnessExtract", "claimExtract", "damagesExtract", "citationGround", "theoryDiff", "witnessScoring", "caseScenes", "caseEvents",
+]);
+
+/** Whether a call asks for light extraction: when it says so, or when it is one of those panes'
+ * calls (by its trace) and attaches no case documents, which the full agent would fetch with tools. */
+export function wantsLightExtraction(opts: { lightExtraction?: boolean; trace?: TraceRun } | undefined, caseDocumentIds?: string[]): boolean {
+  if (opts?.lightExtraction !== undefined) return opts.lightExtraction;
+  return !!opts?.trace && LIGHT_EXTRACTION_SOURCES.has(opts.trace.source) && !caseDocumentIds?.length;
+}
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -819,10 +836,8 @@ function streamChatWonderMessageOnce(
     mindMapRequested?: boolean;
     mindMapContext?: string;
     skipLegalVerify?: boolean;
-    /** Sent as `light_extraction`: a JSON pane whose prompt carries everything it reads asks for
-     * one plain model call (short prompt, no tools, an output cap) instead of the full legal
-     * research agent (chat-wonder-v2-api light_extraction.py). A build that doesn't know the
-     * field runs the full agent, as before. */
+    /** Sent as `light_extraction` (see LIGHT_EXTRACTION_SOURCES, which sets it for the text-only
+     * JSON panes). A Chat Wonder build that doesn't know the field runs the full agent, as before. */
     lightExtraction?: boolean;
     /** Sent as `case_damages`: the case's Damages & Remedies model (DamageClaimSvc.chatContext),
      * which chat-wonder's legal personas inject so answers quote the lawyer's own figures. A
@@ -1069,7 +1084,7 @@ function streamChatWonderMessageOnce(
           if (opts?.skipLegalVerify) {
             payload.skip_legal_verify = true;
           }
-          if (opts?.lightExtraction) {
+          if (wantsLightExtraction(opts, resolved?.caseDocumentIds)) {
             payload.light_extraction = true;
           }
           const extras = paneExtras(opts);
