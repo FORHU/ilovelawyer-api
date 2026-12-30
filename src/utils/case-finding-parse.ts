@@ -41,15 +41,38 @@ export interface ParsedCaseFinding {
   burden: BurdenParty | null;
 }
 
-/** `undefined` = no tagged blocks found/parseable at all. Empty array = the model found
- * nothing in every category. Mirrors extractCaseStrategy's shape/behavior. */
-export function extractCaseFindings(text: string): ParsedCaseFinding[] | undefined {
+/** Why a category's block gave no findings to save when it should have been read: the block isn't
+ * in the reply, its body isn't a JSON array, or it is an array whose rows have no usable label
+ * (a field other than "label", say). An empty array is not a problem: the model found nothing. */
+export interface CaseFindingBlockProblem {
+  category: FindingCategory;
+  reason: "missing" | "not_json" | "no_usable_items";
+  /** Length of the block's body, 0 when missing. */
+  chars: number;
+  /** Rows in the array, for no_usable_items. */
+  rows?: number;
+  /** The first row's field names (never its values), for no_usable_items. */
+  keys?: string[];
+}
+
+export interface CaseFindingRead {
+  /** As extractCaseFindings returns it. */
+  findings: ParsedCaseFinding[] | undefined;
+  problems: CaseFindingBlockProblem[];
+}
+
+/** The findings in a reply, and for each category that couldn't be read, why. Callers use the
+ * problems to keep that category's saved rows instead of replacing them with nothing. */
+export function readCaseFindings(text: string): CaseFindingRead {
   const cleaned = stripChatWonderNoise(text);
   const results: ParsedCaseFinding[] = [];
+  const problems: CaseFindingBlockProblem[] = [];
   let anyTagFound = false;
 
   for (const category of Object.keys(TAGS) as FindingCategory[]) {
-    const items = extractItemList(cleaned, TAGS[category]);
+    const block = extractItemList(cleaned, TAGS[category]);
+    if (block.problem) problems.push({ category, ...block.problem });
+    const items = block.items;
     if (items === undefined) continue;
     anyTagFound = true;
     for (const item of items.slice(0, MAX_ITEMS)) {
@@ -60,7 +83,13 @@ export function extractCaseFindings(text: string): ParsedCaseFinding[] | undefin
     }
   }
 
-  return anyTagFound ? results : undefined;
+  return { findings: anyTagFound ? results : undefined, problems };
+}
+
+/** `undefined` = no tagged blocks found/parseable at all. Empty array = the model found
+ * nothing in every category. Mirrors extractCaseStrategy's shape/behavior. */
+export function extractCaseFindings(text: string): ParsedCaseFinding[] | undefined {
+  return readCaseFindings(text).findings;
 }
 
 interface ParsedItem {
@@ -72,23 +101,32 @@ interface ParsedItem {
   burden: BurdenParty | null;
 }
 
-function extractItemList(text: string, tag: string): ParsedItem[] | undefined {
+function extractItemList(
+  text: string,
+  tag: string,
+): { items: ParsedItem[] | undefined; problem?: Omit<CaseFindingBlockProblem, "category"> } {
   const re = new RegExp(`\\[${tag}\\]([\\s\\S]*?)\\[\\/${tag}\\]`, "i");
   const closed = text.match(re);
   let jsonStr = "";
+  let found = false;
   if (closed) {
+    found = true;
     jsonStr = closed[1].trim();
   } else {
     const open = text.match(
       new RegExp(`\\[${tag}\\]([\\s\\S]*?)(?:\\[(?:\\/)?[A-Z_]+\\]|$)`, "i"),
     );
-    if (open) jsonStr = open[1].trim();
+    if (open) {
+      found = true;
+      jsonStr = open[1].trim();
+    }
   }
-  if (!jsonStr) return undefined;
+  if (!found) return { items: undefined, problem: { reason: "missing", chars: 0 } };
+  if (!jsonStr) return { items: undefined, problem: { reason: "not_json", chars: 0 } };
 
   jsonStr = jsonStr.replace(/^```(?:json)?\s*/i, "").replace(/```$/i, "").trim();
   const parsed = parseAiJson(jsonStr);
-  if (!Array.isArray(parsed)) return undefined;
+  if (!Array.isArray(parsed)) return { items: undefined, problem: { reason: "not_json", chars: jsonStr.length } };
 
   const items: ParsedItem[] = [];
   const seen = new Set<string>();
@@ -98,7 +136,12 @@ function extractItemList(text: string, tag: string): ParsedItem[] | undefined {
     seen.add(item.label.toLowerCase());
     items.push(item);
   }
-  return items;
+  if (parsed.length > 0 && items.length === 0) {
+    const first = parsed[0];
+    const keys = first && typeof first === "object" ? Object.keys(first).slice(0, 10) : [typeof first];
+    return { items, problem: { reason: "no_usable_items", chars: jsonStr.length, rows: parsed.length, keys } };
+  }
+  return { items };
 }
 
 function normalizeItem(row: unknown): ParsedItem {
