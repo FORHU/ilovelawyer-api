@@ -1,4 +1,5 @@
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
+import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import { diffRedTeam } from "../utils/case-change-delta";
@@ -195,7 +196,8 @@ export default class RedTeamSvc {
     let result: { content: string };
     try {
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { trace });
-    } catch {
+    } catch (err) {
+      await beforeChatWonderRetry(err);
       sessionId = await getChatWonderSessionId();
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { trace });
     }

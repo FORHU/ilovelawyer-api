@@ -1,4 +1,5 @@
 import ManualEditLog from "./manual-edit-log.service";
+import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import { krAnalysisOutputLanguage } from "../legal/kr/prompts/output-language";
 import { fieldChanges } from "../utils/manual-edit-changes";
@@ -390,7 +391,8 @@ Respond with exactly this fenced block and nothing else:
     let result: { content: string };
     try {
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch {
+    } catch (err) {
+      await beforeChatWonderRetry(err);
       sessionId = await getChatWonderSessionId();
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }

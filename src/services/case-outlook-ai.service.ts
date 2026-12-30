@@ -1,4 +1,5 @@
 import { krAnalysisLocale } from "../legal/kr/prompts/output-language";
+import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import { diffOutlook } from "../utils/case-change-delta";
@@ -125,7 +126,8 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     };
     try {
       payload = await generate();
-    } catch {
+    } catch (err) {
+      await beforeChatWonderRetry(err);
       payload = await generate();
     }
 

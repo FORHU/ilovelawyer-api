@@ -1,4 +1,5 @@
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
+import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
 import ManualEditLog from "./manual-edit-log.service";
 import CaseAccess from "../utils/case-access";
 import CaseSnapshotSvc from "./case-snapshot.service";
@@ -171,7 +172,8 @@ export default class CrossExaminationSvc {
     let result: { content: string };
     try {
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch {
+    } catch (err) {
+      await beforeChatWonderRetry(err);
       sessionId = await getChatWonderSessionId();
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }

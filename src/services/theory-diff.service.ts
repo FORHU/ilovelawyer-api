@@ -1,4 +1,5 @@
 import CaseTheoryRepo from "../repositories/case-theory.repository";
+import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
 import TheoryDiffRepo from "../repositories/theory-diff.repository";
 import EvidenceRepo from "../repositories/evidence.repository";
 import CaseAccess from "../utils/case-access";
@@ -80,7 +81,8 @@ Respond with exactly this fenced block and nothing else:
     let result: { content: string };
     try {
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
-    } catch {
+    } catch (err) {
+      await beforeChatWonderRetry(err);
       sessionId = await getChatWonderSessionId();
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
     }
