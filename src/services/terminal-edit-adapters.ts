@@ -93,6 +93,8 @@ export interface EditField {
   kind: EditFieldKind;
   /** The values an enum field takes. */
   options?: string[];
+  /** How the pane shows those values, where it shows them differently (see TerminalEditAdapter). */
+  shownAs?: Record<string, string>;
   /** Whether the field can be cleared (set to null). */
   nullable: boolean;
 }
@@ -128,6 +130,10 @@ export interface TerminalEditAdapter {
   updateSchema: Joi.ObjectSchema;
   /** Narrows an enum's options beyond the schema (a finding's tags depend on its category). */
   options?: Partial<Record<string, readonly string[]>>;
+  /** How the pane shows an enum's options, where that isn't the option's own name: the Case
+   * Summary shows a key issue's severity as a High, Medium or Low priority. Lets the extractor
+   * read "make it medium" as the option the pane would save. */
+  shownAs?: Partial<Record<string, Readonly<Record<string, string>>>>;
   /** An item that belongs to another — a theory's claim — is added to an item of this target. */
   parent?: string;
   /** What the item sits in, shown to the extractor beside it (a claim's theory, a point's branch). */
@@ -164,7 +170,36 @@ export function adapterActions(adapter: TerminalEditAdapter): ProposedEditAction
 // their controller uses, so it is handed over as that type.
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
+/**
+ * The Case Summary's key issues are its risks and the open legal issues and weaknesses, each shown
+ * with a priority (ilovelawyer-app command-panel.tsx and case-summary-view.ts). A risk's priority is
+ * its severity: High is FATAL or MAJOR, Medium UNVERIFIED or DEADLINE, Low MISSING_EVIDENCE, and
+ * picking a priority in the pane saves MAJOR, UNVERIFIED or MISSING_EVIDENCE. A finding's comes from
+ * its tag: a contested legal issue or a material weakness is High, any other open one Medium.
+ */
+const RISK_SEVERITY_SHOWN_AS: Readonly<Record<string, string>> = {
+  MAJOR: "High priority",
+  FATAL: "High priority (fatal)",
+  UNVERIFIED: "Medium priority",
+  DEADLINE: "Medium priority (deadline)",
+  MISSING_EVIDENCE: "Low priority",
+};
+const KEY_ISSUE_TAG_SHOWN_AS: Partial<Record<FindingCategory, Readonly<Record<string, string>>>> = {
+  LEGAL_ISSUE: {
+    CONTESTED: "High priority key issue on the Case Summary",
+    OPEN: "Medium priority key issue on the Case Summary",
+    BRIEFING: "Medium priority key issue on the Case Summary (in briefing)",
+    RESOLVED: "Resolved; no longer a key issue",
+  },
+  WEAKNESS: {
+    MATERIAL: "High priority key issue on the Case Summary",
+    MINOR: "Medium priority key issue on the Case Summary",
+    CLOSED: "Closed; no longer a key issue",
+  },
+};
+
 function findingAdapter(category: FindingCategory, pane: ManualEditPane, paneTitle: string, noun: string): TerminalEditAdapter {
+  const shownAs = KEY_ISSUE_TAG_SHOWN_AS[category];
   return {
     key: `finding.${category}`,
     pane,
@@ -177,6 +212,7 @@ function findingAdapter(category: FindingCategory, pane: ManualEditPane, paneTit
     createSchema: createFindingSchema,
     updateSchema: updateFindingSchema,
     options: { tag: FINDING_TAGS_BY_CATEGORY[category] },
+    ...(shownAs && { shownAs: { tag: shownAs } }),
     list: (caseId) => CaseFindingRepo.list(caseId, category) as Promise<Row[]>,
     find: async (caseId, id) => {
       const row = await CaseFindingRepo.find(id, caseId);
@@ -207,19 +243,21 @@ export const TERMINAL_EDIT_ADAPTERS: readonly TerminalEditAdapter[] = [
     remove: (caseId, id, userId) => WitnessSvc.delete(caseId, id, userId),
     model: "Witness",
   },
-  findingAdapter("LEGAL_ISSUE", "legalIssues", "Legal Issues", "legal issue"),
+  findingAdapter("LEGAL_ISSUE", "legalIssues", "Legal Issues (open ones are also key issues on the Case Summary)", "legal issue"),
   findingAdapter("STRENGTH", "strengths", "Strengths", "strength"),
-  findingAdapter("WEAKNESS", "weaknesses", "Weaknesses", "weakness"),
+  findingAdapter("WEAKNESS", "weaknesses", "Weaknesses (open ones are also key issues on the Case Summary)", "weakness"),
   findingAdapter("ATTACK_STRATEGY", "attackStrategy", "Attack Strategy", "attack strategy"),
   findingAdapter("DEFENSE_STRATEGY", "defenseStrategy", "Defense Strategy", "defense strategy"),
   {
     key: "risk",
     pane: "command",
     kind: "risk",
-    paneTitle: "Risks (Case Summary)",
-    noun: "risk",
+    // The key issues the lawyer adds on the Case Summary; the pane calls a risk's severity its priority.
+    paneTitle: "Key issues (Case Summary)",
+    noun: "key issue (risk)",
     titleField: "title",
     fields: ["title", "severity", "status", "confidence", "description"],
+    shownAs: { severity: RISK_SEVERITY_SHOWN_AS },
     createSchema: createRiskSchema,
     updateSchema: updateRiskSchema,
     list: (caseId) => CaseRiskRepo.list(caseId) as Promise<Row[]>,
@@ -661,7 +699,10 @@ export function editFields(adapter: TerminalEditAdapter, mode: "create" | "updat
     const values = allow.filter((v): v is string => typeof v === "string" && v !== "");
     if (d.type === "string" && d.flags?.only && values.length) {
       const narrowed = adapter.options?.[name];
-      return [{ name, kind: "enum", options: narrowed ? values.filter((v) => narrowed.includes(v)) : values, nullable }];
+      const options = narrowed ? values.filter((v) => narrowed.includes(v)) : values;
+      const shown = adapter.shownAs?.[name];
+      const shownAs = shown && Object.fromEntries(options.filter((o) => shown[o]).map((o) => [o, shown[o]]));
+      return [{ name, kind: "enum", options, nullable, ...(shownAs && Object.keys(shownAs).length && { shownAs }) }];
     }
     const kind: EditFieldKind = d.type === "number" ? "number" : d.type === "date" ? "date" : d.type === "boolean" ? "boolean" : "text";
     return [{ name, kind, nullable }];

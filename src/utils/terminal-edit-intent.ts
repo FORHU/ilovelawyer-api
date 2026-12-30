@@ -69,6 +69,10 @@ export function looksLikeEditRequest(message: string): boolean {
   if (/\b(correction|correct (?:the|it|this|that|his|her|their)|should (?:be|read|say)|is wrong|was wrong|typo)\b/.test(text)) return true;
   if (/\b(?:fix|update|change|amend|edit|rename|remove|delete|drop)\s+(?:the|it|this|that|his|her|their|a|an)\b/.test(text)) return true;
   if (/\b(?:mark|set|flag)\s+.{1,60}?\s+as\b/.test(text)) return true;
+  // "set the limitation issue to medium", "make it low priority", "lower the priority of the costs issue"
+  if (/\b(?:set|make|move|put|lower|raise|bump|downgrade|upgrade|change)\s+.{1,80}?\b(?:to|as)\s+(?:high|medium|low)\b/.test(text)) return true;
+  if (/\b(?:set|make|mark)\s+.{1,80}?\s+(?:high|medium|low)\s+priority\b/.test(text)) return true;
+  if (/\b(?:lower|raise|bump|downgrade|upgrade|reprioriti[sz]e)\s+(?:the\s+)?(?:priority|severity)\b/.test(text)) return true;
   if (/\badd\s+(?:a|an|the)\s+\w+/.test(text) && /\b(timeline|witness|risk|issue|weakness|strength|authority|to-?do|deadline|damages?|claim|theory|question|point)\b/.test(text)) return true;
   // "made on May 30 not May 3", "£450,000, not £500,000"
   return /\b\w[\w,.£$€]*\s*,?\s+not\s+(?:on\s+)?[£$€]?\d/.test(text) || new RegExp(`\\bnot\\s+(?:on\\s+)?(?:${MONTH_RE})\\b`).test(text);
@@ -95,10 +99,11 @@ export interface EditCatalogEntry {
   target: string;
   pane: string;
   item: string;
-  /** Fields an edit may set, with their options for a fixed set of values. */
-  fields: { name: string; type: string; options?: string[] }[];
+  /** Fields an edit may set, with their options for a fixed set of values, and how the pane shows
+   * an option where that differs from its name ("MAJOR" shows as "High priority"). */
+  fields: { name: string; type: string; options?: string[]; shownAs?: Record<string, string> }[];
   /** Fields a new item may be given, where they differ from `fields`. */
-  addFields?: { name: string; type: string; options?: string[] }[];
+  addFields?: { name: string; type: string; options?: string[]; shownAs?: Record<string, string> }[];
   /** What a chat edit may do here. */
   actions: ProposedEditAction[];
   /** A new item is added to an item of this target, named by its ref. */
@@ -118,6 +123,7 @@ export function terminalEditInstruction(): string {
     '{"ambiguous":true} when it does but which item, which pane or which new value it means cannot be told from the message and the list;',
     'or {"edit":{"target":"<target>","action":"added"|"edited"|"removed","ref":"<ref>","values":{"<field>":<value>}}}.',
     "Rules: use only the targets, refs, field names and options listed. An enum field takes one of its options exactly. Dates are YYYY-MM-DD.",
+    'Where a field has "shownAs", that is how the pane shows each option: a message that names the shown form (e.g. "make it medium priority") means that option, and of two shown alike it means the one with no words in brackets. Give the option itself, never the shown form.',
     'Use only an action the target lists in "actions". For "edited" give the ref and only the fields that change.',
     'For "added" give the fields the message states, including the item\'s name or title, and omit ref, except where the target has "addTo": then ref is the ref of the "addTo" item it goes in.',
     'For "removed" give the ref and no values. One change only: if the message asks for several, return {"ambiguous":true}.',
