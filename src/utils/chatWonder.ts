@@ -819,6 +819,11 @@ function streamChatWonderMessageOnce(
     mindMapRequested?: boolean;
     mindMapContext?: string;
     skipLegalVerify?: boolean;
+    /** Sent as `light_extraction`: a JSON pane whose prompt carries everything it reads asks for
+     * one plain model call (short prompt, no tools, an output cap) instead of the full legal
+     * research agent (chat-wonder-v2-api light_extraction.py). A build that doesn't know the
+     * field runs the full agent, as before. */
+    lightExtraction?: boolean;
     /** Sent as `case_damages`: the case's Damages & Remedies model (DamageClaimSvc.chatContext),
      * which chat-wonder's legal personas inject so answers quote the lawyer's own figures. A
      * chat-wonder build that doesn't know the field drops it. */
@@ -1027,6 +1032,7 @@ function streamChatWonderMessageOnce(
             mind_map_requested?: boolean;
             case_mind_map_context?: string;
             skip_legal_verify?: boolean;
+            light_extraction?: boolean;
             draft_request?: Pick<DraftRequest, "tool" | "document_type" | "pleading_type">;
             case_damages?: unknown;
             trace_turn_id?: string;
@@ -1062,6 +1068,9 @@ function streamChatWonderMessageOnce(
           }
           if (opts?.skipLegalVerify) {
             payload.skip_legal_verify = true;
+          }
+          if (opts?.lightExtraction) {
+            payload.light_extraction = true;
           }
           const extras = paneExtras(opts);
           if (extras) {

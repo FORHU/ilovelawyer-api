@@ -382,6 +382,7 @@ export default class DamagesExtractSvc {
       streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, {
         resolveOnAnswerEnd: true,
         skipLegalVerify: true,
+        lightExtraction: true,
         trace,
       });
     try {
