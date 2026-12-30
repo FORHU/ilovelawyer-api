@@ -36,6 +36,12 @@ describe("Law & Precedent reply reading", () => {
     expect(extractAuthoritySuggestions(reply, 1)?.map((s) => s.citation)).to.deep.equal(["[2013] EWCA Civ 669"]);
   });
 
+  it("reads the list when the tags are left off", () => {
+    const reply = 'Here they are: [{"ground": 1, "kind": "STATUTE", "citation": "Housing Act 2004, s 213"}]';
+    expect(extractAuthoritySuggestions(reply, 1)?.map((s) => s.citation)).to.deep.equal(["Housing Act 2004, s 213"]);
+    expect(extractAuthoritySuggestions("See [Smith v Jones] for more.", 1)).to.equal(null);
+  });
+
   it("describes an unreadable reply without its text", () => {
     expect(describeAuthorityReply("The deposit for Sam Taylor was not protected.")).to.deep.equal({ replyChars: 45, blockFound: false, hasUrl: false });
     const d = describeAuthorityReply('[AUTHORITIES]\n[{"ground": 1, "citation": "Sam Taylor" "kind": "CASE"}]\n[/AUTHORITIES]');
@@ -48,9 +54,11 @@ describe("CaseAuthorityAiSvc.suggestForGrounds asks again once", () => {
   let replies: string[];
   let asked: number;
   let saved: unknown[] | undefined;
+  let prompts: string[];
 
   beforeEach(() => {
     asked = 0;
+    prompts = [];
     saved = undefined;
     patch([
       [CaseAccess, "resolveTenantCode", async () => "UK"],
@@ -59,7 +67,7 @@ describe("CaseAuthorityAiSvc.suggestForGrounds asks again once", () => {
       [DocumentRepo, "listAllByCase", async () => []],
       [excerpts, "buildFactExcerptPack", async () => ({ text: "", chunkIds: [], factCount: 0 })],
       [chatWonder, "getChatWonderSessionId", async () => "sess-1"],
-      [chatWonder, "streamChatWonderMessage", async () => ({ content: replies[asked++] ?? "" })],
+      [chatWonder, "streamChatWonderMessage", async (_s: string, text: string) => (prompts.push(text), { content: replies[asked++] ?? "" })],
       [CaseAuthorityAiSvc, "verify", async (s: unknown[]) => s],
       [CaseAuthorityRepo, "replaceAiAuthorities", async (_c: string, rows: unknown[]) => void (saved = rows)],
       [CaseRepo, "setLawPrecedentInputKey", async () => undefined],
@@ -72,6 +80,8 @@ describe("CaseAuthorityAiSvc.suggestForGrounds asks again once", () => {
     expect(await CaseAuthorityAiSvc.suggestForGrounds("case-1", { force: true })).to.equal("saved");
     expect(asked).to.equal(2);
     expect(saved).to.have.length(1);
+    expect(prompts[0]).to.include("read by software").and.not.include("## REMINDER");
+    expect(prompts[1]).to.include("## REMINDER");
   });
 
   it("gives up after one more ask, saving nothing", async () => {

@@ -19,6 +19,13 @@ const SUGGESTING_TENANTS = new Set<TenantCode>(["UK", "PH"]);
 
 /** Citation lookups run at most this many at a time: one model reply can suggest several per issue. */
 const RESOLVE_CONCURRENCY = 4;
+/** Added to the second ask. UK dev, Dec 30: both replies to the plain prompt were about 600
+ * characters of prose with no [AUTHORITIES] block. The legal persona's rules have it say so in
+ * words when it can't verify a citation; here that has to be an empty block instead. */
+const AUTHORITIES_REMINDER = `
+
+## REMINDER
+Your last reply had no [AUTHORITIES] block, so nothing could be read from it. Reply now with only the [AUTHORITIES] block: the citations you confirmed, or an empty array.`;
 /** Extra asks when a reply has no readable [AUTHORITIES] list. */
 const NO_USABLE_REPLY_RETRIES = 1;
 
@@ -67,6 +74,9 @@ ${list}
 
 ## TASK
 For each legal issue above, give up to ${MAX_AUTHORITIES_PER_GROUND} authorities that a lawyer would rely on or have to answer: the statute section that governs it first, then a leading case if one is directly on point. Leave an issue out when you don't know an authority for it. Do not invent citations.
+
+## HOW TO CHECK
+You may use your legal research tools (for example citations_resolve, legislation_search, case_law_search) to confirm a citation before you list it. List only the ones you confirmed. This list is read by software, not by a person, so your whole reply is the block below: no explanation, no notes about what you could not verify, no questions. An issue whose authority you could not confirm is simply left out. If you confirmed none, reply with the block holding an empty array.
 
 ## OUTPUT
 Reply with this one block and nothing else. No markdown, no [Sources].
@@ -123,17 +133,17 @@ export default class CaseAuthorityAiSvc {
       const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
       const trace = newTraceRun("caseFindings", caseId);
       const sessionId = await getChatWonderSessionId();
-      const ask = async () => {
-        const result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+      const ask = async (text: string) => {
+        const result = await streamChatWonderMessage(sessionId, text, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
         return String(result.content || "");
       };
       // The model sometimes answers without a readable [AUTHORITIES] list (UK dev, Dec 30: one
       // run read 4 suggestions, the next none), so it gets one more try before the pane gives up.
-      let reply = await ask();
+      let reply = await ask(prompt);
       let suggestions = extractAuthoritySuggestions(reply, grounds.length);
       for (let attempt = 1; !suggestions && attempt <= NO_USABLE_REPLY_RETRIES; attempt++) {
         logger.warn("Law & Precedent suggestions: no usable reply, asking again", { caseId, attempt, ...describeAuthorityReply(reply) });
-        reply = await ask();
+        reply = await ask(`${prompt}${AUTHORITIES_REMINDER}`);
         suggestions = extractAuthoritySuggestions(reply, grounds.length);
       }
       if (!suggestions) {

@@ -29,7 +29,13 @@ function text(value: unknown, max: number): string | null {
 function readAuthorityBlock(reply: string): { list: unknown[] | null; found: boolean; body: string } {
   const cleaned = stripChatWonderNoise(reply);
   const block = cleaned.match(/\[AUTHORITIES\]([\s\S]*?)(?:\[\/AUTHORITIES\]|$)/i);
-  if (!block) return { list: null, found: false, body: "" };
+  if (!block) {
+    // The tag left off but the list there on its own still counts, if it looks like this list.
+    const bare = cleaned.match(/\[\s*\{[\s\S]*\}\s*\]/);
+    const list = bare ? parseAiJson(bare[0]) : null;
+    const looksRight = Array.isArray(list) && list.some((r) => r && typeof r === "object" && "citation" in r);
+    return { list: looksRight ? (list as unknown[]) : null, found: false, body: "" };
+  }
   const body = block[1].trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/i, "").trim();
   let parsed = parseAiJson(body);
   // A wrapper object around the list ({"authorities": [...]}) is still the list.
