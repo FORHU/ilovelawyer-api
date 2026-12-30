@@ -14,7 +14,7 @@ import {
   terminalEditAdapter,
   toEditValue,
 } from "../src/services/terminal-edit-adapters";
-import { parseTerminalEditReply, type TerminalEditReply } from "../src/utils/terminal-edit-intent";
+import { looksLikeEditRequest, parseTerminalEditReply, terminalEditInstruction, type TerminalEditReply } from "../src/utils/terminal-edit-intent";
 import * as typesafe from "../src/utils/typesafeClient";
 import * as chatWonder from "../src/utils/chatWonder";
 import CaseRepo from "../src/repositories/case.repository";
@@ -256,7 +256,7 @@ describe("ChatTerminalEditSvc.propose", () => {
     expect(outcome.kind).to.equal("proposed");
     expect(prompt).to.include("[terminal edit]").and.include("Mark M. Reyes as adverse");
     const context = ChatTerminalEditSvc.contextFor(outcome);
-    expect(context).to.include('Witnesses: change the witness "M. Reyes" (status: OUTSTANDING → ADVERSE)').and.include("Nothing has changed yet");
+    expect(context).to.include('Witnesses: change the witness "M. Reyes" (status: OUTSTANDING (Incomplete) → ADVERSE)').and.include("Nothing has changed yet");
   });
 
   it("asks a clarifying question when the extractor can't pin the edit down or names something that isn't there", async () => {
@@ -284,5 +284,69 @@ describe("ChatTerminalEditSvc.propose", () => {
       throw new Error("db down");
     });
     expect(await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: "Mark Reyes adverse" })).to.deep.equal({ kind: "none" });
+  });
+});
+
+describe("Case Summary key issues", () => {
+  const risk = terminalEditAdapter("risk")!;
+  const limitation = { id: "r-1", title: "Limitation period", severity: "MAJOR", status: "OPEN", confidence: null, description: null };
+  const keyIssues = (): CatalogItems => new Map([["risk:1", { adapter: risk, row: limitation }]]);
+
+  it("names the lawyer's risks as the Case Summary key issues, with each severity's priority", () => {
+    expect(risk.paneTitle).to.equal("Key issues (Case Summary)");
+    const severity = editFields(risk, "update").find((f) => f.name === "severity")!;
+    expect(severity.shownAs).to.deep.include({ MAJOR: "High priority", UNVERIFIED: "Medium priority", MISSING_EVIDENCE: "Low priority" });
+    // The finding panes whose open items are also key issues say so, with how a tag shows there.
+    expect(terminalEditAdapter("finding.LEGAL_ISSUE")!.paneTitle).to.include("key issues on the Case Summary");
+    const tag = editFields(terminalEditAdapter("finding.WEAKNESS")!, "update").find((f) => f.name === "tag")!;
+    expect(tag.shownAs).to.deep.equal({
+      MATERIAL: "Material (a High priority key issue on the Case Summary)",
+      MINOR: "Open (a Medium priority key issue on the Case Summary)",
+      CLOSED: "Closed (no longer a key issue)",
+    });
+    expect(editFields(terminalEditAdapter("finding.STRENGTH")!, "update").find((f) => f.name === "tag")!.shownAs).to.equal(undefined);
+  });
+
+  it("proposes moving a key issue from High to Medium, given the option or its shown form", () => {
+    for (const said of ["UNVERIFIED", "Medium priority"]) {
+      const proposal = ChatTerminalEditSvc.toProposal(edit("risk", "edited", "risk:1", { severity: said }), keyIssues());
+      expect(proposal, said).to.deep.include({ target: "risk", pane: "command", action: "edited", itemId: "r-1", label: "Limitation period" });
+      expect(proposal!.changes).to.deep.equal([{ field: "severity", from: "MAJOR", to: "UNVERIFIED" }]);
+    }
+    const proposal = ChatTerminalEditSvc.toProposal(edit("risk", "edited", "risk:1", { severity: "UNVERIFIED" }), keyIssues())!;
+    expect(ChatTerminalEditSvc.describe(proposal)).to.equal(
+      'Key issues (Case Summary): change the key issue (risk) "Limitation period" (severity: MAJOR (High priority) → UNVERIFIED (Medium priority))',
+    );
+    expect(ChatTerminalEditSvc.toProposal(edit("risk", "edited", "risk:1", { severity: "urgent" }), keyIssues())).to.equal(null);
+  });
+
+  it("shows the extractor each key issue's priority and how to read it", async () => {
+    for (const adapter of TERMINAL_EDIT_ADAPTERS) stub(adapter, "list", async () => (adapter.key === "risk" ? [limitation] : []));
+    stub(ChatTerminalEditSvc, "documentNames", async () => new Map());
+    const { entries } = await ChatTerminalEditSvc.catalog("c-1", "make the limitation issue medium priority");
+    const entry = entries.find((e) => e.target === "risk")!;
+    expect(entry.pane).to.equal("Key issues (Case Summary)");
+    expect(entry.fields.find((f) => f.name === "severity")!.shownAs).to.deep.include({ MAJOR: "High priority" });
+    expect(entry.items[0]).to.deep.include({ ref: "risk:1" });
+    expect(terminalEditInstruction()).to.include('Where a field has "shownAs"');
+  });
+
+  it("reads the other panes' words the way the panes show them", () => {
+    const status = editFields(witness, "update").find((f) => f.name === "status")!;
+    expect(status.shownAs).to.deep.equal({ OUTSTANDING: "Incomplete" });
+    expect(coerceEditValue(status, "incomplete")).to.equal("OUTSTANDING");
+    const gap = editFields(terminalEditAdapter("missingEvidence")!, "update").find((f) => f.name === "status")!;
+    expect(coerceEditValue(gap, "Obtained")).to.equal("RESOLVED");
+    const weakness = editFields(terminalEditAdapter("finding.WEAKNESS")!, "update").find((f) => f.name === "tag")!;
+    expect(coerceEditValue(weakness, "Open (a Medium priority key issue on the Case Summary)")).to.equal("MINOR");
+    expect(coerceEditValue(weakness, "open")).to.equal("MINOR");
+    const severity = editFields(terminalEditAdapter("risk")!, "update").find((f) => f.name === "severity")!;
+    expect(coerceEditValue(severity, "High priority")).to.equal("MAJOR");
+  });
+
+  it("reads a priority change as an edit request", () => {
+    for (const yes of ["set the limitation issue to medium", "make the costs issue low priority", "lower the priority of the costs issue"])
+      expect(looksLikeEditRequest(yes), yes).to.equal(true);
+    expect(looksLikeEditRequest("Which key issue has the highest priority?")).to.equal(false);
   });
 });

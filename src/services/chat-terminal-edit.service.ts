@@ -74,8 +74,14 @@ export function coerceEditValue(field: EditField, value: EditValue): EditValue |
   if (value === null) return field.nullable ? null : field.kind === "text" ? "" : undefined;
   switch (field.kind) {
     case "enum": {
-      const option = field.options?.find((o) => o.toLowerCase() === String(value).trim().toLowerCase().replace(/\s+/g, "_"));
-      return option;
+      const said = String(value).trim().toLowerCase();
+      const option = field.options?.find((o) => o.toLowerCase() === said.replace(/\s+/g, "_"));
+      // A reply that gave the shown form ("Medium priority") in place of the option it stands for.
+      // An exact shown form wins over one that only matches before its brackets ("Open" for a minor
+      // weakness), so "High priority" is MAJOR, not FATAL's "High priority (fatal)".
+      if (option) return option;
+      const shown = Object.entries(field.shownAs ?? {}).map(([o, words]) => [o, words.toLowerCase()] as const);
+      return (shown.find(([, w]) => w === said) ?? shown.find(([, w]) => w.split(" (")[0] === said))?.[0];
     }
     case "number": {
       const n = typeof value === "number" ? value : typeof value === "string" ? Number(value.replace(/[,\s]/g, "")) : NaN;
@@ -192,7 +198,8 @@ export default class ChatTerminalEditSvc {
     const lists = await Promise.all(TERMINAL_EDIT_ADAPTERS.map((a) => a.list(caseId).catch(() => [] as Row[])));
     const docIds = [...new Set(lists.flat().flatMap((row) => (typeof row.documentId === "string" ? [row.documentId] : [])))];
     const docNames = await ChatTerminalEditSvc.documentNames(docIds);
-    const describe = (fields: EditField[]) => fields.map((f) => ({ name: f.name, type: f.kind, ...(f.options && { options: f.options }) }));
+    const describe = (fields: EditField[]) =>
+      fields.map((f) => ({ name: f.name, type: f.kind, ...(f.options && { options: f.options }), ...(f.shownAs && { shownAs: f.shownAs }) }));
     const shown = TERMINAL_EDIT_ADAPTERS.map((adapter, i) => {
       const update = editFields(adapter, "update");
       return lists[i].map((row) => {
@@ -420,10 +427,16 @@ export default class ChatTerminalEditSvc {
     const adapter = terminalEditAdapter(p.target);
     const where = adapter?.paneTitle ?? p.pane;
     const noun = adapter?.noun ?? p.kind;
-    const show = (v: EditValue) => (v === null || v === "" ? "(empty)" : String(v));
+    // An option the pane shows another way is given both ways, so the reply can use the pane's words.
+    const shownAs = (field: string, v: EditValue) => (typeof v === "string" ? adapter?.shownAs?.[field]?.[v] : undefined);
+    const show = (field: string, v: EditValue) => {
+      if (v === null || v === "") return "(empty)";
+      const shown = shownAs(field, v);
+      return shown ? `${v} (${shown})` : String(v);
+    };
     if (p.action === "removed") return `${where}: remove the ${noun} "${p.label}"`;
-    if (p.action === "added") return `${where}: add the ${noun} "${p.label}" (${p.changes.map((c) => `${c.field}: ${show(c.to)}`).join("; ")})`;
-    return `${where}: change the ${noun} "${p.label}" (${p.changes.map((c) => `${c.field}: ${show(c.from)} → ${show(c.to)}`).join("; ")})`;
+    if (p.action === "added") return `${where}: add the ${noun} "${p.label}" (${p.changes.map((c) => `${c.field}: ${show(c.field, c.to)}`).join("; ")})`;
+    return `${where}: change the ${noun} "${p.label}" (${p.changes.map((c) => `${c.field}: ${show(c.field, c.from)} → ${show(c.field, c.to)}`).join("; ")})`;
   }
 
   /** What the reply is told, so it neither claims the edit is done nor ignores the request. */
