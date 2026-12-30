@@ -10,13 +10,14 @@ import DocumentRepo from "../repositories/document.repository";
 import CaseFindingRepo from "../repositories/case-finding.repository";
 import CaseRepo from "../repositories/case.repository";
 import AiGenerationJobRepo from "../repositories/ai-generation-job.repository";
+import { FindingCategory } from "@prisma/client";
 import { FINDINGS_FORMAT_VERSION } from "../constants";
 import HttpError from "../utils/http-error";
 import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { getCaseFindingPromptBuilder } from "../legal/prompt-registry";
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
-import { extractCaseFindings } from "../utils/case-finding-parse";
+import { readCaseFindings } from "../utils/case-finding-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
@@ -185,7 +186,9 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     }
 
     const text = String(result.content || "");
-    const parsed = extractCaseFindings(text);
+    const { findings: parsed, problems: allProblems } = readCaseFindings(text);
+    // A panel's run only asked for its own block; the others may be left out.
+    const problems = only ? allProblems.filter((p) => p.category === only) : allProblems;
     logger.info("Chat Wonder case finding reply", {
       caseId,
       readyCount: ready.length,
@@ -193,8 +196,14 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       factChunkCount: pack.factCount,
       replyChars: text.length,
       findingCount: parsed?.length ?? null,
+      // Why a category couldn't be read: no block, not a JSON array, or rows without a usable
+      // label (with the first row's field names). Structure only, never the case's text.
+      ...(problems.length && { unreadable: problems }),
     });
 
+    // A block the model wrote but that can't be read is not "nothing found": replacing the panel's
+    // rows with nothing would empty it with no error (seen on Legal Issues, Dec 30).
+    if (only && problems.length) throw new HttpError("Chat Wonder returned no usable findings", 502);
     if (!parsed) {
       // A panel's Regenerate must report the failure; the background run just stays outdated (below).
       if (only) throw new HttpError("Chat Wonder returned no usable findings", 502);
@@ -212,6 +221,17 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       // Legal Issues pane's own Regenerate is a request for new output, so it always redoes them.
       if (only === "LEGAL_ISSUE") await CaseAuthorityAiSvc.suggestForGrounds(caseId, { force: true });
       return saved;
+    }
+    if (problems.length) {
+      // Keep each unreadable category's saved rows and replace only the categories that were read.
+      // The case stays outdated, so the next load (after OUTDATED_RETRY_AFTER_MS) tries again.
+      const unreadable = new Set(problems.map((p) => p.category));
+      for (const category of Object.values(FindingCategory)) {
+        if (unreadable.has(category)) continue;
+        await CaseFindingRepo.replaceAiFindings(caseId, rows.filter((r) => r.category === category), category);
+      }
+      if (!caseRefreshInputs.getStore()) await CaseAuthorityAiSvc.suggestForGrounds(caseId);
+      return CaseFindingRepo.list(caseId);
     }
     const saved = await CaseFindingRepo.replaceAiFindings(caseId, rows);
     // Only a parsed, saved batch counts as current — an unparseable reply leaves the case outdated
