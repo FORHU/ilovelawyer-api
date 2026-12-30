@@ -56,4 +56,14 @@ export default class CaseManualEditRepo {
       select: { id: true, actorId: true, createdAt: true },
     });
   }
+
+  /** Every edit's id, time and changes, for the refresh's edits key: an edit added, merged into
+   * another (updateChanges) or undone (remove) changes it. */
+  static async listForStamp(caseId: string) {
+    return prisma.caseManualEdit.findMany({
+      where: { caseId },
+      orderBy: { id: "asc" },
+      select: { id: true, createdAt: true, changes: true },
+    });
+  }
 }
