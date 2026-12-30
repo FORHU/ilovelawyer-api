@@ -1,5 +1,5 @@
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
-import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import ManualEditLog from "./manual-edit-log.service";
@@ -11,7 +11,6 @@ import { MissingEvidenceStatus } from "@prisma/client";
 import OrganizationRepo from "../repositories/organization.repository";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { getMissingEvidencePromptBuilder } from "../legal/prompt-registry";
 import { extractMissingEvidence } from "../utils/missing-evidence-parse";
@@ -98,15 +97,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("missingEvidence", caseId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch (err) {
-      await beforeChatWonderRetry(err);
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { grounding, tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     const parsed = extractMissingEvidence(String(result.content || ""));
     logger.info("Chat Wonder missing-evidence reply", {

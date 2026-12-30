@@ -1,5 +1,5 @@
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
-import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import ManualEditLog from "./manual-edit-log.service";
@@ -13,7 +13,6 @@ import CaseTimelineRepo from "../repositories/case-timeline.repository";
 import ProceduralDeadlineRepo from "../repositories/procedural-deadline.repository";
 import CaseReconstructionRepo from "../repositories/case-reconstruction.repository";
 import CaseReconstructionEventsRepo from "../repositories/case-reconstruction-events.repository";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { getCaseReconstructionPromptBuilder } from "../legal/prompt-registry";
 import { krAnalysisOutputLanguage } from "../legal/kr/prompts/output-language";
@@ -142,15 +141,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseReconstruction", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch (err) {
-      await beforeChatWonderRetry(err);
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { grounding, tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     const registers = extractRegisterNarratives(result.content);
     const gaps = extractReconstructionGaps(result.content) ?? [];
@@ -285,15 +276,7 @@ Reply with exactly this block and nothing else:
 Cap at 20 scenes. Every sourceRef's "quote" must be copied verbatim from EXTRACTED TEXT — never paraphrase. Omit "quote" (or "dialogue") rather than inventing one you can't source. Order scenes chronologically starting at index 0.${tenantCode === "KR" ? `\n${krAnalysisOutputLanguage(replyLanguage)} Copy dialogue lines verbatim from the excerpts as well.` : ""}`;
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseScenes", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch (err) {
-      await beforeChatWonderRetry(err);
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     const raw = parseRawScenes(result.content, replyLanguage !== undefined);
     if (!raw) throw new HttpError("Chat Wonder returned no usable scene script", 502);
@@ -407,15 +390,7 @@ Cap at 20 scenes. Every sourceRef's "quote" must be copied verbatim from EXTRACT
 
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseEvents", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
-    } catch (err) {
-      await beforeChatWonderRetry(err);
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { tenantCode }, { skipLegalVerify: true, trace });
 
     const raw = parseRawEvents(result.content);
     if (!raw) throw new HttpError("Chat Wonder returned no usable event chain", 502);

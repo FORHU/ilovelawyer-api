@@ -1,12 +1,11 @@
 import CaseTheoryRepo from "../repositories/case-theory.repository";
-import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import TheoryDiffRepo from "../repositories/theory-diff.repository";
 import EvidenceRepo from "../repositories/evidence.repository";
 import CaseAccess from "../utils/case-access";
 import OrganizationRepo from "../repositories/organization.repository";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import HttpError from "../utils/http-error";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { parseTheoryDiff } from "../utils/theory-parse";
 
@@ -77,15 +76,7 @@ Respond with exactly this fenced block and nothing else:
 
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("theoryDiff", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
-    } catch (err) {
-      await beforeChatWonderRetry(err);
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { tenantCode }, { skipLegalVerify: true, trace });
 
     const diff = parseTheoryDiff(result.content);
     if (!diff) throw new HttpError("Chat Wonder returned no usable theory diff", 502);

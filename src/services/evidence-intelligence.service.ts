@@ -1,5 +1,5 @@
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
-import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
+import { restPaneTurn } from "../utils/chat-wonder-call";
 import ManualEditLog from "./manual-edit-log.service";
 import { fieldChanges } from "../utils/manual-edit-changes";
 import CaseAccess from "../utils/case-access";
@@ -10,7 +10,6 @@ import WitnessRepo from "../repositories/witness.repository";
 import { extractFacts, findContradictions, ContradictionHit } from "../utils/fact-extract";
 import HttpError from "../utils/http-error";
 import OrganizationRepo from "../repositories/organization.repository";
-import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { buildContradictionPrompt } from "../constants";
 import { extractContradictionHits, uniqueContradictionHits } from "../utils/contradiction-scan";
@@ -379,16 +378,7 @@ ${wrapExtractedText(
   // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
   const trace = newTraceRun("contradictionScan", caseId);
   // Evidence-only (the prompt cites no law): no verify-and-refine round, no UK forced research call.
-  let sessionId = await getChatWonderSessionId();
-  let payload: { response?: string; intermediate_response?: string };
-
-  try {
-    payload = await callChatWonderRest(prompt, sessionId, grounding, tenantCode, { trace, skipLegalVerify: true });
-  } catch (err) {
-    await beforeChatWonderRetry(err);
-    sessionId = await getChatWonderSessionId();
-    payload = await callChatWonderRest(prompt, sessionId, grounding, tenantCode, { trace, skipLegalVerify: true });
-  }
+  const payload = await restPaneTurn(prompt, { grounding, tenantCode }, { trace, skipLegalVerify: true });
 
   const text = String(payload.response || payload.intermediate_response || "");
   const parsed = extractContradictionHits(text, new Set(caseDocumentIds));

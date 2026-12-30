@@ -1,5 +1,5 @@
 import ManualEditLog from "./manual-edit-log.service";
-import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import { krAnalysisOutputLanguage } from "../legal/kr/prompts/output-language";
 import { fieldChanges } from "../utils/manual-edit-changes";
@@ -16,7 +16,6 @@ import CaseEdgeRepo from "../repositories/case-edge.repository";
 import OrganizationRepo from "../repositories/organization.repository";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import HttpError from "../utils/http-error";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { parseTheoryProposal } from "../utils/theory-parse";
 
@@ -387,15 +386,7 @@ Respond with exactly this fenced block and nothing else:
 
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseTheory", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch (err) {
-      await beforeChatWonderRetry(err);
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     const proposal = parseTheoryProposal(result.content);
     if (!proposal) throw new HttpError("Chat Wonder returned no usable theory proposal", 502);

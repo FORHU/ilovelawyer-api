@@ -1,5 +1,5 @@
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
-import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import ManualEditLog from "./manual-edit-log.service";
 import CaseAccess from "../utils/case-access";
 import CaseSnapshotSvc from "./case-snapshot.service";
@@ -9,7 +9,6 @@ import CrossExamRepo, { AiCrossExamRow, CrossExamEdit } from "../repositories/cr
 import OrganizationRepo from "../repositories/organization.repository";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import { getCrossExaminationPromptBuilder } from "../legal/prompt-registry";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { extractCrossExamination, pageOfQuote } from "../utils/cross-examination-parse";
 import { checkCrossExamSupportWithJev } from "../utils/cross-examination-jev";
@@ -168,15 +167,7 @@ export default class CrossExaminationSvc {
     // Streaming WS path, not the blocking REST call — same reason as WitnessScoringSvc (Cloudflare 524).
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("crossExamination", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch (err) {
-      await beforeChatWonderRetry(err);
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     const parsed = extractCrossExamination(String(result.content || ""));
     // An unparseable reply leaves the witness with the questions they already had.
