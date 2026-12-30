@@ -1,4 +1,5 @@
 import { assertCaseRefreshCurrent, caseRefreshInputs } from "./case-refresh-write";
+import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
 import { RefreshProgress } from "../types/case-refresh";
 import { refreshCorpus } from "../utils/case-refresh-progress";
 import { isJobStale } from "../utils/ai-generation-lock.utils";
@@ -185,7 +186,8 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     let result: { content: string };
     try {
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch {
+    } catch (err) {
+      await beforeChatWonderRetry(err);
       sessionId = await getChatWonderSessionId();
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }

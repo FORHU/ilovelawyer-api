@@ -1,4 +1,5 @@
 import LawRepo from "../repositories/law.repository";
+import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
 import CitationEdgeRepo from "../repositories/citation-edge.repository";
 import { fetchLawFullText } from "../utils/law-fulltext";
 import { resolveCitationToLaw } from "../utils/citation-resolution";
@@ -51,7 +52,8 @@ export default class CitationExtractionSvc {
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
         usage: { feature: "citationExtraction" },
       });
-    } catch {
+    } catch (err) {
+      await beforeChatWonderRetry(err);
       sessionId = await getChatWonderSessionId();
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
         usage: { feature: "citationExtraction" },

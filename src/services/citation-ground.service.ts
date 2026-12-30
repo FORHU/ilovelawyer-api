@@ -1,4 +1,5 @@
 import ManualEditLog from "./manual-edit-log.service";
+import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
 import { GroundRole, Prisma } from "@prisma/client";
 import CaseAccess from "../utils/case-access";
 import CaseRepo from "../repositories/case.repository";
@@ -192,7 +193,8 @@ export default class CitationGroundSvc {
     let result: { content: string };
     try {
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
-    } catch {
+    } catch (err) {
+      await beforeChatWonderRetry(err);
       sessionId = await getChatWonderSessionId();
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
     }

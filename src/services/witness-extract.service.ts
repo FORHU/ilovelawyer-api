@@ -1,4 +1,5 @@
 import { krAnalysisLocale } from "../legal/kr/prompts/output-language";
+import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseAccess from "../utils/case-access";
 import CaseRepo from "../repositories/case.repository";
@@ -121,7 +122,8 @@ export default class WitnessExtractSvc {
     let result: { content: string };
     try {
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch {
+    } catch (err) {
+      await beforeChatWonderRetry(err);
       sessionId = await getChatWonderSessionId();
       result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
     }

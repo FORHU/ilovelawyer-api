@@ -235,3 +235,23 @@ export function pickKeyDates(
   if (retry === undefined) return first;
   return wrongLanguageKeyDates(retry, language) < wrongLanguageKeyDates(first, language) ? retry : first;
 }
+
+/** The blocks a retry asks for again: the plan when strategyNeedsRetry says so, and the key dates
+ * when they were missing or titled in the wrong language. To-dos are never asked for alone, since
+ * a reply missing only them leaves nothing the panel can't keep. */
+export function strategyRetryBlocks(parsed: ParsedCaseStrategy, wrongLanguageDates: number): ("STRATEGY" | "DATES")[] {
+  const blocks: ("STRATEGY" | "DATES")[] = [];
+  if (strategyNeedsRetry(parsed)) blocks.push("STRATEGY");
+  if (parsed.dates === undefined || wrongLanguageDates > 0) blocks.push("DATES");
+  return blocks;
+}
+
+/** Added to the prompt for the retry, so it asks only for the blocks that need another try
+ * instead of rewriting all three: a shorter reply, and the rest of the first one is kept. */
+export function missingBlocksReminder(blocks: ("STRATEGY" | "DATES")[]): string {
+  const tags = blocks.map((b) => `[${b}]`).join(" and ");
+  return `
+
+## RETRY
+Your last reply needs ${blocks.length > 1 ? "these blocks" : "this block"} again: ${tags}. Reply now with only ${tags}, in the format above${blocks.includes("DATES") ? ", with every title in the language asked for" : ""}. Leave out every other block.`;
+}

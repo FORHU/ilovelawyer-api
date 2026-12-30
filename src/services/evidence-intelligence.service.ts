@@ -1,4 +1,5 @@
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
+import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
 import ManualEditLog from "./manual-edit-log.service";
 import { fieldChanges } from "../utils/manual-edit-changes";
 import CaseAccess from "../utils/case-access";
@@ -383,7 +384,8 @@ ${wrapExtractedText(
 
   try {
     payload = await callChatWonderRest(prompt, sessionId, grounding, tenantCode, { trace, skipLegalVerify: true });
-  } catch {
+  } catch (err) {
+    await beforeChatWonderRetry(err);
     sessionId = await getChatWonderSessionId();
     payload = await callChatWonderRest(prompt, sessionId, grounding, tenantCode, { trace, skipLegalVerify: true });
   }
