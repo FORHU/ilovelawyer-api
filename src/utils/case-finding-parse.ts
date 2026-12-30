@@ -1,5 +1,5 @@
 import { FindingCategory, FindingTag } from "@prisma/client";
-import { parseAiJson } from "./response-parser";
+import { parseAiJson, tidyJsonOutsideStrings } from "./response-parser";
 import { stripChatWonderNoise } from "./chat-wonder-noise";
 import { isTagAllowed, WORKFLOW_TAGS } from "../constants";
 import { BURDEN_PARTIES, BurdenParty } from "./legal-issue-jev";
@@ -53,6 +53,11 @@ export interface CaseFindingBlockProblem {
   rows?: number;
   /** The first row's field names (never its values), for no_usable_items. */
   keys?: string[];
+  /** For not_json: JSON.parse's own message (a position and at most one character of the text),
+   * the body's first character, and whether it holds a URL. */
+  parseError?: string;
+  startsWith?: string;
+  hasUrl?: boolean;
 }
 
 export interface CaseFindingRead {
@@ -125,8 +130,15 @@ function extractItemList(
   if (!jsonStr) return { items: undefined, problem: { reason: "not_json", chars: 0 } };
 
   jsonStr = jsonStr.replace(/^```(?:json)?\s*/i, "").replace(/```$/i, "").trim();
-  const parsed = parseAiJson(jsonStr);
-  if (!Array.isArray(parsed)) return { items: undefined, problem: { reason: "not_json", chars: jsonStr.length } };
+  let parsed = parseAiJson(jsonStr);
+  // A wrapper object around the list ({"legal_issues": [...]}) is still the list.
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const lists = Object.values(parsed).filter(Array.isArray);
+    if (lists.length === 1) parsed = lists[0];
+  }
+  if (!Array.isArray(parsed)) {
+    return { items: undefined, problem: { reason: "not_json", chars: jsonStr.length, ...describeUnparsed(jsonStr) } };
+  }
 
   const items: ParsedItem[] = [];
   const seen = new Set<string>();
@@ -142,6 +154,19 @@ function extractItemList(
     return { items, problem: { reason: "no_usable_items", chars: jsonStr.length, rows: parsed.length, keys } };
   }
   return { items };
+}
+
+/** Why a body didn't parse, without any of its text beyond one character. */
+function describeUnparsed(body: string): Pick<CaseFindingBlockProblem, "parseError" | "startsWith" | "hasUrl"> {
+  let parseError: string | undefined;
+  try {
+    JSON.parse(tidyJsonOutsideStrings(body));
+  } catch (err) {
+    parseError = String((err as Error).message || err)
+      .replace(/"[^"]{2,}"/g, '"…"')
+      .slice(0, 80);
+  }
+  return { parseError, startsWith: body.charAt(0), hasUrl: /https?:\/\//i.test(body) };
 }
 
 function normalizeItem(row: unknown): ParsedItem {
