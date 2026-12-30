@@ -958,7 +958,7 @@ export default class ChatSvc {
     // document, a pleading, document analysis, research, paralegal work).
     // Read alongside triage, so a turn pays no extra wait for it: whether the message asks to
     // change one of the case's Terminal panes. Only on the case's own chat (never a chat that just
-    // points at the case), and a no-op unless USE_CHAT_TERMINAL_EDITS is on.
+    // points at the case).
     const editCaseId = caseRecord && consultation.caseId === caseRecord.id ? caseRecord.id : null;
     // The read gets a head start of a few seconds; past that the reply starts anyway (told only
     // that a card may follow), and the card is saved with the reply once the read is done.
@@ -966,7 +966,8 @@ export default class ChatSvc {
       ? ChatTerminalEditSvc.propose({ caseId: editCaseId, userId, message: userInput, tenantCode, consultationId })
       : Promise.resolve<ProposeOutcome>({ kind: "none" });
     const [triage, editEarly] = await Promise.all([triageMessage(userInput), ChatTerminalEditSvc.headStart(editRead)]);
-    const editContext = ChatTerminalEditSvc.contextFor(editEarly);
+    // Only the case's own chat is told about Terminal edits; any other chat has no Terminal to claim.
+    const editContext = editCaseId ? ChatTerminalEditSvc.contextFor(editEarly) : "";
     // "Is anything actually attached?" for the missing-attachment guard: documents sent with this
     // message, ranked case/consultation chunks, pasted document_context, or transcript chunks all
     // count. Only looked up when Jev says the message depends on a document, so the routine path

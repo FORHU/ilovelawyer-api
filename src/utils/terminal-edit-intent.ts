@@ -14,11 +14,6 @@ import type { EditValue, ProposedEditAction } from "../types/proposed-edit";
  * the pane's own schema before any card is shown, and nothing changes until the lawyer applies it.
  */
 
-/** Read per call, like the other Jev pilots, so it can't depend on import order. */
-export function terminalEditsEnabled(): boolean {
-  return process.env.USE_CHAT_TERMINAL_EDITS === "true";
-}
-
 /** Jev's yes/no score at or above which the message is read for an edit. A miss costs a card
  * the lawyer can still get by rephrasing; a false read costs one extra call that finds no edit. */
 export const EDIT_INTENT_THRESHOLD = 0.6;

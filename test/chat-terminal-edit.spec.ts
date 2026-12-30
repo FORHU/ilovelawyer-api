@@ -1,4 +1,4 @@
-/** Reading a case chat message for a Terminal edit (USE_CHAT_TERMINAL_EDITS): the extractor's
+/** Reading a case chat message for a Terminal edit: the extractor's
  * reply is parsed strictly, its fields are typed from the pane's own schema, and a candidate only
  * becomes a proposal when it names a live item and a value the pane would accept. No Postgres —
  * the catalog, Jev and chat-wonder are stubbed where a test needs them. */
@@ -30,7 +30,6 @@ function stub(target: object, key: string, value: unknown) {
 }
 afterEach(() => {
   while (restore.length) restore.pop()!();
-  delete process.env.USE_CHAT_TERMINAL_EDITS;
 });
 
 const witness = terminalEditAdapter("witness")!;
@@ -219,15 +218,19 @@ describe("ChatTerminalEditSvc.propose", () => {
       return { answers: { edit: { noul: probability } } };
     });
 
-  it("costs nothing when the flag is off", async () => {
+  it("costs nothing for an empty message", async () => {
     const calls: string[] = [];
     jevSays(0.99, calls);
-    expect(await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: "Mark Reyes adverse" })).to.deep.equal({ kind: "none" });
+    expect(await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: "   " })).to.deep.equal({ kind: "none" });
     expect(calls).to.deep.equal([]);
   });
 
+  it("tells the reply not to claim a change when no card is coming", () => {
+    const context = ChatTerminalEditSvc.contextFor({ kind: "none" });
+    expect(context).to.include("NO TERMINAL EDIT").and.include("Do not say that anything on the Terminal was added, updated, corrected or removed");
+  });
+
   it("stops after Jev when the message isn't an edit request", async () => {
-    process.env.USE_CHAT_TERMINAL_EDITS = "true";
     const calls: string[] = [];
     jevSays(0.1, calls);
     stub(CaseRepo, "isClientWorkspaceCase", async () => false);
@@ -239,7 +242,6 @@ describe("ChatTerminalEditSvc.propose", () => {
   });
 
   it("proposes the extractor's edit once it holds up against the live items", async () => {
-    process.env.USE_CHAT_TERMINAL_EDITS = "true";
     const calls: string[] = [];
     let prompt = "";
     jevSays(0.95, calls);
@@ -258,7 +260,6 @@ describe("ChatTerminalEditSvc.propose", () => {
   });
 
   it("asks a clarifying question when the extractor can't pin the edit down or names something that isn't there", async () => {
-    process.env.USE_CHAT_TERMINAL_EDITS = "true";
     jevSays(0.95, []);
     stub(CaseRepo, "isClientWorkspaceCase", async () => false);
     stub(ChatTerminalEditSvc, "catalog", async () => ({ entries: [], items: items() }));
@@ -273,7 +274,6 @@ describe("ChatTerminalEditSvc.propose", () => {
   });
 
   it("never proposes on a client's workspace case, and swallows failures", async () => {
-    process.env.USE_CHAT_TERMINAL_EDITS = "true";
     const calls: string[] = [];
     jevSays(0.95, calls);
     stub(CaseRepo, "isClientWorkspaceCase", async () => true);
