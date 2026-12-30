@@ -54,6 +54,7 @@ router.post("/:caseId/relevant-chunks", asyncHandler(CaseCtrl.relevantChunks));
 
 router.get("/:caseId/snapshot", asyncHandler(CaseTerminalCtrl.snapshot));
 router.post("/:caseId/refresh", requireConsent("AI_PROCESSING"), asyncHandler(CaseTerminalCtrl.refresh));
+router.get("/:caseId/ai-jobs", asyncHandler(CaseTerminalCtrl.getAiJobStatuses));
 router.get("/:caseId/ai-jobs/:kind", asyncHandler(CaseTerminalCtrl.getAiJobStatus));
 router.get("/:caseId/change-summaries", asyncHandler(CaseTerminalCtrl.listChangeSummaries));
 router.get("/:caseId/change-summaries/days", asyncHandler(CaseTerminalCtrl.listChangeSummaryDays));

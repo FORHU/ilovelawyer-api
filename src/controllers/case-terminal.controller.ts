@@ -131,6 +131,18 @@ export default class CaseTerminalCtrl {
    * Scan button so a page load can tell "already running" from "idle" regardless of who
    * triggered it or when (see AiGenerationJob). Citation Map's PH/UK expand has its own
    * existing status endpoint instead (GET /api/law/:lawId/citations) — not scoped by caseId. */
+  /** GET /api/my-cases/:caseId/ai-jobs?kinds=a,b — several kinds' statuses in one request, keyed by
+   * kind (null where a kind never ran). The Terminal reads about 22 kinds on open. */
+  static async getAiJobStatuses(req: Request, res: Response) {
+    const asked = [...new Set(String(req.query.kinds ?? "").split(",").map((k) => k.trim()).filter(Boolean))];
+    if (!asked.length) throw new HttpError("kinds is required", 400);
+    // A kind this API doesn't know (a newer web build) reads as never run, so one unknown kind
+    // can't fail the whole batch.
+    const kinds = asked.filter((k): k is AiGenerationKind => (AI_GENERATION_KINDS as readonly string[]).includes(k));
+    const rows = await AiGenerationLockSvc.getStatusesForCase(req.params.caseId, req.user.userId, kinds);
+    return res.status(200).json(Object.fromEntries(asked.map((kind) => [kind, AiGenerationLockSvc.serializeStatus(rows[kind as AiGenerationKind] ?? null)])));
+  }
+
   static async getAiJobStatus(req: Request, res: Response) {
     const kind = req.params.kind as string;
     if (!(AI_GENERATION_KINDS as readonly string[]).includes(kind)) {
