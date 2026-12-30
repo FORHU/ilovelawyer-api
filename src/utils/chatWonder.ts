@@ -123,6 +123,7 @@ export async function fullTextsFor(
     // One character past the inline limit is enough to tell a document is too big to inline.
     const texts = await DocumentChunkRepo.findFullTextsByDocuments(caseDocumentIds, {
       maxCharsPerDocument: CASE_FULL_TEXT_INLINE_CHARS + 1,
+      maxTotalChars: CASE_FULL_TEXT_INLINE_CHARS,
     });
     let total = 0;
     for (const t of texts.values()) total += t.length;

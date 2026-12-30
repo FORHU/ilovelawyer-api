@@ -1,5 +1,6 @@
 import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import { extractFacts } from "./fact-extract";
+import { caseRefreshInputs } from "../services/case-refresh-write";
 
 export type ReadyDoc = { id: string; name: string };
 
@@ -44,9 +45,35 @@ const WON_RE = /(?:₩|KRW)\s?\d|(?:\d[\d,.]*\s*(?:[십백천만억조]\s*)*|[�
  * own. Banners and running headers are dropped first (dropBoilerplate), so they can't fill a
  * document's share. With `fillTo`, documents that leave room up to that many passages also get
  * their pages without a date or an amount. */
-export async function buildFactExcerptPack(ready: ReadyDoc[], fillTo = 0): Promise<{ chunkIds: string[]; text: string; factCount: number; passages: Passage[] }> {
+export async function buildFactExcerptPack(ready: ReadyDoc[], fillTo = 0): Promise<ExcerptPack> {
   if (ready.length === 0) return { chunkIds: [], text: "", factCount: 0, passages: [] };
+  // Inside a case refresh, every step that asks for the same documents gets one shared pack: about
+  // nine steps used to build it on their own, each loading and decrypting every chunk of every
+  // document, most of them at once in wave 1. The refresh fails any step whose documents change
+  // under it (assertCaseRefreshCurrent), so a pack built once stays right for the whole run.
+  const run = caseRefreshInputs.getStore();
+  if (!run) return buildPack(ready, fillTo);
+  let memo = packsByRun.get(run);
+  if (!memo) packsByRun.set(run, (memo = new Map()));
+  const key = JSON.stringify([ready.map((d) => [d.id, d.name]), fillTo]);
+  let pack = memo.get(key);
+  if (!pack) {
+    pack = buildPack(ready, fillTo);
+    memo.set(key, pack);
+    // A failed build is not shared: the next step tries again.
+    pack.catch(() => memo!.delete(key));
+  }
+  // A copy of the lists, so no step can change another step's pack.
+  const shared = await pack;
+  return { ...shared, chunkIds: [...shared.chunkIds], passages: [...shared.passages] };
+}
 
+export type ExcerptPack = { chunkIds: string[]; text: string; factCount: number; passages: Passage[] };
+
+/** One refresh run's packs, by documents and fillTo; dropped with the run's store. */
+const packsByRun = new WeakMap<object, Map<string, Promise<ExcerptPack>>>();
+
+async function buildPack(ready: ReadyDoc[], fillTo: number): Promise<ExcerptPack> {
   const rowsByDoc: ChunkRow[][] = [];
   for (const doc of ready) {
     const ids = await DocumentChunkRepo.findIdsByDocument(doc.id);
