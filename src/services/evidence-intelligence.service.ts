@@ -377,14 +377,15 @@ ${wrapExtractedText(
   };
   // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
   const trace = newTraceRun("contradictionScan", caseId);
+  // Evidence-only (the prompt cites no law): no verify-and-refine round, no UK forced research call.
   let sessionId = await getChatWonderSessionId();
   let payload: { response?: string; intermediate_response?: string };
 
   try {
-    payload = await callChatWonderRest(prompt, sessionId, grounding, tenantCode, { trace });
+    payload = await callChatWonderRest(prompt, sessionId, grounding, tenantCode, { trace, skipLegalVerify: true });
   } catch {
     sessionId = await getChatWonderSessionId();
-    payload = await callChatWonderRest(prompt, sessionId, grounding, tenantCode, { trace });
+    payload = await callChatWonderRest(prompt, sessionId, grounding, tenantCode, { trace, skipLegalVerify: true });
   }
 
   const text = String(payload.response || payload.intermediate_response || "");

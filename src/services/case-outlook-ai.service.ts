@@ -120,7 +120,8 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
         await EngagementEvidenceSvc.assertOutlookVersionsAvailable(grantIds, scoped.actor);
         await prisma.$transaction(tx => EngagementEvidenceSvc.fenceOutlook(tx, caseId, scoped.actor, grantIds));
       }
-      return callChatWonderRest(prompt, sessionId, grounding, tenantCode, { trace, replyLanguage });
+      // Excerpts only (the prompt cites no law): no verify-and-refine round, no UK forced research call.
+      return callChatWonderRest(prompt, sessionId, grounding, tenantCode, { trace, replyLanguage, skipLegalVerify: true });
     };
     try {
       payload = await generate();

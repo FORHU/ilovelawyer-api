@@ -181,6 +181,11 @@ export async function callChatWonderRest(
     /** Who the usage row for this call is for (LlmUsage, epic #399). Defaults to `trace`'s source,
      * case and user, then "unknown". */
     usage?: ChatWonderUsageOptions;
+    /** Sent as `skip_legal_verify` (see streamChatWonderMessage's): no verify→refine round and, on
+     * UK, no forced research call. For evidence-only calls whose prompt cites no law (contradiction
+     * scan, case outlook). Chat Wonder builds before chat-wonder-v2-api fix/rest-chat-skip-verify
+     * read it on /chat-stream only, so it changes nothing there. */
+    skipLegalVerify?: boolean;
   },
 ): Promise<{ response?: string; intermediate_response?: string; source_metadata?: unknown; reasoning?: ReasoningExplanation }> {
   prompt = maskForAi(prompt, tenantCode);
@@ -199,6 +204,7 @@ export async function callChatWonderRest(
     reply_language?: string;
     analysis_language?: string;
     trace_turn_id?: string;
+    skip_legal_verify?: boolean;
     extras?: ChatWonderExtra[];
   } = {
     client_app: opts?.audience === "clients",
@@ -212,6 +218,7 @@ export async function callChatWonderRest(
   const caseId = opts?.usage?.caseId ?? opts?.trace?.caseId;
   if (caseId) payload.case_id = caseId;
   if (opts?.trace) payload.trace_turn_id = opts.trace.turnId;
+  if (opts?.skipLegalVerify) payload.skip_legal_verify = true;
   const extras = paneExtras(opts);
   if (extras) payload.extras = extras;
   // Lets Chat Wonder pull chunks itself via GET /api/v1/case-document/:caseDocumentId
