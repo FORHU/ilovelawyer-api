@@ -40,6 +40,10 @@ import { isJobStale } from "../utils/ai-generation-lock.utils";
 import logger from "../utils/logger";
 
 /** Mirrored in ilovelawyer-app's lib/terminal/case-refresh-stage.ts. */
+/** How far wave 1's first grounded call (the strategy) starts ahead of the rest: long enough for
+ * OpenAI to cache the prompt opening they share, short beside the wave's minutes. */
+const WAVE_LEAD_MS = 1_000;
+
 export const CASE_REFRESH_STAGE = { wave2: "wave2", wave3: "wave3" } as const;
 
 export default class CaseRefreshSvc {
@@ -165,7 +169,7 @@ export default class CaseRefreshSvc {
             })],
             ["reconstructionEvents", withDocuments(async () => { await CaseReconstructionSvc.generateEvents(caseId, userId); })],
             ["missingEvidence", withDocuments(async () => { await MissingEvidenceAiSvc.generateFromDocuments(caseId, userId, { requireComplete: true }); })],
-        ]);
+        ], { lead: "strategy", leadMs: WAVE_LEAD_MS });
 
         void AiGenerationLockSvc.setStage(caseId, "caseRefresh", CASE_REFRESH_STAGE.wave2, workerId);
         await attempt.wave([
