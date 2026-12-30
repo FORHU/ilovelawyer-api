@@ -43,6 +43,23 @@ describe("AI JSON with URLs in it", () => {
     expect(JSON.parse(tidyJsonOutsideStrings('[{"a": 1} {"b": "}{"}]'))).to.deep.equal([{ a: 1 }, { b: "}{" }]);
   });
 
+  it("quotes a bare word value, and leaves true, false, null and numbers alone", () => {
+    expect(parseAiJson('[{"label": "Was the deposit protected?", "status": OPEN,\n "burden": CLAIMANT, "ok": true, "x": null, "n": 3}]')).to.deep.equal([
+      { label: "Was the deposit protected?", status: "OPEN", burden: "CLAIMANT", ok: true, x: null, n: 3 },
+    ]);
+    expect(parseAiJson('[{"label": "time: OPEN at 10", "status": "OPEN"}]')).to.deep.equal([{ label: "time: OPEN at 10", status: "OPEN" }]);
+  });
+
+  it("reads a Legal Issues block whose status is a bare word", () => {
+    const reply = '[LEGAL_ISSUES]\n[\n  {"label": "Was the deposit protected?", "sourceLabel": null, "status": OPEN\n  },\n  {"label": "Were the deductions justified?", "status": CONTESTED}\n]\n[/LEGAL_ISSUES]';
+    const { findings, problems } = readCaseFindings(reply);
+    expect(findings?.map((f) => [f.label, f.tag])).to.deep.equal([
+      ["Was the deposit protected?", "OPEN"],
+      ["Were the deductions justified?", "CONTESTED"],
+    ]);
+    expect(problems.map((p) => p.category)).to.not.include("LEGAL_ISSUE");
+  });
+
   it("reads a Legal Issues block that cites a URL", () => {
     const reply = `[LEGAL_ISSUES]\n${multiLine}\n[/LEGAL_ISSUES]\n[WEAKNESSES]\n[]\n[/WEAKNESSES]`;
     const { findings, problems } = readCaseFindings(reply);
