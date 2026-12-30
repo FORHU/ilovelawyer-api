@@ -29,7 +29,7 @@ import { STRATEGY_GENERATED_ACTION } from "../utils/strategy-staleness";
 import { checkStrategyItems, isCaseStrategyJevEnabled } from "../utils/case-strategy-jev";
 import logger from "../utils/logger";
 import HttpError from "../utils/http-error";
-import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 
 export default class CaseStrategySvc {
   /** Fast half of a lawyer-triggered refresh of the Case Strategy panel — access check + claiming
@@ -106,23 +106,21 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseStrategy", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
     const tCallStart = Date.now();
     let usedSessionRetry = false;
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch (err) {
-      logger.warn("Chat Wonder case strategy: first call failed, retrying with a new session", {
-        err,
-        caseId,
-        durationMs: Date.now() - tCallStart,
-      });
-      await beforeChatWonderRetry(err);
-      usedSessionRetry = true;
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, {
+      grounding,
+      tenantCode,
+      replyLanguage,
+      onRetry: (err) => {
+        logger.warn("Chat Wonder case strategy: first call failed, retrying with a new session", {
+          err,
+          caseId,
+          durationMs: Date.now() - tCallStart,
+        });
+        usedSessionRetry = true;
+      },
+    }, { skipLegalVerify: true, trace });
     const callMs = Date.now() - tCallStart;
     logger.info("Chat Wonder case strategy: main call done", { caseId, durationMs: callMs, usedSessionRetry, packMs });
 

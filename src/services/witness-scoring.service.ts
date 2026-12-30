@@ -1,5 +1,5 @@
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
-import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import ManualEditLog from "./manual-edit-log.service";
 import CaseChangeRun from "./case-change-run.service";
@@ -12,7 +12,6 @@ import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import OrganizationRepo from "../repositories/organization.repository";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import { getWitnessScoringPromptBuilder } from "../legal/prompt-registry";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { extractWitnessFactors, quoteAppearsIn, type WitnessFactorRow } from "../utils/witness-scoring-parse";
 import { FACTOR_KEYS, RUBRIC_VERSION, scoreWitness, type FactorKey } from "../utils/witness-rubric";
@@ -222,15 +221,7 @@ export default class WitnessScoringSvc {
     // Streaming WS path, not the blocking REST call — same reason as RedTeamSvc (Cloudflare 524).
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("witnessScoring", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch (err) {
-      await beforeChatWonderRetry(err);
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     const rows = extractWitnessFactors(result.content, new Set(witnesses.map((w) => w.id)));
     logger.info("Chat Wonder witness scoring reply", { caseId, rowCount: rows?.length ?? 0 });

@@ -1,5 +1,5 @@
 import { assertCaseRefreshCurrent, caseRefreshInputs } from "./case-refresh-write";
-import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import { RefreshProgress } from "../types/case-refresh";
 import { refreshCorpus } from "../utils/case-refresh-progress";
 import { isJobStale } from "../utils/ai-generation-lock.utils";
@@ -15,7 +15,6 @@ import AiGenerationJobRepo from "../repositories/ai-generation-job.repository";
 import { FindingCategory } from "@prisma/client";
 import { FINDINGS_FORMAT_VERSION } from "../constants";
 import HttpError from "../utils/http-error";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { getCaseFindingPromptBuilder } from "../legal/prompt-registry";
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
@@ -182,15 +181,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseFindings", caseId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch (err) {
-      await beforeChatWonderRetry(err);
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { grounding, tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     const text = String(result.content || "");
     const { findings: parsed, problems: allProblems } = readCaseFindings(text);
