@@ -1,5 +1,4 @@
 import CaseAccess from "../utils/case-access";
-import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import CaseAuthorityRepo from "../repositories/case-authority.repository";
 import CaseFindingRepo from "../repositories/case-finding.repository";
 import DocumentRepo from "../repositories/document.repository";
@@ -7,6 +6,7 @@ import CitationCheckSvc from "./citation-check.service";
 import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
+import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import { extractAuthoritySuggestions, MAX_AUTHORITIES_PER_GROUND, ParsedAuthoritySuggestion } from "../utils/case-authority-parse";
 import { ukJurisdictionRoleLabel } from "../legal/uk/prompts/uk-jurisdiction-role-label";
 import { TenantCode } from "../types/tenant-code";

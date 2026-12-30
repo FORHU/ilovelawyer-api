@@ -1,5 +1,4 @@
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
-import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import { RefreshProgress } from "../types/case-refresh";
 import { refreshCorpus } from "../utils/case-refresh-progress";
 import { isJobStale } from "../utils/ai-generation-lock.utils";
@@ -19,6 +18,7 @@ import { getCaseFindingPromptBuilder } from "../legal/prompt-registry";
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import { extractCaseFindings } from "../utils/case-finding-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
+import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import FindingJevSvc from "./finding-jev.service";
 import CaseAuthorityAiSvc from "./case-authority-ai.service";
