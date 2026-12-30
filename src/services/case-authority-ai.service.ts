@@ -6,6 +6,7 @@ import CitationCheckSvc from "./citation-check.service";
 import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
+import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import { extractAuthoritySuggestions, MAX_AUTHORITIES_PER_GROUND, ParsedAuthoritySuggestion } from "../utils/case-authority-parse";
 import { ukJurisdictionRoleLabel } from "../legal/uk/prompts/uk-jurisdiction-role-label";
 import { TenantCode } from "../types/tenant-code";
@@ -75,7 +76,7 @@ export default class CaseAuthorityAiSvc {
       const prompt = `${buildAuthoritySuggestionPrompt(grounds, tenantCode, ukJurisdiction)}${
         pack.text ? `\n${wrapExtractedText("The facts of the case, for context only.", pack.text)}\n` : ""
       }`;
-      const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds };
+      const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
       const trace = newTraceRun("caseFindings", caseId);
       const sessionId = await getChatWonderSessionId();
       const result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });

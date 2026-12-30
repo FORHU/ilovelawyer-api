@@ -18,6 +18,7 @@ import { getCaseFindingPromptBuilder } from "../legal/prompt-registry";
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import { extractCaseFindings } from "../utils/case-finding-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
+import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import FindingJevSvc from "./finding-jev.service";
 import CaseAuthorityAiSvc from "./case-authority-ai.service";
@@ -171,7 +172,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     // than callChatWonderRest's 90s limit, which sits just under Cloudflare's ~100s edge timeout
     // in front of Chat Wonder — the run failed and the case kept its old findings. Same fix as
     // CaseReconstructionSvc's narrative and RedTeamSvc.generate.
-    const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds };
+    const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseFindings", caseId);
     let sessionId = await getChatWonderSessionId();
