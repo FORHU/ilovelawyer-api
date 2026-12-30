@@ -147,6 +147,20 @@ function normalizeGrounding(
   return grounding;
 }
 
+/** A post-answer extra Chat Wonder can run after `__END__` (chat-wonder-v2-api's ChatRequest.extras):
+ * "structured_data" (timeline and map), "reasoning" (the AI Reasoning pane's explanation) and
+ * "decisions" (decision records). Each is one more model call the caller waits on. */
+export type ChatWonderExtra = "structured_data" | "reasoning" | "decisions";
+
+/** The extras to ask Chat Wonder for. A traced pane generation (`trace` set: witness scoring, case
+ * strategy, red team, ...) only reads the reasoning, which closes its AI Reasoning pane entry; the
+ * timeline and decision records are read by lawyer chat alone (ChatSvc), which passes traceTurnId,
+ * not `trace`, and so keeps them all. Undefined sends nothing, which Chat Wonder reads as "all". */
+export function paneExtras(opts?: { extras?: ChatWonderExtra[]; trace?: unknown }): ChatWonderExtra[] | undefined {
+  if (opts?.extras) return opts.extras;
+  return opts?.trace ? ["reasoning"] : undefined;
+}
+
 export async function callChatWonderRest(
   prompt: string,
   sessionId: string,
@@ -190,6 +204,7 @@ export async function callChatWonderRest(
     analysis_language?: string;
     trace_turn_id?: string;
     skip_legal_verify?: boolean;
+    extras?: ChatWonderExtra[];
   } = {
     client_app: opts?.audience === "clients",
     session_id: sessionId,
@@ -203,6 +218,8 @@ export async function callChatWonderRest(
   if (caseId) payload.case_id = caseId;
   if (opts?.trace) payload.trace_turn_id = opts.trace.turnId;
   if (opts?.skipLegalVerify) payload.skip_legal_verify = true;
+  const extras = paneExtras(opts);
+  if (extras) payload.extras = extras;
   // Lets Chat Wonder pull chunks itself via GET /api/v1/case-document/:caseDocumentId
   // instead of us inlining the full document text into the prompt. Chunk ids are ranked
   // by embedding similarity when not already provided — see relevantChunkIdsFor.
@@ -810,6 +827,9 @@ function streamChatWonderMessageOnce(
     /** Sent as `draft_request`: the "Draft a document" menu's request (DraftingSvc.request). chat-wonder
      * forces its tool on the first model call. A chat-wonder build that doesn't know the field drops it. */
     draftRequest?: DraftRequest;
+    /** Sent as `extras`: which post-`__END__` extras this call wants (see paneExtras). Omitted, a
+     * traced pane generation (`trace` set) asks for the reasoning only, and any other call for all. */
+    extras?: ChatWonderExtra[];
   },
 ): Promise<ChatWonderStreamResult> {
   userInput = maskForAi(userInput, tenantCode);
@@ -978,6 +998,7 @@ function streamChatWonderMessageOnce(
             draft_request?: Pick<DraftRequest, "tool" | "document_type" | "pleading_type">;
             case_damages?: unknown;
             trace_turn_id?: string;
+            extras?: ChatWonderExtra[];
           } = {
             type: "chat",
             user_input: withLegalTag(userInput, tenantCode) + (caseId ? MINDMAP_RULE : ""),
@@ -1009,6 +1030,10 @@ function streamChatWonderMessageOnce(
           }
           if (opts?.skipLegalVerify) {
             payload.skip_legal_verify = true;
+          }
+          const extras = paneExtras(opts);
+          if (extras) {
+            payload.extras = extras;
           }
           if (opts?.draftRequest) {
             // Only which tool to force: chat-wonder reads nothing else, and the form's values are
