@@ -4,7 +4,8 @@
 import { expect } from "chai";
 import { afterEach, beforeEach, describe, it } from "mocha";
 import CaseAuthorityAiSvc from "../src/services/case-authority-ai.service";
-import { describeAuthorityReply, extractAuthoritySuggestions } from "../src/utils/case-authority-parse";
+import { addCaseSuggestions, describeAuthorityReply, extractAuthoritySuggestions, MAX_AUTHORITIES_PER_GROUND } from "../src/utils/case-authority-parse";
+import { buildAuthoritySuggestionPrompt } from "../src/services/case-authority-ai.service";
 import CaseAccess from "../src/utils/case-access";
 import CaseFindingRepo from "../src/repositories/case-finding.repository";
 import CaseAuthorityRepo from "../src/repositories/case-authority.repository";
@@ -28,7 +29,10 @@ afterEach(() => {
   }
 });
 
-const good = `[AUTHORITIES]\n[{"ground": 1, "kind": "STATUTE", "citation": "Housing Act 2004, s 213", "title": "Housing Act 2004", "stance": "STATUTE"}]\n[/AUTHORITIES]`;
+const statute = `{"ground": 1, "kind": "STATUTE", "citation": "Housing Act 2004, s 213", "title": "Housing Act 2004", "stance": "STATUTE"}`;
+const aCase = `{"ground": 1, "kind": "CASE", "citation": "[2013] EWCA Civ 669", "title": "Superstrike Ltd v Rodrigues", "stance": "ON_POINT"}`;
+const good = `[AUTHORITIES]\n[${statute}, ${aCase}]\n[/AUTHORITIES]`;
+const statutesOnly = `[AUTHORITIES]\n[${statute}]\n[/AUTHORITIES]`;
 
 describe("Law & Precedent reply reading", () => {
   it("reads a list wrapped in an object", () => {
@@ -47,6 +51,27 @@ describe("Law & Precedent reply reading", () => {
     const d = describeAuthorityReply('[AUTHORITIES]\n[{"ground": 1, "citation": "Sam Taylor" "kind": "CASE"}]\n[/AUTHORITIES]');
     expect(d).to.include({ blockFound: true, startsWith: "[" });
     expect(JSON.stringify(d)).to.not.include("Sam Taylor");
+  });
+});
+
+describe("Law & Precedent case law", () => {
+  const row = (groundIndex: number, kind: "STATUTE" | "CASE", citation: string) =>
+    ({ groundIndex, kind, stance: kind === "CASE" ? "ON_POINT" : "STATUTE", citation, title: null, rationale: null }) as const;
+
+  it("adds only cases, within the per-ground limit and without repeats", () => {
+    const first = [row(0, "STATUTE", "Housing Act 2004, s 213"), row(1, "STATUTE", "Housing Act 2004, s 214"), row(1, "STATUTE", "Housing Act 1988, s 21")];
+    const more = [row(0, "CASE", "[2013] EWCA Civ 669"), row(0, "CASE", "[2013] EWCA Civ 669"), row(0, "STATUTE", "Deregulation Act 2015, s 30"), row(1, "CASE", "[2014] EWCA Civ 1604")];
+    const out = addCaseSuggestions(first, more);
+    expect(MAX_AUTHORITIES_PER_GROUND).to.equal(2);
+    expect(out.map((s) => s.citation)).to.deep.equal([
+      "Housing Act 2004, s 213", "Housing Act 2004, s 214", "Housing Act 1988, s 21", "[2013] EWCA Civ 669",
+    ]);
+  });
+
+  it("asks for the leading case and a bare citation in the prompt", () => {
+    const uk = buildAuthoritySuggestionPrompt([{ label: "Was the deposit protected?", detail: null }], "UK", "ENGLAND_AND_WALES");
+    expect(uk).to.include("leading reported case").and.include("case_law_search").and.include("no case name in front").and.include('"[2022] UKSC 34"');
+    expect(buildAuthoritySuggestionPrompt([{ label: "Was the contract breached?", detail: null }], "PH")).to.include('"G.R. No. 123456"');
   });
 });
 
@@ -79,7 +104,7 @@ describe("CaseAuthorityAiSvc.suggestForGrounds asks again once", () => {
     replies = ["I could not find any authorities.", good];
     expect(await CaseAuthorityAiSvc.suggestForGrounds("case-1", { force: true })).to.equal("saved");
     expect(asked).to.equal(2);
-    expect(saved).to.have.length(1);
+    expect(saved).to.have.length(2);
     expect(prompts[0]).to.include("read by software").and.not.include("## REMINDER");
     expect(prompts[1]).to.include("## REMINDER");
   });
@@ -91,9 +116,31 @@ describe("CaseAuthorityAiSvc.suggestForGrounds asks again once", () => {
     expect(saved).to.equal(undefined);
   });
 
-  it("asks once when the first reply reads", async () => {
+  it("asks once when the first reply reads and has a case", async () => {
     replies = [good];
     await CaseAuthorityAiSvc.suggestForGrounds("case-1", { force: true });
     expect(asked).to.equal(1);
+  });
+
+  it("asks once more for cases when the list has statutes only, and adds them", async () => {
+    replies = [statutesOnly, `[AUTHORITIES]\n[${aCase}, ${statute}]\n[/AUTHORITIES]`];
+    expect(await CaseAuthorityAiSvc.suggestForGrounds("case-1", { force: true })).to.equal("saved");
+    expect(asked).to.equal(2);
+    expect(prompts[0]).to.not.include("## CASES");
+    expect(prompts[1]).to.include("## CASES");
+    expect((saved as { kind: string; citation: string }[]).map((s) => `${s.kind} ${s.citation}`)).to.deep.equal([
+      "STATUTE Housing Act 2004, s 213",
+      "CASE [2013] EWCA Civ 669",
+    ]);
+  });
+
+  it("keeps the statutes when the cases ask finds none or can't be read", async () => {
+    replies = [statutesOnly, "[AUTHORITIES]\n[]\n[/AUTHORITIES]"];
+    await CaseAuthorityAiSvc.suggestForGrounds("case-1", { force: true });
+    expect(saved).to.have.length(1);
+    asked = 0;
+    replies = [statutesOnly, "no block"];
+    expect(await CaseAuthorityAiSvc.suggestForGrounds("case-1", { force: true })).to.equal("saved");
+    expect(saved).to.have.length(1);
   });
 });

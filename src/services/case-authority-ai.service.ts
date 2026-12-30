@@ -9,7 +9,7 @@ import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWo
 import { newTraceRun } from "./trace-collector.service";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
-import { describeAuthorityReply, extractAuthoritySuggestions, MAX_AUTHORITIES_PER_GROUND, ParsedAuthoritySuggestion } from "../utils/case-authority-parse";
+import { addCaseSuggestions, describeAuthorityReply, extractAuthoritySuggestions, MAX_AUTHORITIES_PER_GROUND, ParsedAuthoritySuggestion } from "../utils/case-authority-parse";
 import { ukJurisdictionRoleLabel } from "../legal/uk/prompts/uk-jurisdiction-role-label";
 import { TenantCode } from "../types/tenant-code";
 import logger from "../utils/logger";
@@ -26,6 +26,13 @@ const AUTHORITIES_REMINDER = `
 
 ## REMINDER
 Your last reply had no [AUTHORITIES] block, so nothing could be read from it. Reply now with only the [AUTHORITIES] block: the citations you confirmed, or an empty array.`;
+/** Added to a second ask when the first list had no case at all. UK dev, Dec 30: a run suggested
+ * 3 authorities, all Housing Act 2004 sections, and no case, though the issues (deposit
+ * protection, a withheld deposit) have well-known Court of Appeal decisions. */
+const CASES_REMINDER = `
+
+## CASES
+Your list had statutes only. Reply now with only the [AUTHORITIES] block listing reported cases ("kind": "CASE") for the legal issues above: the leading decision on each issue that has one, found with case_law_search and checked with citations_resolve. Leave out an issue that has no case on point. If you confirmed none, reply with the block holding an empty array.`;
 /** Extra asks when a reply has no readable [AUTHORITIES] list. */
 const NO_USABLE_REPLY_RETRIES = 1;
 
@@ -57,6 +64,14 @@ async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T)
   return out;
 }
 
+/** How a citation should look in the reply. A case goes by its citation alone: the UK resolver only
+ * takes a bare neutral citation ("[2022] UKSC 34") and rejects one with the case name in front. */
+function caseCitationExample(tenantCode: TenantCode): string {
+  return tenantCode === "PH"
+    ? `the statute's standard citation for a statute, the G.R. number such as "G.R. No. 123456" for a case.`
+    : `"Housing Act 2004, s 213" for a statute, the neutral citation such as "[2022] UKSC 34" for a case.`;
+}
+
 export function buildAuthoritySuggestionPrompt(
   grounds: { label: string; detail: string | null }[],
   tenantCode: TenantCode,
@@ -73,7 +88,7 @@ LEGAL_REVIEW_REQUIRED: You are listing the statutes and reported cases that bear
 ${list}
 
 ## TASK
-For each legal issue above, give up to ${MAX_AUTHORITIES_PER_GROUND} authorities that a lawyer would rely on or have to answer: the statute section that governs it first, then a leading case if one is directly on point. Leave an issue out when you don't know an authority for it. Do not invent citations.
+For each legal issue above, give up to ${MAX_AUTHORITIES_PER_GROUND} authorities that a lawyer would rely on or have to answer: the statute section that governs it, and the leading reported case on it. Look for the case with case_law_search; most issues that reach a court have one, so give it whenever you can confirm it. Leave an issue out when you don't know an authority for it. Do not invent citations.
 
 ## HOW TO CHECK
 You may use your legal research tools (for example citations_resolve, legislation_search, case_law_search) to confirm a citation before you list it. List only the ones you confirmed. This list is read by software, not by a person, so your whole reply is the block below: no explanation, no notes about what you could not verify, no questions. An issue whose authority you could not confirm is simply left out. If you confirmed none, reply with the block holding an empty array.
@@ -88,7 +103,7 @@ Reply with this one block and nothing else. No markdown, no [Sources].
 The block is a JSON array of objects: {"ground": 1, "kind": "STATUTE", "citation": "...", "title": "...", "stance": "STATUTE", "rationale": "..."}.
 - "ground": the number of the legal issue above.
 - "kind": "STATUTE" for legislation or a statutory instrument, "CASE" for a reported decision.
-- "citation": the standard citation, e.g. "Housing Act 2004, s 213" or "[2022] UKSC 34".
+- "citation": the standard citation alone, with no case name in front: ${caseCitationExample(tenantCode)}
 - "title": the Act's short title or the case name.
 - "stance": "STATUTE" for legislation; for a case, "ON_POINT" if it supports this side on the issue, "ADVERSE" if the other side would rely on it.
 - "rationale": one line on how it bears on the issue (max 200 characters).
@@ -150,10 +165,19 @@ export default class CaseAuthorityAiSvc {
         logger.warn("Law & Precedent suggestions: no usable reply", { caseId, ...describeAuthorityReply(reply) });
         return "noUsableReply";
       }
+      // A list with no case gets one cases-only ask, so a statute-only answer doesn't leave the
+      // pane without case law. Its cases are added to the statutes, within the same limits.
+      if (!suggestions.some((s) => s.kind === "CASE")) {
+        const more = extractAuthoritySuggestions(await ask(`${prompt}${CASES_REMINDER}`), grounds.length);
+        if (more) suggestions = addCaseSuggestions(suggestions, more);
+      }
       const rows = await CaseAuthorityAiSvc.verify(suggestions, grounds, tenantCode);
       await CaseAuthorityRepo.replaceAiAuthorities(caseId, rows);
       await CaseRepo.setLawPrecedentInputKey(caseId, inputKey);
-      logger.info("Law & Precedent suggestions saved", { caseId, suggested: suggestions.length, kept: rows.length });
+      const cases = (list: { kind: string }[]) => list.filter((s) => s.kind === "CASE").length;
+      logger.info("Law & Precedent suggestions saved", {
+        caseId, suggested: suggestions.length, kept: rows.length, suggestedCases: cases(suggestions), keptCases: cases(rows),
+      });
       return "saved";
     } catch (err) {
       logger.warn("Law & Precedent suggestions failed", { err, caseId });

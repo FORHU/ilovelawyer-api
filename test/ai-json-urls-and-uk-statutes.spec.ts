@@ -6,7 +6,7 @@ import { expect } from "chai";
 import { afterEach, describe, it } from "mocha";
 import { parseAiJson, tidyJsonOutsideStrings } from "../src/utils/response-parser";
 import { readCaseFindings } from "../src/utils/case-finding-parse";
-import CitationCheckSvc from "../src/services/citation-check.service";
+import CitationCheckSvc, { ukCaseCitationForResolver } from "../src/services/citation-check.service";
 import * as ukResolution from "../src/utils/uk-citation-resolution";
 import LawRepo from "../src/repositories/law.repository";
 
@@ -105,6 +105,15 @@ describe("UK statutes as the AI cites them", () => {
     ]);
     await CitationCheckSvc.resolveAuthority("Superstrike Ltd v Rodrigues [2013] EWCA Civ 669", "UK");
     await CitationCheckSvc.resolveAuthority("Deregulation Act 2015, s 30", "UK");
-    expect(resolved).to.deep.equal(["Superstrike Ltd v Rodrigues [2013] EWCA Civ 669", "Deregulation Act 2015, s 30"]);
+    expect(resolved).to.deep.equal(["[2013] EWCA Civ 669", "Deregulation Act 2015, s 30"]);
+  });
+
+  it("gives the citation resolver a case's citation without its name", () => {
+    expect(ukCaseCitationForResolver("Superstrike Ltd v Rodrigues [2013] EWCA Civ 669")).to.equal("[2013] EWCA Civ 669");
+    expect(ukCaseCitationForResolver("Suurpere v Nice [2011] EWHC 2003 (QB)")).to.equal("[2011] EWHC 2003 (QB)");
+    expect(ukCaseCitationForResolver("Charalambous v Ng [2014] EWCA Civ 1604, [2015] 1 WLR 3018")).to.equal("[2014] EWCA Civ 1604");
+    expect(ukCaseCitationForResolver("Caparo Industries plc v Dickman [1990] 2 AC 605")).to.equal("[1990] 2 AC 605");
+    expect(ukCaseCitationForResolver("[2022] UKSC 34")).to.equal("[2022] UKSC 34");
+    expect(ukCaseCitationForResolver("SI 2015/1392")).to.equal("SI 2015/1392");
   });
 });
