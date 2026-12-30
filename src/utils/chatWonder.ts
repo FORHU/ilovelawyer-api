@@ -1084,9 +1084,6 @@ function streamChatWonderMessageOnce(
           if (opts?.skipLegalVerify) {
             payload.skip_legal_verify = true;
           }
-          if (wantsLightExtraction(opts, resolved?.caseDocumentIds)) {
-            payload.light_extraction = true;
-          }
           const extras = paneExtras(opts);
           if (extras) {
             payload.extras = extras;
@@ -1110,6 +1107,9 @@ function streamChatWonderMessageOnce(
           }
           if (opts?.traceTurnId) {
             payload.trace_turn_id = opts.traceTurnId;
+          }
+          if (wantsLightExtraction(opts, resolved?.caseDocumentIds)) {
+            payload.light_extraction = true;
           }
           if (opts?.mindMapContext) {
             payload.case_mind_map_context = maskForAi(opts.mindMapContext, tenantCode);
