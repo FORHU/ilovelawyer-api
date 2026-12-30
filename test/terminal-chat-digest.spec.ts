@@ -2,10 +2,11 @@
  * keeps it off client-app cases (CaseSnapshotSvc.chatDigest). No DB: the snapshot is a plain object
  * and the repository and snapshot reads are monkeypatched. */
 import { expect } from "chai";
-import { describe, it, afterEach } from "mocha";
+import { describe, it, beforeEach, afterEach } from "mocha";
 import { formatTerminalDigest, TERMINAL_CHAT_DIGEST_MAX_ROWS, type TerminalDigestSnapshot } from "../src/utils/terminal-chat-digest";
 import CaseSnapshotSvc from "../src/services/case-snapshot.service";
 import CaseRepo from "../src/repositories/case.repository";
+import CaseAccess from "../src/utils/case-access";
 
 const empty = (): TerminalDigestSnapshot =>
   ({
@@ -95,10 +96,15 @@ describe("formatTerminalDigest", () => {
 });
 
 describe("CaseSnapshotSvc.chatDigest", () => {
-  const original = { isClient: CaseRepo.isClientWorkspaceCase, get: CaseSnapshotSvc.get };
+  const original = { isClient: CaseRepo.isClientWorkspaceCase, get: CaseSnapshotSvc.get, access: CaseAccess.loadAccessibleCase };
+  beforeEach(() => {
+    // The digest checks access itself, since a cached digest skips CaseSnapshotSvc.get.
+    CaseAccess.loadAccessibleCase = (async () => ({})) as any;
+  });
   afterEach(() => {
     CaseRepo.isClientWorkspaceCase = original.isClient;
     CaseSnapshotSvc.get = original.get;
+    CaseAccess.loadAccessibleCase = original.access;
   });
 
   it("reads a lawyer case's Terminal with the asker's access", async () => {

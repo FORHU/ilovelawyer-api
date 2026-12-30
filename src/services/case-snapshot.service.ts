@@ -27,6 +27,7 @@ import CaseOutlookRepo from "../repositories/case-outlook.repository";
 import CaseChangeSummaryRepo from "../repositories/case-change-summary.repository";
 import CaseRepo from "../repositories/case.repository";
 import { formatTerminalDigest } from "../utils/terminal-chat-digest";
+import { cachedForViewer } from "../utils/case-snapshot-cache";
 import prisma from "../lib/prisma";
 import { scoreCaseRisks } from "../utils/case-risk-score";
 import { isMindMapStale } from "../utils/mind-map-staleness";
@@ -65,7 +66,18 @@ export default class CaseSnapshotSvc {
    * access. Empty for a client-app case, which has no Terminal. */
   static async chatDigest(caseId: string, userId: string): Promise<string> {
     if (await CaseRepo.isClientWorkspaceCase(caseId)) return "";
-    return formatTerminalDigest(await CaseSnapshotSvc.get(caseId, userId));
+    await CaseAccess.loadAccessibleCase(caseId, userId);
+    return cachedForViewer("digest", caseId, userId, null, async () => formatTerminalDigest(await CaseSnapshotSvc.get(caseId, userId)));
+  }
+
+  /** The Terminal's GET /snapshot: `get` through a short Redis cache (utils/case-snapshot-cache.ts).
+   * Access is checked on every read; a case with outlooks shared from a client is never cached,
+   * since the Terminal polls it every 5 s for the client's changes. Internal callers use `get`. */
+  static async getCached(caseId: string, userId: string, evidenceActor?: EvidenceActor) {
+    await CaseAccess.loadAccessibleCase(caseId, userId);
+    return cachedForViewer("terminal", caseId, userId, evidenceActor ?? null,
+      () => CaseSnapshotSvc.get(caseId, userId, evidenceActor),
+      (snapshot) => !!(snapshot as { hasSharedOutlooks?: boolean }).hasSharedOutlooks);
   }
 
   static async get(caseId: string, userId: string, evidenceActor?: EvidenceActor) {

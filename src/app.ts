@@ -19,6 +19,7 @@ import cookieParser from "cookie-parser";
 import { createServer } from "http";
 import { initSocket } from "./lib/socket";
 import { requestContextMiddleware } from "./lib/request-context";
+import { snapshotWriteMiddleware } from "./utils/case-snapshot-cache";
 
 const app = express();
 
@@ -47,6 +48,8 @@ app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());
 // After the body parsers, which can drop AsyncLocalStorage context across their callbacks.
 app.use(requestContextMiddleware);
+// Any successful write drops the writer's cached Terminal snapshots (utils/case-snapshot-cache.ts).
+app.use(snapshotWriteMiddleware);
 
 // Set up rate limiting middleware
 const limiter = rateLimit({

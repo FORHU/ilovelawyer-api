@@ -5,6 +5,7 @@ import { runWithAiJobSignal } from "../lib/ai-job-abort";
 import { AiJobTimedOutError, isJobOverdue, isJobStale, isUniqueConstraintError } from "../utils/ai-generation-lock.utils";
 import AiGenerationJobRepo from "../repositories/ai-generation-job.repository";
 import { emitToCase } from "../lib/socket";
+import { bumpCaseSnapshotSoon } from "../utils/case-snapshot-cache";
 import logger from "../utils/logger";
 import LlmUsageSvc from "./llm-usage.service";
 import { Prisma } from "@prisma/client";
@@ -35,6 +36,8 @@ export default class AiGenerationLockSvc {
     kind: AiGenerationKind,
     row: { status: string; startedAt: Date; finishedAt: Date | null; error: string | null; stage?: string | null },
   ): void {
+    // Every pane write in a job lands between these transitions, so a cached snapshot goes first.
+    bumpCaseSnapshotSoon(subjectId);
     try {
       emitToCase(subjectId, event, {
         caseId: subjectId,
