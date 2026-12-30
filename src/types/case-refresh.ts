@@ -13,6 +13,8 @@ export const refreshDependencies = {
   witnessScoring: ["witnessExtraction", "contradictions", "strategy"],
   theory: ["findings"],
   mindMap: ["findings", "strategy"],
+  // Law & Precedent's authorities are pinned to the legal issues (CaseAuthorityAiSvc).
+  lawPrecedent: ["findings"],
   redTeam: ["findings", "contradictions", "witnessScoring", "damagesRating"],
   audioOverview: ["findings", "strategy", "mindMap"],
 } as const;
