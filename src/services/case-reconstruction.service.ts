@@ -341,7 +341,10 @@ Cap at 20 scenes. Every sourceRef's "quote" must be copied verbatim from EXTRACT
       }
     }
 
-    logger.info("Chat Wonder case reconstruction scenes reply", { caseId, sceneCount: scenes.length });
+    // Counts only, no case text: how many of the model's source references survived the check.
+    const refsProposed = raw.reduce((n, r) => n + (Array.isArray(r.rawSourceRefs) ? r.rawSourceRefs.length : 0), 0);
+    const refsKept = scenes.reduce((n, sc) => n + sc.sourceRefs.length, 0);
+    logger.info("Chat Wonder case reconstruction scenes reply", { caseId, sceneCount: scenes.length, refsProposed, refsKept });
 
     await assertCaseRefreshCurrent(caseId);
     await CaseReconstructionRepo.updateScenes(caseId, scenes);

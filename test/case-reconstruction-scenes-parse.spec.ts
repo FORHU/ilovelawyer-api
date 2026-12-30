@@ -66,6 +66,32 @@ describe("auditScenes", () => {
     expect(audited[0].unresolved).to.deep.equal([]);
   });
 
+  it("keeps a quote that wraps across PDF lines, whatever whitespace the model copied", () => {
+    // Excerpts join a page's line chunks with "\n"; the corpus joins them with spaces.
+    const scene = { ...ONE_SCENE, sourceRefs: [{ docId: "doc-1", page: 1, quote: "The deposit must be protected\nwithin 30 days." }] };
+    const raw = parseRawScenes(`[SCENES]${JSON.stringify([scene])}[/SCENES]`)!;
+    const corpus = new Map([["doc-1", "Deposit: 1,200 GBP. The deposit must be protected  within 30 days. Signed"]]);
+    const audited = auditScenes(raw, new Set(["doc-1"]), corpus);
+    expect(audited[0].sourceRefs).to.have.length(1);
+    expect(audited[0].unresolved).to.deep.equal([]);
+  });
+
+  it("keeps a sourceRef whose docId was copied with the excerpt header around it", () => {
+    const scene = { ...ONE_SCENE, sourceRefs: [{ docId: "[doc-1 p.12]", page: 12, quote: "resumption of lifting" }] };
+    const raw = parseRawScenes(`[SCENES]${JSON.stringify([scene])}[/SCENES]`)!;
+    const corpus = new Map([["doc-1", "the resumption of lifting was authorised"]]);
+    const audited = auditScenes(raw, new Set(["doc-1"]), corpus);
+    expect(audited[0].sourceRefs.map((r) => r.docId)).to.deep.equal(["doc-1"]);
+  });
+
+  it("matches a Korean excerpt quote across line breaks too", () => {
+    const scene = { ...ONE_SCENE, dialogue: [], sourceRefs: [{ docId: "doc-1", page: 2, quote: "보증금 1,200 GBP를 지급하였다" }] };
+    const raw = parseRawScenes(`[SCENES]${JSON.stringify([scene])}[/SCENES]`, true)!;
+    const byDocument = new Map([["doc-1", [{ page: 2, text: "임차인은\n보증금 1,200 GBP를\n지급하였다." }]]]);
+    const audited = auditScenes(raw, new Set(["doc-1"]), new Map(), { byDocument, language: "ko" });
+    expect(audited[0].sourceRefs).to.have.length(1);
+  });
+
   it("drops a sourceRef whose docId doesn't resolve to a real case document", () => {
     const raw = parseRawScenes(`[SCENES]${JSON.stringify([ONE_SCENE])}[/SCENES]`)!;
     const audited = auditScenes(raw, new Set(["some-other-doc"]), new Map());
