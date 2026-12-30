@@ -59,7 +59,7 @@ describe("selective consultation consent", () => {
             consentAccepted: true,
             ...change,
             ...("sharedDocumentIds" in change ? { sharedDocumentIds: [] } : {}),
-          },
+          } as Parameters<typeof Requests.create>[2],
         ).then(
           () => null,
           (error) => error as HttpError,

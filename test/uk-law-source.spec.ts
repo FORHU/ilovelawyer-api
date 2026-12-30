@@ -86,7 +86,7 @@ describe("UK Library source (LawSourceProvider)", () => {
       create: { code: "UK", name: "United Kingdom" },
     });
     await prisma.user.create({
-      data: { id: ukUser, email: `uk-src-${ukUser}@example.com`, username: `uk-src-${ukUser}` },
+      data: { role: "LAWYER", id: ukUser, email: `uk-src-${ukUser}@example.com`, username: `uk-src-${ukUser}` },
     });
     await prisma.organization.create({
       data: {

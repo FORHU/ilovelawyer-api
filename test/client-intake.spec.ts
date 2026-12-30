@@ -3,6 +3,7 @@
  * Postgres: repositories/services are monkeypatched on their CommonJS module objects, same
  * idiom as test/client-case-overview.spec.ts. */
 import { expect } from "chai";
+import HttpError from "../src/utils/http-error";
 import CaseAccess from "../src/utils/case-access";
 import { describe, it, beforeEach, afterEach } from "mocha";
 import request from "supertest";
@@ -49,7 +50,7 @@ describe("ClientIntakeSvc", () => {
     stash(CaseAccess, ["resolveTenantCode"]);
     CaseAccess.resolveTenantCode = async () => "UK";
     stash(ClientCaseRepo, ["findById"]);
-    stash(ClientIntakeRepo, ["find", "findCaseForIntake", "claimDailyRun", "saveResult"]);
+    stash(ClientIntakeRepo, ["find", "findCaseForIntake", "claimDailyRun", "releaseDailyRun", "saveResult"]);
     stash(AiGenerationJobRepo, ["findBySubjectAndKind"]);
     stash(AiGenerationLockSvc, ["getStatus", "begin"]);
     stash(LlmUsageRepo, ["sumCostUsd"]);
@@ -280,6 +281,35 @@ describe("ClientIntakeSvc", () => {
       const result = await ClientIntakeSvc.beginQueued(workspace, "user-1", CASE_ID);
       expect(enqueued).to.deep.equal({ kind: "clientIntake", caseId: CASE_ID, userId: "user-1" });
       expect(result.status).to.equal("EMPTY");
+    });
+
+    it("gives the claimed run back when another run took the lock between the check and the claim", async () => {
+      (AiGenerationLockSvc as any).getStatus = async () => null;
+      (AiGenerationLockSvc as any).begin = async () => {
+        throw new HttpError("Already running", 409);
+      };
+      let released = 0;
+      (ClientIntakeRepo as any).releaseDailyRun = async () => void released++;
+      let enqueued = false;
+      (AiGenerationQueue as any).enqueue = () => (enqueued = true);
+      await ClientIntakeSvc.beginQueued(workspace, "user-1", CASE_ID);
+      expect(released).to.equal(1);
+      expect(enqueued).to.equal(false);
+    });
+
+    it("gives the claimed run back when the intake worker can't be reached", async () => {
+      (AiGenerationLockSvc as any).getStatus = async () => null;
+      (AiGenerationLockSvc as any).begin = async () => {};
+      stash(AiGenerationLockSvc, ["finish"]);
+      (AiGenerationLockSvc as any).finish = async () => {};
+      (AiGenerationQueue as any).enqueue = () => {
+        throw new Error("queue down");
+      };
+      let released = 0;
+      (ClientIntakeRepo as any).releaseDailyRun = async () => void released++;
+      const err = await errorOf(ClientIntakeSvc.beginQueued(workspace, "user-1", CASE_ID));
+      expect(err?.code).to.equal("INTAKE_WORKER_UNAVAILABLE");
+      expect(released).to.equal(1);
     });
 
     it("returns the same running job instead of enqueueing twice", async () => {

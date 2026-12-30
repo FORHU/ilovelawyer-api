@@ -1,9 +1,8 @@
 import PDFDocument from "pdfkit";
-import { usesKoreanFont, type BriefBlock, type BriefDocument, type InlineRun } from "./case-brief-document";
+import { BRIEF_LABELS, briefLabels, usesKoreanFont, type BriefBlock, type BriefDocument, type InlineRun } from "./case-brief-document";
 import { listItemLabels } from "./markdown-blocks";
 import { SUMMARY_FONT_BOLD, SUMMARY_FONT_REGULAR } from "./client-case-summary-pdf-renderer";
 
-const DISCLAIMER = "AI-assisted draft — counsel must review.";
 const PAGE_MARGIN = 50;
 const TEXT_COLOR = "#000000";
 const LINK_COLOR = "#1a56b0";
@@ -132,7 +131,7 @@ const MIN_ROW_HEIGHT = 14;
  * long text column while leaving Category (a single word) mostly empty. Any other table keeps
  * equal widths. */
 export function columnWidths(headers: string[], usableWidth: number): number[] {
-  const isAttribution = headers.join("|") === "Statement|Category|Source";
+  const isAttribution = Object.values(BRIEF_LABELS).some((l) => l.attributionHeaders.join("|") === headers.join("|"));
   const weights = isAttribution ? [0.5, 0.15, 0.35] : headers.map(() => 1 / headers.length);
   return weights.map((w) => w * usableWidth);
 }
@@ -245,7 +244,8 @@ export function renderBriefToPdf(document: BriefDocument): Promise<Buffer> {
       fonts = PRETENDARD;
     }
 
-    const footerText = `${document.cover.caseName} — ${formatDate(document.cover.generatedAt)} — ${DISCLAIMER}`;
+    const labels = briefLabels(document.language);
+    const footerText = `${document.cover.caseName} — ${formatDate(document.cover.generatedAt)} — ${labels.disclaimer}`;
     // Drawn once per page, after all content, from drawFootersOnEveryPage() below — never from a
     // `pageAdded` handler. A paragraph's `continued: true` run chain (drawRuns()) can itself cause
     // pdfkit to paginate mid-chain; a `pageAdded` handler firing in the middle of that chain would
@@ -288,11 +288,11 @@ export function renderBriefToPdf(document: BriefDocument): Promise<Buffer> {
     doc
       .font(fonts.regular)
       .fontSize(11)
-      .text(fonts.encode(`Action Type: ${document.cover.actionType ?? "—"}`))
-      .text(fonts.encode(`Jurisdiction: ${document.cover.jurisdiction ?? "—"}`))
-      .text(`Generated: ${formatDate(document.cover.generatedAt)}`)
-      .text(`Last Refreshed: ${formatDate(document.cover.lastRefreshedAt)}`);
-    doc.font(fonts.italic).fontSize(10).text(DISCLAIMER);
+      .text(fonts.encode(`${labels.actionType}: ${document.cover.actionType ?? "—"}`))
+      .text(fonts.encode(`${labels.jurisdiction}: ${document.cover.jurisdiction ?? "—"}`))
+      .text(fonts.encode(`${labels.generated}: ${formatDate(document.cover.generatedAt)}`))
+      .text(fonts.encode(`${labels.lastRefreshed}: ${formatDate(document.cover.lastRefreshedAt)}`));
+    doc.font(fonts.italic).fontSize(10).text(fonts.encode(labels.disclaimer));
     doc.moveDown(1);
 
     for (const section of document.sections) {

@@ -6,6 +6,7 @@ import axios from "axios";
 import WebSocket from "ws";
 import { routingTenantHeaders } from "./routing-tenant-headers";
 import { runInAiMaskScope } from "../lib/ai-mask-scope";
+import { currentAiJobSignal } from "../lib/ai-job-abort";
 import { resolveLawyerTierPin } from "../lib/lawyer-tier-action";
 import { CHAT_WONDER_API_URL, CHAT_WONDER_WS_URL } from "../config";
 import HttpError from "./http-error";
@@ -307,6 +308,8 @@ export async function categorizeDocument(
   filename: string,
   /** Who the usage row is for; its feature is always "documentCategorize". */
   usage?: Omit<ChatWonderUsageOptions, "feature">,
+  /** The language the label is written in ("ko" for a Korean case); left out, Chat Wonder writes English. */
+  language?: string,
 ): Promise<string | null> {
   const startedAt = Date.now();
   let category = "";
@@ -316,6 +319,7 @@ export async function categorizeDocument(
     const route = await documentRouting(usage?.userId);
     const { data } = await axios.post(`${CHAT_WONDER_API_URL}/api/legal/categorize-document`, {
       text: maskForAi(text, route.fields.jurisdiction ?? null), filename: maskForAi(filename, route.fields.jurisdiction ?? null), ...route.fields,
+      ...(language ? { language } : {}),
     }, { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS });
     category = typeof data?.category === "string" ? data.category.trim() : "";
     success = true;
@@ -665,6 +669,22 @@ export interface ChatWonderStreamResult {
   inlinedCaseDocumentIds: string[];
 }
 
+/** Why a stopped AI job's call ends: the job's own reason (its timeout), or a plain error. */
+function jobStopReason(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error("The AI job was stopped");
+}
+
+// A REST call to Chat Wonder made inside an AI job's work carries that job's abort signal, so it
+// ends when the job passes its time limit (see currentAiJobSignal). A call that sets its own
+// signal keeps it.
+axios.interceptors.request.use((config) => {
+  if (!config.signal && CHAT_WONDER_API_URL && config.url?.startsWith(CHAT_WONDER_API_URL)) {
+    const jobSignal = currentAiJobSignal();
+    if (jobSignal) config.signal = jobSignal;
+  }
+  return config;
+});
+
 /** Thrown by streamChatWonderMessage when its AbortSignal fires — the user pressed Stop. Not a
  * failure: callers (ChatSvc.processChatGenerationJob) treat it as a normal end of the turn. */
 export class GenerationCancelledError extends Error {
@@ -827,6 +847,10 @@ function streamChatWonderMessageOnce(
 ): Promise<ChatWonderStreamResult> {
   userInput = maskForAi(userInput, tenantCode);
   if (signal?.aborted) return Promise.reject(new GenerationCancelledError());
+  // Set inside an AI job's work (AiGenerationLockSvc.finishWith): fires when the job passes its
+  // time limit, and closes the socket the same way a user's cancel does.
+  const jobSignal = currentAiJobSignal();
+  if (jobSignal?.aborted) return Promise.reject(jobStopReason(jobSignal));
   return new Promise((resolve, reject) => {
     const streamStartedAt = Date.now();
     logger.info("Chat Wonder: WS connecting", { sessionId, url: CHAT_WONDER_WS_URL });
@@ -885,6 +909,7 @@ function streamChatWonderMessageOnce(
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", onAbort);
+      jobSignal?.removeEventListener("abort", onJobAbort);
       if (postEndTimer) clearTimeout(postEndTimer);
       try {
         ws.close();
@@ -920,6 +945,7 @@ function streamChatWonderMessageOnce(
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", onAbort);
+      jobSignal?.removeEventListener("abort", onJobAbort);
       if (postEndTimer) clearTimeout(postEndTimer);
       try {
         ws.close();
@@ -939,6 +965,8 @@ function streamChatWonderMessageOnce(
 
     const onAbort = () => fail(new GenerationCancelledError());
     signal?.addEventListener("abort", onAbort, { once: true });
+    const onJobAbort = () => fail(jobStopReason(jobSignal!));
+    jobSignal?.addEventListener("abort", onJobAbort, { once: true });
 
     const armPostEndWait = () => {
       if (postEndTimer) return;

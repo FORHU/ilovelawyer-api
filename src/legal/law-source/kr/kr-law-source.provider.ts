@@ -5,7 +5,6 @@ import HttpError from "../../../utils/http-error";
 import { LawPreview, toLawPreview } from "../../../utils/law-preview";
 import { callKoreanLawTool, isNotFound, KoreanLawMcpUnavailableError } from "../../../utils/korean-law-mcp";
 import {
-  SEARCH_NOTICE,
   type SearchResult,
   type BrowseResult,
   type DocumentResult,
@@ -34,6 +33,12 @@ import {
   parseLawSearch,
   parseLawToc,
 } from "./kr-law-parsers";
+
+/** The search notice (law.service's SEARCH_NOTICE) in Korean: the KR Library is read in Korean, and
+ * the English sentence showed under every result list. Same meaning, and like the English one it
+ * never says where a hit came from. */
+export const KR_SEARCH_NOTICE =
+  "요약, 태그, 관련도 점수는 리서치를 돕기 위한 것이며 오류가 있을 수 있습니다. 각 결과는 반드시 공식 원문과 대조해 확인하세요.";
 
 const BROWSE_PAGE_SIZE = 20;
 /** A search or browse page is fetched from the MCP once and served from the DB for this long. */
@@ -120,7 +125,7 @@ export class KrLawSourceProvider implements LawSourceProvider {
       items: result.rows.map((r) => this.rowToItem("kr-case-law", r)),
       meta: { dataset: "kr-case-law", limit, count: result.rows.length, hasMore: result.hasMore },
       cursor: result.hasMore ? encodePage(page + 1) : null,
-      notice: SEARCH_NOTICE,
+      notice: KR_SEARCH_NOTICE,
     };
   }
 
@@ -322,7 +327,7 @@ export class KrLawSourceProvider implements LawSourceProvider {
 
   private toResult(wire: KrCategoryWire, q: string, limit: number, rows: Law[], cached: boolean): SearchResult {
     const items = rows.map((r) => this.rowToItem(wire, r));
-    return { items, meta: { dataset: wire, query: q, limit, count: items.length, source: cached ? "cache" : "korean-law-mcp" }, notice: SEARCH_NOTICE };
+    return { items, meta: { dataset: wire, query: q, limit, count: items.length, source: cached ? "cache" : "korean-law-mcp" }, notice: KR_SEARCH_NOTICE };
   }
 
   private toDocumentResult(wire: KrCategoryWire, row: Law, source: "cache" | "korean-law-mcp"): DocumentResult {
@@ -374,7 +379,7 @@ export class KrLawSourceProvider implements LawSourceProvider {
         full_text_publisher: row.category === "JURISPRUDENCE" && !row.fullText && isNtsDecision(row.caseNumber) ? "nts" : null,
       },
       source,
-      notice: SEARCH_NOTICE,
+      notice: KR_SEARCH_NOTICE,
     };
   }
 }

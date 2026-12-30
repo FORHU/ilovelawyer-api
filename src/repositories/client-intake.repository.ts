@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import type { CaseIntake, IntakeSource } from "../types/client-intake";
 import { applyFactEdits, participantNameReplacement } from "../utils/client-question-turn";
 import { openPlan } from "./case-questions.repository";
+import { claimDailyRun, releaseDailyRun } from "./daily-run-cap";
 import { caseDetailsPeople, deriveFormFields, introducesSelf, normaliseEntityName, participantKind, plainIntakeSummary } from "../utils/client-intake-extract";
 import { openIntakeMessages } from "../utils/intake-message-content";
 import { containsSourceQuote, currentDocumentSource, INTAKE_SOURCE_VALIDATION_VERSION, type DocumentRevision } from "../utils/intake-document-provenance";
@@ -311,16 +312,12 @@ export default class ClientIntakeRepo {
   /** Same daily-cap bookkeeping as ClientOverviewRepo.claimDailyRun, kept separate so the
    * intake's own cap never contends with the (to-be-retired) overview's. */
   static async claimDailyRun(caseId: string, today: Date, cap: number): Promise<{ leftToday: number } | null> {
-    const existing = await prisma.caseClientIntake.findUnique({ where: { caseId }, select: { runDay: true, runsOnDay: true } });
-    if (!existing) {
-      await prisma.caseClientIntake.create({ data: { caseId, runDay: today, runsOnDay: 1 } });
-      return { leftToday: cap - 1 };
-    }
-    const sameDay = existing.runDay && isSameUtcDate(existing.runDay, today);
-    const usedSoFar = sameDay ? existing.runsOnDay : 0;
-    if (usedSoFar >= cap) return null;
-    await prisma.caseClientIntake.update({ where: { caseId }, data: { runDay: today, runsOnDay: usedSoFar + 1 } });
-    return { leftToday: cap - (usedSoFar + 1) };
+    return claimDailyRun("CaseClientIntake", caseId, today, cap);
+  }
+
+  /** Gives back a run claimed today that never started (another run held the lock). */
+  static async releaseDailyRun(caseId: string, today: Date): Promise<void> {
+    await releaseDailyRun("CaseClientIntake", caseId, today);
   }
 
   static usedToday(stored: { runDay: Date | null; runsOnDay: number } | null): number {

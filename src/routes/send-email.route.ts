@@ -1,6 +1,7 @@
 import express from "express";
 import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
+import requireLawyer from "../middleware/require-lawyer.middleware";
 import { Request, Response } from "express";
 import Joi from "joi";
 import { sendEmail } from "../utils/mailer";
@@ -9,7 +10,7 @@ import SecurityAuditSvc from "../services/security-audit.service";
 
 const router = express.Router();
 
-router.use(validSession);
+router.use(validSession, asyncHandler(requireLawyer));
 
 router.post("/", asyncHandler(async (req: Request, res: Response) => {
   const schema = Joi.object({

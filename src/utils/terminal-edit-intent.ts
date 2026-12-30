@@ -69,6 +69,7 @@ export async function editIntentProbability(message: string): Promise<number | n
  * is a correction", "should read", "it was May 30, not May 3") or an instruction to add, change,
  * mark, rename or remove. A backstop for the Jev gate, not a reading of what to change. */
 export function looksLikeEditRequest(message: string): boolean {
+  if (looksLikeKoreanEditRequest(message ?? "")) return true;
   const text = (message ?? "").toLowerCase();
   if (/\b(correction|correct (?:the|it|this|that|his|her|their)|should (?:be|read|say)|is wrong|was wrong|typo)\b/.test(text)) return true;
   if (/\b(?:fix|update|change|amend|edit|rename|remove|delete|drop)\s+(?:the|it|this|that|his|her|their|a|an)\b/.test(text)) return true;
@@ -76,6 +77,22 @@ export function looksLikeEditRequest(message: string): boolean {
   if (/\badd\s+(?:a|an|the)\s+\w+/.test(text) && /\b(timeline|witness|risk|issue|weakness|strength|authority|to-?do|deadline|damages?|claim|theory|question|point)\b/.test(text)) return true;
   // "made on May 30 not May 3", "£450,000, not £500,000"
   return /\b\w[\w,.£$€]*\s*,?\s+not\s+(?:on\s+)?[£$€]?\d/.test(text) || new RegExp(`\\bnot\\s+(?:on\\s+)?(?:${MONTH_RE})\\b`).test(text);
+}
+
+/** The same backstop for Korean, which the English patterns above can't match (the KR site's
+ * lawyers write their edit requests in Korean, so without this only Jev's score could let one
+ * through): a request ending on an edit verb ("추가해 주세요", "수정해줘", "삭제하세요", "바꿔 주세요"),
+ * an explicit correction ("정정", "오타", "잘못 기재"), or "X이 아니라 <number>" ("2월 1일이 아니라
+ * 2월 3일"). Drafting ("작성해 주세요") and questions are left to Jev. */
+export function looksLikeKoreanEditRequest(message: string): boolean {
+  const text = message.normalize("NFC");
+  if (!/[\uac00-\ud7a3]/.test(text)) return false;
+  const request = String.raw`\s*(?:해\s*(?:주세요|줘요?|주십시오|주시겠어요|주실래요|줄래요?|주시기\s*바랍니다)|하세요|하십시오|해라|합시다|바랍니다)`;
+  if (new RegExp(String.raw`(?:추가|수정|변경|삭제|제거|정정|등록|기록|표시|반영|갱신|업데이트)${request}`).test(text)) return true;
+  if (/(?:바꿔|고쳐|지워|빼|넣어|올려|적어)\s*(?:주세요|줘요?|주십시오|주실래요|주시겠어요)/.test(text)) return true;
+  if (/정정|오타|잘못\s*(?:기재|입력|적혀|적었|들어가|표시|되어|됐)/.test(text)) return true;
+  // "5월 3일이 아니라 5월 30일", "4억이 아니라 3억"
+  return /(?:이|가)\s*아니(?:라|고)\s*[0-9０-９]/.test(text);
 }
 
 /** One pane as the extractor sees it. */

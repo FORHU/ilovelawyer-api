@@ -317,6 +317,18 @@ describe("Chat Wonder LlmUsage rows", () => {
       expect(rows[0]).to.include({ source: "REPORTED", model: "gpt-y", inputTokens: 120, outputTokens: 4, cachedInputTokens: null, passCount: null });
     });
 
+    it("sends the label language for a Korean case, and none otherwise", async () => {
+      const bodies: Record<string, unknown>[] = [];
+      (axios as any).post = async (_url: string, body: Record<string, unknown>) => {
+        bodies.push(body);
+        return { data: { category: "임대차계약서" } };
+      };
+      expect(await categorizeDocument("text", "a.pdf", undefined, "ko")).to.equal("임대차계약서");
+      await categorizeDocument("text", "a.pdf");
+      expect(bodies[0]).to.include({ language: "ko" });
+      expect(bodies[1]).not.to.have.property("language");
+    });
+
     it("never lets a usage frame that arrives before __END__ into a generated title, and records its numbers", async () => {
       script = [frame({ prompt_tokens: 300, cached_input_tokens: 0, completion_tokens: 12, pass_count: 1, model: "gpt-4o-mini" }), "Employment: Dismissal", "__END__"];
       const title = await generateTitleViaWs("Title this", { userId: "user-1", consultationId: "c-1" });

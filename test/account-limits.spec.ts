@@ -127,6 +127,13 @@ describe("cases a lawyer may own", () => {
     expect(err?.code).to.equal("CASE_LIMIT_REACHED");
   });
 
+  it("returns the limit that applies, so CaseSvc.create counts again under a lock (#980)", async () => {
+    expect(await AccountLimitsSvc.assertCanCreateCase("u", db({ role: "LAWYER", tenantId: "t1", caseLimit: 3, cases: 2 }))).to.equal(3);
+    // An unlimited tier, and anyone who isn't a lawyer: no limit, so no lock.
+    expect(await AccountLimitsSvc.assertCanCreateCase("u", db({ role: "LAWYER", tenantId: "t1", caseLimit: 0, cases: 40 }))).to.equal(null);
+    expect(await AccountLimitsSvc.assertCanCreateCase("u", db({ role: "USER", tenantId: "t1", caseLimit: 3, cases: 50 }))).to.equal(null);
+  });
+
   it("never limits staff or other roles", async () => {
     for (const role of ["ADMIN", "USER"]) {
       expect(await rejection(() => AccountLimitsSvc.assertCanCreateCase("u", db({ role, tenantId: "t1", caseLimit: 3, cases: 50 })))).to.equal(null);

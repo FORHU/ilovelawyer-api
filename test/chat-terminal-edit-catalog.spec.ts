@@ -227,6 +227,25 @@ describe("ChatTerminalEditSvc.propose on a correction", () => {
       expect(looksLikeEditRequest(no), no).to.equal(false);
   });
 
+  it("reads Korean edit requests and corrections, and leaves Korean questions and drafting to Jev", () => {
+    for (const yes of [
+      '법적 쟁점 패널에 "임대인의 3·4월분 손해 주장이 인정되는지"를 미결 쟁점으로 추가해 주세요.',
+      "타임라인에 2026년 3월 20일 회신 수령 일정을 추가해줘",
+      "증인 김서연을 적대적 증인으로 표시하세요",
+      "계약금 지급일은 2월 1일이 아니라 2월 3일입니다",
+      "손해배상 금액을 1,200만원으로 수정해 주세요",
+      "보증금 액수가 잘못 기재되어 있어요",
+    ])
+      expect(looksLikeEditRequest(yes), yes).to.equal(true);
+    for (const no of [
+      "업로드된 문서들 사이에 서로 모순되는 사실이 있나요?",
+      "임대인에게 보낼 내용증명 초안을 작성해 주세요",
+      "보증금 반환 청구가 가능한가요?",
+      "타임라인을 요약해 주세요",
+    ])
+      expect(looksLikeEditRequest(no), no).to.equal(false);
+  });
+
   it("tells the extractor how corrections and yearless dates work", () => {
     const instruction = terminalEditInstruction();
     expect(instruction).to.include('"edited" action on the item that records that fact');

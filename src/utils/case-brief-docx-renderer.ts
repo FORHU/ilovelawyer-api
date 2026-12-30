@@ -24,9 +24,8 @@ import {
   type IStylesOptions,
   type ParagraphChild,
 } from "docx";
-import { usesKoreanFont, type BriefBlock, type BriefDocument, type BriefListItem, type InlineRun } from "./case-brief-document";
+import { BRIEF_LABELS, briefLabels, usesKoreanFont, type BriefBlock, type BriefDocument, type BriefListItem, type InlineRun } from "./case-brief-document";
 
-const DISCLAIMER = "AI-assisted draft — counsel must review.";
 
 function formatDate(date: Date | null): string {
   return date ? date.toISOString().slice(0, 10) : "—";
@@ -43,7 +42,7 @@ const USABLE_WIDTH_TWIPS = sectionPageSizeDefaults.WIDTH - sectionMarginDefaults
  * and docx-preview can otherwise auto-expand a 100%-wide table past the page/panel, which is what
  * cropped the Attribution table's right-hand columns (issue #842). */
 function columnWidthsTwips(headers: string[]): number[] {
-  const isAttribution = headers.join("|") === "Statement|Category|Source";
+  const isAttribution = Object.values(BRIEF_LABELS).some((l) => l.attributionHeaders.join("|") === headers.join("|"));
   const weights = isAttribution ? [0.5, 0.15, 0.35] : headers.map(() => 1 / headers.length);
   return weights.map((w) => Math.round(w * USABLE_WIDTH_TWIPS));
 }
@@ -263,18 +262,19 @@ function tocStyles(): IParagraphStyleOptions[] {
 
 export async function renderBriefToDocx(doc: BriefDocument): Promise<Buffer> {
   const options: RenderOptions = { italics: !usesKoreanFont(doc) };
-  const footerText = `${doc.cover.caseName} — ${formatDate(doc.cover.generatedAt)} — ${DISCLAIMER}`;
+  const labels = briefLabels(doc.language);
+  const footerText = `${doc.cover.caseName} — ${formatDate(doc.cover.generatedAt)} — ${labels.disclaimer}`;
 
   const children: (Paragraph | Table)[] = [
     new Paragraph({ heading: HeadingLevel.TITLE, text: doc.cover.caseName }),
-    new Paragraph({ text: doc.cover.actionType ? `Action Type: ${doc.cover.actionType}` : "Action Type: —" }),
-    new Paragraph({ text: doc.cover.jurisdiction ? `Jurisdiction: ${doc.cover.jurisdiction}` : "Jurisdiction: —" }),
-    new Paragraph({ text: `Generated: ${formatDate(doc.cover.generatedAt)}` }),
-    new Paragraph({ text: `Last Refreshed: ${formatDate(doc.cover.lastRefreshedAt)}` }),
-    new Paragraph({ children: [new TextRun({ text: DISCLAIMER, italics: options.italics || undefined })] }),
+    new Paragraph({ text: `${labels.actionType}: ${doc.cover.actionType ?? "—"}` }),
+    new Paragraph({ text: `${labels.jurisdiction}: ${doc.cover.jurisdiction ?? "—"}` }),
+    new Paragraph({ text: `${labels.generated}: ${formatDate(doc.cover.generatedAt)}` }),
+    new Paragraph({ text: `${labels.lastRefreshed}: ${formatDate(doc.cover.lastRefreshedAt)}` }),
+    new Paragraph({ children: [new TextRun({ text: labels.disclaimer, italics: options.italics || undefined })] }),
     new Paragraph({ children: [new PageBreak()] }),
     // 1-3: the section titles, their fixed subheadings and the AI text's own top-level headings.
-    new TableOfContents("Table of Contents", { hyperlink: true, headingStyleRange: "1-3" }),
+    new TableOfContents(labels.tableOfContents, { hyperlink: true, headingStyleRange: "1-3" }),
   ];
 
   const numbering = new ListNumbering();

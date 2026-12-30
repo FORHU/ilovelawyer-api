@@ -18,6 +18,7 @@ type FakeCase = {
   userId: string | null;
   organizationId: string | null;
   confidential: boolean;
+  clientPurgeAt: Date | null;
   organization: { isPersonal: boolean; createdById: string; members: Member[] } | null;
   accesses: Grant[];
 };
@@ -50,6 +51,7 @@ function orgCase(confidential: boolean, grants: Grant[] = []): FakeCase {
     userId: MEMBER, // created by the member — attribution only
     organizationId: "org-1",
     confidential,
+    clientPurgeAt: null,
     organization: {
       isPersonal: false,
       createdById: OWNER,
@@ -172,6 +174,7 @@ describe("CaseAccess — confidential cases", () => {
       userId: "solo",
       organizationId: "personal-1",
       confidential: true,
+      clientPurgeAt: null,
       organization: { isPersonal: true, createdById: "solo", members: [] },
       accesses: [],
     };

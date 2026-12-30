@@ -10,6 +10,14 @@ const ISO_DATE_RE = /\b(20[0-9]{2}|19[0-9]{2})[-/.](0?[1-9]|1[0-2])[-/.](0?[1-9]
 const LONG_DATE_RE =
   /\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),?\s+(\d{4})\b/gi;
 
+// Korean documents: "2026년 2월 28일", "2026. 2. 28." (spaced; the unspaced "2026.02.28" is ISO_DATE_RE's).
+const KOREAN_DATE_RE = /(20[0-9]{2}|19[0-9]{2})\s*년\s*(0?[1-9]|1[0-2])\s*월\s*(0?[1-9]|[12][0-9]|3[01])\s*일/g;
+const KOREAN_DOTTED_DATE_RE = /\b(20[0-9]{2}|19[0-9]{2})\.\s+(0?[1-9]|1[0-2])\.\s+(0?[1-9]|[12][0-9]|3[01])\b/g;
+// Won: "₩120,000,000", "KRW 5,000,000", "금 120,000,000원", "1,200만 원", "2억원". Not "원고"/"원심" etc.
+const WON_SIGN_RE = /(?:₩|\bKRW)\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)/g;
+const WON_SUFFIX_RE = /([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\s*(만|억)?\s*원(?!고|심|칙|룸|래|본|활|인|문|만|억)/g;
+const WON_MULTIPLIER: Record<string, number> = { 만: 10_000, 억: 100_000_000 };
+
 function excerptAround(text: string, index: number, length: number): string {
   const start = Math.max(0, index - 40);
   const end = Math.min(text.length, index + length + 40);
@@ -75,6 +83,35 @@ export function extractFacts(text: string): ExtractedFact[] {
       value,
       excerpt: excerptAround(text, match.index ?? 0, match[0].length),
     });
+  }
+
+  const pushDate = (value: string, index: number, length: number) => {
+    const key = `date:${value}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    facts.push({ kind: "date", key: "date", value, excerpt: excerptAround(text, index, length) });
+  };
+  for (const re of [KOREAN_DATE_RE, KOREAN_DOTTED_DATE_RE]) {
+    for (const match of text.matchAll(re)) {
+      pushDate(`${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`, match.index ?? 0, match[0].length);
+    }
+  }
+
+  const pushWon = (value: string, index: number, length: number) => {
+    const key = `amount:${value}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    facts.push({ kind: "amount", key: "amount", value, excerpt: excerptAround(text, index, length) });
+  };
+  for (const match of text.matchAll(WON_SIGN_RE)) {
+    pushWon(normalizeAmount(match[1]), match.index ?? 0, match[0].length);
+  }
+  for (const match of text.matchAll(WON_SUFFIX_RE)) {
+    const base = Number(normalizeAmount(match[1]));
+    if (!Number.isSafeInteger(base)) continue;
+    const value = base * (match[2] ? WON_MULTIPLIER[match[2]] : 1);
+    if (!Number.isSafeInteger(value)) continue;
+    pushWon(String(value), match.index ?? 0, match[0].length);
   }
 
   return facts;

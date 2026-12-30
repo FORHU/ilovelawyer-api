@@ -1,5 +1,6 @@
 import prisma from "../lib/prisma";
 import type { OverviewPane } from "../types/client-overview";
+import { claimDailyRun, releaseDailyRun } from "./daily-run-cap";
 
 export type ClientOverviewPanes = Partial<Record<OverviewPane, "DONE" | "FAILED">>;
 
@@ -28,24 +29,15 @@ export default class ClientOverviewRepo {
     return row?.organization?.tenant.code ?? null;
   }
 
-  /** Atomically claims one of today's runs against the daily cap (D1): creates the row at count 1
-   * on a case with none yet, rolls `runDay`/`runsOnDay` over to 1 on a new UK day, or increments
-   * when still under CLIENT_OVERVIEW_DAILY_CAP today. Returns null (nothing claimed, nothing
-   * written) once today's cap is already used — the caller refuses the request with that. */
+  /** Claims one of today's runs against the daily cap (D1), in one statement: see
+   * daily-run-cap.ts. Returns null (nothing claimed, nothing written) once today's cap is already
+   * used — the caller refuses the request with that. */
   static async claimDailyRun(caseId: string, today: Date, cap: number): Promise<{ leftToday: number } | null> {
-    const existing = await prisma.caseClientOverview.findUnique({ where: { caseId }, select: { runDay: true, runsOnDay: true } });
-    if (!existing) {
-      await prisma.caseClientOverview.create({ data: { caseId, runDay: today, runsOnDay: 1 } });
-      return { leftToday: cap - 1 };
-    }
-    const sameDay = existing.runDay && isSameUtcDate(existing.runDay, today);
-    const usedSoFar = sameDay ? existing.runsOnDay : 0;
-    if (usedSoFar >= cap) return null;
-    await prisma.caseClientOverview.update({ where: { caseId }, data: { runDay: today, runsOnDay: usedSoFar + 1 } });
-    return { leftToday: cap - (usedSoFar + 1) };
+    return claimDailyRun("CaseClientOverview", caseId, today, cap);
   }
-}
 
-function isSameUtcDate(a: Date, b: Date): boolean {
-  return a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth() && a.getUTCDate() === b.getUTCDate();
+  /** Gives back a run claimed today that never started (another run held the lock). */
+  static async releaseDailyRun(caseId: string, today: Date): Promise<void> {
+    await releaseDailyRun("CaseClientOverview", caseId, today);
+  }
 }

@@ -6,6 +6,7 @@ import { blockTrialWrites } from "../middleware/trial.middleware";
 import { freeCreditLimit } from "../middleware/free-credit.middleware";
 import { previewOnlyDenyWrites } from "../middleware/preview-only.middleware";
 import { planGate } from "../middleware/plan-gate.middleware";
+import { blockedAccountGate } from "../middleware/blocked-account.middleware";
 import chatRoute from "./chat.route";
 import legalRagRoute from "./legal-rag.route";
 import filesRoute from "./files.route";
@@ -69,6 +70,9 @@ router.use(previewOnlyDenyWrites);
 // A UK lawyer held by verify before plan reaches only what the verification and plan steps need
 // (planGate).
 router.use(planGate);
+
+// A blocked account reaches only sign-out, refresh and its own account (blockedAccountGate).
+router.use(blockedAccountGate);
 
 // A trial guest (see TrialSvc) can read around the app but not write through these. That includes
 // the routers whose POSTs call a paid model or the speech service (legal-rag, tts, law's citation
