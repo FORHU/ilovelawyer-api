@@ -2,6 +2,7 @@ import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { DocumentFailureReason, Prisma, RagStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { emitToUser, type DocumentSocketEvent, type DocumentSocketPayload } from "../lib/socket";
+import { bumpCaseSnapshotSoon } from "../utils/case-snapshot-cache";
 import DocumentRepo from "../repositories/document.repository";
 import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import OrganizationRepo from "../repositories/organization.repository";
@@ -162,6 +163,8 @@ export default class DocumentExtractionSvc {
     ragStatus: RagStatus,
     extra: Pick<DocumentSocketPayload, "pageCount" | "category" | "folderId"> = {},
   ): void {
+    // The Terminal refetches its snapshot on this push, so the case's cached copy goes first.
+    bumpCaseSnapshotSoon(doc.caseId);
     try {
       const payload: DocumentSocketPayload = {
         documentId: doc.id,

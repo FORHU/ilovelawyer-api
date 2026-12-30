@@ -108,7 +108,7 @@ import { AnnotationKind, AnnotationTargetType, DecisionStatus } from "@prisma/cl
 export default class CaseTerminalCtrl {
   static async snapshot(req: Request, res: Response) {
     const workspace = workspaceOf(req);
-    const result = await CaseSnapshotSvc.get(req.params.caseId, req.user.userId,
+    const result = await CaseSnapshotSvc.getCached(req.params.caseId, req.user.userId,
       workspace.guest ? undefined : { ...workspace, side: "LAWYER" });
     return res.set("Cache-Control", "private, no-store").status(200).json(result);
   }
