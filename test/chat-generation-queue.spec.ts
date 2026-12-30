@@ -718,6 +718,48 @@ describe("ChatSvc.processChatGenerationJob", () => {
     expect(enqueuedPayload.timeline).to.have.length(1);
   });
 
+  it("a case chat with an attached file also grounds on the case's other documents, the attached file's pages first", async () => {
+    const caseLinkedJob: ChatGenerationJob = { ...baseJob, effectiveCaseId: "case-1" };
+    CaseSvc.getById = async () => ({ id: "case-1", caseName: "Test Case" }) as any;
+    DocumentChunkSvc.relevantChunksForConsultation = async () => ({ caseDocumentIds: ["receipt"], caseDocumentChunkIds: ["r1", "r2"] });
+    DocumentChunkSvc.relevantChunksForCase = async () => ({ caseDocumentIds: ["tenancy", "receipt"], caseDocumentChunkIds: ["t1", "r1"] });
+    const originalFormat = DocumentChunkSvc.formatGroundingContext;
+    let formatted: any = null;
+    DocumentChunkSvc.formatGroundingContext = async (grounding: any) => {
+      formatted = grounding;
+      return "";
+    };
+    try {
+      await ChatSvc.processChatGenerationJob(caseLinkedJob);
+    } finally {
+      DocumentChunkSvc.formatGroundingContext = originalFormat;
+    }
+    expect(formatted.caseDocumentIds).to.deep.equal(["receipt", "tenancy"]);
+    expect(formatted.caseDocumentChunkIds).to.deep.equal(["r1", "r2", "t1"]);
+  });
+
+  it("a chat with an attached file and no case grounds on the attached file only", async () => {
+    DocumentChunkSvc.relevantChunksForConsultation = async () => ({ caseDocumentIds: ["receipt"], caseDocumentChunkIds: ["r1"] });
+    let caseRanked = false;
+    DocumentChunkSvc.relevantChunksForCase = async () => {
+      caseRanked = true;
+      return { caseDocumentIds: [], caseDocumentChunkIds: [] };
+    };
+    const originalFormat = DocumentChunkSvc.formatGroundingContext;
+    let formatted: any = null;
+    DocumentChunkSvc.formatGroundingContext = async (grounding: any) => {
+      formatted = grounding;
+      return "";
+    };
+    try {
+      await ChatSvc.processChatGenerationJob(baseJob);
+    } finally {
+      DocumentChunkSvc.formatGroundingContext = originalFormat;
+    }
+    expect(caseRanked).to.equal(false);
+    expect(formatted.caseDocumentIds).to.deep.equal(["receipt"]);
+  });
+
   it("a case's own chat reads the turn for a Terminal edit, tells the reply about the card, and saves it on the reply", async () => {
     const caseRecord = { id: "case-1", caseName: "Reyes v. Acme Corp.", caseAreas: [] };
     ChatRepo.findConsultationWithCase = async () =>

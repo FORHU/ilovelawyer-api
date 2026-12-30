@@ -883,7 +883,10 @@ export default class ChatSvc {
     // Grounding priority:
     // 1. Explicit caseDocumentId on this message (single-doc ranking) — only if it belongs
     //    to this consultation or case. A client-supplied id from another case must not rank.
-    // 2. READY docs attached to this consultation (consultation-specific data source)
+    // 2. READY docs attached to this consultation (consultation-specific data source), followed
+    //    by the case's other READY docs when the chat belongs to a case, so a question the attached
+    //    file can't answer (when the tenancy ended, say) can still be answered from the rest of
+    //    the case. The attached file's pages come first and get the excerpt budget first.
     // 3. Case id (consultation or message body) → rank READY docs under that case
     let grounding: CaseDocumentGrounding | undefined;
     const scopedDocumentId = await ChatSvc.scopedCaseDocumentId(
@@ -906,7 +909,9 @@ export default class ChatSvc {
         rankingQuery,
       );
       if (consultationDocs.caseDocumentIds.length) {
-        grounding = consultationDocs;
+        grounding = effectiveCaseId
+          ? mergeGrounding(consultationDocs, await DocumentChunkSvc.relevantChunksForCase(effectiveCaseId, rankingQuery))
+          : consultationDocs;
       } else if (effectiveCaseId) {
         grounding = await DocumentChunkSvc.relevantChunksForCase(effectiveCaseId, rankingQuery);
         if (!grounding.caseDocumentIds.length) grounding = undefined;
@@ -1971,4 +1976,11 @@ export default class ChatSvc {
     if (row.audioStatus === "FAILED") return { status: "FAILED" as const };
     return { status: "IN_PROGRESS" as const };
   }
+}
+
+/** The attached documents' ranked chunks first, then the case's other documents' — each id once. */
+export function mergeGrounding(first: CaseDocumentGrounding, then: CaseDocumentGrounding): CaseDocumentGrounding {
+  const caseDocumentIds = [...new Set([...first.caseDocumentIds, ...then.caseDocumentIds])];
+  const caseDocumentChunkIds = [...new Set([...(first.caseDocumentChunkIds ?? []), ...(then.caseDocumentChunkIds ?? [])])];
+  return { ...first, caseDocumentIds, caseDocumentChunkIds };
 }
