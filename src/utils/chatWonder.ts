@@ -10,6 +10,7 @@ import { currentAiJobSignal } from "../lib/ai-job-abort";
 import { resolveLawyerTierPin } from "../lib/lawyer-tier-action";
 import { CHAT_WONDER_API_URL, CHAT_WONDER_WS_URL } from "../config";
 import HttpError from "./http-error";
+import { promptCacheKeyFor } from "./chat-wonder-cache-key";
 import logger from "./logger";
 import TraceCollectorSvc, { TraceRun } from "../services/trace-collector.service";
 import { traceRunAnalysisLanguage } from "./case-analysis-language";
@@ -210,6 +211,7 @@ export async function callChatWonderRest(
     trace_turn_id?: string;
     skip_legal_verify?: boolean;
     extras?: ChatWonderExtra[];
+    prompt_cache_key?: string;
   } = {
     client_app: opts?.audience === "clients",
     session_id: sessionId,
@@ -221,6 +223,8 @@ export async function callChatWonderRest(
   if (analysisLanguage) payload.analysis_language = analysisLanguage;
   const caseId = opts?.usage?.caseId ?? opts?.trace?.caseId;
   if (caseId) payload.case_id = caseId;
+  const promptCacheKey = promptCacheKeyFor(caseId);
+  if (promptCacheKey) payload.prompt_cache_key = promptCacheKey;
   if (opts?.trace) payload.trace_turn_id = opts.trace.turnId;
   if (opts?.skipLegalVerify) payload.skip_legal_verify = true;
   const extras = paneExtras(opts);
@@ -1031,6 +1035,7 @@ function streamChatWonderMessageOnce(
             case_damages?: unknown;
             trace_turn_id?: string;
             extras?: ChatWonderExtra[];
+            prompt_cache_key?: string;
           } = {
             type: "chat",
             user_input: withLegalTag(userInput, tenantCode) + (caseId ? MINDMAP_RULE : ""),
@@ -1062,6 +1067,10 @@ function streamChatWonderMessageOnce(
           }
           if (opts?.skipLegalVerify) {
             payload.skip_legal_verify = true;
+          }
+          const promptCacheKey = promptCacheKeyFor(caseId ?? opts?.trace?.caseId);
+          if (promptCacheKey) {
+            payload.prompt_cache_key = promptCacheKey;
           }
           const extras = paneExtras(opts);
           if (extras) {

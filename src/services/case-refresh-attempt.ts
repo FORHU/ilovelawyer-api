@@ -7,6 +7,10 @@ import { assertCaseRefreshCurrent } from "./case-refresh-write";
 
 export type RefreshOperation = [RefreshStep, () => Promise<RefreshStepOutcome | void>];
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
+}
+
 export const missingInput: RefreshStepOutcome = { status: "skipped", reason: "missing_input" };
 
 export default class CaseRefreshAttempt {
@@ -25,11 +29,27 @@ export default class CaseRefreshAttempt {
     await this.writes;
   }
 
-  async wave(operations: RefreshOperation[]) {
+  /** Runs a wave's steps side by side. With `lead`, that step starts first and the rest follow
+   * `leadMs` later, or as soon as it settles if sooner (a step with nothing to do settles at
+   * once): its call reaches OpenAI first and caches the prompt opening the rest share, instead of
+   * all of them missing the cache together (Legal Terminal plan, change 11). */
+  async wave(operations: RefreshOperation[], opts?: { lead?: RefreshStep; leadMs?: number }) {
     await assertCaseRefreshCurrent(this.caseId);
+    const leadIndex = opts?.lead && (opts.leadMs ?? 0) > 0 ? operations.findIndex(([step]) => step === opts.lead) : -1;
+    let headStart: Promise<void> = Promise.resolve();
+    const runs: Promise<void>[] = [];
+    if (leadIndex >= 0) {
+      const [step, run] = operations[leadIndex];
+      const lead = this.run(step, run);
+      runs.push(lead);
+      headStart = Promise.race([lead.then(() => undefined, () => undefined), delay(opts!.leadMs!)]);
+    }
+    operations.forEach(([step, run], i) => {
+      if (i !== leadIndex) runs.push(headStart.then(() => this.run(step, run)));
+    });
     // Wait for every sibling to settle even if persistence throws, so the outer lock does not
     // close while other steps still own work under it.
-    const results = await Promise.allSettled(operations.map(([step, run]) => this.run(step, run)));
+    const results = await Promise.allSettled(runs);
     for (const result of results) if (result.status === "rejected") throw result.reason;
   }
 
