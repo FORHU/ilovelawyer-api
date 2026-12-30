@@ -22,7 +22,6 @@ import {
   rankCatalogRows,
   rowHaystack,
   terminalEditInstruction,
-  terminalEditsEnabled,
   type EditCatalogEntry,
   type TerminalEditReply,
 } from "../utils/terminal-edit-intent";
@@ -327,8 +326,8 @@ export default class ChatTerminalEditSvc {
   }
 
   /**
-   * Reads one case chat message for a Terminal edit. Off unless USE_CHAT_TERMINAL_EDITS; a message
-   * Jev doesn't read as an edit request costs that one call. Never throws — a failure is "none" —
+   * Reads one case chat message for a Terminal edit. Always on; a message Jev doesn't read as an
+   * edit request costs that one call. Never throws — a failure is "none" —
    * and gives up as "none" after proposeTimeoutMs. The reply itself waits only headStart for it.
    */
   static async propose(input: {
@@ -339,12 +338,6 @@ export default class ChatTerminalEditSvc {
     consultationId?: string;
   }): Promise<ProposeOutcome> {
     if (!input.message?.trim()) return { kind: "none" };
-    if (!terminalEditsEnabled()) {
-      // Logged so a missing card is always explained: the flag is read per call from the running
-      // API's environment, so setting it in .env needs a restart.
-      logger.info("Chat Terminal edit skipped: USE_CHAT_TERMINAL_EDITS is not true", { caseId: input.caseId, consultationId: input.consultationId });
-      return { kind: "none" };
-    }
     const started = Date.now();
     const timeoutMs = ChatTerminalEditSvc.proposeTimeoutMs();
     let timer: NodeJS.Timeout | undefined;
@@ -454,7 +447,12 @@ export default class ChatTerminalEditSvc {
         "Ask one short question that pins it down. Do not claim to have changed anything.",
       ].join("\n");
     }
-    return "";
+    // No card is coming, so nothing this reply says can change the Terminal. Without this line the
+    // reply could answer "Updated the issue priority" while the pane stayed as it was.
+    return [
+      "[NO TERMINAL EDIT — this chat cannot change the case's Legal Terminal, and no change is offered on this turn.]",
+      "Do not say that anything on the Terminal was added, updated, corrected or removed. If the message asks for such a change, say it was not made and that the lawyer can make it on the pane or ask again naming the item and the new value.",
+    ].join("\n");
   }
 
   static async save(messageId: string, caseId: string, proposal: ProposedEdit) {

@@ -31,7 +31,6 @@ function stub(target: object, key: string, value: unknown) {
 }
 afterEach(() => {
   while (restore.length) restore.pop()!();
-  delete process.env.USE_CHAT_TERMINAL_EDITS;
   delete process.env.CHAT_TERMINAL_EDIT_TIMEOUT_MS;
 });
 
@@ -126,7 +125,6 @@ describe("ChatTerminalEditSvc.catalog", () => {
 
 describe("ChatTerminalEditSvc.propose on a correction", () => {
   it("asks Jev a question that counts corrections and covers the timeline", async () => {
-    process.env.USE_CHAT_TERMINAL_EDITS = "true";
     let question = "";
     stub(typesafe, "jevAsk", async (_feature: string, input: { questions: { edit: unknown } }) => {
       question = JSON.stringify(input.questions.edit);
@@ -138,7 +136,6 @@ describe("ChatTerminalEditSvc.propose on a correction", () => {
   });
 
   it("proposes moving the fourth payment from 3 May to 30 May for the user's own words", async () => {
-    process.env.USE_CHAT_TERMINAL_EDITS = "true";
     panes({ timelineEntry: busyTimeline(), witness: [{ id: "w-1", name: "Daniel Romano", role: "Claimant", status: "READY" }] });
     stub(typesafe, "jevAsk", async () => ({ answers: { edit: { noul: 0.82 } } }));
     stub(CaseRepo, "isClientWorkspaceCase", async () => false);
@@ -162,7 +159,6 @@ describe("ChatTerminalEditSvc.propose on a correction", () => {
   });
 
   it("gives up as no edit when Jev or the extractor never answers", async () => {
-    process.env.USE_CHAT_TERMINAL_EDITS = "true";
     process.env.CHAT_TERMINAL_EDIT_TIMEOUT_MS = "30";
     stub(CaseRepo, "isClientWorkspaceCase", async () => false);
     stub(typesafe, "jevAsk", () => new Promise(() => {}));
@@ -191,7 +187,6 @@ describe("ChatTerminalEditSvc.propose on a correction", () => {
   });
 
   it("reads a message plainly worded as a correction even when Jev fails or scores it low", async () => {
-    process.env.USE_CHAT_TERMINAL_EDITS = "true";
     panes({ timelineEntry: busyTimeline() });
     stub(CaseRepo, "isClientWorkspaceCase", async () => false);
     stub(chatWonder, "getChatWonderSessionId", async () => "session");
@@ -256,17 +251,13 @@ describe("ChatTerminalEditSvc.propose on a correction", () => {
 });
 
 describe("ChatTerminalEditSvc.propose explains every skip in the log", () => {
-  it("logs why no card was offered: flag off, client workspace, or below the intent threshold", async () => {
+  it("logs why no card was offered: client workspace, or below the intent threshold", async () => {
     const logger = (await import("../src/utils/logger")).default;
     const lines: { message: string; meta: Record<string, unknown> }[] = [];
     stub(logger, "info", (message: string, meta: Record<string, unknown>) => {
       lines.push({ message, meta });
       return logger;
     });
-    await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: USER_MESSAGE });
-    expect(lines.map((l) => l.message)).to.include("Chat Terminal edit skipped: USE_CHAT_TERMINAL_EDITS is not true");
-
-    process.env.USE_CHAT_TERMINAL_EDITS = "true";
     stub(CaseRepo, "isClientWorkspaceCase", async () => true);
     await ChatTerminalEditSvc.propose({ caseId: "c-1", userId: "u-1", message: USER_MESSAGE });
     expect(lines.map((l) => l.message)).to.include("Chat Terminal edit skipped: a client's workspace case");
