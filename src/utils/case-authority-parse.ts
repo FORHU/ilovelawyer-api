@@ -1,7 +1,7 @@
 import { AuthorityKind, AuthorityStance } from "@prisma/client";
 import { parseAiJson } from "./response-parser";
 import { stripChatWonderNoise } from "./chat-wonder-noise";
-import { clampText } from "./case-finding-parse";
+import { clampText, describeUnparsed } from "./case-finding-parse";
 
 /** At most this many suggestions per ground and per case, so the pane stays a short list. */
 export const MAX_AUTHORITIES_PER_GROUND = 2;
@@ -26,6 +26,31 @@ function text(value: unknown, max: number): string | null {
   return cleaned || null;
 }
 
+function readAuthorityBlock(reply: string): { list: unknown[] | null; found: boolean; body: string } {
+  const cleaned = stripChatWonderNoise(reply);
+  const block = cleaned.match(/\[AUTHORITIES\]([\s\S]*?)(?:\[\/AUTHORITIES\]|$)/i);
+  if (!block) return { list: null, found: false, body: "" };
+  const body = block[1].trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/i, "").trim();
+  let parsed = parseAiJson(body);
+  // A wrapper object around the list ({"authorities": [...]}) is still the list.
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const lists = Object.values(parsed).filter(Array.isArray);
+    if (lists.length === 1) parsed = lists[0];
+  }
+  return { list: Array.isArray(parsed) ? parsed : null, found: true, body };
+}
+
+/** Why a reply gave no [AUTHORITIES] list, for the log: sizes, whether the block is there, and
+ * JSON.parse's message, never the reply's text beyond one character. */
+export function describeAuthorityReply(reply: string) {
+  const { found, body } = readAuthorityBlock(reply);
+  return {
+    replyChars: reply.length,
+    blockFound: found,
+    ...(found ? { chars: body.length, ...describeUnparsed(body) } : { hasUrl: /https?:\/\//i.test(reply) }),
+  };
+}
+
 /**
  * Reads the [AUTHORITIES] block of a Law & Precedent suggestion reply. Rows with an unknown kind,
  * a ground number outside 1..groundCount or no citation are dropped; a statute's stance is always
@@ -33,12 +58,8 @@ function text(value: unknown, max: number): string | null {
  * the block is missing or isn't a JSON array, so the caller can tell "no reply" from "none found".
  */
 export function extractAuthoritySuggestions(reply: string, groundCount: number): ParsedAuthoritySuggestion[] | null {
-  const cleaned = stripChatWonderNoise(reply);
-  const block = cleaned.match(/\[AUTHORITIES\]([\s\S]*?)(?:\[\/AUTHORITIES\]|$)/i);
-  if (!block) return null;
-  const jsonStr = block[1].trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/i, "").trim();
-  const parsed = parseAiJson(jsonStr);
-  if (!Array.isArray(parsed)) return null;
+  const parsed = readAuthorityBlock(reply).list;
+  if (!parsed) return null;
 
   const out: ParsedAuthoritySuggestion[] = [];
   const perGround = new Map<number, number>();

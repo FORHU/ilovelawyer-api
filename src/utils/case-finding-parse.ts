@@ -157,7 +157,7 @@ function extractItemList(
 }
 
 /** Why a body didn't parse, without any of its text beyond one character. */
-function describeUnparsed(body: string): Pick<CaseFindingBlockProblem, "parseError" | "startsWith" | "hasUrl"> {
+export function describeUnparsed(body: string): Pick<CaseFindingBlockProblem, "parseError" | "startsWith" | "hasUrl"> {
   let parseError: string | undefined;
   try {
     JSON.parse(tidyJsonOutsideStrings(body));

@@ -9,7 +9,7 @@ import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWo
 import { newTraceRun } from "./trace-collector.service";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
-import { extractAuthoritySuggestions, MAX_AUTHORITIES_PER_GROUND, ParsedAuthoritySuggestion } from "../utils/case-authority-parse";
+import { describeAuthorityReply, extractAuthoritySuggestions, MAX_AUTHORITIES_PER_GROUND, ParsedAuthoritySuggestion } from "../utils/case-authority-parse";
 import { ukJurisdictionRoleLabel } from "../legal/uk/prompts/uk-jurisdiction-role-label";
 import { TenantCode } from "../types/tenant-code";
 import logger from "../utils/logger";
@@ -19,6 +19,8 @@ const SUGGESTING_TENANTS = new Set<TenantCode>(["UK", "PH"]);
 
 /** Citation lookups run at most this many at a time: one model reply can suggest several per issue. */
 const RESOLVE_CONCURRENCY = 4;
+/** Extra asks when a reply has no readable [AUTHORITIES] list. */
+const NO_USABLE_REPLY_RETRIES = 1;
 
 /** How a suggestion run ended, for the case refresh's lawPrecedent step. */
 export type AuthoritySuggestionOutcome = "unsupported" | "noIssues" | "unchanged" | "saved" | "noUsableReply" | "failed";
@@ -121,10 +123,21 @@ export default class CaseAuthorityAiSvc {
       const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
       const trace = newTraceRun("caseFindings", caseId);
       const sessionId = await getChatWonderSessionId();
-      const result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
-      const suggestions = extractAuthoritySuggestions(String(result.content || ""), grounds.length);
+      const ask = async () => {
+        const result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
+        return String(result.content || "");
+      };
+      // The model sometimes answers without a readable [AUTHORITIES] list (UK dev, Dec 30: one
+      // run read 4 suggestions, the next none), so it gets one more try before the pane gives up.
+      let reply = await ask();
+      let suggestions = extractAuthoritySuggestions(reply, grounds.length);
+      for (let attempt = 1; !suggestions && attempt <= NO_USABLE_REPLY_RETRIES; attempt++) {
+        logger.warn("Law & Precedent suggestions: no usable reply, asking again", { caseId, attempt, ...describeAuthorityReply(reply) });
+        reply = await ask();
+        suggestions = extractAuthoritySuggestions(reply, grounds.length);
+      }
       if (!suggestions) {
-        logger.warn("Law & Precedent suggestions: no usable reply", { caseId });
+        logger.warn("Law & Precedent suggestions: no usable reply", { caseId, ...describeAuthorityReply(reply) });
         return "noUsableReply";
       }
       const rows = await CaseAuthorityAiSvc.verify(suggestions, grounds, tenantCode);
