@@ -5,7 +5,7 @@ import { buildTitleContextLines, type ChatTitleContext } from "../../shared/chat
 const TITLE_INPUT_CHARS = 500;
 
 /** The title of a KR consultation: the same "[Legal Area]: [Specific Issue]" shape as UK and PH
- * (ChatSvc.isValidTitle needs the ASCII colon), in the language the lawyer wrote in, so a Korean
+ * (ChatTitleSvc.isValidTitle needs the ASCII colon), in the language the lawyer wrote in, so a Korean
  * question gets a Korean title. */
 export function buildKRChatTitlePrompt(userMessage: string, context: ChatTitleContext = {}): string {
   return (

@@ -20,7 +20,7 @@ export const ATTACHMENT_ONLY_PROMPT =
 // is gibberish, incoherent, or otherwise gives it nothing to confidently categorize. Without an
 // explicit escape hatch like this, a rigid required-format prompt has no way to express "I don't
 // know" and instead pattern-completes a plausible-looking (but fabricated) legal category even
-// for nonsense input. ChatSvc.generateAndSaveTitle checks for this exact value and leaves the
+// for nonsense input. ChatTitleSvc.generateAndSaveTitle checks for this exact value and leaves the
 // consultation untitled (falls back to the frontend's own "Untitled consultation" copy) instead
 // of saving it as a literal title.
 export const UNCLEAR_TITLE_SENTINEL = "UNCLEAR_INPUT";

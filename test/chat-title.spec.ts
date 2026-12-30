@@ -1,7 +1,7 @@
 /** Gibberish/unclear input must not get promoted to a fabricated legal-category title (e.g.
  * "Family Law: Child Custody Arrangements" for a message with no legal content at all). The
  * title prompts (chat-title.prompt.ts, UK and PH) give the model an explicit escape hatch —
- * output UNCLEAR_TITLE_SENTINEL instead of guessing — and ChatSvc.isUnclearTitle is what
+ * output UNCLEAR_TITLE_SENTINEL instead of guessing — and ChatTitleSvc.isUnclearTitle is what
  * generateAndSaveTitle checks to leave the consultation untitled rather than saving that
  * sentinel verbatim. This only covers the pure parsing/detection logic; the actual LLM call is
  * exercised via generateAndSaveTitle, not tested here (see message-persistence-durability.spec.ts
@@ -9,7 +9,7 @@
  */
 import { expect } from "chai";
 import { describe, it } from "mocha";
-import ChatSvc from "../src/services/chat.service";
+import ChatTitleSvc from "../src/services/chat-title.service";
 import { buildUKChatTitlePrompt } from "../src/legal/uk/prompts/chat-title.prompt";
 import { buildPHChatTitlePrompt } from "../src/legal/ph/prompts/chat-title.prompt";
 import { LEGAL_TAG, LEGAL_TAG_KR, LEGAL_TAG_UK, SMALL_TALK_TITLE_SENTINEL, UNCLEAR_TITLE_SENTINEL } from "../src/constants";
@@ -17,34 +17,34 @@ import { buildKRChatTitlePrompt } from "../src/legal/kr/prompts/chat-title.promp
 import { getChatTitlePromptBuilder } from "../src/legal/prompt-registry";
 import { stripLegalTag, withLegalTag } from "../src/utils/chatWonder";
 
-describe("ChatSvc.isUnclearTitle", () => {
+describe("ChatTitleSvc.isUnclearTitle", () => {
   it("recognizes the exact sentinel", () => {
-    expect(ChatSvc.isUnclearTitle(UNCLEAR_TITLE_SENTINEL)).to.be.true;
+    expect(ChatTitleSvc.isUnclearTitle(UNCLEAR_TITLE_SENTINEL)).to.be.true;
   });
 
   it("is case-insensitive and tolerates surrounding whitespace", () => {
-    expect(ChatSvc.isUnclearTitle(`  ${UNCLEAR_TITLE_SENTINEL.toLowerCase()}  `)).to.be.true;
+    expect(ChatTitleSvc.isUnclearTitle(`  ${UNCLEAR_TITLE_SENTINEL.toLowerCase()}  `)).to.be.true;
   });
 
   it("does not flag a real, unrelated title", () => {
-    expect(ChatSvc.isUnclearTitle("Family Law: Child Custody Arrangements")).to.be.false;
+    expect(ChatTitleSvc.isUnclearTitle("Family Law: Child Custody Arrangements")).to.be.false;
   });
 
   it("does not flag a title that merely contains the sentinel as a substring", () => {
-    expect(ChatSvc.isUnclearTitle(`Contract Law: ${UNCLEAR_TITLE_SENTINEL} Clause`)).to.be.false;
+    expect(ChatTitleSvc.isUnclearTitle(`Contract Law: ${UNCLEAR_TITLE_SENTINEL} Clause`)).to.be.false;
   });
 });
 
-describe("ChatSvc.parseTitle + isUnclearTitle, end to end", () => {
+describe("ChatTitleSvc.parseTitle + isUnclearTitle, end to end", () => {
   it("a raw sentinel response (possibly quoted, as the LLM might format any title) parses to unclear", () => {
     const raw = `"${UNCLEAR_TITLE_SENTINEL}"\n`;
-    expect(ChatSvc.isUnclearTitle(ChatSvc.parseTitle(raw))).to.be.true;
+    expect(ChatTitleSvc.isUnclearTitle(ChatTitleSvc.parseTitle(raw))).to.be.true;
   });
 
   it("a normal category title still parses through untouched", () => {
     const raw = `"Employment Law: Unfair Dismissal".`;
-    const title = ChatSvc.parseTitle(raw);
-    expect(ChatSvc.isUnclearTitle(title)).to.be.false;
+    const title = ChatTitleSvc.parseTitle(raw);
+    expect(ChatTitleSvc.isUnclearTitle(title)).to.be.false;
     expect(title).to.equal("Employment Law: Unfair Dismissal");
   });
 });
@@ -73,8 +73,8 @@ describe("KR chat", () => {
   });
 
   it("a Korean title in the colon format is a valid title", () => {
-    expect(ChatSvc.isValidTitle(ChatSvc.parseTitle("노동법: 부당해고 구제"))).to.be.true;
-    expect(ChatSvc.isValidTitle("부당해고 구제")).to.be.false;
+    expect(ChatTitleSvc.isValidTitle(ChatTitleSvc.parseTitle("노동법: 부당해고 구제"))).to.be.true;
+    expect(ChatTitleSvc.isValidTitle("부당해고 구제")).to.be.false;
   });
 
   it("each tenant gets its own chat-title prompt; KR no longer 501s", () => {
