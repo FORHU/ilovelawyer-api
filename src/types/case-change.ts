@@ -145,6 +145,14 @@ export interface AudioOverviewDelta {
   overviewId: string | null;
 }
 
+/** Law & Precedent's AI-suggested authorities, before and after: each named by its citation (a
+ * case with its name in front). The lawyer's own authorities are never touched by a run. */
+export interface LawPrecedentDelta {
+  status: PaneStatus;
+  added: string[];
+  removed: string[];
+}
+
 /** A pane whose step didn't get as far as a before/after comparison: it threw ("failed"), its own
  * job held the lock, or it had nothing to work from ("skipped"). */
 export interface PaneNotRun {
@@ -165,6 +173,7 @@ export interface CaseChangeDeltas {
   theory?: TheoryDelta | PaneNotRun;
   mindMap?: MindMapDelta | PaneNotRun;
   audioOverview?: AudioOverviewDelta | PaneNotRun;
+  lawPrecedent?: LawPrecedentDelta | PaneNotRun;
 }
 
 export type CaseChangePane = keyof CaseChangeDeltas;

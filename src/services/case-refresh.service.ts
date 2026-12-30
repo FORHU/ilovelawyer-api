@@ -29,7 +29,7 @@ import CaseRefreshAttempt, { missingInput } from "./case-refresh-attempt";
 import { caseRefreshInputs } from "./case-refresh-write";
 import CaseAuthorityAiSvc from "./case-authority-ai.service";
 import {
-    audioOverviewDelta, diffDamages, diffFindings, diffMindMap, diffOutlook,
+    audioOverviewDelta, diffDamages, diffFindings, diffLawPrecedent, diffMindMap, diffOutlook,
     diffReconstruction, diffRedTeam, diffStrategy, diffTheory, diffWitnesses,
 } from "../utils/case-change-delta";
 import MissingEvidenceAiSvc from "./missing-evidence-ai.service";
@@ -195,7 +195,12 @@ export default class CaseRefreshSvc {
                 if (result.skipped) return missingInput;
             })],
             ["lawPrecedent", withDocuments(async () => {
-                switch (await CaseAuthorityAiSvc.suggestForGrounds(caseId)) {
+                const outcome = await changes.compare(
+                    "lawPrecedent", () => CaseChangeReads.lawPrecedent(caseId),
+                    () => CaseAuthorityAiSvc.suggestForGrounds(caseId),
+                    (before, after, result) => result === "saved" ? diffLawPrecedent(before, after) : { status: "skipped" },
+                );
+                switch (outcome) {
                     case "unsupported":
                     case "noIssues": return missingInput;
                     case "unchanged": return { status: "skipped", reason: "unchanged" };
