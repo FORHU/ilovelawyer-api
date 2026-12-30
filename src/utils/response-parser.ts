@@ -776,8 +776,9 @@ export function stripStructuredBlocks(text: string): string {
 }
 
 /**
- * Removes // and /* *\/ comments and trailing commas, and puts a comma between back-to-back
- * objects or arrays, but only outside JSON strings. Doing this with regexes over the whole text
+ * Removes // and /* *\/ comments and trailing commas, puts a comma between back-to-back
+ * objects or arrays, and quotes a bare word given as a value ("status": OPEN, seen on UK dev,
+ * Dec 30), but only outside JSON strings. Doing this with regexes over the whole text
  * cut every URL at its "//" (a "https://..." in a finding's source emptied the Legal Issues
  * pane on UK dev, Dec 30).
  */
@@ -808,6 +809,15 @@ export function tidyJsonOutsideStrings(text: string): string {
     } else if (ch === "/" && text[i + 1] === "*") {
       const close = text.indexOf("*/", i + 2);
       i = close === -1 ? text.length : close + 1;
+    } else if (ch === ":") {
+      // A bare word as a value ("status": OPEN) is quoted; true, false and null stay as they are.
+      out += ch;
+      const j = nextNonSpace(i + 1);
+      const word = text.slice(j).match(/^[A-Za-z_][A-Za-z0-9_]*/)?.[0];
+      if (word && !["true", "false", "null"].includes(word)) {
+        out += `${text.slice(i + 1, j)}"${word}"`;
+        i = j + word.length - 1;
+      }
     } else if (ch === ",") {
       const j = nextNonSpace(i + 1);
       if (text[j] !== "}" && text[j] !== "]") out += ch;
