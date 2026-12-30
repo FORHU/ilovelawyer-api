@@ -4,7 +4,8 @@ import { refreshCorpus } from "../utils/case-refresh-progress";
 import { isJobStale } from "../utils/ai-generation-lock.utils";
 import ConsentSvc from "./consent.service";
 import CaseChangeRun from "./case-change-run.service";
-import { diffFindings } from "../utils/case-change-delta";
+import { diffFindings, diffLawPrecedent } from "../utils/case-change-delta";
+import CaseChangeReads from "./case-change-reads";
 import CaseAccess from "../utils/case-access";
 import DocumentRepo from "../repositories/document.repository";
 import CaseFindingRepo from "../repositories/case-finding.repository";
@@ -140,6 +141,10 @@ export default class CaseFindingAiSvc {
         () => CaseFindingRepo.list(caseId),
         () => CaseFindingAiSvc.generateFromDocumentsInner(caseId, category),
         (before, after) => diffFindings(before, after, category),
+        // Legal Issues' Regenerate also redoes Law & Precedent, so the summary names its authorities too.
+        category === "LEGAL_ISSUE"
+          ? { pane: "lawPrecedent", read: () => CaseChangeReads.lawPrecedent(caseId), diff: diffLawPrecedent }
+          : undefined,
       ),
     );
   }

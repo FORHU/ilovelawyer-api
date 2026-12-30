@@ -10,6 +10,13 @@ import logger from "../utils/logger";
 
 type Delta<P extends CaseChangePane> = NonNullable<CaseChangeDeltas[P]>;
 
+/** A second pane compared around a Regenerate (see CaseChangeRun.regenerate's `also`). */
+export interface RegenerateFollower {
+  pane: CaseChangePane;
+  read: () => Promise<any>;
+  diff: (before: any, after: any) => NonNullable<CaseChangeDeltas[CaseChangePane]>;
+}
+
 type RunDocument = { id: string; name: string; ragStatus: string; status?: string | null };
 
 /**
@@ -45,9 +52,14 @@ export default class CaseChangeRun {
     read: () => Promise<S>,
     run: () => Promise<R>,
     diff: (before: S, after: S, result: R) => Delta<P>,
+    /** Another pane the same run rewrites (Legal Issues' Regenerate redoes Law & Precedent), read
+     * before the run and compared after it, so the summary names it too. */
+    also?: RegenerateFollower,
   ): Promise<R> {
     const changes = new CaseChangeRun(caseId);
+    if (also) await changes.capture(also.pane, also.read);
     const result = await changes.compare(pane, read, run, diff);
+    if (also) await changes.settle(also.pane, also.read, also.diff);
     await changes.saveRegenerate(actorId);
     return result;
   }

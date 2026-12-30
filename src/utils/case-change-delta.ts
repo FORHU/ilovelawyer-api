@@ -19,6 +19,7 @@ import {
   DamagesDelta,
   FindingCategoryDelta,
   FindingsDelta,
+  LawPrecedentDelta,
   MindMapDelta,
   OutlookDelta,
   OutlookDriverRef,
@@ -120,6 +121,34 @@ export function diffFindings(before: FindingLike[], after: FindingLike[], only?:
     }
   }
   return { status: statusFor(changes), byCategory, ...(only ? { category: only } : {}) };
+}
+
+// ── Law & Precedent ────────────────────────────────────────────────────────────
+
+interface AuthorityLike {
+  kind: string;
+  title: string;
+  citation?: string | null;
+}
+
+/** How the modal names an authority: a statute by its citation ("Housing Act 2004, s 213"), a
+ * case by its name and citation ("Superstrike Ltd v Rodrigues [2013] EWCA Civ 669"). */
+function authorityLabel(a: AuthorityLike): string {
+  const citation = a.citation?.trim() || "";
+  if (!citation) return a.title.trim();
+  if (a.kind !== "CASE" || citation.toLowerCase().includes(a.title.trim().toLowerCase())) return citation;
+  return `${a.title.trim()} ${citation}`;
+}
+
+/** The AI's authorities before and after a suggestion run, matched by kind and citation: the same
+ * citation pinned to a new ground (its legal issue was reworded) is the same authority. */
+export function diffLawPrecedent(before: AuthorityLike[], after: AuthorityLike[]): LawPrecedentDelta {
+  const key = (a: AuthorityLike) => `${a.kind}\u0000${(a.citation || a.title).trim().toLowerCase()}`;
+  const beforeKeys = new Set(before.map(key));
+  const afterKeys = new Set(after.map(key));
+  const added = [...new Map(after.filter((a) => !beforeKeys.has(key(a))).map((a) => [key(a), authorityLabel(a)])).values()];
+  const removed = [...new Map(before.filter((a) => !afterKeys.has(key(a))).map((a) => [key(a), authorityLabel(a)])).values()];
+  return { status: statusFor(added.length + removed.length), added: cap(added), removed: cap(removed) };
 }
 
 // ── Red Team ───────────────────────────────────────────────────────────────────
@@ -446,7 +475,7 @@ function outlookChanges(d: OutlookDelta): number {
  * removed. A pane that was skipped or failed counts nothing; a new Audio Overview never counts (one
  * is written every run). Mirrored in ilovelawyer-app's lib/terminal/change-summary.ts. */
 export function countChanges(deltas: CaseChangeDeltas): number {
-  const { contradictions, findings, redTeam, reconstruction, outlook, strategy, witnesses, damages, theory, mindMap } = deltas;
+  const { contradictions, findings, redTeam, reconstruction, outlook, strategy, witnesses, damages, theory, mindMap, lawPrecedent } = deltas;
   let total = 0;
   if (ran(contradictions)) total += contradictions.addedCount + contradictions.droppedCount;
   if (ran(findings)) {
@@ -462,6 +491,7 @@ export function countChanges(deltas: CaseChangeDeltas): number {
   if (ran(theory)) total += theoryChanges(theory);
   // Points moving below the branches are shown, not counted: a rebuild rewords many of them.
   if (ran(mindMap) && !mindMap.first) total += mindMap.branchesAdded.length + mindMap.branchesRemoved.length;
+  if (ran(lawPrecedent)) total += lawPrecedent.added.length + lawPrecedent.removed.length;
   return total;
 }
 
