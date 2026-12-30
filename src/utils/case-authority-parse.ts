@@ -100,3 +100,30 @@ export function extractAuthoritySuggestions(reply: string, groundCount: number):
   }
   return out;
 }
+
+/** Adds the cases from a cases-only second ask to the first list, keeping its limits: at most
+ * MAX_AUTHORITIES_PER_GROUND per ground, MAX_AUTHORITIES in all, no citation twice on a ground.
+ * Anything but a case in the second list is ignored, since the first already had the statutes. */
+export function addCaseSuggestions(
+  first: ParsedAuthoritySuggestion[],
+  more: ParsedAuthoritySuggestion[],
+): ParsedAuthoritySuggestion[] {
+  const out = [...first];
+  const perGround = new Map<number, number>();
+  const seen = new Set<string>();
+  for (const s of out) {
+    perGround.set(s.groundIndex, (perGround.get(s.groundIndex) ?? 0) + 1);
+    seen.add(`${s.groundIndex}|${s.citation.toLowerCase()}`);
+  }
+  for (const s of more) {
+    if (out.length >= MAX_AUTHORITIES) break;
+    if (s.kind !== "CASE") continue;
+    const key = `${s.groundIndex}|${s.citation.toLowerCase()}`;
+    const count = perGround.get(s.groundIndex) ?? 0;
+    if (seen.has(key) || count >= MAX_AUTHORITIES_PER_GROUND) continue;
+    seen.add(key);
+    perGround.set(s.groundIndex, count + 1);
+    out.push(s);
+  }
+  return out;
+}

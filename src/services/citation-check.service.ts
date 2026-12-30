@@ -335,10 +335,22 @@ export default class CitationCheckSvc {
 const UK_LEGISLATION_LABEL = /\b(Act|Regulations|Order|Rules|Measure)\s+\d{4}\b/i;
 const UK_PINPOINT = /,\s*(?:ss?\.?|sections?)\s*(\d+[A-Z]*)/i;
 
+/** A neutral citation ("[2013] EWCA Civ 669", "[2011] EWHC 2003 (QB)", "[2020] UKUT 123 (LC)") or a
+ * law report ("[1990] 2 AC 605") inside a longer label. */
+const UK_NEUTRAL_CITATION = /\[\d{4}\]\s+[A-Z]{2,8}(?:\s+(?:Civ|Crim))?\s+\d+(?:\s*\([A-Za-z]+\))?/;
+const UK_LAW_REPORT = /\[\d{4}\]\s+\d+\s+[A-Z][A-Za-z]*\.?\s+\d+/;
+
+/** The part of a case label the OSCOLA resolver takes. It accepts a bare neutral citation or law
+ * report and rejects one with the case name in front ("Superstrike Ltd v Rodrigues [2013] EWCA Civ
+ * 669"), so the case name is dropped. A label with neither is passed on as it is. */
+export function ukCaseCitationForResolver(citation: string): string {
+  return citation.match(UK_NEUTRAL_CITATION)?.[0] ?? citation.match(UK_LAW_REPORT)?.[0] ?? citation;
+}
+
 async function resolveUkAuthority(citation: string) {
   if (UK_LEGISLATION_LABEL.test(citation)) {
     const byTitle = await resolveUkLegislationTitleToLaw(citation);
     if (byTitle) return { ...byTitle, section: byTitle.section ?? citation.match(UK_PINPOINT)?.[1] ?? null };
   }
-  return resolveUkCitationToLaw(citation);
+  return resolveUkCitationToLaw(ukCaseCitationForResolver(citation));
 }
