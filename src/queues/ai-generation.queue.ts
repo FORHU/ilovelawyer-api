@@ -80,6 +80,8 @@ export interface QueuedAiGenerationJob {
   userId: string;
   /** Associates a manual refresh delivery with the lock that queued it. */
   caseRefreshStartedAt?: string;
+  /** caseRefresh only: the lawyer asked to rerun every step, unchanged ones included. */
+  caseRefreshFull?: boolean;
   // theoryDiff only — which pair to diff. Every other kind ignores these.
   theoryAId?: string;
   theoryBId?: string;
@@ -111,7 +113,7 @@ export interface QueuedAiGenerationJob {
 // message is actually being processed, well after both modules have finished loading, so the
 // cycle never matters at module-init time.
 const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Promise<unknown>> = {
-  caseRefresh: (job) => CaseRefreshSvc.runQueued(job.caseId, job.userId, "manual", job.caseRefreshStartedAt),
+  caseRefresh: (job) => CaseRefreshSvc.runQueued(job.caseId, job.userId, "manual", job.caseRefreshStartedAt, job.caseRefreshFull === true),
   redTeam: (job) => RedTeamSvc.runQueued(job.caseId, job.userId),
   caseReconstruction: (job) => CaseReconstructionSvc.runQueued(job.caseId, job.userId),
   caseTheoryPropose: (job) => CaseTheorySvc.runQueuedPropose(job.caseId, job.userId),

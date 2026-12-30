@@ -123,7 +123,10 @@ export default class CaseTerminalCtrl {
     const userId = req.user.userId;
     await CaseRefreshSvc.beginQueued(caseId, userId);
     const status = await AiGenerationLockSvc.getStatus(caseId, "caseRefresh");
-    AiGenerationQueue.enqueueLawyerAction({ kind: "caseRefresh", caseId, userId, caseRefreshStartedAt: status?.startedAt.toISOString() });
+    // `{ "full": true }` reruns every step, unchanged ones included (and re-reads every document's
+    // damages); without it a step whose input is unchanged since it last ran is skipped.
+    const full = req.body?.full === true;
+    AiGenerationQueue.enqueueLawyerAction({ kind: "caseRefresh", caseId, userId, caseRefreshStartedAt: status?.startedAt.toISOString(), ...(full && { caseRefreshFull: true }) });
     return res.status(202).json(AiGenerationLockSvc.serializeStatus(status));
   }
 

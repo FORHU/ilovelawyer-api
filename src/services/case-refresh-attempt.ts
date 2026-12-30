@@ -1,6 +1,6 @@
 import AiGenerationJobRepo from "../repositories/ai-generation-job.repository";
 import { RefreshOutcome, RefreshProgress, RefreshStep, RefreshStepOutcome } from "../types/case-refresh";
-import { classifyRefreshError, incomplete, recordRefreshStep, stepsFor, unmetPrerequisites } from "../utils/case-refresh-progress";
+import { classifyRefreshError, incomplete, recordRefreshStep, recordStepKey, stepsFor, unmetPrerequisites } from "../utils/case-refresh-progress";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
@@ -13,7 +13,13 @@ export default class CaseRefreshAttempt {
   private readonly steps: RefreshOutcome["steps"] = {};
   private writes = Promise.resolve();
 
-  constructor(private readonly caseId: string, private readonly workerId: string, private readonly progress: RefreshProgress) {}
+  /** With `keyFor`, a step whose input key matches the one it last finished with is skipped as
+   * unchanged (unless `skipUnchanged` is false: a full refresh the lawyer asked for), and each
+   * finished step's key is kept for the next refresh. */
+  constructor(
+    private readonly caseId: string, private readonly workerId: string, private readonly progress: RefreshProgress,
+    private readonly keys?: { keyFor: (step: RefreshStep) => string; skipUnchanged: boolean },
+  ) {}
 
   async persist() {
     const snapshot = { ...this.progress, steps: { ...this.progress.steps } };
@@ -61,6 +67,15 @@ export default class CaseRefreshAttempt {
       this.steps[step] = saved.outcome;
       return;
     }
+    // Keyed only now: the steps this one reads finished earlier in the refresh.
+    const key = this.keys?.keyFor(step);
+    if (key && this.keys!.skipUnchanged && this.progress.inputs?.[step] === key && this.progress.runs?.[step]) {
+      const unchanged: RefreshStepOutcome = { status: "skipped", reason: "unchanged" };
+      recordRefreshStep(this.progress, step, unchanged, saved?.attempts ?? 0);
+      this.steps[step] = unchanged;
+      await this.persist();
+      return;
+    }
     const attempts = (saved?.attempts ?? 0) + 1;
     // Reserve before spending. If the worker dies, redelivery cannot lose the bound.
     recordRefreshStep(this.progress, step, { status: "skipped", reason: "busy", retryable: true }, attempts);
@@ -75,6 +90,7 @@ export default class CaseRefreshAttempt {
     }
     recordRefreshStep(this.progress, step, outcome, attempts);
     this.steps[step] = this.progress.steps[step]!.outcome;
+    if (key && !incomplete(this.steps[step]!)) recordStepKey(this.progress, step, key, this.steps[step]!);
     await this.persist();
   }
 

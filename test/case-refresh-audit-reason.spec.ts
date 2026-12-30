@@ -193,12 +193,17 @@ describe("CaseRefreshSvc.runQueued — audit reason", () => {
     expect(audits[0]).to.include({ action: "case.refresh" });
   });
 
-  it('"Refresh analysis" re-reads every document for damages; the automatic run reads only new ones', async () => {
+  it('re-reads every document for damages only on a full "Refresh analysis"; otherwise reads only new ones', async () => {
     const opts: unknown[] = [];
     (DamagesExtractSvc as any).extractAllPending = async (_c: string, _u: string, o?: unknown) => (opts.push(o), { batches: 0 });
     await CaseRefreshSvc.runQueued("case-1", "user-1");
     await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction");
-    expect(opts).to.deep.equal([{ rereadAll: true, continueInRefresh: true }, { rereadAll: false, continueInRefresh: true }]);
+    await CaseRefreshSvc.runQueued("case-1", "user-1", "manual", undefined, true);
+    expect(opts).to.deep.equal([
+      { rereadAll: false, continueInRefresh: true },
+      { rereadAll: false, continueInRefresh: true },
+      { rereadAll: true, continueInRefresh: true },
+    ]);
   });
 
   it('rebuilds the map after a new corpus revision or a manual refresh', async () => {
