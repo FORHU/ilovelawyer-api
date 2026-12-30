@@ -256,7 +256,7 @@ describe("ChatTerminalEditSvc.propose", () => {
     expect(outcome.kind).to.equal("proposed");
     expect(prompt).to.include("[terminal edit]").and.include("Mark M. Reyes as adverse");
     const context = ChatTerminalEditSvc.contextFor(outcome);
-    expect(context).to.include('Witnesses: change the witness "M. Reyes" (status: OUTSTANDING → ADVERSE)').and.include("Nothing has changed yet");
+    expect(context).to.include('Witnesses: change the witness "M. Reyes" (status: OUTSTANDING (Incomplete) → ADVERSE)').and.include("Nothing has changed yet");
   });
 
   it("asks a clarifying question when the extractor can't pin the edit down or names something that isn't there", async () => {
@@ -300,9 +300,9 @@ describe("Case Summary key issues", () => {
     expect(terminalEditAdapter("finding.LEGAL_ISSUE")!.paneTitle).to.include("key issues on the Case Summary");
     const tag = editFields(terminalEditAdapter("finding.WEAKNESS")!, "update").find((f) => f.name === "tag")!;
     expect(tag.shownAs).to.deep.equal({
-      MATERIAL: "High priority key issue on the Case Summary",
-      MINOR: "Medium priority key issue on the Case Summary",
-      CLOSED: "Closed; no longer a key issue",
+      MATERIAL: "Material (a High priority key issue on the Case Summary)",
+      MINOR: "Open (a Medium priority key issue on the Case Summary)",
+      CLOSED: "Closed (no longer a key issue)",
     });
     expect(editFields(terminalEditAdapter("finding.STRENGTH")!, "update").find((f) => f.name === "tag")!.shownAs).to.equal(undefined);
   });
@@ -329,6 +329,19 @@ describe("Case Summary key issues", () => {
     expect(entry.fields.find((f) => f.name === "severity")!.shownAs).to.deep.include({ MAJOR: "High priority" });
     expect(entry.items[0]).to.deep.include({ ref: "risk:1" });
     expect(terminalEditInstruction()).to.include('Where a field has "shownAs"');
+  });
+
+  it("reads the other panes' words the way the panes show them", () => {
+    const status = editFields(witness, "update").find((f) => f.name === "status")!;
+    expect(status.shownAs).to.deep.equal({ OUTSTANDING: "Incomplete" });
+    expect(coerceEditValue(status, "incomplete")).to.equal("OUTSTANDING");
+    const gap = editFields(terminalEditAdapter("missingEvidence")!, "update").find((f) => f.name === "status")!;
+    expect(coerceEditValue(gap, "Obtained")).to.equal("RESOLVED");
+    const weakness = editFields(terminalEditAdapter("finding.WEAKNESS")!, "update").find((f) => f.name === "tag")!;
+    expect(coerceEditValue(weakness, "Open (a Medium priority key issue on the Case Summary)")).to.equal("MINOR");
+    expect(coerceEditValue(weakness, "open")).to.equal("MINOR");
+    const severity = editFields(terminalEditAdapter("risk")!, "update").find((f) => f.name === "severity")!;
+    expect(coerceEditValue(severity, "High priority")).to.equal("MAJOR");
   });
 
   it("reads a priority change as an edit request", () => {

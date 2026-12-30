@@ -77,7 +77,11 @@ export function coerceEditValue(field: EditField, value: EditValue): EditValue |
       const said = String(value).trim().toLowerCase();
       const option = field.options?.find((o) => o.toLowerCase() === said.replace(/\s+/g, "_"));
       // A reply that gave the shown form ("Medium priority") in place of the option it stands for.
-      return option ?? Object.entries(field.shownAs ?? {}).find(([, shown]) => shown.toLowerCase() === said)?.[0];
+      // An exact shown form wins over one that only matches before its brackets ("Open" for a minor
+      // weakness), so "High priority" is MAJOR, not FATAL's "High priority (fatal)".
+      if (option) return option;
+      const shown = Object.entries(field.shownAs ?? {}).map(([o, words]) => [o, words.toLowerCase()] as const);
+      return (shown.find(([, w]) => w === said) ?? shown.find(([, w]) => w.split(" (")[0] === said))?.[0];
     }
     case "number": {
       const n = typeof value === "number" ? value : typeof value === "string" ? Number(value.replace(/[,\s]/g, "")) : NaN;

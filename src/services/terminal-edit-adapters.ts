@@ -186,15 +186,16 @@ const RISK_SEVERITY_SHOWN_AS: Readonly<Record<string, string>> = {
 };
 const KEY_ISSUE_TAG_SHOWN_AS: Partial<Record<FindingCategory, Readonly<Record<string, string>>>> = {
   LEGAL_ISSUE: {
-    CONTESTED: "High priority key issue on the Case Summary",
-    OPEN: "Medium priority key issue on the Case Summary",
-    BRIEFING: "Medium priority key issue on the Case Summary (in briefing)",
-    RESOLVED: "Resolved; no longer a key issue",
+    CONTESTED: "Contested (a High priority key issue on the Case Summary)",
+    OPEN: "Open (a Medium priority key issue on the Case Summary)",
+    BRIEFING: "Briefing (a Medium priority key issue on the Case Summary)",
+    RESOLVED: "Resolved (no longer a key issue)",
   },
   WEAKNESS: {
-    MATERIAL: "High priority key issue on the Case Summary",
-    MINOR: "Medium priority key issue on the Case Summary",
-    CLOSED: "Closed; no longer a key issue",
+    MATERIAL: "Material (a High priority key issue on the Case Summary)",
+    // The Weaknesses pane shows a minor weakness as "Open".
+    MINOR: "Open (a Medium priority key issue on the Case Summary)",
+    CLOSED: "Closed (no longer a key issue)",
   },
 };
 
@@ -234,6 +235,8 @@ export const TERMINAL_EDIT_ADAPTERS: readonly TerminalEditAdapter[] = [
     noun: "witness",
     titleField: "name",
     fields: ["name", "role", "status", "calledBy", "statementDueOn", "statementReceived", "summary", "contact", "notes"],
+    // The Witnesses pane shows OUTSTANDING as "Incomplete".
+    shownAs: { status: { OUTSTANDING: "Incomplete" } },
     createSchema: createWitnessSchema,
     updateSchema: updateWitnessSchema,
     list: (caseId) => WitnessRepo.list(caseId) as Promise<Row[]>,
@@ -424,6 +427,8 @@ export const TERMINAL_EDIT_ADAPTERS: readonly TerminalEditAdapter[] = [
     noun: "missing-evidence item",
     titleField: "label",
     fields: ["status", "resolutionNote"],
+    // The pane marks a resolved gap "Obtained".
+    shownAs: { status: { RESOLVED: "Obtained" } },
     updateSchema: updateMissingEvidenceSchema,
     list: (caseId) => MissingEvidenceRepo.list(caseId) as Promise<Row[]>,
     find: (caseId, id) => MissingEvidenceRepo.find(id, caseId) as Promise<Row | null>,
