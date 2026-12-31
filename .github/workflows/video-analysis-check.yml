@@ -19,6 +19,10 @@ on:
         description: "How many hours of API log lines to read"
         required: false
         default: "72"
+      document:
+        description: "Optional: a video's document id, to show every log line about it on production and dev"
+        required: false
+        default: ""
 
 permissions:
   id-token: write
@@ -111,18 +115,24 @@ jobs:
       - name: Video analysis jobs and API log lines
         env:
           HOURS: ${{ github.event.inputs.hours || '72' }}
+          DOCUMENT: ${{ github.event.inputs.document || '' }}
         run: |
           set -uo pipefail
           case "$HOURS" in ''|*[!0-9]*) HOURS=72 ;; esac
 
+          DOC_ID=$(printf '%s' "$DOCUMENT" | tr -cd 'a-f0-9-')
+          echo "DOC_ID=${DOC_ID}" >> "$GITHUB_ENV"
+
           # Read-only: the last 10 jobs with their saved error, then the API's video log lines.
-          QUERY='const{PrismaClient}=require("@prisma/client");const p=new PrismaClient();p.videoAnalysisJob.findMany({orderBy:{createdAt:"desc"},take:10,select:{createdAt:true,status:true,attempts:true,holdReason:true,segmentsDone:true,segmentCount:true,nextAttemptAt:true,lastError:true}}).then(r=>{console.log(JSON.stringify(r,null,1))}).catch(e=>console.error(String(e))).finally(()=>p.$disconnect())'
+          QUERY='const{PrismaClient}=require("@prisma/client");const p=new PrismaClient();p.videoAnalysisJob.findMany({orderBy:{createdAt:"desc"},take:10,select:{documentId:true,createdAt:true,status:true,attempts:true,holdReason:true,segmentsDone:true,segmentCount:true,nextAttemptAt:true,lastError:true,segments:{select:{segmentIndex:true,cutReady:true,frameCount:true,frameFirstIndex:true}}}}).then(r=>{console.log(JSON.stringify(r,null,1))}).catch(e=>console.error(String(e))).finally(()=>p.$disconnect())'
 
           COMMANDS=(
             "echo '== Last video analysis jobs'"
             "docker exec ${CONTAINER} node -e '${QUERY}' || echo 'Could not read the jobs.'"
             "echo '== API log lines (last ${HOURS}h) about video analysis or MediaConvert'"
             "docker logs --since ${HOURS}h ${CONTAINER} 2>&1 | grep -iE 'video analysis|mediaconvert|video-analysis|callback scope' | tail -n 120 || true"
+            "echo '== Every API log line about the newest video (${DOC_ID:-none})'"
+            "[ -n '${DOC_ID}' ] && docker logs --since ${HOURS}h ${CONTAINER} 2>&1 | grep -F '${DOC_ID}' | tail -n 60 || true"
           )
           PARAMS=$(printf '%s\n' "${COMMANDS[@]}" | jq -R . | jq -sc '{commands: .}')
 
@@ -158,6 +168,8 @@ jobs:
             "docker exec ${DEV_CONTAINER} printenv CHAT_WONDER_API_URL || true"
             "echo '== Video frame requests (last ${HOURS}h)'"
             "docker logs --since ${HOURS}h ${DEV_CONTAINER} 2>&1 | grep -iE 'video-segments|callback scope|video analysis' | tail -n 40 || true"
+            "echo '== Every dev API log line about that video (${DOC_ID:-none})'"
+            "[ -n '${DOC_ID}' ] && docker logs --since ${HOURS}h ${DEV_CONTAINER} 2>&1 | grep -F '${DOC_ID}' | tail -n 60 || true"
           )
           PARAMS=$(printf '%s\n' "${COMMANDS[@]}" | jq -R . | jq -sc '{commands: .}')
           CMD_ID=$(aws ssm send-command \
