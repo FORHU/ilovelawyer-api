@@ -1,5 +1,5 @@
 import axios from "axios";
-import { CHAT_WONDER_API_URL } from "../config";
+import { CHAT_WONDER_API_URL, ilovelawyerApiBase } from "../config";
 import {
   VIDEO_FINAL_TIMEOUT_MS,
   VIDEO_MODEL,
@@ -195,6 +195,9 @@ export function mediaBody(m: SegmentMedia) {
     has_audio: m.hasAudio,
     timed_transcript: m.timedTranscript,
     ...(m.soundNotes != null ? { sound_notes: m.soundNotes } : {}),
+    // Where Chat Wonder reads this part's frames back from: one Chat Wonder serves dev and
+    // production, so it is told which API sent the part (it accepts only ilovelawyer.com addresses).
+    ...(ilovelawyerApiBase() ? { api_base: ilovelawyerApiBase() } : {}),
   };
 }
 
