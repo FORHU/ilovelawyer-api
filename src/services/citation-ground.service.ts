@@ -1,4 +1,5 @@
 import ManualEditLog from "./manual-edit-log.service";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import { GroundRole, Prisma } from "@prisma/client";
 import CaseAccess from "../utils/case-access";
 import CaseRepo from "../repositories/case.repository";
@@ -11,7 +12,6 @@ import OrganizationRepo from "../repositories/organization.repository";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import { documentFileUrl } from "./document.service";
 import { buildCitationGroundsPrompt } from "../constants/citation-grounds.constants";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { extractCitationGrounds } from "../utils/citation-grounds-parse";
 import { checkCitationGroundWithJev, CitationGroundJevInput, isCitationGroundJevEnabled } from "../utils/citation-ground-jev";
@@ -188,14 +188,7 @@ export default class CitationGroundSvc {
     // Streaming WS path, not the blocking REST call — same reason as RedTeamSvc (Cloudflare 524).
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("citationGround", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
-    } catch {
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { tenantCode }, { skipLegalVerify: true, trace });
     const proposed = extractCitationGrounds(result.content, new Set(checks.map((c) => c.id)), new Set(claims.map((c) => c.id)), kr);
     if (proposed === undefined) throw new HttpError("Chat Wonder returned no usable [GROUNDS] block", 502);
 

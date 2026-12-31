@@ -14,7 +14,7 @@ function tokenFor(userId: string) {
 async function makeUser() {
   const userId = crypto.randomUUID();
   await prisma.user.create({
-    data: { id: userId, email: `jur-${userId}@example.com`, username: `jur-${userId}` },
+    data: { role: "LAWYER", id: userId, email: `jur-${userId}@example.com`, username: `jur-${userId}` },
   });
   return userId;
 }

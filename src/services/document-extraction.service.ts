@@ -2,6 +2,7 @@ import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { DocumentFailureReason, Prisma, RagStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { emitToUser, type DocumentSocketEvent, type DocumentSocketPayload } from "../lib/socket";
+import { bumpCaseSnapshotSoon } from "../utils/case-snapshot-cache";
 import DocumentRepo from "../repositories/document.repository";
 import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import OrganizationRepo from "../repositories/organization.repository";
@@ -19,6 +20,7 @@ import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
 import { isEmbeddingUnavailable, isRateLimit } from "../utils/embedding";
 import { embedTextsOrDefer } from "../utils/embedding-defer";
 import { categorizeDocument, describeImage, extractEvidenceFacts } from "../utils/chatWonder";
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import FolderSvc from "./folder.service";
 import { VISION_FALLBACK_MAX_BYTES } from "../utils/ocr";
 import logger from "../utils/logger";
@@ -161,6 +163,8 @@ export default class DocumentExtractionSvc {
     ragStatus: RagStatus,
     extra: Pick<DocumentSocketPayload, "pageCount" | "category" | "folderId"> = {},
   ): void {
+    // The Terminal refetches its snapshot on this push, so the case's cached copy goes first.
+    bumpCaseSnapshotSoon(doc.caseId);
     try {
       const payload: DocumentSocketPayload = {
         documentId: doc.id,
@@ -411,11 +415,15 @@ export default class DocumentExtractionSvc {
         // Its text is what someone talks about ("my demand letter"), not what the file is.
         categoryPromise = Promise.resolve(RECORDINGS_CATEGORY);
       } else {
+        // A Korean case's groups in the Evidence pane are named in its language, like the rest of it.
+        const categoryLanguage = tenantCode === "KR"
+          ? (doc.caseId ? await krCaseAnalysisLanguage(doc.caseId, "KR").catch(() => "ko" as const) : "ko")
+          : undefined;
         categoryPromise = categorizeDocument(leadingText(trimmedPages, 3000), doc.name, {
           userId: doc.userId,
           caseId: doc.caseId,
           consultationId: doc.consultationId,
-        });
+        }, categoryLanguage);
       }
 
       const totalChars = trimmedPages.reduce((sum, page) => sum + page.text.length, 0);

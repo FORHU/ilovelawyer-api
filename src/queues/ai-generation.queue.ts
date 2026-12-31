@@ -26,7 +26,7 @@ import ClientIntakeSvc from "../services/client-intake.service";
 import ClientIntakeTranslationSvc from "../services/client-intake-translation.service";
 import TraceTranslationSvc from "../services/trace-translation.service";
 import ConsentSvc from "../services/consent.service";
-import { sendMessage, receiveMessages, deleteMessage, withVisibilityHeartbeat } from "../lib/sqs";
+import { sendMessage, receiveMessages, deleteMessage, changeMessageVisibility, withVisibilityHeartbeat } from "../lib/sqs";
 import { AI_GENERATION_QUEUE_URL } from "../config";
 import logger from "../utils/logger";
 import { parseAppLanguage } from "../context/app-language";
@@ -80,6 +80,8 @@ export interface QueuedAiGenerationJob {
   userId: string;
   /** Associates a manual refresh delivery with the lock that queued it. */
   caseRefreshStartedAt?: string;
+  /** caseRefresh only: the lawyer asked to rerun every step, unchanged ones included. */
+  caseRefreshFull?: boolean;
   // theoryDiff only — which pair to diff. Every other kind ignores these.
   theoryAId?: string;
   theoryBId?: string;
@@ -111,7 +113,7 @@ export interface QueuedAiGenerationJob {
 // message is actually being processed, well after both modules have finished loading, so the
 // cycle never matters at module-init time.
 const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Promise<unknown>> = {
-  caseRefresh: (job) => CaseRefreshSvc.runQueued(job.caseId, job.userId, "manual", job.caseRefreshStartedAt),
+  caseRefresh: (job) => CaseRefreshSvc.runQueued(job.caseId, job.userId, "manual", job.caseRefreshStartedAt, job.caseRefreshFull === true),
   redTeam: (job) => RedTeamSvc.runQueued(job.caseId, job.userId),
   caseReconstruction: (job) => CaseReconstructionSvc.runQueued(job.caseId, job.userId),
   caseTheoryPropose: (job) => CaseTheorySvc.runQueuedPropose(job.caseId, job.userId),
@@ -185,6 +187,21 @@ const VISIBILITY_TIMEOUT_SECONDS = 900;
 // DocumentExtractionQueue's PDF parsing, so a few can run concurrently without real resource
 // pressure.
 const CONCURRENCY = 3;
+// A full case analysis (Refresh analysis, or the one that follows an upload) runs about 16 Chat
+// Wonder turns and can take minutes. It may use all but one slot, so a single pane's Regenerate
+// (or a witness or damages extraction) starts at once instead of waiting behind three of them
+// (Legal Terminal plan, change 14).
+const FULL_ANALYSIS_KINDS: ReadonlySet<QueuedAiGenerationKind> = new Set<QueuedAiGenerationKind>(["caseRefresh", "casePostExtraction"]);
+const FULL_ANALYSIS_SLOTS = CONCURRENCY - 1;
+// Full analyses received while those slots are busy wait here, up to this many; one more goes back
+// to the queue for FULL_ANALYSIS_REQUEUE_SECONDS. A waiting one doesn't stop this server fetching
+// the jobs that can run now.
+const FULL_ANALYSIS_MAX_WAITING = 2;
+const FULL_ANALYSIS_REQUEUE_SECONDS = 30;
+
+export function isFullAnalysis(job: Pick<QueuedAiGenerationJob, "kind">): boolean {
+  return FULL_ANALYSIS_KINDS.has(job.kind);
+}
 
 interface WaitItem {
   job: QueuedAiGenerationJob;
@@ -219,6 +236,7 @@ export default class AiGenerationQueue {
 
   private static running = false;
   private static active = 0;
+  private static activeFullAnalyses = 0;
   private static memoryWait: WaitItem[] = [];
 
   /** Delayed post-extraction retries also wait in the in-memory fallback, where an immediate
@@ -261,7 +279,8 @@ export default class AiGenerationQueue {
 
   private static async fetchLoop(): Promise<void> {
     while (this.running) {
-      const available = CONCURRENCY - this.active - this.memoryWait.length;
+      // A full analysis waiting for its slots doesn't count: the last slot is still free for a pane.
+      const available = CONCURRENCY - this.active - (this.memoryWait.length - this.blockedFullAnalyses());
       if (available <= 0) {
         await sleep(200);
         continue;
@@ -275,6 +294,12 @@ export default class AiGenerationQueue {
         if (!job) {
           // Malformed message — drop it rather than let it loop forever.
           void deleteMessage(AI_GENERATION_QUEUE_URL, message.receiptHandle).catch(() => {});
+          continue;
+        }
+        if (isFullAnalysis(job) && this.blockedFullAnalyses() >= FULL_ANALYSIS_MAX_WAITING) {
+          void changeMessageVisibility(AI_GENERATION_QUEUE_URL, message.receiptHandle, FULL_ANALYSIS_REQUEUE_SECONDS).catch((err) => {
+            logger.warn("AI generation queue: could not hand a full analysis back to the queue", { err, kind: job.kind, caseId: job.caseId });
+          });
           continue;
         }
         this.memoryWait.push({ job, receiptHandle: message.receiptHandle });
@@ -302,18 +327,27 @@ export default class AiGenerationQueue {
     return null;
   }
 
+  /** Full analyses waiting here for one of their slots. */
+  private static blockedFullAnalyses(): number {
+    return this.activeFullAnalyses >= FULL_ANALYSIS_SLOTS ? this.memoryWait.filter((item) => isFullAnalysis(item.job)).length : 0;
+  }
+
   private static pump(): void {
     if (!this.running) return;
 
-    while (this.active < CONCURRENCY && this.memoryWait.length > 0) {
-      const item = this.memoryWait.shift();
-      if (!item) break;
+    while (this.active < CONCURRENCY) {
+      // First in, first out, except that a full analysis waits while it would take the last slot.
+      const index = this.memoryWait.findIndex((item) => !isFullAnalysis(item.job) || this.activeFullAnalyses < FULL_ANALYSIS_SLOTS);
+      if (index === -1) break;
+      const [item] = this.memoryWait.splice(index, 1);
       this.runOne(item);
     }
   }
 
   private static runOne(item: WaitItem): void {
     this.active += 1;
+    const full = isFullAnalysis(item.job);
+    if (full) this.activeFullAnalyses += 1;
     const startedAt = Date.now();
     void withVisibilityHeartbeat(AI_GENERATION_QUEUE_URL, item.receiptHandle, VISIBILITY_TIMEOUT_SECONDS, async () => {
       // Every AI job passes through here, whichever route or service queued it - including the
@@ -348,6 +382,7 @@ export default class AiGenerationQueue {
           });
         }
         this.active -= 1;
+        if (full) this.activeFullAnalyses -= 1;
         this.pump();
       });
   }

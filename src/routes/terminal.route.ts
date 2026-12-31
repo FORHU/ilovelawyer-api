@@ -1,6 +1,7 @@
 import express from "express";
 import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
+import requireLawyer from "../middleware/require-lawyer.middleware";
 import { resolveOrganizationAllowingGuests } from "../middleware/resolve-organization.middleware";
 import TerminalWorkspaceCtrl from "../controllers/terminal-workspace.controller";
 import CaseTerminalCtrl from "../controllers/case-terminal.controller";
@@ -12,7 +13,7 @@ const router = express.Router();
 // (see CaseTerminalCtrl.procedureRules) — the frontend already sends X-Organization-Id on
 // every authenticated request once an org is active, so this is a no-op for the other routes.
 // Allows guests: a read-only share of a portfolio case reaches it here (see the middleware).
-router.use(validSession, asyncHandler(resolveOrganizationAllowingGuests));
+router.use(validSession, asyncHandler(requireLawyer), asyncHandler(resolveOrganizationAllowingGuests));
 
 router.get("/catalog", asyncHandler(TerminalWorkspaceCtrl.catalog));
 router.get("/metrics", asyncHandler(TerminalWorkspaceCtrl.metrics));

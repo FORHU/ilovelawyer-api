@@ -16,7 +16,7 @@ import * as socket from "../src/lib/socket";
 import * as mailerModule from "../src/utils/mailer";
 import * as templateModule from "../src/utils/template";
 import prisma from "../src/lib/prisma";
-import { OPS_ALERT_EMAILS } from "../src/config";
+import { OPS_ALERT_EMAILS, USER_APP_URL } from "../src/config";
 
 /** Saves the named statics so afterEach can put them back. Spreading a class copies none of its
  * static methods, so `{ ...Repo }` would restore nothing. */
@@ -240,6 +240,36 @@ describe("ClientRequestNotifySvc", () => {
       };
       await ClientRequestNotifySvc.tellClientApproved(input);
       expect(notifications).to.have.length(1);
+    });
+  });
+
+  describe("a PH client's refund and closed-engagement emails", () => {
+    let realFindUnique: unknown;
+    let userApp: string[];
+    const UK_CLIENT = "https://uk-client.ilovelawyer.com";
+    const PH_CLIENT = "https://ph-client.ilovelawyer.com";
+
+    beforeEach(() => {
+      restore.push(stash(LawyerProfileRepo, ["findLawyerTenant"]));
+      (LawyerProfileRepo as any).findLawyerTenant = async () => ({ role: "USER", tenantCode: "PH" });
+      realFindUnique = (prisma.user as any).findUnique;
+      (prisma.user as any).findUnique = async () => ({ email: "client-1@example.com" });
+      userApp = [...USER_APP_URL];
+      USER_APP_URL.splice(0, USER_APP_URL.length, UK_CLIENT, PH_CLIENT);
+    });
+    afterEach(() => {
+      (prisma.user as any).findUnique = realFindUnique;
+      USER_APP_URL.splice(0, USER_APP_URL.length, ...userApp);
+    });
+
+    it("link to the case on the PH client app, the only site the client can sign in on", async () => {
+      await ClientRequestNotifySvc.tellClientRefunded({ requestId: "req-1", caseId: "case-1", clientId: "client-1", refundedMinor: 500, paidMinor: 500 });
+      await ClientRequestNotifySvc.tellClientClosed({ requestId: "req-1", caseId: "case-1", clientId: "client-1", lawyerName: "Lena Lawyer", exit: null });
+      expect(emails).to.have.length(2);
+      for (const mail of emails as any[]) {
+        expect(mail.text).to.include(`${PH_CLIENT}/cases/case-1`);
+        expect(mail.text).to.not.include(UK_CLIENT);
+      }
     });
   });
 

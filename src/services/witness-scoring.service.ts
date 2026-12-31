@@ -1,4 +1,5 @@
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import ManualEditLog from "./manual-edit-log.service";
 import CaseChangeRun from "./case-change-run.service";
@@ -11,7 +12,6 @@ import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import OrganizationRepo from "../repositories/organization.repository";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import { getWitnessScoringPromptBuilder } from "../legal/prompt-registry";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { extractWitnessFactors, quoteAppearsIn, type WitnessFactorRow } from "../utils/witness-scoring-parse";
 import { FACTOR_KEYS, RUBRIC_VERSION, scoreWitness, type FactorKey } from "../utils/witness-rubric";
@@ -88,7 +88,9 @@ export default class WitnessScoringSvc {
     if (answer === null) delete overrides[key];
     else overrides[key] = { answer, note: note.trim(), by: userId, at: new Date().toISOString() };
 
-    const next = recomputeFromStored(stored, overrides, witness.statementReceived);
+    const tenantCode = await CaseAccess.resolveTenantCode(caseId);
+    const language = (await krCaseAnalysisLanguage(caseId, tenantCode)) ?? "en";
+    const next = recomputeFromStored(stored, overrides, witness.statementReceived, language);
     await WitnessRepo.saveRecompute(witnessId, caseId, {
       aiCredibility: next.aiCredibility,
       aiSuggestedStatus: next.aiSuggestedStatus,
@@ -219,14 +221,7 @@ export default class WitnessScoringSvc {
     // Streaming WS path, not the blocking REST call — same reason as RedTeamSvc (Cloudflare 524).
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("witnessScoring", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch {
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     const rows = extractWitnessFactors(result.content, new Set(witnesses.map((w) => w.id)));
     logger.info("Chat Wonder witness scoring reply", { caseId, rowCount: rows?.length ?? 0 });
@@ -283,7 +278,7 @@ export default class WitnessScoringSvc {
 
         const overrides = parseOverrides(stored.get(w.id)?.factorOverrides);
         const { answers, audit } = resolveFactors(row?.factors ?? emptyFactors, jev, overrides, checkQuote);
-        const rubric = scoreWitness(answers, w.statementReceived);
+        const rubric = scoreWitness(answers, w.statementReceived, replyLanguage ?? "en");
         const reasons = row?.reasons ?? [];
         const needs = buildNeeds({
           statementReceived: w.statementReceived,
@@ -291,6 +286,7 @@ export default class WitnessScoringSvc {
           answers,
           aiNeeds: row?.needs ?? {},
           unsure: Object.fromEntries(FACTOR_KEYS.map((k) => [k, !!audit[k].lowConfidence && !audit[k].overriddenTo])),
+          language: replyLanguage ?? "en",
         });
         // Rows are only written when there is something to show for the witness.
         if (!row && !jev) return;
@@ -313,8 +309,8 @@ export default class WitnessScoringSvc {
             aiNeeds: row?.needs ?? {},
             sponsoredDocumentCount: w.sponsoredEvidence.length,
             reviewCount: FACTOR_KEYS.filter((k) => audit[k].lowConfidence && !audit[k].overriddenTo).length,
-            overrideList: describeOverrides(overrides),
-            factorView: describeFactors(audit, overrides),
+            overrideList: describeOverrides(overrides, replyLanguage ?? "en"),
+            factorView: describeFactors(audit, overrides, replyLanguage ?? "en"),
           },
           aiRubricVersion: RUBRIC_VERSION,
           scoredAt,

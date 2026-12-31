@@ -1,9 +1,11 @@
 import HttpError from "../utils/http-error";
 import CaseAccess from "../utils/case-access";
-import { AiGenerationKind, HEARTBEAT_INTERVAL_MS, PANE_REGENERATE_KINDS } from "../constants";
-import { isJobStale, isUniqueConstraintError } from "../utils/ai-generation-lock.utils";
+import { aiJobMaxRunMs, AI_JOB_TIMED_OUT_MESSAGE, AiGenerationKind, HEARTBEAT_INTERVAL_MS, PANE_REGENERATE_KINDS } from "../constants";
+import { runWithAiJobSignal } from "../lib/ai-job-abort";
+import { AiJobTimedOutError, isJobOverdue, isJobStale, isUniqueConstraintError } from "../utils/ai-generation-lock.utils";
 import AiGenerationJobRepo from "../repositories/ai-generation-job.repository";
 import { emitToCase } from "../lib/socket";
+import { bumpCaseSnapshotSoon } from "../utils/case-snapshot-cache";
 import logger from "../utils/logger";
 import LlmUsageSvc from "./llm-usage.service";
 import { Prisma } from "@prisma/client";
@@ -34,6 +36,8 @@ export default class AiGenerationLockSvc {
     kind: AiGenerationKind,
     row: { status: string; startedAt: Date; finishedAt: Date | null; error: string | null; stage?: string | null },
   ): void {
+    // Every pane write in a job lands between these transitions, so a cached snapshot goes first.
+    bumpCaseSnapshotSoon(subjectId);
     try {
       emitToCase(subjectId, event, {
         caseId: subjectId,
@@ -82,8 +86,11 @@ export default class AiGenerationLockSvc {
 
   static serializeStatus(row: Awaited<ReturnType<typeof AiGenerationJobRepo.findBySubjectAndKind>>) {
     if (!row) return null;
-    const { refreshProgress: _progress, refreshWorkerId: _worker, refreshOutcome, ...status } = row;
-    return { ...status, ...(refreshOutcome ? { refreshOutcome } : {}) };
+    const { refreshProgress, refreshWorkerId: _worker, refreshOutcome, ...status } = row;
+    // The case analysis also says when each step last made its pane's content, for the Terminal's
+    // per-pane "last updated" line. The rest of its progress stays internal.
+    const stepRanAt = (refreshProgress as { ranAt?: Record<string, string> } | null)?.ranAt;
+    return { ...status, ...(refreshOutcome ? { refreshOutcome } : {}), ...(stepRanAt ? { stepRanAt } : {}) };
   }
 
   /** GET /api/my-cases/:caseId/ai-jobs/:kind — case-access-checked status lookup, reused by
@@ -94,16 +101,45 @@ export default class AiGenerationLockSvc {
     // A run the server never finished (it crashed or restarted mid-run) stays IN_PROGRESS, and the
     // panel polling it would show "updating" forever. Once its heartbeat has gone silent — the
     // same test `begin` uses to reclaim it — close it out as failed instead.
-    if (row?.status === "IN_PROGRESS" && isJobStale(row)) {
-      logger.warn("AiGenerationLockSvc: closing a run that never finished", { caseId, kind, startedAt: row.startedAt });
+    // A run still alive but past AI_JOB_MAX_RUN_MINUTES is closed the same way, matched on its start
+    // time alone since its heartbeat is still moving.
+    if (row?.status === "IN_PROGRESS" && (isJobStale(row) || isJobOverdue(row, kind))) {
+      const overdue = !isJobStale(row);
+      logger.warn(overdue ? "AiGenerationLockSvc: closing a run past its time limit" : "AiGenerationLockSvc: closing a run that never finished",
+        { caseId, kind, startedAt: row.startedAt });
       try {
-        await this.finish(caseId, kind, "FAILED", "Interrupted: the run stopped before it finished. Try again.", undefined, row);
+        if (overdue) await this.finish(caseId, kind, "FAILED", AI_JOB_TIMED_OUT_MESSAGE, row.startedAt);
+        else await this.finish(caseId, kind, "FAILED", "Interrupted: the run stopped before it finished. Try again.", undefined, row);
       } catch (err) {
         if (!wasReplaced(err)) throw err;
       }
       return this.getStatus(caseId, kind);
     }
     return row;
+  }
+
+  /** getStatusForCase for several kinds: one access check and one read for all of them, closing out
+   * a stale run the same way. Kinds that never ran are absent. */
+  static async getStatusesForCase(caseId: string, userId: string, kinds: AiGenerationKind[]) {
+    await CaseAccess.loadAccessibleCase(caseId, userId);
+    const rows = await AiGenerationJobRepo.listBySubjectAndKinds(caseId, kinds);
+    const out: Partial<Record<AiGenerationKind, (typeof rows)[number]>> = {};
+    for (const row of rows) {
+      const kind = row.kind as AiGenerationKind;
+      if (row.status === "IN_PROGRESS" && isJobStale(row)) {
+        logger.warn("AiGenerationLockSvc: closing a run that never finished", { caseId, kind, startedAt: row.startedAt });
+        try {
+          await this.finish(caseId, kind, "FAILED", "Interrupted: the run stopped before it finished. Try again.", undefined, row);
+        } catch (err) {
+          if (!wasReplaced(err)) throw err;
+        }
+        const fresh = await this.getStatus(caseId, kind);
+        if (fresh) out[kind] = fresh;
+        continue;
+      }
+      out[kind] = row;
+    }
+    return out;
   }
 
   /**
@@ -200,16 +236,40 @@ export default class AiGenerationLockSvc {
    */
   static async finishWith<T>(subjectId: string, kind: AiGenerationKind, fn: () => Promise<T>, owner?: string | Date): Promise<T> {
     const stopHeartbeat = this.startHeartbeat(subjectId, kind, owner);
+    let deadline: NodeJS.Timeout | undefined;
     try {
       // Every LLM call the work makes (Chat Wonder, Jev, embeddings) is attributed to the case's
-      // user and organization in the usage ledger.
-      const result = await LlmUsageSvc.runInCaseScope(subjectId, fn);
+      // user and organization in the usage ledger. The work runs under this job's abort signal.
+      const abort = new AbortController();
+      const work = runWithAiJobSignal(abort.signal, () => LlmUsageSvc.runInCaseScope(subjectId, fn));
+      // Past the kind's time limit the job is closed as FAILED below, so its poll ends, and the
+      // signal fires: the Chat Wonder calls still open for it are cut off, so the work fails soon
+      // after instead of writing its panes after the job ended. A step that isn't waiting on Chat
+      // Wonder can still settle later: its outcome is dropped, and a refresh worker's own writes
+      // already stop once the row is no longer IN_PROGRESS.
+      const limitMs = aiJobMaxRunMs(kind);
+      const timedOut = limitMs > 0
+        ? new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => {
+            const error = new AiJobTimedOutError();
+            abort.abort(error);
+            reject(error);
+          }, limitMs);
+          deadline.unref?.();
+        })
+        : null;
+      if (timedOut) work.catch(() => undefined);
+      const result = timedOut ? await Promise.race([work, timedOut]) : await work;
+      clearTimeout(deadline);
       stopHeartbeat();
       await this.finish(subjectId, kind, "DONE", undefined, owner);
       return result;
     } catch (err) {
+      clearTimeout(deadline);
       stopHeartbeat();
-      const message = typeof owner === "string" && (!(err instanceof HttpError) || !err.code?.startsWith("CASE_REFRESH_"))
+      if (err instanceof AiJobTimedOutError) logger.error("AiGenerationLockSvc: run passed its time limit", { subjectId, kind, limitMs: aiJobMaxRunMs(kind) });
+      const message = err instanceof AiJobTimedOutError ? err.message
+        : typeof owner === "string" && (!(err instanceof HttpError) || !err.code?.startsWith("CASE_REFRESH_"))
         ? "The case refresh could not finish."
         : err instanceof Error ? err.message : String(err);
       try {

@@ -11,6 +11,7 @@ import ManualEditLog from "./manual-edit-log.service";
 import CaseAccess from "../utils/case-access";
 import logger from "../utils/logger";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import type { TenantCode } from "../types/tenant-code";
 import {
   EDIT_CATALOG_VALUE_MAX_CHARS,
@@ -21,7 +22,6 @@ import {
   rankCatalogRows,
   rowHaystack,
   terminalEditInstruction,
-  terminalEditsEnabled,
   type EditCatalogEntry,
   type TerminalEditReply,
 } from "../utils/terminal-edit-intent";
@@ -74,8 +74,14 @@ export function coerceEditValue(field: EditField, value: EditValue): EditValue |
   if (value === null) return field.nullable ? null : field.kind === "text" ? "" : undefined;
   switch (field.kind) {
     case "enum": {
-      const option = field.options?.find((o) => o.toLowerCase() === String(value).trim().toLowerCase().replace(/\s+/g, "_"));
-      return option;
+      const said = String(value).trim().toLowerCase();
+      const option = field.options?.find((o) => o.toLowerCase() === said.replace(/\s+/g, "_"));
+      // A reply that gave the shown form ("Medium priority") in place of the option it stands for.
+      // An exact shown form wins over one that only matches before its brackets ("Open" for a minor
+      // weakness), so "High priority" is MAJOR, not FATAL's "High priority (fatal)".
+      if (option) return option;
+      const shown = Object.entries(field.shownAs ?? {}).map(([o, words]) => [o, words.toLowerCase()] as const);
+      return (shown.find(([, w]) => w === said) ?? shown.find(([, w]) => w.split(" (")[0] === said))?.[0];
     }
     case "number": {
       const n = typeof value === "number" ? value : typeof value === "string" ? Number(value.replace(/[,\s]/g, "")) : NaN;
@@ -192,7 +198,8 @@ export default class ChatTerminalEditSvc {
     const lists = await Promise.all(TERMINAL_EDIT_ADAPTERS.map((a) => a.list(caseId).catch(() => [] as Row[])));
     const docIds = [...new Set(lists.flat().flatMap((row) => (typeof row.documentId === "string" ? [row.documentId] : [])))];
     const docNames = await ChatTerminalEditSvc.documentNames(docIds);
-    const describe = (fields: EditField[]) => fields.map((f) => ({ name: f.name, type: f.kind, ...(f.options && { options: f.options }) }));
+    const describe = (fields: EditField[]) =>
+      fields.map((f) => ({ name: f.name, type: f.kind, ...(f.options && { options: f.options }), ...(f.shownAs && { shownAs: f.shownAs }) }));
     const shown = TERMINAL_EDIT_ADAPTERS.map((adapter, i) => {
       const update = editFields(adapter, "update");
       return lists[i].map((row) => {
@@ -326,8 +333,8 @@ export default class ChatTerminalEditSvc {
   }
 
   /**
-   * Reads one case chat message for a Terminal edit. Off unless USE_CHAT_TERMINAL_EDITS; a message
-   * Jev doesn't read as an edit request costs that one call. Never throws — a failure is "none" —
+   * Reads one case chat message for a Terminal edit. Always on; a message Jev doesn't read as an
+   * edit request costs that one call. Never throws — a failure is "none" —
    * and gives up as "none" after proposeTimeoutMs. The reply itself waits only headStart for it.
    */
   static async propose(input: {
@@ -338,12 +345,6 @@ export default class ChatTerminalEditSvc {
     consultationId?: string;
   }): Promise<ProposeOutcome> {
     if (!input.message?.trim()) return { kind: "none" };
-    if (!terminalEditsEnabled()) {
-      // Logged so a missing card is always explained: the flag is read per call from the running
-      // API's environment, so setting it in .env needs a restart.
-      logger.info("Chat Terminal edit skipped: USE_CHAT_TERMINAL_EDITS is not true", { caseId: input.caseId, consultationId: input.consultationId });
-      return { kind: "none" };
-    }
     const started = Date.now();
     const timeoutMs = ChatTerminalEditSvc.proposeTimeoutMs();
     let timer: NodeJS.Timeout | undefined;
@@ -391,8 +392,12 @@ export default class ChatTerminalEditSvc {
       }
       const { entries, items } = await ChatTerminalEditSvc.catalog(input.caseId, input.message);
       const data = JSON.stringify({ message: input.message, terminal: entries });
+      // A KR case's new or changed values (an issue's wording, a timeline title) are written in the
+      // case's language; without it the extractor answered in English on the Korean site.
+      const language = input.tenantCode ? await krCaseAnalysisLanguage(input.caseId, input.tenantCode) : undefined;
       const reply = await callChatWonderRest(`${terminalEditInstruction()}\n${data}`, await getChatWonderSessionId(), undefined, input.tenantCode, {
         usage: { feature: "terminalEditExtract", userId: input.userId, caseId: input.caseId, consultationId: input.consultationId },
+        ...(language ? { replyLanguage: language, analysisLanguage: language } : {}),
       });
       const parsed = parseTerminalEditReply(String(reply.response ?? reply.intermediate_response ?? ""));
       const proposal = ChatTerminalEditSvc.toProposal(parsed, items);
@@ -422,10 +427,16 @@ export default class ChatTerminalEditSvc {
     const adapter = terminalEditAdapter(p.target);
     const where = adapter?.paneTitle ?? p.pane;
     const noun = adapter?.noun ?? p.kind;
-    const show = (v: EditValue) => (v === null || v === "" ? "(empty)" : String(v));
+    // An option the pane shows another way is given both ways, so the reply can use the pane's words.
+    const shownAs = (field: string, v: EditValue) => (typeof v === "string" ? adapter?.shownAs?.[field]?.[v] : undefined);
+    const show = (field: string, v: EditValue) => {
+      if (v === null || v === "") return "(empty)";
+      const shown = shownAs(field, v);
+      return shown ? `${v} (${shown})` : String(v);
+    };
     if (p.action === "removed") return `${where}: remove the ${noun} "${p.label}"`;
-    if (p.action === "added") return `${where}: add the ${noun} "${p.label}" (${p.changes.map((c) => `${c.field}: ${show(c.to)}`).join("; ")})`;
-    return `${where}: change the ${noun} "${p.label}" (${p.changes.map((c) => `${c.field}: ${show(c.from)} → ${show(c.to)}`).join("; ")})`;
+    if (p.action === "added") return `${where}: add the ${noun} "${p.label}" (${p.changes.map((c) => `${c.field}: ${show(c.field, c.to)}`).join("; ")})`;
+    return `${where}: change the ${noun} "${p.label}" (${p.changes.map((c) => `${c.field}: ${show(c.field, c.from)} → ${show(c.field, c.to)}`).join("; ")})`;
   }
 
   /** What the reply is told, so it neither claims the edit is done nor ignores the request. */
@@ -449,7 +460,12 @@ export default class ChatTerminalEditSvc {
         "Ask one short question that pins it down. Do not claim to have changed anything.",
       ].join("\n");
     }
-    return "";
+    // No card is coming, so nothing this reply says can change the Terminal. Without this line the
+    // reply could answer "Updated the issue priority" while the pane stayed as it was.
+    return [
+      "[NO TERMINAL EDIT — this chat cannot change the case's Legal Terminal, and no change is offered on this turn.]",
+      "Do not say that anything on the Terminal was added, updated, corrected or removed. If the message asks for such a change, say it was not made and that the lawyer can make it on the pane or ask again naming the item and the new value.",
+    ].join("\n");
   }
 
   static async save(messageId: string, caseId: string, proposal: ProposedEdit) {

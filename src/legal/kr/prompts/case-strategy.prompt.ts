@@ -44,7 +44,7 @@ DATES is JSON objects with exactly:
 - date: YYYY-MM-DD as written or clearly implied in the text
 - documentId: the document's handle (D1, D2, … from the DOCUMENTS list, or an EXTRACTED TEXT excerpt's leading [D1 p.N] tag), copied exactly, of the document this date came from — null if it can't be tied to one specific document
 - pageNumber: the page number from that excerpt's [D1 p.N] tag, as an integer — null if unknown
-Skip a row if the date cannot be determined. List every dated event; there is no limit.
+Skip a row if the date cannot be determined. List every dated event; there is no limit. List each event once: when several documents state the same event on the same date (a lease end date in the lease and again in a letter), give one row, from the document that sets it out most directly.
 If none: leave the arrays empty.
 `;
 }

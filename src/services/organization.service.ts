@@ -487,6 +487,12 @@ export default class OrganizationSvc {
       throw new HttpError("Only an owner can grant the owner role", 403);
     }
 
+    // The same line as removeMember: an ADMIN manages MANAGERs and MEMBERs, never an ADMIN or an
+    // OWNER. Without it an admin could demote an owner to MEMBER and then remove them.
+    if (hasOrgRole(target.role, OrganizationRole.ADMIN) && !hasOrgRole(actingRole, OrganizationRole.OWNER)) {
+      throw new HttpError("Only an owner can change an admin's or owner's role", 403);
+    }
+
     if (target.role === OrganizationRole.OWNER && role !== OrganizationRole.OWNER) {
       await this.assertNotLastOwner(organizationId);
     }

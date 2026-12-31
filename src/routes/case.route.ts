@@ -2,6 +2,7 @@ import express from "express";
 import asyncHandler from "../utils/async-handler";
 import requireConsent from "../middleware/require-consent.middleware";
 import validSession from "../middleware/valid-session.middleware";
+import requireLawyer from "../middleware/require-lawyer.middleware";
 import { resolveOrganizationAllowingGuests } from "../middleware/resolve-organization.middleware";
 import recordCaseItemDeletions from "../middleware/record-case-item-deletions.middleware";
 import { accountSpendLimit } from "../middleware/account-spend-limit.middleware";
@@ -17,7 +18,7 @@ import DraftingCtrl from "../controllers/drafting.controller";
 const router = express.Router();
 
 // Allows guests: a read-only share of a portfolio case reaches it here (see the middleware).
-router.use(validSession, asyncHandler(resolveOrganizationAllowingGuests));
+router.use(validSession, asyncHandler(requireLawyer), asyncHandler(resolveOrganizationAllowingGuests));
 // Every DELETE /:caseId/... below lands in the security audit log as case.item_deleted.
 router.use(recordCaseItemDeletions);
 // An account that has used its AI allowance (AccountLimitsSvc) starts no new AI work on any of its
@@ -53,6 +54,7 @@ router.post("/:caseId/relevant-chunks", asyncHandler(CaseCtrl.relevantChunks));
 
 router.get("/:caseId/snapshot", asyncHandler(CaseTerminalCtrl.snapshot));
 router.post("/:caseId/refresh", requireConsent("AI_PROCESSING"), asyncHandler(CaseTerminalCtrl.refresh));
+router.get("/:caseId/ai-jobs", asyncHandler(CaseTerminalCtrl.getAiJobStatuses));
 router.get("/:caseId/ai-jobs/:kind", asyncHandler(CaseTerminalCtrl.getAiJobStatus));
 router.get("/:caseId/change-summaries", asyncHandler(CaseTerminalCtrl.listChangeSummaries));
 router.get("/:caseId/change-summaries/days", asyncHandler(CaseTerminalCtrl.listChangeSummaryDays));

@@ -7,7 +7,7 @@ dotenv.config();
 
 import prisma from "../src/lib/prisma";
 import { generateTitleViaWs } from "../src/utils/chatWonder";
-import ChatSvc from "../src/services/chat.service";
+import ChatTitleSvc from "../src/services/chat-title.service";
 import { openMessages } from "../src/utils/message-content";
 
 const DELAY_MS = 1500;
@@ -56,7 +56,7 @@ async function main() {
 
     try {
       const raw = await generateTitleViaWs(
-        ChatSvc.buildTitlePrompt(userMsg.content),
+        ChatTitleSvc.buildTitlePrompt(userMsg.content),
       );
       if (!raw) {
         console.log(`  [skip] ${id} — empty response`);
@@ -64,13 +64,13 @@ async function main() {
         continue;
       }
 
-      const title = ChatSvc.parseTitle(raw);
+      const title = ChatTitleSvc.parseTitle(raw);
       if (!title) {
         console.log(`  [skip] ${id} — could not parse title from: ${raw.slice(0, 80)}`);
         skipped++;
         continue;
       }
-      if (ChatSvc.isUnclearTitle(title)) {
+      if (ChatTitleSvc.isUnclearTitle(title)) {
         console.log(`  [skip] ${id} — model couldn't confidently categorize the first message`);
         skipped++;
         continue;

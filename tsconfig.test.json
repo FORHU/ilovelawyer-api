@@ -2,9 +2,12 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "target": "ES6",
-    "outDir": "./dist-test"
+    "rootDir": ".",
+    "noEmit": true
   },
   "include": [
-    "test/**/*.ts",
+    "src/**/*.ts",
+    "types/**/*.d.ts",
+    "test/**/*.ts"
   ]
 }

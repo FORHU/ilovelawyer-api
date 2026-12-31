@@ -7,7 +7,7 @@ import LegalRagRepo from "../repositories/legal-rag.repository";
 import LawRepo from "../repositories/law.repository";
 import OrganizationRepo from "../repositories/organization.repository";
 import { resolveCitationToLaw } from "../utils/citation-resolution";
-import { resolveUkCitationToLaw } from "../utils/uk-citation-resolution";
+import { resolveUkCitationToLaw, resolveUkLegislationTitleToLaw } from "../utils/uk-citation-resolution";
 import { parseCitedReference } from "./citation-map.service";
 import { classifyProposition } from "../utils/citation-proposition";
 import { detectPinpoint } from "../utils/citation-pinpoint";
@@ -316,7 +316,7 @@ export default class CitationCheckSvc {
 
     const resolved =
       tenantCode === "UK"
-        ? await resolveUkCitationToLaw(citedReference)
+        ? await resolveUkAuthority(citedReference)
         : await resolveCitationToLaw(parseCitedReference(citedReference));
 
     if (!resolved) return { lawId: null, confidence: null, authority: null };
@@ -326,4 +326,31 @@ export default class CitationCheckSvc {
     const ukSection = tenantCode === "UK" ? ((resolved as { section?: string | null }).section ?? null) : null;
     return { lawId: resolved.lawId, confidence: resolved.confidence, authority, ukSection };
   }
+}
+
+/** A UK statute cited the way the AI writes it ("Housing Act 2004, s 213") is refused by the
+ * OSCOLA resolver, which only takes "s.N Act YYYY", so every such Law & Precedent suggestion was
+ * dropped (4 suggested, 0 kept on UK dev, Dec 30). Like the chat's citation links
+ * (legal-citation-link-rewrite.ts), legislation is looked up by its title first. */
+const UK_LEGISLATION_LABEL = /\b(Act|Regulations|Order|Rules|Measure)\s+\d{4}\b/i;
+const UK_PINPOINT = /,\s*(?:ss?\.?|sections?)\s*(\d+[A-Z]*)/i;
+
+/** A neutral citation ("[2013] EWCA Civ 669", "[2011] EWHC 2003 (QB)", "[2020] UKUT 123 (LC)") or a
+ * law report ("[1990] 2 AC 605") inside a longer label. */
+const UK_NEUTRAL_CITATION = /\[\d{4}\]\s+[A-Z]{2,8}(?:\s+(?:Civ|Crim))?\s+\d+(?:\s*\([A-Za-z]+\))?/;
+const UK_LAW_REPORT = /\[\d{4}\]\s+\d+\s+[A-Z][A-Za-z]*\.?\s+\d+/;
+
+/** The part of a case label the OSCOLA resolver takes. It accepts a bare neutral citation or law
+ * report and rejects one with the case name in front ("Superstrike Ltd v Rodrigues [2013] EWCA Civ
+ * 669"), so the case name is dropped. A label with neither is passed on as it is. */
+export function ukCaseCitationForResolver(citation: string): string {
+  return citation.match(UK_NEUTRAL_CITATION)?.[0] ?? citation.match(UK_LAW_REPORT)?.[0] ?? citation;
+}
+
+async function resolveUkAuthority(citation: string) {
+  if (UK_LEGISLATION_LABEL.test(citation)) {
+    const byTitle = await resolveUkLegislationTitleToLaw(citation);
+    if (byTitle) return { ...byTitle, section: byTitle.section ?? citation.match(UK_PINPOINT)?.[1] ?? null };
+  }
+  return resolveUkCitationToLaw(ukCaseCitationForResolver(citation));
 }

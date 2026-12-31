@@ -108,7 +108,7 @@ import { AnnotationKind, AnnotationTargetType, DecisionStatus } from "@prisma/cl
 export default class CaseTerminalCtrl {
   static async snapshot(req: Request, res: Response) {
     const workspace = workspaceOf(req);
-    const result = await CaseSnapshotSvc.get(req.params.caseId, req.user.userId,
+    const result = await CaseSnapshotSvc.getCached(req.params.caseId, req.user.userId,
       workspace.guest ? undefined : { ...workspace, side: "LAWYER" });
     return res.set("Cache-Control", "private, no-store").status(200).json(result);
   }
@@ -123,7 +123,10 @@ export default class CaseTerminalCtrl {
     const userId = req.user.userId;
     await CaseRefreshSvc.beginQueued(caseId, userId);
     const status = await AiGenerationLockSvc.getStatus(caseId, "caseRefresh");
-    AiGenerationQueue.enqueueLawyerAction({ kind: "caseRefresh", caseId, userId, caseRefreshStartedAt: status?.startedAt.toISOString() });
+    // `{ "full": true }` reruns every step, unchanged ones included (and re-reads every document's
+    // damages); without it a step whose input is unchanged since it last ran is skipped.
+    const full = req.body?.full === true;
+    AiGenerationQueue.enqueueLawyerAction({ kind: "caseRefresh", caseId, userId, caseRefreshStartedAt: status?.startedAt.toISOString(), ...(full && { caseRefreshFull: true }) });
     return res.status(202).json(AiGenerationLockSvc.serializeStatus(status));
   }
 
@@ -131,6 +134,18 @@ export default class CaseTerminalCtrl {
    * Scan button so a page load can tell "already running" from "idle" regardless of who
    * triggered it or when (see AiGenerationJob). Citation Map's PH/UK expand has its own
    * existing status endpoint instead (GET /api/law/:lawId/citations) — not scoped by caseId. */
+  /** GET /api/my-cases/:caseId/ai-jobs?kinds=a,b — several kinds' statuses in one request, keyed by
+   * kind (null where a kind never ran). The Terminal reads about 22 kinds on open. */
+  static async getAiJobStatuses(req: Request, res: Response) {
+    const asked = [...new Set(String(req.query.kinds ?? "").split(",").map((k) => k.trim()).filter(Boolean))];
+    if (!asked.length) throw new HttpError("kinds is required", 400);
+    // A kind this API doesn't know (a newer web build) reads as never run, so one unknown kind
+    // can't fail the whole batch.
+    const kinds = asked.filter((k): k is AiGenerationKind => (AI_GENERATION_KINDS as readonly string[]).includes(k));
+    const rows = await AiGenerationLockSvc.getStatusesForCase(req.params.caseId, req.user.userId, kinds);
+    return res.status(200).json(Object.fromEntries(asked.map((kind) => [kind, AiGenerationLockSvc.serializeStatus(rows[kind as AiGenerationKind] ?? null)])));
+  }
+
   static async getAiJobStatus(req: Request, res: Response) {
     const kind = req.params.kind as string;
     if (!(AI_GENERATION_KINDS as readonly string[]).includes(kind)) {

@@ -27,7 +27,7 @@ export function buildContradictionPrompt(docs: { id: string; name: string }[]): 
 You extract comparable facts from case documents. You are not advising, citing jurisprudence, or writing a memo.
 
 ## TASK
-Read only the attached case documents. Find facts that appear in more than one document and disagree.
+Read only the case documents in the DOCUMENTS list. The excerpts at the end of this message come from every one of them, each under its document id: compare every document with each of the others, not one document on its own. Find facts that appear in more than one document and disagree.
 
 A contradiction is the SAME fact with DIFFERENT values.
 Count it when two sources state a different amount, date, or name for the same event or term.

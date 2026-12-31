@@ -15,21 +15,18 @@ import { isDev, CLIENT_URL } from "./config";
 import setup from "./setup";
 import swaggerSpec from "./swagger";
 import cors from "cors";
+import { apiCorsOptions } from "./lib/cors-options";
 import cookieParser from "cookie-parser";
 import { createServer } from "http";
 import { initSocket } from "./lib/socket";
 import { requestContextMiddleware } from "./lib/request-context";
+import { snapshotWriteMiddleware } from "./utils/case-snapshot-cache";
 
 const app = express();
 
 app.set("trust proxy", 1);
 
-app.use(
-  cors({
-    origin: CLIENT_URL,
-    credentials: true,
-  }),
-);
+app.use(cors(apiCorsOptions(CLIENT_URL)));
 
 // Stripe's events for every site's account (and lawyers' Connect accounts), delivered by forhu-payment
 // and signed with FORHU_PAYMENT_CALLBACK_SECRET over the exact bytes sent, so it takes the raw body and
@@ -47,6 +44,8 @@ app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());
 // After the body parsers, which can drop AsyncLocalStorage context across their callbacks.
 app.use(requestContextMiddleware);
+// Any successful write drops the writer's cached Terminal snapshots (utils/case-snapshot-cache.ts).
+app.use(snapshotWriteMiddleware);
 
 // Set up rate limiting middleware
 const limiter = rateLimit({

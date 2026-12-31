@@ -245,7 +245,12 @@ export default class AuthSvc {
     if (accountTenant !== nativeTenant) throw new HttpError("Sign in to the tenant for this account", 409, "WRONG_SITE");
   }
 
-  private static assertClientApp(user: { role: Role }) {
+  private static assertClientApp(user: { role: Role; approvalStatus?: string }) {
+    // The client app has no "account blocked" screen (the lawyer app shows one from approvalStatus),
+    // so a blocked client is refused at sign-in with the reason; blockedAccountGate refuses the rest.
+    if (user.role === "USER" && user.approvalStatus === "BLOCKED") {
+      throw new HttpError("This account has been blocked. Contact ilovelawyer support if you think this is a mistake.", 409, "ACCOUNT_BLOCKED");
+    }
     if (user.role === "ADMIN" || user.role === roleForClientApp(currentClientApp())) return;
     const message =
       user.role === "LAWYER"

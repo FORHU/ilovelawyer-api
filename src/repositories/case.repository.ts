@@ -89,11 +89,11 @@ export default class CaseRepo {
    * workspace's is the owner's.
    * createdByName keeps the creator's name for after their account is gone.
    */
-  static async create(scope: WorkspaceScope, userId: string, data: CaseData & { caseName: string; confidential?: boolean }) {
+  static async create(scope: WorkspaceScope, userId: string, data: CaseData & { caseName: string; confidential?: boolean }, db: Prisma.TransactionClient = prisma) {
     const { parties, ...caseFields } = data;
-    const creator = await prisma.user.findUnique({ where: { id: userId }, select: { name: true, username: true } });
+    const creator = await db.user.findUnique({ where: { id: userId }, select: { name: true, username: true } });
 
-    return prisma.case.create({
+    return db.case.create({
       data: {
         organizationId: organizationIdOf(scope),
         userId,
@@ -429,6 +429,17 @@ export default class CaseRepo {
   /** updateMany, not update — same case-deleted-mid-flight tolerance as markRefreshed above. */
   static async setFindingsFormatVersion(id: string, version: number) {
     return prisma.case.updateMany({ where: { id }, data: { findingsFormatVersion: version } });
+  }
+
+  /** What Law & Precedent's AI suggestions were last made from (CaseAuthorityAiSvc). */
+  static async getLawPrecedentInputKey(id: string): Promise<string | null> {
+    const row = await prisma.case.findUnique({ where: { id }, select: { lawPrecedentInputKey: true } });
+    return row?.lawPrecedentInputKey ?? null;
+  }
+
+  /** updateMany, not update — same case-deleted-mid-flight tolerance as markRefreshed above. */
+  static async setLawPrecedentInputKey(id: string, key: string | null) {
+    return prisma.case.updateMany({ where: { id }, data: { lawPrecedentInputKey: key } });
   }
 
   /** Marks the case's findings outdated, so the next Terminal load regenerates them. */

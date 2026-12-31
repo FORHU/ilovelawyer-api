@@ -14,11 +14,6 @@ import type { EditValue, ProposedEditAction } from "../types/proposed-edit";
  * the pane's own schema before any card is shown, and nothing changes until the lawyer applies it.
  */
 
-/** Read per call, like the other Jev pilots, so it can't depend on import order. */
-export function terminalEditsEnabled(): boolean {
-  return process.env.USE_CHAT_TERMINAL_EDITS === "true";
-}
-
 /** Jev's yes/no score at or above which the message is read for an edit. A miss costs a card
  * the lawyer can still get by rephrasing; a false read costs one extra call that finds no edit. */
 export const EDIT_INTENT_THRESHOLD = 0.6;
@@ -69,13 +64,34 @@ export async function editIntentProbability(message: string): Promise<number | n
  * is a correction", "should read", "it was May 30, not May 3") or an instruction to add, change,
  * mark, rename or remove. A backstop for the Jev gate, not a reading of what to change. */
 export function looksLikeEditRequest(message: string): boolean {
+  if (looksLikeKoreanEditRequest(message ?? "")) return true;
   const text = (message ?? "").toLowerCase();
   if (/\b(correction|correct (?:the|it|this|that|his|her|their)|should (?:be|read|say)|is wrong|was wrong|typo)\b/.test(text)) return true;
   if (/\b(?:fix|update|change|amend|edit|rename|remove|delete|drop)\s+(?:the|it|this|that|his|her|their|a|an)\b/.test(text)) return true;
   if (/\b(?:mark|set|flag)\s+.{1,60}?\s+as\b/.test(text)) return true;
+  // "set the limitation issue to medium", "make it low priority", "lower the priority of the costs issue"
+  if (/\b(?:set|make|move|put|lower|raise|bump|downgrade|upgrade|change)\s+.{1,80}?\b(?:to|as)\s+(?:high|medium|low)\b/.test(text)) return true;
+  if (/\b(?:set|make|mark)\s+.{1,80}?\s+(?:high|medium|low)\s+priority\b/.test(text)) return true;
+  if (/\b(?:lower|raise|bump|downgrade|upgrade|reprioriti[sz]e)\s+(?:the\s+)?(?:priority|severity)\b/.test(text)) return true;
   if (/\badd\s+(?:a|an|the)\s+\w+/.test(text) && /\b(timeline|witness|risk|issue|weakness|strength|authority|to-?do|deadline|damages?|claim|theory|question|point)\b/.test(text)) return true;
   // "made on May 30 not May 3", "£450,000, not £500,000"
   return /\b\w[\w,.£$€]*\s*,?\s+not\s+(?:on\s+)?[£$€]?\d/.test(text) || new RegExp(`\\bnot\\s+(?:on\\s+)?(?:${MONTH_RE})\\b`).test(text);
+}
+
+/** The same backstop for Korean, which the English patterns above can't match (the KR site's
+ * lawyers write their edit requests in Korean, so without this only Jev's score could let one
+ * through): a request ending on an edit verb ("추가해 주세요", "수정해줘", "삭제하세요", "바꿔 주세요"),
+ * an explicit correction ("정정", "오타", "잘못 기재"), or "X이 아니라 <number>" ("2월 1일이 아니라
+ * 2월 3일"). Drafting ("작성해 주세요") and questions are left to Jev. */
+export function looksLikeKoreanEditRequest(message: string): boolean {
+  const text = message.normalize("NFC");
+  if (!/[\uac00-\ud7a3]/.test(text)) return false;
+  const request = String.raw`\s*(?:해\s*(?:주세요|줘요?|주십시오|주시겠어요|주실래요|줄래요?|주시기\s*바랍니다)|하세요|하십시오|해라|합시다|바랍니다)`;
+  if (new RegExp(String.raw`(?:추가|수정|변경|삭제|제거|정정|등록|기록|표시|반영|갱신|업데이트)${request}`).test(text)) return true;
+  if (/(?:바꿔|고쳐|지워|빼|넣어|올려|적어)\s*(?:주세요|줘요?|주십시오|주실래요|주시겠어요)/.test(text)) return true;
+  if (/정정|오타|잘못\s*(?:기재|입력|적혀|적었|들어가|표시|되어|됐)/.test(text)) return true;
+  // "5월 3일이 아니라 5월 30일", "4억이 아니라 3억"
+  return /(?:이|가)\s*아니(?:라|고)\s*[0-9０-９]/.test(text);
 }
 
 /** One pane as the extractor sees it. */
@@ -83,10 +99,11 @@ export interface EditCatalogEntry {
   target: string;
   pane: string;
   item: string;
-  /** Fields an edit may set, with their options for a fixed set of values. */
-  fields: { name: string; type: string; options?: string[] }[];
+  /** Fields an edit may set, with their options for a fixed set of values, and how the pane shows
+   * an option where that differs from its name ("MAJOR" shows as "High priority"). */
+  fields: { name: string; type: string; options?: string[]; shownAs?: Record<string, string> }[];
   /** Fields a new item may be given, where they differ from `fields`. */
-  addFields?: { name: string; type: string; options?: string[] }[];
+  addFields?: { name: string; type: string; options?: string[]; shownAs?: Record<string, string> }[];
   /** What a chat edit may do here. */
   actions: ProposedEditAction[];
   /** A new item is added to an item of this target, named by its ref. */
@@ -106,6 +123,7 @@ export function terminalEditInstruction(): string {
     '{"ambiguous":true} when it does but which item, which pane or which new value it means cannot be told from the message and the list;',
     'or {"edit":{"target":"<target>","action":"added"|"edited"|"removed","ref":"<ref>","values":{"<field>":<value>}}}.',
     "Rules: use only the targets, refs, field names and options listed. An enum field takes one of its options exactly. Dates are YYYY-MM-DD.",
+    'Where a field has "shownAs", that is how the pane shows each option: a message that names the shown form (e.g. "make it medium priority") means that option, and of two shown alike it means the one with no words in brackets. Give the option itself, never the shown form.',
     'Use only an action the target lists in "actions". For "edited" give the ref and only the fields that change.',
     'For "added" give the fields the message states, including the item\'s name or title, and omit ref, except where the target has "addTo": then ref is the ref of the "addTo" item it goes in.',
     'For "removed" give the ref and no values. One change only: if the message asks for several, return {"ambiguous":true}.',

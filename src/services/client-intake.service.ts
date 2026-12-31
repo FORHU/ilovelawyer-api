@@ -78,13 +78,15 @@ export default class ClientIntakeSvc {
     }
 
     // A KR case has no AI budget or daily cap (clientAiUnlimited).
+    let claimedOn: Date | null = null;
     if (!clientAiUnlimited(workspace.tenantCode)) {
       const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
       if (spentUsd >= CLIENT_INTAKE_AI_BUDGET_USD) {
         throw new HttpError("This case has reached its AI usage limit for the intake summary.", 402, "INTAKE_BUDGET_REACHED");
       }
 
-      const claim = await ClientIntakeRepo.claimDailyRun(caseId, new Date(), CLIENT_INTAKE_DAILY_CAP);
+      claimedOn = new Date();
+      const claim = await ClientIntakeRepo.claimDailyRun(caseId, claimedOn, CLIENT_INTAKE_DAILY_CAP);
       if (!claim) {
         throw new HttpError("You've reached today's limit for updating this case's intake summary.", 429, "INTAKE_DAILY_LIMIT", {
           nextUpdateAt: nextUtcMidnight().toISOString(),
@@ -92,9 +94,28 @@ export default class ClientIntakeSvc {
       }
     }
 
-    const lock = await ClientIntakeSvc.claimLock(caseId);
-    if (!lock) return ClientIntakeSvc.get(workspace, caseId, userId);
-    await ClientIntakeSvc.enqueue(caseId, userId, lock.startedAt, currentAppLanguage());
+    // From here, a press that doesn't start a run (one is already going, or the lock or the queue
+    // can't be reached) gives back the run it claimed.
+    const giveBack = async () => {
+      if (claimedOn) await ClientIntakeRepo.releaseDailyRun(caseId, claimedOn);
+    };
+    let lock: Awaited<ReturnType<typeof ClientIntakeSvc.claimLock>>;
+    try {
+      lock = await ClientIntakeSvc.claimLock(caseId);
+    } catch (err) {
+      await giveBack();
+      throw err;
+    }
+    if (!lock) {
+      await giveBack();
+      return ClientIntakeSvc.get(workspace, caseId, userId);
+    }
+    try {
+      await ClientIntakeSvc.enqueue(caseId, userId, lock.startedAt, currentAppLanguage());
+    } catch (err) {
+      await giveBack();
+      throw err;
+    }
     return ClientIntakeSvc.get(workspace, caseId, userId);
   }
 

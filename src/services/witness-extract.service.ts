@@ -1,4 +1,5 @@
 import { krAnalysisLocale } from "../legal/kr/prompts/output-language";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseAccess from "../utils/case-access";
 import CaseRepo from "../repositories/case.repository";
@@ -9,7 +10,6 @@ import OrganizationRepo from "../repositories/organization.repository";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import CaseGraphSvc from "./case-graph.service";
 import { getWitnessExtractPromptBuilder } from "../legal/prompt-registry";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { extractWitnesses, witnessNameKey } from "../utils/witness-extract-parse";
 import HttpError from "../utils/http-error";
@@ -117,14 +117,7 @@ export default class WitnessExtractSvc {
     // Streaming WS path, not the blocking REST call — same reason as RedTeamSvc (Cloudflare 524).
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("witnessExtract", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch {
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     // Quotes are checked against the full text, not the clipped prompt copy — a quote the model
     // could only have seen in the clipped part is still found; one it made up never is.

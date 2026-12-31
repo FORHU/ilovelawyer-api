@@ -47,6 +47,8 @@ services:
       - SERVICES=sqs,s3
       - DEFAULT_REGION=${AWS_REGION:-ap-southeast-1}
       - AWS_S3_BUCKET=${AWS_S3_BUCKET:-ilovelawyer-local}
+      # 0 = the bucket's CORS doesn't expose ETag, like a deployed bucket missing it (issue #845).
+      - S3_CORS_EXPOSE_ETAG=${S3_CORS_EXPOSE_ETAG:-1}
     ports:
       - "4566:4566"
     volumes:

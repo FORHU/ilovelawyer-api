@@ -429,7 +429,10 @@ export function splitIntoTopics(content: string): TopicSection[] | undefined {
 
   return sections.map((section, index) => {
     const headingMatch = section.match(headingLine);
-    const title = headingMatch?.[1]?.replace(/\*\*/g, "").trim() || `Topic ${index + 1}`;
+    // A section with no heading of its own gets a numbered name in the answer's language: a Korean
+    // answer's opening paragraph showed as "Topic 1" in the topics sidebar.
+    const fallback = /[\uac00-\ud7af]/.test(content) ? `주제 ${index + 1}` : `Topic ${index + 1}`;
+    const title = headingMatch?.[1]?.replace(/\*\*/g, "").trim() || fallback;
     return { title, content: section };
   });
 }
@@ -773,6 +776,63 @@ export function stripStructuredBlocks(text: string): string {
 }
 
 /**
+ * Removes // and /* *\/ comments and trailing commas, puts a comma between back-to-back
+ * objects or arrays, and quotes a bare word given as a value ("status": OPEN, seen on UK dev,
+ * Dec 30), but only outside JSON strings. Doing this with regexes over the whole text
+ * cut every URL at its "//" (a "https://..." in a finding's source emptied the Legal Issues
+ * pane on UK dev, Dec 30).
+ */
+export function tidyJsonOutsideStrings(text: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  const nextNonSpace = (from: number) => {
+    let j = from;
+    while (j < text.length && /\s/.test(text[j])) j++;
+    return j;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      if (i < text.length) out += "\n";
+    } else if (ch === "/" && text[i + 1] === "*") {
+      const close = text.indexOf("*/", i + 2);
+      i = close === -1 ? text.length : close + 1;
+    } else if (ch === ":") {
+      // A bare word as a value ("status": OPEN) is quoted; true, false and null stay as they are.
+      out += ch;
+      const j = nextNonSpace(i + 1);
+      const word = text.slice(j).match(/^[A-Za-z_][A-Za-z0-9_]*/)?.[0];
+      if (word && !["true", "false", "null"].includes(word)) {
+        out += `${text.slice(i + 1, j)}"${word}"`;
+        i = j + word.length - 1;
+      }
+    } else if (ch === ",") {
+      const j = nextNonSpace(i + 1);
+      if (text[j] !== "}" && text[j] !== "]") out += ch;
+    } else if (ch === "}" || ch === "]") {
+      out += ch;
+      const j = nextNonSpace(i + 1);
+      if ((ch === "}" && text[j] === "{") || (ch === "]" && text[j] === "[")) out += ", ";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/**
  * Robustly parses a JSON string that may contain unescaped control characters
  * or minor syntax slips from AI-generated content. Returns null on failure.
  */
@@ -793,16 +853,7 @@ function safeJsonParse(str: string): any {
       jsonPart = str.substring(start, end + 1);
     }
 
-    let sanitized = jsonPart
-      .trim()
-      .replace(/^﻿/, "")
-      .replace(/\/\/.*$/gm, "")
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/,\s*([}\]])/g, "$1");
-
-    sanitized = sanitized
-      .replace(/\}\s*\{/g, "}, {")
-      .replace(/\]\s*\[/g, "], [");
+    const sanitized = tidyJsonOutsideStrings(jsonPart.trim().replace(/^﻿/, ""));
 
     try {
       return JSON.parse(sanitized);

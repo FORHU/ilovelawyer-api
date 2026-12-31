@@ -286,6 +286,9 @@ model DocumentUploadGrant {
   // Float (DOUBLE PRECISION), not Int: files can pass 2 GB, and a double holds whole byte counts
   // exactly up to 2^53 while staying a plain number in code and JSON (a BigInt would not).
   fileSize       Float
+  // A multipart upload's part size as signed at presign (issue #845), so completing it checks the
+  // parts it was given even if MULTIPART_PART_BYTES changes in between. Null for a single PUT.
+  partSize       Float?
   // The folder the file was presigned into (lawyer uploads only), re-checked on confirm.
   folderId       String?
   expiresAt      DateTime
@@ -1196,6 +1199,9 @@ model Case {
   confidential          Boolean                  @default(false)
   readySetFingerprint   String?
   findingsFormatVersion Int?
+  /// What Law & Precedent's AI suggestions were last made from (CaseAuthorityAiSvc.inputKey): the
+  /// legal issues, tenant, UK jurisdiction and documents. Unchanged, the suggestions are not redone.
+  lawPrecedentInputKey  String?
   clientSide            ClientSide?
   /// Client app only: the lawyer the client chose before the case existed (Find a lawyer), offered by
   /// name until a request is sent or they go another way (ilovelawyer-client#394). The lawyer isn't
@@ -2561,7 +2567,10 @@ model CaseDocumentChunk {
   // Partial index CaseDocumentChunk_missing_embedding_idx (WHERE embedding IS NULL), also in SQL:
   // see 20261228130000_chunk_missing_embedding_index. A generated migration must not drop it.
 
-  @@index([caseDocumentId])
+  // (caseDocumentId, chunkIndex): every read of a document's chunks filters by document and orders
+  // or pages by chunkIndex (findIdsByDocument, findFullTextsByDocuments). Also serves lookups by
+  // caseDocumentId alone, so it replaces the single-column index.
+  @@index([caseDocumentId, chunkIndex])
 }
 
 // ── Legal Source Analysis Cache ───────────────────────────────────────────────

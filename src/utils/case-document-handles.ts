@@ -30,6 +30,23 @@ export function excerptsWithHandles(text: string, docs: CaseDoc[]): string {
   return out;
 }
 
+/** Text the model wrote for the lawyer (an estimate's basis) with each handle it used (D1, [D2])
+ * replaced by that document's name: the handles are the prompt's own shorthand, and the panel
+ * showed "D1/D2/D3/D4" to a lawyer who never saw them. `docs` are the prompt's documents, each
+ * under its handle as `id` (docsForPrompt). An unknown handle is left as written. */
+export function namedHandles(text: string, docs: CaseDoc[]): string {
+  const byHandle = new Map(docs.map((doc) => [doc.id.toUpperCase(), doc.name]));
+  return text.replace(/\[?\b[Dd](\d{1,3})\b\]?/g, (match, n: string) => {
+    const name = byHandle.get(`D${Number(n)}`);
+    return name ? stripExtension(name) : match;
+  });
+}
+
+/** "12000000원" → "12,000,000원": a won figure the model wrote inside prose without separators. */
+export function groupedWonAmounts(text: string): string {
+  return text.replace(/(?<![\d,.])(\d{4,})(?=\s*원)/g, (digits) => Number(digits).toLocaleString("en-US"));
+}
+
 const UUID_PREFIX_MIN = 8;
 const stripExtension = (name: string) => name.replace(/\.[a-z0-9]{2,5}$/i, "");
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");

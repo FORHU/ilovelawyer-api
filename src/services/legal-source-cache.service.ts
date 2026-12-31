@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { beforeChatWonderRetry } from "../utils/chat-wonder-retry";
 import prisma from "../lib/prisma";
 import LegalSourceCacheRepo from "../repositories/legal-source-cache.repository";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
@@ -107,7 +108,8 @@ export default class LegalSourceCacheSvc {
 
     try {
       chatPayload = await callChatWonderRest(prompt, sessionId, undefined, undefined, { usage: { feature: "citationExpand" } });
-    } catch {
+    } catch (err) {
+      await beforeChatWonderRetry(err);
       sessionId = await getChatWonderSessionId();
       sharedSessionId = sessionId;
       chatPayload = await callChatWonderRest(prompt, sessionId, undefined, undefined, { usage: { feature: "citationExpand" } });

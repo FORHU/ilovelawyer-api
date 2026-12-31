@@ -47,26 +47,32 @@ export default class ClientOverviewSvc {
     }
 
     // A KR case has no AI budget or daily cap (clientAiUnlimited).
+    let claimedOn: Date | null = null;
     if (!clientAiUnlimited(workspace.tenantCode)) {
       const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
       if (spentUsd >= CLIENT_OVERVIEW_AI_BUDGET_USD) {
         throw new HttpError("This case has reached its AI usage limit for the overview.", 402, "OVERVIEW_BUDGET_REACHED");
       }
 
-      const claim = await ClientOverviewRepo.claimDailyRun(caseId, new Date(), CLIENT_OVERVIEW_DAILY_CAP);
+      const today = new Date();
+      const claim = await ClientOverviewRepo.claimDailyRun(caseId, today, CLIENT_OVERVIEW_DAILY_CAP);
       if (!claim) {
         throw new HttpError("You've reached today's limit for updating this case's overview.", 429, "OVERVIEW_DAILY_LIMIT", {
           nextUpdateAt: nextUtcMidnight().toISOString(),
         });
       }
+      claimedOn = today;
     }
 
     try {
       await AiGenerationLockSvc.begin(caseId, "clientOverview");
     } catch (err) {
       // Lost the race to another request claiming the same run — nothing more to do, the job
-      // that one started will produce today's result either way.
+      // that one started will produce today's result either way. This press started nothing,
+      // so the run it claimed goes back, as it does when the lock couldn't be taken at all.
+      if (claimedOn) await ClientOverviewRepo.releaseDailyRun(caseId, claimedOn);
       if (!(err instanceof HttpError && err.statusCode === 409)) throw err;
+      return ClientCaseOverviewSvc.get(workspace, caseId);
     }
 
     const AiGenerationQueue = (await import("../queues/ai-generation.queue")).default;
@@ -86,21 +92,28 @@ export default class ClientOverviewSvc {
     const stored = await ClientOverviewRepo.find(caseId);
     if (stored?.generatedAt) return false;
 
+    let claimedOn: Date | null = null;
     if (!clientAiUnlimited(await ClientOverviewRepo.tenantCodeOf(caseId))) {
       const spentUsd = await LlmUsageRepo.sumCostUsd(caseId);
       if (spentUsd >= CLIENT_OVERVIEW_AI_BUDGET_USD) {
         logger.info("Client overview: automatic run skipped, case AI budget reached", { caseId });
         return false;
       }
-      const claim = await ClientOverviewRepo.claimDailyRun(caseId, new Date(), CLIENT_OVERVIEW_DAILY_CAP);
+      const today = new Date();
+      const claim = await ClientOverviewRepo.claimDailyRun(caseId, today, CLIENT_OVERVIEW_DAILY_CAP);
       if (!claim) {
         logger.info("Client overview: automatic run skipped, today's cap already used", { caseId });
         return false;
       }
+      claimedOn = today;
     }
     try {
       await AiGenerationLockSvc.begin(caseId, "clientOverview");
     } catch (err) {
+      // Another document's trigger already started this run (a batch of uploads finishes
+      // together), or the lock couldn't be taken: this one started nothing, so the run it
+      // claimed goes back.
+      if (claimedOn) await ClientOverviewRepo.releaseDailyRun(caseId, claimedOn);
       if (err instanceof HttpError && err.statusCode === 409) return false;
       throw err;
     }

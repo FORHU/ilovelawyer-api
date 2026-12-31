@@ -70,3 +70,21 @@ describe("buildNeeds for answers Jev was unsure of", () => {
     expect(needs[0].text).to.contain("Jev was unsure");
   });
 });
+
+describe("buildNeeds on a Korean case", () => {
+  it("writes the statement and document steps, and a factor's question and options, in Korean", () => {
+    const needs = buildNeeds({ statementReceived: false, sponsoredDocumentCount: 1, answers: { ...full, E: null }, aiNeeds: {}, language: "ko" });
+    expect(needs.map((n) => n.key)).to.deep.equal(["STATEMENT", "FACTOR_E"]);
+    expect(needs[0].text).to.equal("증인의 서명된 진술서를 받은 뒤 받음으로 표시하세요.");
+    expect(needs[1].text).to.contain("서류에 나타나지 않음");
+    expect(needs[1].question).to.equal("사건의 다른 자료가 진술을 뒷받침합니까?");
+    expect(needs[1].options?.map((o) => o.value)).to.deep.equal(["CONFIRMED", "PARTIAL", "UNSUPPORTED"]);
+    for (const n of needs) expect(n.text, n.key).not.to.match(/[A-Za-z]{4,}/);
+  });
+
+  it("asks for a linked document in Korean", () => {
+    const needs = buildNeeds({ statementReceived: true, sponsoredDocumentCount: 0, answers: {}, aiNeeds: {}, language: "ko" });
+    expect(needs).to.have.length(1);
+    expect(needs[0].text).to.contain("증거 패널");
+  });
+});

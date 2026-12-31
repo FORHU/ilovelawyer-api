@@ -2,7 +2,8 @@ import CaseSnapshotSvc from "./case-snapshot.service";
 import CaseAccess from "../utils/case-access";
 import FilesRepo from "../repositories/files.repository";
 import CaseBriefExportRepo from "../repositories/case-brief-export.repository";
-import { buildBriefDocument } from "../utils/case-brief-document";
+import { briefFilename, buildBriefDocument } from "../utils/case-brief-document";
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import { renderBriefToDocx } from "../utils/case-brief-docx-renderer";
 import { renderBriefToPdf } from "../utils/case-brief-pdf-renderer";
 import { uploadToS3, getProxyFileUrl } from "../utils/s3";
@@ -18,12 +19,6 @@ const CONTENT_TYPES: Record<CaseBriefFormat, string> = {
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   pdf: "application/pdf",
 };
-
-/** Filesystem/URL-safe slug for the download filename — no existing sanitize helper in src/utils
- * to reuse (checked before writing this). */
-function sanitizeFilename(name: string): string {
-  return name.trim().replace(/[^a-zA-Z0-9-_]+/g, "-").replace(/^-+|-+$/g, "") || "case";
-}
 
 /** The filename has to ride in the token: without it /files/<token> sends no Content-Disposition
  * filename, and the browser saves the brief under the JWT itself, with no extension. Inline, not
@@ -53,12 +48,16 @@ export default class CaseBriefExportSvc {
       return { file: { id: stored.file.id, fileUrl: briefFileUrl(stored.file.s3Key, stored.file.filename, { exportId: stored.id, caseId }) } };
     }
     const snapshot = await CaseSnapshotSvc.get(caseId, userId);
-    const briefDoc = buildBriefDocument(snapshot);
+    // A Korean case gets a Korean brief: the AI text already is, and the brief's own headings, cover
+    // and footer follow it. Any other case stays English.
+    const tenantCode = await CaseAccess.resolveTenantCode(caseId).catch(() => null);
+    const language = tenantCode ? await krCaseAnalysisLanguage(caseId, tenantCode).catch(() => undefined) : undefined;
+    const briefDoc = buildBriefDocument(snapshot, language === "ko" ? "ko" : "en");
     const buffer = format === "docx" ? await renderBriefToDocx(briefDoc) : await renderBriefToPdf(briefDoc);
 
     const key = `case-briefs/${caseId}/${Date.now()}.${format}`;
     const outputUri = await uploadToS3(key, buffer, CONTENT_TYPES[format]);
-    const filename = `${sanitizeFilename(snapshot.case.caseName)}-case-brief.${format}`;
+    const filename = briefFilename(snapshot.case.caseName, briefDoc.language, format);
     const file = await FilesRepo.create(filename, outputUri, key);
     const exportRow = await CaseBriefExportRepo.create(caseId, userId, format, file.id);
     await SecurityAuditSvc.record({

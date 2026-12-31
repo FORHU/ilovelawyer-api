@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { RefreshProgress, RefreshStep, RefreshStepOutcome, refreshDependencies, refreshSteps } from "../types/case-refresh";
 import HttpError from "./http-error";
 import { computeReadySetFingerprint } from "./ready-set-fingerprint";
@@ -54,7 +54,52 @@ export function prepareRefreshProgress(
     mapKey: corpus.mapKey,
     successfulKey: saved?.successfulKey,
     steps,
+    inputs: saved?.inputs,
+    runs: saved?.runs,
+    ranAt: saved?.ranAt,
   };
+}
+
+/** Notes when a step last succeeded, for the pane's "last updated" line. Any other ending (skipped
+ * as unchanged, failed, deferred) keeps the time of the run whose content the pane still shows. */
+export function recordStepRan(progress: RefreshProgress, step: RefreshStep, outcome: RefreshStepOutcome, at: Date = new Date()) {
+  if (outcome.status !== "succeeded") return;
+  progress.ranAt = { ...progress.ranAt, [step]: at.toISOString() };
+}
+
+/** What a step's output depends on besides the documents: the case's tenant, UK jurisdiction and
+ * reply language (caseKey), and the lawyer's edits to the panes (editsKey). */
+export interface RefreshStepContext {
+  inputKey: string;
+  mapKey: string;
+  caseKey: string;
+  editsKey: string;
+}
+
+const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+/**
+ * A step's input key: the same key means the step would read the same input as when it last
+ * finished, so a refresh can skip it (Legal Terminal plan, change 8). It covers the generator
+ * version, the documents (every step reads them; the map its own archive scope too), the case
+ * settings, and, for a step that reads other panes, the lawyer's edits and the last run of each
+ * step it depends on. When in doubt a part is in the key: an extra rerun costs a call, a missing
+ * part leaves a pane stale.
+ */
+export function refreshStepKey(step: RefreshStep, context: RefreshStepContext, progress: RefreshProgress): string {
+  const dependencies: readonly RefreshStep[] = refreshDependencies[step];
+  return hashOf([
+    GENERATION_VERSION, step, context.inputKey, step === "mindMap" ? context.mapKey : null, context.caseKey,
+    dependencies.length ? context.editsKey : null, dependencies.map((d) => progress.runs?.[d] ?? null),
+  ]);
+}
+
+/** Notes a finished step's key, and a run id for the steps downstream: a new answer each time it
+ * succeeds; the same id when it ended the same way without asking the AI (no input, say). */
+export function recordStepKey(progress: RefreshProgress, step: RefreshStep, key: string, outcome: RefreshStepOutcome) {
+  progress.inputs = { ...progress.inputs, [step]: key };
+  if (outcome.status === "skipped" && outcome.reason === "unchanged") return;
+  progress.runs = { ...progress.runs, [step]: hashOf([key, outcome.status === "succeeded" ? randomUUID() : outcome]) };
 }
 
 const maintenanceSteps: RefreshStep[] = ["witnessExtraction", "damagesExtraction", "mindMap"];

@@ -1,0 +1,179 @@
+name: Video analysis check (production)
+
+# Read-only. Shows why video analysis is or isn't finishing in production (Singapore,
+# the box that also serves uk.ilovelawyer.com): the settings the deploy wrote, the
+# documents bucket's encryption, the two queues, recent MediaConvert jobs with their
+# errors, the last video analysis jobs with their saved error, and the API's video
+# log lines, the Chat Wonder address on production and dev, and the dev API's video frame
+# requests. It changes nothing in AWS, the database or the servers.
+#
+# Run it from the Actions tab: "Video analysis check (production)" > Run workflow.
+# No GitHub environment: the production environment only lets the production branch
+# deploy, and this job reads. The deploy role (forhu-deploy) already reads the env
+# parameter, the bucket's encryption and runs SSM commands on the box.
+
+on:
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "How many hours of API log lines to read"
+        required: false
+        default: "72"
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-southeast-1
+  INSTANCE_ID: i-0a9a91eafe89b59bb
+  CONTAINER: ilovelawyer-api
+  ENV_PARAM: /forhu-dev/ilovelawyer-prod-api/env
+  DEV_INSTANCE_ID: i-0f95a93145ea25e7a
+  DEV_CONTAINER: ilovelawyer-api-dev
+  DEV_ENV_PARAM: /forhu-dev/ilovelawyer-api/env
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEV_DEPLOY_ROLE_ARN || 'arn:aws:iam::617163942417:role/forhu-deploy' }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Settings the deploy wrote
+        id: settings
+        run: |
+          set -uo pipefail
+          aws ssm get-parameter --name "$ENV_PARAM" --with-decryption \
+            --query Parameter.Value --output text > env.tmp 2>/dev/null \
+            || { echo "::error::Could not read $ENV_PARAM"; exit 0; }
+          # Only names that hold no secret are printed, with their values.
+          for name in VIDEO_ANALYSIS_QUEUE_URL VIDEO_ANALYSIS_DLQ_URL MEDIACONVERT_ROLE_ARN \
+                      VIDEO_ANALYSIS_FOR AWS_S3_BUCKET AWS_S3_REGION AWS_REGION CHAT_WONDER_API_URL; do
+            value=$(sed -n "s/^${name}=//p" env.tmp | head -1)
+            printf '%-26s %s\n' "$name" "${value:-(not set)}"
+          done
+          # Secrets: only whether they are set.
+          for name in AWS_ACCESS_KEY AWS_SECRET_ACCESS_KEY; do
+            if grep -q "^${name}=." env.tmp; then printf '%-26s set\n' "$name"; else printf '%-26s (not set)\n' "$name"; fi
+          done
+          echo "bucket=$(sed -n 's/^AWS_S3_BUCKET=//p' env.tmp | head -1)" >> "$GITHUB_OUTPUT"
+          echo "queue=$(sed -n 's/^VIDEO_ANALYSIS_QUEUE_URL=//p' env.tmp | head -1)" >> "$GITHUB_OUTPUT"
+          echo "dlq=$(sed -n 's/^VIDEO_ANALYSIS_DLQ_URL=//p' env.tmp | head -1)" >> "$GITHUB_OUTPUT"
+          rm -f env.tmp
+
+      - name: Chat Wonder address on dev
+        # Chat Wonder reads a video's frames back from the API at its own ILOVELAWYER_API_BASE.
+        # If production and dev call the same Chat Wonder, it reads them from one API only.
+        run: |
+          set -uo pipefail
+          aws ssm get-parameter --name "$DEV_ENV_PARAM" --with-decryption \
+            --query Parameter.Value --output text 2>/dev/null \
+            | sed -n 's/^CHAT_WONDER_API_URL=/CHAT_WONDER_API_URL (dev) /p' | head -1 \
+            || echo "Could not read $DEV_ENV_PARAM"
+
+      - name: Documents bucket encryption
+        env:
+          BUCKET: ${{ steps.settings.outputs.bucket }}
+        run: |
+          set -uo pipefail
+          [ -n "$BUCKET" ] || { echo "AWS_S3_BUCKET is not set."; exit 0; }
+          # SSE-KMS with a customer-managed key needs kms:Decrypt and kms:GenerateDataKey
+          # on that key for the MediaConvert role, which the stack does not grant.
+          aws s3api get-bucket-encryption --bucket "$BUCKET" \
+            --query 'ServerSideEncryptionConfiguration.Rules[0].ApplyServerSideEncryptionByDefault' \
+            --output json || true
+
+      - name: Queues
+        env:
+          QUEUE: ${{ steps.settings.outputs.queue }}
+          DLQ: ${{ steps.settings.outputs.dlq }}
+        run: |
+          set -uo pipefail
+          for url in "$QUEUE" "$DLQ"; do
+            [ -n "$url" ] || continue
+            echo "== $url"
+            aws sqs get-queue-attributes --queue-url "$url" \
+              --attribute-names ApproximateNumberOfMessages ApproximateNumberOfMessagesNotVisible \
+              --output json || true
+          done
+
+      - name: Recent MediaConvert jobs
+        run: |
+          set -uo pipefail
+          aws mediaconvert list-jobs --max-results 20 --order DESCENDING \
+            --query 'Jobs[].{created:CreatedAt,status:Status,errorCode:ErrorCode,error:ErrorMessage,role:Role}' \
+            --output json || echo "Could not list MediaConvert jobs (the deploy role may lack mediaconvert:ListJobs)."
+
+      - name: Video analysis jobs and API log lines
+        env:
+          HOURS: ${{ github.event.inputs.hours || '72' }}
+        run: |
+          set -uo pipefail
+          case "$HOURS" in ''|*[!0-9]*) HOURS=72 ;; esac
+
+          # Read-only: the last 10 jobs with their saved error, then the API's video log lines.
+          QUERY='const{PrismaClient}=require("@prisma/client");const p=new PrismaClient();p.videoAnalysisJob.findMany({orderBy:{createdAt:"desc"},take:10,select:{createdAt:true,status:true,attempts:true,holdReason:true,segmentsDone:true,segmentCount:true,nextAttemptAt:true,lastError:true}}).then(r=>{console.log(JSON.stringify(r,null,1))}).catch(e=>console.error(String(e))).finally(()=>p.$disconnect())'
+
+          COMMANDS=(
+            "echo '== Last video analysis jobs'"
+            "docker exec ${CONTAINER} node -e '${QUERY}' || echo 'Could not read the jobs.'"
+            "echo '== API log lines (last ${HOURS}h) about video analysis or MediaConvert'"
+            "docker logs --since ${HOURS}h ${CONTAINER} 2>&1 | grep -iE 'video analysis|mediaconvert|video-analysis' | tail -n 120 || true"
+          )
+          PARAMS=$(printf '%s\n' "${COMMANDS[@]}" | jq -R . | jq -sc '{commands: .}')
+
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "video analysis check (read-only)" \
+            --timeout-seconds 120 \
+            --parameters "$PARAMS" \
+            --query Command.CommandId --output text) || { echo "::error::Could not send the SSM command."; exit 0; }
+
+          STATUS=Pending
+          for i in $(seq 1 30); do
+            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            case "$STATUS" in Success|Failed|Cancelled|TimedOut) break ;; esac
+            sleep 4
+          done
+          echo "status: $STATUS"
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
+            --query '[StandardOutputContent,StandardErrorContent]' --output text || true
+
+      - name: Video frame requests the dev API received
+        # A production video's frames requested from the dev API mean Chat Wonder calls back the
+        # wrong API. Prints only the request lines for the video media routes.
+        env:
+          HOURS: ${{ github.event.inputs.hours || '72' }}
+        run: |
+          set -uo pipefail
+          case "$HOURS" in ''|*[!0-9]*) HOURS=72 ;; esac
+          COMMANDS=(
+            "echo '== CHAT_WONDER_API_URL the dev API runs with'"
+            "docker exec ${DEV_CONTAINER} printenv CHAT_WONDER_API_URL || true"
+            "echo '== Video frame requests (last ${HOURS}h)'"
+            "docker logs --since ${HOURS}h ${DEV_CONTAINER} 2>&1 | grep -E 'video-segments' | tail -n 40 || true"
+          )
+          PARAMS=$(printf '%s\n' "${COMMANDS[@]}" | jq -R . | jq -sc '{commands: .}')
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "$DEV_INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "video analysis check (read-only)" \
+            --timeout-seconds 60 \
+            --parameters "$PARAMS" \
+            --query Command.CommandId --output text) || { echo "Could not send the SSM command to dev."; exit 0; }
+          STATUS=Pending
+          for i in $(seq 1 20); do
+            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$DEV_INSTANCE_ID" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            case "$STATUS" in Success|Failed|Cancelled|TimedOut) break ;; esac
+            sleep 3
+          done
+          echo "status: $STATUS"
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$DEV_INSTANCE_ID" \
+            --query '[StandardOutputContent,StandardErrorContent]' --output text || true

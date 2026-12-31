@@ -14,6 +14,7 @@ import DocumentRepo from "../src/repositories/document.repository";
 import EvidenceIntelligenceSvc from "../src/services/evidence-intelligence.service";
 import CaseStrategySvc from "../src/services/case-strategy.service";
 import CaseFindingAiSvc from "../src/services/case-finding-ai.service";
+import CaseAuthorityAiSvc from "../src/services/case-authority-ai.service";
 import CaseOutlookAiSvc from "../src/services/case-outlook-ai.service";
 import ChatRepo from "../src/repositories/chat.repository";
 import OrganizationRepo from "../src/repositories/organization.repository";
@@ -73,6 +74,7 @@ describe("CaseRefreshSvc.runQueued — audit reason", () => {
     removeChatCopiedEvents: CaseTimelineSvc.removeChatCopiedEvents,
     scenes: CaseReconstructionSvc.autoGenerateScenes,
     events: CaseReconstructionSvc.generateEvents,
+    suggestAuthorities: CaseAuthorityAiSvc.suggestForGrounds,
   };
   let steps: string[];
   let mapReasons: (string | undefined)[];
@@ -120,6 +122,7 @@ describe("CaseRefreshSvc.runQueued — audit reason", () => {
     (RedTeamSvc as any).generateFromDocuments = async () => ({ skipped: true });
     (AudioOverviewSvc as any).generateForCase = async () => ({ skipped: true });
     (CaseTheorySvc as any).refreshAiDraft = async () => ({ skipped: true });
+    (CaseAuthorityAiSvc as any).suggestForGrounds = async () => "unchanged";
     (CaseReconstructionSvc as any).autoRegenerate = async () => "skipped-edited";
     // The change summary's reads and its own row — covered by analysis-refresh-downstream-panes.spec.ts.
     (CaseFindingRepo as any).list = async () => [];
@@ -140,6 +143,7 @@ describe("CaseRefreshSvc.runQueued — audit reason", () => {
 
   afterEach(() => {
     restorePersistence();
+    CaseAuthorityAiSvc.suggestForGrounds = originals.suggestAuthorities;
     MissingEvidenceAiSvc.generateFromDocuments = originals.missingEvidence;
     CaseTimelineSvc.removeChatCopiedEvents = originals.removeChatCopiedEvents;
     CaseReconstructionSvc.autoGenerateScenes = originals.scenes;
@@ -189,12 +193,17 @@ describe("CaseRefreshSvc.runQueued — audit reason", () => {
     expect(audits[0]).to.include({ action: "case.refresh" });
   });
 
-  it('"Refresh analysis" re-reads every document for damages; the automatic run reads only new ones', async () => {
+  it('re-reads every document for damages only on a full "Refresh analysis"; otherwise reads only new ones', async () => {
     const opts: unknown[] = [];
     (DamagesExtractSvc as any).extractAllPending = async (_c: string, _u: string, o?: unknown) => (opts.push(o), { batches: 0 });
     await CaseRefreshSvc.runQueued("case-1", "user-1");
     await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction");
-    expect(opts).to.deep.equal([{ rereadAll: true, continueInRefresh: true }, { rereadAll: false, continueInRefresh: true }]);
+    await CaseRefreshSvc.runQueued("case-1", "user-1", "manual", undefined, true);
+    expect(opts).to.deep.equal([
+      { rereadAll: false, continueInRefresh: true },
+      { rereadAll: false, continueInRefresh: true },
+      { rereadAll: true, continueInRefresh: true },
+    ]);
   });
 
   it('rebuilds the map after a new corpus revision or a manual refresh', async () => {

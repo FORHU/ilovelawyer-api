@@ -465,7 +465,8 @@ describe("versioned engagement evidence", function () {
         const empty = await request(app).get(studioOf(id)).set(lawyerAuth(lawyerId)).expect(200).expect("Cache-Control", "private, no-store");
         expect(empty.body).to.deep.equal({ items: [], nextCursor: null, engaged: false });
         await request(app).get(studioOf(id)).set(lawyerAuth(otherLawyerId)).expect(404);
-        await request(app).get(studioOf(id)).set(clientHeaders).expect(404);
+        // A client account never reaches the lawyer routers (requireLawyer).
+        await request(app).get(studioOf(id)).set(clientHeaders).expect(403);
       }
       await request(app).get(studioOf(randomUUID())).set(lawyerAuth(lawyerId)).expect(404);
     } finally {

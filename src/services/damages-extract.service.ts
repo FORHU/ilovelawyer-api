@@ -20,7 +20,7 @@ import { quotedFigureOf, vetDamageHeads } from "../utils/damages-jev";
 import { buildDamagesCorrectionPrompt, buildDamagesEstimatePrompt } from "../constants/damages-extract.constants";
 import type { TenantCode } from "../types/tenant-code";
 import type { ExtractedDamageHead } from "../utils/damages-extract-parse";
-import type { CaseDoc } from "../utils/case-document-handles";
+import { groupedWonAmounts, namedHandles, type CaseDoc } from "../utils/case-document-handles";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 
@@ -222,6 +222,12 @@ export default class DamagesExtractSvc {
     // What the lawyer deleted or renamed is never proposed again.
     const dismissed = await DamageClaimRepo.listDismissedKeys(caseId);
     const found = inScope.filter((h) => !dismissed.has(damageHeadKey(h.kind, h.title)));
+    // The lawyer reads the note under the amount: documents by name, won figures grouped.
+    const readable = (note: string) => {
+      const named = namedHandles(note, promptDocs);
+      return tenantCode === "KR" ? groupedWonAmounts(named) : named;
+    };
+    for (const h of found) if (h.amountNote) h.amountNote = readable(h.amountNote);
 
     const known = new Map(existing.map((h) => [damageHeadKey(h.kind, h.title), h]));
     // Every AI damage carries a figure: one still without an amount — new from this read, or a
@@ -244,7 +250,7 @@ export default class DamagesExtractSvc {
       if (!estimate) continue;
       h.amount = estimate.amount;
       h.amountBasis = "ESTIMATE";
-      h.amountNote = estimate.basis;
+      h.amountNote = readable(estimate.basis);
     }
 
     const fresh = found.filter((h) => !known.has(damageHeadKey(h.kind, h.title)));
@@ -275,7 +281,7 @@ export default class DamagesExtractSvc {
         await DamageClaimRepo.fillAiAmount(e.id, caseId, {
           amount: estimate.amount,
           amountBasis: "ESTIMATE",
-          amountNote: estimate.basis,
+          amountNote: readable(estimate.basis),
           description: null,
           sourceDocumentId: e.sourceDocumentId,
           sourceQuote: e.sourceQuote,

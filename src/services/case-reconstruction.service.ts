@@ -1,4 +1,6 @@
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
+import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import ManualEditLog from "./manual-edit-log.service";
 import { fieldChanges } from "../utils/manual-edit-changes";
@@ -11,7 +13,6 @@ import CaseTimelineRepo from "../repositories/case-timeline.repository";
 import ProceduralDeadlineRepo from "../repositories/procedural-deadline.repository";
 import CaseReconstructionRepo from "../repositories/case-reconstruction.repository";
 import CaseReconstructionEventsRepo from "../repositories/case-reconstruction-events.repository";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { getCaseReconstructionPromptBuilder } from "../legal/prompt-registry";
 import { krAnalysisOutputLanguage } from "../legal/kr/prompts/output-language";
@@ -137,17 +138,10 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     // generate that Cloudflare's edge proxy (in front of Chat Wonder) times the connection
     // out (524) before it finishes, independent of any timeout set in this app's own HTTP
     // client. The streaming WS path avoids that — same fix as RedTeamSvc.generate.
-    const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds };
+    const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseReconstruction", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch {
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { grounding, tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     const registers = extractRegisterNarratives(result.content);
     const gaps = extractReconstructionGaps(result.content) ?? [];
@@ -262,7 +256,7 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
 You reconstruct one key episode from this case's timeline as an ordered scene script — the same events the narrative already covers, broken into individually-sourced beats a lawyer can rehearse and hear read aloud.
 
 ## TASK
-Pick the single most consequential episode on the timeline below (the one the case turns on) and break it into scenes: time, location, who's present, what happens, and any dialogue the documents actually record. Every element must trace to a document — if you can't pin down a time, an actor's identity, or what was said, say so in that scene's "unresolved" list instead of guessing.
+Pick the single most consequential episode on the timeline below (the one the case turns on) and break it into scenes: time, location, who's present, what happens, and any dialogue the documents actually record. Every element must trace to a document — if you can't pin down a time, an actor's identity, or what was said, say so in that scene's "unresolved" list instead of guessing. Each "unresolved" entry becomes a to-do on the lawyer's checklist, so write it as a short instruction to find out the missing fact (e.g. "Confirm where the text message was sent from"), not as a statement that the record is silent.
 
 ## TIMELINE
 ${timelineBlock}
@@ -282,14 +276,7 @@ Reply with exactly this block and nothing else:
 Cap at 20 scenes. Every sourceRef's "quote" must be copied verbatim from EXTRACTED TEXT — never paraphrase. Omit "quote" (or "dialogue") rather than inventing one you can't source. Order scenes chronologically starting at index 0.${tenantCode === "KR" ? `\n${krAnalysisOutputLanguage(replyLanguage)} Copy dialogue lines verbatim from the excerpts as well.` : ""}`;
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseScenes", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch {
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     const raw = parseRawScenes(result.content, replyLanguage !== undefined);
     if (!raw) throw new HttpError("Chat Wonder returned no usable scene script", 502);
@@ -337,7 +324,10 @@ Cap at 20 scenes. Every sourceRef's "quote" must be copied verbatim from EXTRACT
       }
     }
 
-    logger.info("Chat Wonder case reconstruction scenes reply", { caseId, sceneCount: scenes.length });
+    // Counts only, no case text: how many of the model's source references survived the check.
+    const refsProposed = raw.reduce((n, r) => n + (Array.isArray(r.rawSourceRefs) ? r.rawSourceRefs.length : 0), 0);
+    const refsKept = scenes.reduce((n, sc) => n + sc.sourceRefs.length, 0);
+    logger.info("Chat Wonder case reconstruction scenes reply", { caseId, sceneCount: scenes.length, refsProposed, refsKept });
 
     await assertCaseRefreshCurrent(caseId);
     await CaseReconstructionRepo.updateScenes(caseId, scenes);
@@ -400,14 +390,7 @@ Cap at 20 scenes. Every sourceRef's "quote" must be copied verbatim from EXTRACT
 
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseEvents", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
-    } catch {
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, undefined, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { tenantCode }, { skipLegalVerify: true, trace });
 
     const raw = parseRawEvents(result.content);
     if (!raw) throw new HttpError("Chat Wonder returned no usable event chain", 502);

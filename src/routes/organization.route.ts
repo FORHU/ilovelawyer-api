@@ -2,6 +2,7 @@ import express from "express";
 import { OrganizationRole } from "@prisma/client";
 import asyncHandler from "../utils/async-handler";
 import validSession from "../middleware/valid-session.middleware";
+import requireLawyer from "../middleware/require-lawyer.middleware";
 import { resolveOrganizationFromParam } from "../middleware/resolve-organization.middleware";
 import { requireOrgRole } from "../utils/org-role";
 import OrganizationCtrl from "../controllers/organization.controller";
@@ -12,7 +13,7 @@ import OrganizationAiSettingsCtrl from "../controllers/organization-ai-settings.
 
 const router = express.Router();
 
-router.use(validSession);
+router.use(validSession, asyncHandler(requireLawyer));
 
 router.post("/", asyncHandler(OrganizationCtrl.create));
 router.get("/", asyncHandler(OrganizationCtrl.list));
