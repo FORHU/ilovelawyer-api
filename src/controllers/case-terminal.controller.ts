@@ -5,6 +5,7 @@ import EngagementEvidenceSvc from "../services/engagement-evidence.service";
 import { studioOutlookEnabled } from "../utils/engagement-evidence-policy";
 import { studioEvidencePageSchema } from "../validation/client-request.validation";
 import CaseSnapshotSvc from "../services/case-snapshot.service";
+import CaseContentTranslationSvc from "../services/case-content-translation.service";
 import CaseTimelineSvc from "../services/case-timeline.service";
 import CaseRiskSvc from "../services/case-risk.service";
 import CaseRefreshSvc from "../services/case-refresh.service";
@@ -108,9 +109,12 @@ import { AnnotationKind, AnnotationTargetType, DecisionStatus } from "@prisma/cl
 export default class CaseTerminalCtrl {
   static async snapshot(req: Request, res: Response) {
     const workspace = workspaceOf(req);
-    const result = await CaseSnapshotSvc.getCached(req.params.caseId, req.user.userId,
-      workspace.guest ? undefined : { ...workspace, side: "LAWYER" });
-    return res.set("Cache-Control", "private, no-store").status(200).json(result);
+    const actor = workspace.guest ? undefined : { ...workspace, side: "LAWYER" as const };
+    const result = await CaseSnapshotSvc.getCached(req.params.caseId, req.user.userId, actor);
+    // On a KR case, in the app's language (X-App-Language): `translation` says when some lines aren't yet (#963).
+    const shown = await CaseContentTranslationSvc.forApp(req.params.caseId, req.user.userId,
+      await CaseAccess.resolveTenantCode(req.params.caseId).catch(() => null), result, actor);
+    return res.set("Cache-Control", "private, no-store").status(200).json(shown);
   }
 
   /** Queued via AiGenerationQueue (SQS) rather than run inline — the refresh chains three

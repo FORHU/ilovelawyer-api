@@ -4,15 +4,17 @@ import { krAnalysisLocale } from "../legal/kr/prompts/output-language";
 import { currentAppLanguage } from "../context/app-language";
 
 /** Call after the case scope and tenant have been established server-side.
- * The client app's language comes first (ilovelawyer-api#920): the one sent with the request being
- * served (X-App-Language, client routes only), else the one the client last had the app in on this
+ * The app's language comes first (ilovelawyer-api#920, #963): the one sent with the request being
+ * served (X-App-Language, on the client routes and the lawyer app's /my-cases routes), or carried by
+ * the queued job that request started, else the one the client last had the app in on this
  * case (Case.clientAppLanguage, kept by the client routes), so a run started in the background
- * after a document is read still writes in the language the client reads the app in. A lawyer case
- * has neither and keeps its own language. */
+ * after a document is read still writes in the language the client reads the app in. A lawyer run
+ * with no app language (an automatic one after an upload) keeps the case's own language. */
 export async function krCaseAnalysisLanguage(caseId: string, tenantCode: TenantCode): Promise<"ko" | "en" | undefined> {
   if (tenantCode !== "KR") return undefined;
+  // Only English or Korean: the KR app has no other language to write a case in.
   const requested = currentAppLanguage();
-  if (requested) return krAnalysisLocale(requested);
+  if (requested === "en" || requested === "ko") return requested;
   const row = await CaseRepo.findLanguage(caseId);
   return krAnalysisLocale(row?.clientAppLanguage ?? row?.language);
 }

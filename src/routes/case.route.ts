@@ -24,6 +24,9 @@ router.use(recordCaseItemDeletions);
 // An account that has used its AI allowance (AccountLimitsSvc) starts no new AI work on any of its
 // cases; reads and deletes pass.
 router.use(accountSpendLimit);
+// The app's language (X-App-Language): AI runs started here write in it, and on a KR case the
+// panes' saved text comes back in it (CaseContentTranslationSvc, #963). Other sites ignore it.
+router.use(withAppLanguage);
 
 router.post("/", asyncHandler(CaseCtrl.create));
 router.get("/", asyncHandler(CaseCtrl.list));
@@ -185,8 +188,8 @@ router.post("/:caseId/audio-overview/generate", requireConsent("AI_PROCESSING"),
 router.post("/:caseId/audio-overview/:overviewId/recording", asyncHandler(CaseTerminalCtrl.retryAudioOverviewRecording));
 router.get("/:caseId/decisions", asyncHandler(CaseTerminalCtrl.listDecisions));
 // Explanation (XAI) trace — what the AI did to answer each turn, for the Terminal trace pane
-router.get("/:caseId/trace/turns", withAppLanguage, asyncHandler(TraceCtrl.listTurns));
-router.get("/:caseId/trace/turns/:turnId", withAppLanguage, asyncHandler(TraceCtrl.listTurnEvents));
+router.get("/:caseId/trace/turns", asyncHandler(TraceCtrl.listTurns));
+router.get("/:caseId/trace/turns/:turnId", asyncHandler(TraceCtrl.listTurnEvents));
 router.post("/:caseId/decisions/:id/dispute", asyncHandler(CaseTerminalCtrl.disputeDecision));
 router.post("/:caseId/decisions/:id/reactivate", asyncHandler(CaseTerminalCtrl.reactivateDecision));
 

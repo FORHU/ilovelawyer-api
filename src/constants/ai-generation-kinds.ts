@@ -50,6 +50,9 @@ export const AI_GENERATION_KINDS = [
   // Keyed by the run and language (`turnId:language`): an AI Reasoning run's steps put into the language the KR lawyer
   // app is switched to (TraceTranslationSvc).
   "traceTranslation",
+  // Keyed by the case and language (`caseId:language`): a KR case's saved pane text put into the language the
+  // lawyer app is switched to (CaseContentTranslationSvc, #963).
+  "caseContentTranslation",
   // Keyed by the document: the note drafted on one of a client's files (ClientEvidenceSvc).
   "clientDocumentNote",
 ] as const;
