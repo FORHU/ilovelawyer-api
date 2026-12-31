@@ -342,6 +342,9 @@ export async function categorizeDocument(
   usage?: Omit<ChatWonderUsageOptions, "feature">,
   /** The language the label is written in ("ko" for a Korean case); left out, Chat Wonder writes English. */
   language?: string,
+  /** #929: the case's AI folder names, so the label reuses one when the document is that kind, and
+   * whether the file is a photo or other image. */
+  context?: { existingCategories?: string[]; isImage?: boolean },
 ): Promise<string | null> {
   const startedAt = Date.now();
   let category = "";
@@ -352,6 +355,10 @@ export async function categorizeDocument(
     const { data } = await axios.post(`${CHAT_WONDER_API_URL}/api/legal/categorize-document`, {
       text: maskForAi(text, route.fields.jurisdiction ?? null), filename: maskForAi(filename, route.fields.jurisdiction ?? null), ...route.fields,
       ...(language ? { language } : {}),
+      ...(context?.existingCategories?.length
+        ? { existing_categories: context.existingCategories.map((name) => maskForAi(name, route.fields.jurisdiction ?? null)) }
+        : {}),
+      ...(context?.isImage ? { is_image: true } : {}),
     }, { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS });
     category = typeof data?.category === "string" ? data.category.trim() : "";
     success = true;
