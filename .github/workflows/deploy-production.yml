@@ -307,6 +307,9 @@ jobs:
           printf 'NODE_ENV=production\n'                    > env.tmp
           printf 'PORT=%s\n' '${{ env.APP_PORT }}'         >> env.tmp
           printf 'AWS_REGION=%s\n' '${{ env.AWS_REGION }}' >> env.tmp
+          # This API's public address, sent to the shared Chat Wonder with each video part so it
+          # reads the frames back from production and not from the API in its own settings.
+          printf 'ILOVELAWYER_API_BASE=%s\n' 'https://api.ilovelawyer.com' >> env.tmp
 
           # Not a secret and not a variable: the queue name is fixed by
           # forhu-terraform-v2/ilovelawyer-prod/graphify-queues.tf, and the other

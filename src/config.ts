@@ -174,6 +174,11 @@ export const FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY as string |
 export const FIELD_ENCRYPTION_OLD_KEYS = process.env.FIELD_ENCRYPTION_OLD_KEYS as string | undefined;
 export const CHAT_WONDER_API_URL = (process.env.CHAT_WONDER_API_URL || "").replace(/\/+$/, "");
 export const CHAT_WONDER_WS_URL = process.env.CHAT_WONDER_WS_URL as string;
+/** This API's own public address (https://api.ilovelawyer.com in production), sent to Chat Wonder
+ * with each video part so that one Chat Wonder serving several APIs reads the frames back from
+ * this one. Written by the production deploy; unset elsewhere, Chat Wonder then uses its own
+ * ILOVELAWYER_API_BASE. */
+export const ilovelawyerApiBase = (): string => (process.env.ILOVELAWYER_API_BASE || "").trim().replace(/\/+$/, "");
 /** juris.ph public API root (no version/segment). juris-ph.ts appends `/v1/...` for the
  * search API and `/qdrant/<collection>/...` for the scroll + retrieve endpoints. Trailing
  * slash trimmed. */
