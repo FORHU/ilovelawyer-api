@@ -204,6 +204,7 @@ export const SECURITY_AUDIT_COVERAGE: Record<string, readonly SecurityAuditActio
   "POST /my-cases/unarchive": CASE_FEED,
   "DELETE /my-cases/": ["case.deleted", "document.deleted"],
   "POST /my-cases/:caseId/documents": UPLOAD,
+  "POST /my-cases/:caseId/documents/:documentId/video-analysis/retry": ["case.video_analysis.retried"],
   "POST /my-cases/:caseId/relevant-chunks": AI_RUN,
   "POST /my-cases/:caseId/refresh": AI_RUN,
   "POST /my-cases/:caseId/timeline": CASE_FEED,
