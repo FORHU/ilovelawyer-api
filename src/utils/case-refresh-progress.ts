@@ -56,7 +56,15 @@ export function prepareRefreshProgress(
     steps,
     inputs: saved?.inputs,
     runs: saved?.runs,
+    ranAt: saved?.ranAt,
   };
+}
+
+/** Notes when a step last succeeded, for the pane's "last updated" line. Any other ending (skipped
+ * as unchanged, failed, deferred) keeps the time of the run whose content the pane still shows. */
+export function recordStepRan(progress: RefreshProgress, step: RefreshStep, outcome: RefreshStepOutcome, at: Date = new Date()) {
+  if (outcome.status !== "succeeded") return;
+  progress.ranAt = { ...progress.ranAt, [step]: at.toISOString() };
 }
 
 /** What a step's output depends on besides the documents: the case's tenant, UK jurisdiction and

@@ -1,6 +1,6 @@
 import AiGenerationJobRepo from "../repositories/ai-generation-job.repository";
 import { RefreshOutcome, RefreshProgress, RefreshStep, RefreshStepOutcome } from "../types/case-refresh";
-import { classifyRefreshError, incomplete, recordRefreshStep, recordStepKey, stepsFor, unmetPrerequisites } from "../utils/case-refresh-progress";
+import { classifyRefreshError, incomplete, recordRefreshStep, recordStepKey, recordStepRan, stepsFor, unmetPrerequisites } from "../utils/case-refresh-progress";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
@@ -111,6 +111,7 @@ export default class CaseRefreshAttempt {
     recordRefreshStep(this.progress, step, outcome, attempts);
     this.steps[step] = this.progress.steps[step]!.outcome;
     if (key && !incomplete(this.steps[step]!)) recordStepKey(this.progress, step, key, this.steps[step]!);
+    recordStepRan(this.progress, step, this.steps[step]!);
     await this.persist();
   }
 

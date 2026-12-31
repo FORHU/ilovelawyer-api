@@ -86,8 +86,11 @@ export default class AiGenerationLockSvc {
 
   static serializeStatus(row: Awaited<ReturnType<typeof AiGenerationJobRepo.findBySubjectAndKind>>) {
     if (!row) return null;
-    const { refreshProgress: _progress, refreshWorkerId: _worker, refreshOutcome, ...status } = row;
-    return { ...status, ...(refreshOutcome ? { refreshOutcome } : {}) };
+    const { refreshProgress, refreshWorkerId: _worker, refreshOutcome, ...status } = row;
+    // The case analysis also says when each step last made its pane's content, for the Terminal's
+    // per-pane "last updated" line. The rest of its progress stays internal.
+    const stepRanAt = (refreshProgress as { ranAt?: Record<string, string> } | null)?.ranAt;
+    return { ...status, ...(refreshOutcome ? { refreshOutcome } : {}), ...(stepRanAt ? { stepRanAt } : {}) };
   }
 
   /** GET /api/my-cases/:caseId/ai-jobs/:kind — case-access-checked status lookup, reused by
