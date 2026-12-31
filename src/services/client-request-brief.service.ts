@@ -1,4 +1,5 @@
 import { isKrConsultationVersion } from "../markets/kr/consultation";
+import { assertCaseFilingReviewed } from "./client-filing-audit.service";
 import crypto from "crypto";
 import type { ClientRequestStatus, Prisma } from "@prisma/client";
 import ClientRequestRepo from "../repositories/client-request.repository";
@@ -6,9 +7,11 @@ import ClientRequestNotifySvc from "./client-request-notify.service";
 import CaseAreaSvc from "./case-area.service";
 import IntakeChatRepo from "../repositories/intake-chat.repository";
 import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder";
-import { labelForDesignation, redactBrief, type RedactionContext } from "../utils/brief-redaction";
+import { redactionPeople, redactBrief, type RedactionContext } from "../utils/brief-redaction";
 import { toAnonymisedIntake } from "../utils/client-intake-redaction";
 import ClientIntakeRepo from "../repositories/client-intake.repository";
+import { intakeFacts } from "../utils/client-intake-extract";
+import { INTAKE_SOURCE_VALIDATION_VERSION } from "../utils/intake-document-provenance";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import { excerptsWithHandles } from "../utils/case-document-handles";
 import type { AnonymisedIntake, CaseIntake } from "../types/client-intake";
@@ -98,20 +101,21 @@ function plausibleDeadline(value: unknown, now: Date): string | null {
 type BriefSource = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findForBrief>>>;
 
 /** What the brief is written from, without the parts that only change bookkeeping (Case.updatedAt
- * moves on every credit spent), so an unchanged case is never re-written. `intakeFingerprint` is
+ * moves on every message), so an unchanged case is never re-written. `intakeFingerprint` is
  * ClientIntakeSvc's own fingerprint for this case (CaseClientIntake.fingerprint) — folded in so a
  * brief also refreshes once the intake it quotes under `intake` has moved on, not only when the
  * case/chat basis above changes. Omitted (undefined) for a case with no intake run yet. */
 export function briefFingerprint(source: BriefSource, latestMessageId: string | null, intakeFingerprint?: string | null): string {
   const c = source.case;
   const basis = JSON.stringify([
+    INTAKE_SOURCE_VALIDATION_VERSION,
     c.caseName,
     CaseAreaSvc.clientPicks(c),
     c.ukJurisdiction,
     c.jurisdiction,
     c.clientSide,
-    c.parties.map((p) => [p.name, p.designation]),
-    c.documents.map((d) => d.id),
+    c.parties.map(p => [p.name, p.intakeToolDraft ? null : p.designation]),
+    c.documents.map(d => [d.id, d.name, d.ragStatus, d.extractionRevision]),
     latestMessageId,
     source.note,
     intakeFingerprint ?? null,
@@ -124,13 +128,10 @@ export function briefFingerprint(source: BriefSource, latestMessageId: string | 
  * thread, a company contact, a claims handler. Without this, a name that only ever appears inside
  * a document has nothing in `people` to match it: redactBrief only strips names it's told about,
  * never free text it hasn't seen before, so an unregistered name would reach the brief untouched. */
-function redactionContext(source: BriefSource, extraPeople: { name: string }[] = []): RedactionContext {
-  const people = source.case.parties.map((p) => ({ name: p.name, label: labelForDesignation(p.designation) }));
+function redactionContext(source: BriefSource, extraPeople: { name: string; kind?: string }[] = [], aliases: string[] = []): RedactionContext {
+  const people = redactionPeople(source.case.parties, extraPeople, "someone named in the case", aliases);
   for (const name of [source.client.name, source.client.username]) {
     if (name?.trim()) people.push({ name: name.trim(), label: "the client" });
-  }
-  for (const p of extraPeople) {
-    if (p.name?.trim()) people.push({ name: p.name.trim(), label: "someone named in the case" });
   }
   return { people, documentNames: source.case.documents.map((d) => d.name) };
 }
@@ -152,17 +153,17 @@ interface ConversationMessage {
  * summary resolves "last Wednesday" or any other document-only fact on its own, independently of
  * (and sometimes disagreeing with) what the Overview/Timeline the lawyer sees right next to it
  * already worked out from the document. */
-function buildPrompt(source: BriefSource, caseAreas: string[], conversation: ConversationMessage[], documentExcerpts: string, now: Date): string {
+function buildPrompt(source: BriefSource, caseAreas: string[], conversation: ConversationMessage[], documentExcerpts: string, now: Date, omitCaseTitle = false): string {
   const c = source.case;
   // A KR request's lawyers are Korean: the summary is for them, in Korean, with no part of the UK.
   const korean = siteOfBrief(source) === "KR";
   const details = [
-    `Case title: ${c.caseName}`,
+    ...(omitCaseTitle ? [] : [`Case title: ${c.caseName}`]),
     `Type of problem: ${caseAreas.join(", ") || "not set"}`,
     ...(korean ? [] : [`Part of the UK: ${c.ukJurisdiction ?? "not set"}`]),
     `Town or city: ${c.jurisdiction ?? "not set"}`,
     `The client is: ${c.clientSide === "CLAIMANT" ? "bringing the complaint" : c.clientSide === "RESPONDENT" ? "responding to one" : "not set"}`,
-    `Others involved: ${c.parties.map((p) => `${p.designation}`).join(", ") || "none listed"}`,
+    `Others involved: ${c.parties.filter(p => !p.intakeToolDraft).map(p => p.designation).join(", ") || "none listed"}`,
     `The client's note to the lawyer: ${source.note || "none"}`,
   ].join("\n");
   const chat = conversation.map((m) => `${m.from === "user" ? "Client" : "AI"} (${ukDay(m.at)}): ${m.text}`).join("\n\n");
@@ -230,6 +231,7 @@ export default class ClientRequestBriefSvc {
   static async generate(requestId: string): Promise<CaseBrief | null> {
     const source = await ClientRequestRepo.findForBrief(requestId);
     if (!source) return null;
+    await assertCaseFilingReviewed(source.caseId);
     if (source.disclosure) return source.brief as unknown as CaseBrief;
     if (isKrConsultationVersion(source.consentVersion)) return source.brief as unknown as CaseBrief;
     try {
@@ -244,16 +246,18 @@ export default class ClientRequestBriefSvc {
       const documentExcerpts = ready.length
         ? wrapExtractedText("Use only these excerpts and the documents listed above.", excerptsWithHandles(pack.text, ready))
         : "";
-      // The site's legal persona: legal_kr for a KR request, legal_uk otherwise.
-      const reply = await callChatWonderRest(buildPrompt(source, caseAreas, conversation, documentExcerpts, now), session, undefined, site, {
+      const storedIntake = await ClientIntakeRepo.find(source.caseId);
+      const intakeData = (storedIntake?.data as unknown as CaseIntake | null) ?? null;
+      const prompt = buildPrompt(source, caseAreas, conversation, documentExcerpts, now, intakeData?.useCaseAreaForBriefTitle);
+      const currentFacts = intakeData?.formFields
+        ? `\nCurrent case file (source data): ${JSON.stringify(intakeFacts(intakeData))}\nUse the client's latest corrections for their account. Attribute any disagreement to its source. Keep the brief anonymous.` : "";
+      const reply = await callChatWonderRest(prompt + currentFacts, session, undefined, site, {
         audience: "clients", usage: { feature: "clientRequestBrief", userId: source.clientId, caseId: source.caseId },
       });
       const parsed = parseBriefReply(String(reply.response ?? reply.intermediate_response ?? ""), now);
       if (!parsed) throw new Error("The AI's reply had no usable summary");
 
-      const storedIntake = await ClientIntakeRepo.find(source.caseId);
-      const intakeData = (storedIntake?.data as unknown as CaseIntake | null) ?? null;
-      const ctx = redactionContext(source, intakeData?.people);
+      const ctx = redactionContext(source, intakeData?.people, storedIntake?.redactionAliases);
       const brief: CaseBrief = {
         summary: redactBrief(parsed.summary, ctx),
         caseAreas,
@@ -285,9 +289,10 @@ export default class ClientRequestBriefSvc {
    * failed) and no lawyer is on the request. Several lawyers (phase 5): the request stays ROUTED while
    * they're on it, so it's the open claims that freeze it, not the status. For the lawyer-facing
    * reads (#509, #511). */
-  static async current(requestId: string): Promise<CaseBrief | null> {
+  static async current(requestId: string, refresh = true): Promise<CaseBrief | null> {
     const source = await ClientRequestRepo.findForBrief(requestId);
     if (!source) return null;
+    await assertCaseFilingReviewed(source.caseId);
     if (source.disclosure) return source.brief as unknown as CaseBrief;
     const stored = source.brief as unknown as CaseBrief | null;
     if (isKrConsultationVersion(source.consentVersion)) return stored;
@@ -295,7 +300,10 @@ export default class ClientRequestBriefSvc {
     const { latestMessageId } = await ClientRequestBriefSvc.conversationOf(source);
     const intakeFingerprint = (await ClientIntakeRepo.find(source.caseId))?.fingerprint;
     if (stored && source.briefFingerprint === briefFingerprint(source, latestMessageId, intakeFingerprint)) return stored;
-    return (await ClientRequestBriefSvc.generate(requestId)) ?? stored;
+    if (!refresh) return null;
+    const rebuilt = await ClientRequestBriefSvc.generate(requestId);
+    if (rebuilt || !stored) return rebuilt;
+    return ClientRequestBriefSvc.writeFallback(requestId);
   }
 
   /** A plain brief, written without the AI, for a request the AI couldn't summarise in time
@@ -305,11 +313,13 @@ export default class ClientRequestBriefSvc {
   static async writeFallback(requestId: string): Promise<CaseBrief | null> {
     const source = await ClientRequestRepo.findForBrief(requestId);
     if (!source || isKrConsultationVersion(source.consentVersion)) return null;
+    await assertCaseFilingReviewed(source.caseId);
     if (source.disclosure) return source.brief as unknown as CaseBrief;
     const site = siteOfBrief(source);
     const caseAreas = (await CaseAreaSvc.refsOf(CaseAreaSvc.clientPicks(source.case), site)).map((a) => a.name);
-    const intakeData = ((await ClientIntakeRepo.find(source.caseId))?.data as unknown as CaseIntake | null) ?? null;
-    const ctx = redactionContext(source, intakeData?.people);
+    const storedIntake = await ClientIntakeRepo.find(source.caseId);
+    const intakeData = (storedIntake?.data as unknown as CaseIntake | null) ?? null;
+    const ctx = redactionContext(source, intakeData?.people, storedIntake?.redactionAliases);
     const brief: CaseBrief = {
       summary: FALLBACK_BRIEF_SUMMARY,
       caseAreas,

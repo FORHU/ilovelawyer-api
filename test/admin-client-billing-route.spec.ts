@@ -70,7 +70,7 @@ describe("admin client billing routes", () => {
         { id: bobId, email: `bob-${marker}@example.com`, username: `bob-${bobId}`, name: "Bob Client" },
       ],
     });
-    await prisma.case.create({ data: { id: caseId, userId: aliceId, caseName: "Unpaid wages", clientCredits: 40 } });
+    await prisma.case.create({ data: { id: caseId, userId: aliceId, caseName: "Unpaid wages" } });
     await prisma.clientPayment.createMany({
       data: [
         payment({ id: ids.stripeCase, caseId, externalId: "cs_test_case", usedAt: new Date(now - 3 * DAY), createdAt: new Date(now - 3 * DAY) }),
@@ -217,7 +217,7 @@ describe("admin client billing routes", () => {
       // All time: the 40-day-old payment counts here.
       expect(body.totals[0].paid.amountMinor).to.equal(999 + 1500 + 999);
       expect(body.counts).to.deep.equal({ PENDING: 1, SUCCEEDED: 3, FAILED: 1 });
-      expect(body.cases).to.deep.equal([{ id: caseId, title: "Unpaid wages", credits: 40, createdAt: body.cases[0].createdAt }]);
+      expect(body.cases).to.deep.equal([{ id: caseId, title: "Unpaid wages", createdAt: body.cases[0].createdAt }]);
       expect(body.payments.total).to.equal(5);
     });
 
@@ -242,10 +242,9 @@ describe("admin client billing routes", () => {
       expect(auditRows[0].payload).to.deep.include({ paymentId: ids.stripeCase, refundId: body.refunds[0].id, amountMinor: 999, currency: "USD", status: "SUCCEEDED", reason: "Client asked within 14 days" });
     });
 
-    it("keeps the case and its credits", async () => {
+    it("keeps the case", async () => {
       await refund(ids.stripeTopUp, { reason: "Goodwill" }).expect(200);
-      const row = await prisma.case.findUniqueOrThrow({ where: { id: caseId } });
-      expect(row.clientCredits).to.equal(40);
+      expect(await prisma.case.findUnique({ where: { id: caseId } })).to.not.equal(null);
     });
 
     it("refunds part, then the rest, and refuses more than what's left", async () => {

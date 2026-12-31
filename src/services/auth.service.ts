@@ -3,6 +3,7 @@ import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { Prisma, Role } from "@prisma/client";
 import AuthRepo from "../repositories/auth.repository";
+import PushDeviceRepo from "../repositories/push-device.repository";
 import OrganizationMemberRepo from "../repositories/organization-member.repository";
 import OrganizationEmailInviteRepo from "../repositories/organization-email-invite.repository";
 import LawyerInviteSvc from "./lawyer-invite.service";
@@ -16,7 +17,7 @@ import CaseLawyerInviteSvc, { type RedeemResult } from "./case-lawyer-invite.ser
 import SecurityAuditSvc from "./security-audit.service";
 import AuditSvc, { AuditAction } from "./audit.service";
 import GoogleCalendarSvc from "./google-calendar.service";
-import verifyGoogleToken from "../utils/googleToken";
+import verifyGoogleToken, { verifyGoogleIdToken } from "../utils/googleToken";
 import HttpError from "../utils/http-error";
 import { sendEmail } from "../utils/mailer";
 import { renderTemplate } from "../utils/template";
@@ -125,13 +126,15 @@ export default class AuthSvc {
     return role === "USER" ? (requestTenantCode ?? DEFAULT_CLIENT_TENANT_CODE) : requestTenantCode;
   }
 
-  /** The 18+ wording version to store on a new account (with ageConfirmedAt), null when this
-   * account isn't asked, or undefined when it must confirm and didn't: the caller refuses then.
-   * Only a KR client is asked (requiresAgeConfirmation); a confirmation sent from anywhere else
-   * is ignored, so UK/PH and lawyer rows stay null. */
+  /** The 18+ wording version to store on a new account (with ageConfirmedAt), null when there's
+   * nothing to record, or undefined when it must confirm and didn't: the caller refuses then.
+   * A client's confirmation is recorded on every site (the web client asks it on UK, PH and KR);
+   * only a KR client must send it (requiresAgeConfirmation), so a UK/PH sign-up without it (the
+   * mobile app, a Google sign-up from Sign In) still goes through. A lawyer's is ignored. */
   private static ageConfirmationVersionFor(role: Role, tenantCode: TenantCode | null, confirmedAdult: boolean): string | null | undefined {
-    if (!requiresAgeConfirmation(role, tenantCode)) return null;
-    return confirmedAdult ? AGE_CONFIRMATION_VERSION : undefined;
+    if (role !== "USER") return null;
+    if (confirmedAdult) return AGE_CONFIRMATION_VERSION;
+    return requiresAgeConfirmation(role, tenantCode) ? undefined : null;
   }
 
   /** Verify before plan (PlanGateSvc) holds new lawyers on the UK and KR sites: there the Lawyer
@@ -234,7 +237,20 @@ export default class AuthSvc {
    * has its own role check. Called by every path that issues a session (refresh has its own
    * quieter version). 409 with code WRONG_APP, not 403, for the same reason as assertTenantAccess
    * above: the app's sign-in handler reads a 403 as "email not verified". */
-  private static assertClientApp(user: { role: Role }) {
+  /** The native app's account check, in place of assertTenantAccess: only a client account, and
+   * only on the market the app chose (an account with no site is on the default one). */
+  private static async assertNativeClient(user: { id: string; role: Role }, nativeTenant: TenantCode) {
+    if (user.role !== "USER") throw new HttpError("A client account is required", 409, "WRONG_APP");
+    const accountTenant = (await AuthRepo.findSiteCode(user.id)) ?? DEFAULT_CLIENT_TENANT_CODE;
+    if (accountTenant !== nativeTenant) throw new HttpError("Sign in to the tenant for this account", 409, "WRONG_SITE");
+  }
+
+  private static assertClientApp(user: { role: Role; approvalStatus?: string }) {
+    // The client app has no "account blocked" screen (the lawyer app shows one from approvalStatus),
+    // so a blocked client is refused at sign-in with the reason; blockedAccountGate refuses the rest.
+    if (user.role === "USER" && user.approvalStatus === "BLOCKED") {
+      throw new HttpError("This account has been blocked. Contact ilovelawyer support if you think this is a mistake.", 409, "ACCOUNT_BLOCKED");
+    }
     if (user.role === "ADMIN" || user.role === roleForClientApp(currentClientApp())) return;
     const message =
       user.role === "LAWYER"
@@ -248,7 +264,7 @@ export default class AuthSvc {
    * see AccountDeletionSvc.restoreOnSignIn. Touches the DB only when the row the caller already
    * read shows a scheduled deletion. */
   private static async restoreIfScheduled(
-    user: { id: string; email: string; name: string | null; deletionRequestedAt?: Date | null } | null,
+    user: { id: string; email: string; name: string | null; role?: string; deletionRequestedAt?: Date | null } | null,
   ): Promise<boolean> {
     if (!user?.deletionRequestedAt) return false;
     return AccountDeletionSvc.restoreOnSignIn(user);
@@ -284,15 +300,20 @@ export default class AuthSvc {
     run: () => Promise<T>,
     signedInUserId: (result: T) => string | null | undefined,
   ): Promise<T> {
-    let result: T;
+    const result = await AuthSvc.auditFailedSignIn(method, attemptedEmail, run);
+    await SecurityAuditSvc.record({ action: "auth.login", actorId: signedInUserId(result) ?? null, payload: { method } });
+    return result;
+  }
+
+  /** The FAILURE half of auditSignIn alone, for the native password steps: they check a password
+   * or reset token like a sign-in does, but a success signs nobody in, so it writes no SUCCESS row. */
+  private static async auditFailedSignIn<T>(method: string, attemptedEmail: string | undefined, run: () => Promise<T>): Promise<T> {
     try {
-      result = await run();
+      return await run();
     } catch (err) {
       await SecurityAuditSvc.recordFailure({ action: "auth.login", actorId: null, attemptedEmail, payload: { method } }, err);
       throw err;
     }
-    await SecurityAuditSvc.record({ action: "auth.login", actorId: signedInUserId(result) ?? null, payload: { method } });
-    return result;
   }
 
   static async login(
@@ -336,7 +357,7 @@ export default class AuthSvc {
     }
 
     if (!user.isEmailVerified) {
-      throw new HttpError("Email not verified", 403);
+      throw new HttpError("Email not verified", 403, "EMAIL_NOT_VERIFIED");
     }
 
     // Legacy accounts created under the old, weaker password policy — one-time gate, cleared
@@ -351,11 +372,7 @@ export default class AuthSvc {
       throw new HttpError("Password update required", 428);
     }
 
-    if (nativeTenant) {
-      if (user.role !== "USER") throw new HttpError("A client account is required", 409, "WRONG_APP");
-      const accountTenant = (await AuthRepo.findSiteCode(user.id)) ?? DEFAULT_CLIENT_TENANT_CODE;
-      if (accountTenant !== nativeTenant) throw new HttpError("Sign in to the tenant for this account", 409, "WRONG_SITE");
-    }
+    if (nativeTenant) await AuthSvc.assertNativeClient(user, nativeTenant);
     AuthSvc.assertClientApp(user);
     if (!nativeTenant) await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
     const deletionCancelled = await AuthSvc.restoreIfScheduled(user);
@@ -398,12 +415,50 @@ export default class AuthSvc {
     );
   }
 
+  /** The native app's forced password update: the same checks, with the app's market checked by
+   * assertNativeClient (as at /auth/native/login, so a password changed here can sign in there).
+   * It signs nobody in: no session, no last-login, no sign-in audit, and a scheduled deletion
+   * stays scheduled until the client signs in through /auth/native/login. */
+  static async updateRequiredPasswordNative(email: string, currentPassword: string, newPassword: string, nativeTenant: TenantCode) {
+    await AuthSvc.auditFailedSignIn("password_update", email, () =>
+      AuthSvc.changeRequiredPassword(email, currentPassword, newPassword, (user) => AuthSvc.assertNativeClient(user, nativeTenant)),
+    );
+  }
+
   private static async applyRequiredPasswordUpdate(
     email: string,
     currentPassword: string,
     newPassword: string,
     remember: boolean,
     requestTenantCode: TenantCode | null,
+  ) {
+    const user = await AuthSvc.changeRequiredPassword(email, currentPassword, newPassword, (u) =>
+      AuthSvc.assertTenantAccess(u.id, requestTenantCode),
+    );
+    const deletionCancelled = await AuthSvc.restoreIfScheduled(user);
+
+    const { accessToken, refreshToken } = loginToken(user.id, remember);
+
+    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
+    await AuthRepo.createSession(user.id, refreshToken, expiresAt);
+    await AuthRepo.updateLastLogin(user.id);
+    await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: user.id, payload: { method: "password_required_update" } });
+
+    return {
+      user: await AuthRepo.findById(user.id),
+      accessToken,
+      refreshToken,
+      deletionCancelled,
+    };
+  }
+
+  /** Checks the current password and replaces it, clearing the mustChangePassword gate. `assertSite`
+   * is the caller's market check (web or native), run after the role check and before any change. */
+  private static async changeRequiredPassword(
+    email: string,
+    currentPassword: string,
+    newPassword: string,
+    assertSite: (user: { id: string; role: Role }) => Promise<void>,
   ) {
     const user = await AuthRepo.findByEmail(email);
     if (!user || !user.password || isGoogleSsoAccount(user)) {
@@ -420,27 +475,13 @@ export default class AuthSvc {
     }
 
     AuthSvc.assertClientApp(user);
-    await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
+    await assertSite(user);
 
     const hashedPassword = await bcrypt.hash(newPassword, BCRYPT_SALT_ROUNDS);
     await AuthRepo.updatePasswordAndClearMustChange(user.id, hashedPassword);
     await SecurityAuditSvc.record({ action: "auth.password_changed", actorId: user.id, payload: { reason: "required_update" } });
-    const deletionCancelled = await AuthSvc.restoreIfScheduled(user);
-
-    const { accessToken, refreshToken } = loginToken(user.id, remember);
-
-    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
-    await AuthRepo.createSession(user.id, refreshToken, expiresAt);
-    await AuthRepo.updateLastLogin(user.id);
     await AuditSvc.record({ action: AuditAction.PasswordChanged, actorId: user.id, payload: { via: "required_update" } });
-    await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: user.id, payload: { method: "password_required_update" } });
-
-    return {
-      user: await AuthRepo.findById(user.id),
-      accessToken,
-      refreshToken,
-      deletionCancelled,
-    };
+    return user;
   }
 
   static async sendOtp(email: string) {
@@ -474,16 +515,25 @@ export default class AuthSvc {
     return result;
   }
 
-  static async verifyOtp(email: string, code: string, caseInviteToken?: string) {
+  /** `nativeTenant` is the Android/iOS app's market (/auth/native/verify-otp): the account must be a
+   * client on that market, and the session is a native one bound to it, kept only when `remember`
+   * — the same rules as a native password login. */
+  static async verifyOtp(email: string, code: string, caseInviteToken?: string, nativeTenant?: TenantCode, remember = true) {
     return AuthSvc.auditSignIn(
       "email_verification",
       email,
-      () => AuthSvc.verifyOtpAndSignIn(email, code, caseInviteToken),
+      () => AuthSvc.verifyOtpAndSignIn(email, code, caseInviteToken, nativeTenant, remember),
       (result) => result.user?.id,
     );
   }
 
-  private static async verifyOtpAndSignIn(email: string, code: string, caseInviteToken?: string) {
+  private static async verifyOtpAndSignIn(
+    email: string,
+    code: string,
+    caseInviteToken: string | undefined,
+    nativeTenant: TenantCode | undefined,
+    remember: boolean,
+  ) {
     const user = await AuthRepo.findByEmail(email);
     if (!user) {
       throw new HttpError("Invalid or expired code", 400);
@@ -507,6 +557,8 @@ export default class AuthSvc {
       throw new HttpError("Invalid or expired code", 400);
     }
 
+    // Before the email is marked verified: a code typed into the wrong market's app verifies nothing.
+    if (nativeTenant) await AuthSvc.assertNativeClient(user, nativeTenant);
     AuthSvc.assertClientApp(user);
     await AuthRepo.markEmailVerified(user.id);
     await SecurityAuditSvc.record({ action: "auth.email_verified", actorId: user.id });
@@ -514,10 +566,10 @@ export default class AuthSvc {
     const caseLawyerInvite = await AuthSvc.redeemCaseInvite(user, caseInviteToken);
     await AuthRepo.updateLastLogin(user.id);
 
-    // No "remember" preference exists at signup time — default true, matching
+    // No "remember" preference exists at signup time — the web defaults to true, matching
     // loginWithGoogle's default for the same reason (a fresh account, not a
-    // returning-user login).
-    const { accessToken, refreshToken } = loginToken(user.id, true);
+    // returning-user login). The native app sends its own.
+    const { accessToken, refreshToken } = loginToken(user.id, remember, nativeTenant);
     const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
     await AuthRepo.createSession(user.id, refreshToken, expiresAt);
     await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: user.id, payload: { method: "email_otp" } });
@@ -592,8 +644,11 @@ export default class AuthSvc {
     return { ...tokens, remember, tenantCode: tenant, user: { id: payload.userId, role: "USER" } };
   }
 
-  static async logoutNative(refreshToken: string, tenant: TenantCode) {
-    await AuthSvc.validateSession(refreshToken, tenant, tenant);
+  /** Ends the app's session, and with it this installation's push registration when the app names
+   * it: a phone that signed out gets no more notifications for this account. */
+  static async logoutNative(refreshToken: string, tenant: TenantCode, pushInstallationId?: string) {
+    const payload = await AuthSvc.validateSession(refreshToken, tenant, tenant);
+    if (pushInstallationId) await PushDeviceRepo.remove(pushInstallationId, payload.userId);
     await AuthSvc.logout(refreshToken);
   }
 
@@ -649,7 +704,10 @@ export default class AuthSvc {
   /** `acceptedTerms` only matters when this call would create the account — a returning
    * Google user is never re-asked. Without it, nothing is created and the client gets 428
    * TERMS_ACCEPTANCE_REQUIRED so it can show the Terms and retry with the same token.
-   * `confirmedAdult` is the same for a KR client's 18+ box: 428 AGE_CONFIRMATION_REQUIRED. */
+   * `confirmedAdult` is the same for a KR client's 18+ box: 428 AGE_CONFIRMATION_REQUIRED.
+   * `nativeTenant` is the Android/iOS app's market (/auth/native/google): the token is then the
+   * native SDK's ID token, the account must be a client on that market, and the session is a
+   * native one bound to it — the same rules as a native password login. */
   static async loginWithGoogle(
     idToken: string,
     remember = true,
@@ -657,11 +715,12 @@ export default class AuthSvc {
     acceptedTerms = false,
     caseInviteToken?: string,
     confirmedAdult = false,
+    nativeTenant?: TenantCode,
   ) {
     return AuthSvc.auditSignIn(
       "google",
       undefined,
-      () => AuthSvc.googleSignIn(idToken, remember, requestTenantCode, acceptedTerms, caseInviteToken, confirmedAdult),
+      () => AuthSvc.googleSignIn(idToken, remember, requestTenantCode, acceptedTerms, caseInviteToken, confirmedAdult, nativeTenant),
       (result) => result.user?.id,
     );
   }
@@ -673,8 +732,11 @@ export default class AuthSvc {
     acceptedTerms: boolean,
     caseInviteToken: string | undefined,
     confirmedAdult: boolean,
+    nativeTenant?: TenantCode,
   ) {
-    const { googleId, email: googleEmail, name, picture, isEmailVerified } = await verifyGoogleToken(idToken);
+    const { googleId, email: googleEmail, name, picture, isEmailVerified } = nativeTenant
+      ? await verifyGoogleIdToken(idToken)
+      : await verifyGoogleToken(idToken);
 
     if (!googleId) {
       throw new HttpError("Invalid Google token", 401);
@@ -757,8 +819,9 @@ export default class AuthSvc {
       const photoImport = AvatarSvc.importGooglePhoto(user.id, picture);
       await Promise.race([photoImport, new Promise((resolve) => setTimeout(resolve, GOOGLE_PHOTO_SIGNUP_WAIT_MS).unref())]);
     } else {
+      if (nativeTenant) await AuthSvc.assertNativeClient(user, nativeTenant);
       AuthSvc.assertClientApp(user);
-      await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
+      if (!nativeTenant) await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
       await AuthRepo.updateLastLogin(user.id);
       caseLawyerInvite = await AuthSvc.redeemCaseInvite(user, caseInviteToken);
     }
@@ -767,7 +830,7 @@ export default class AuthSvc {
     // returning user.
     const deletionCancelled = await AuthSvc.restoreIfScheduled(user);
 
-    const { accessToken, refreshToken } = loginToken(user.id, remember);
+    const { accessToken, refreshToken } = loginToken(user.id, remember, nativeTenant);
     const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
     await AuthRepo.createSession(user.id, refreshToken, expiresAt);
     await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: user.id, payload: { method: "google" } });
@@ -811,18 +874,30 @@ export default class AuthSvc {
    * account by its password. A verified email match alone isn't enough — a Google Workspace
    * domain can reassign an ex-employee's address to someone else, and linking must not skip
    * the gates login() enforces (verification, forced password update, Tenant). On success
-   * behaves like a completed login(). */
-  static async linkGoogle(idToken: string, password: string, remember = false, requestTenantCode: TenantCode | null = null) {
+   * behaves like a completed login(). `nativeTenant` as in loginWithGoogle. */
+  static async linkGoogle(
+    idToken: string,
+    password: string,
+    remember = false,
+    requestTenantCode: TenantCode | null = null,
+    nativeTenant?: TenantCode,
+  ) {
     return AuthSvc.auditSignIn(
       "google_link",
       undefined,
-      () => AuthSvc.linkGoogleAndSignIn(idToken, password, remember, requestTenantCode),
+      () => AuthSvc.linkGoogleAndSignIn(idToken, password, remember, requestTenantCode, nativeTenant),
       (result) => result.user?.id,
     );
   }
 
-  private static async linkGoogleAndSignIn(idToken: string, password: string, remember: boolean, requestTenantCode: TenantCode | null) {
-    const { googleId, email, isEmailVerified } = await verifyGoogleToken(idToken);
+  private static async linkGoogleAndSignIn(
+    idToken: string,
+    password: string,
+    remember: boolean,
+    requestTenantCode: TenantCode | null,
+    nativeTenant?: TenantCode,
+  ) {
+    const { googleId, email, isEmailVerified } = nativeTenant ? await verifyGoogleIdToken(idToken) : await verifyGoogleToken(idToken);
 
     if (!googleId) {
       throw new HttpError("Invalid Google token", 401);
@@ -851,7 +926,7 @@ export default class AuthSvc {
     }
 
     if (!user.isEmailVerified) {
-      throw new HttpError("Email not verified", 403);
+      throw new HttpError("Email not verified", 403, "EMAIL_NOT_VERIFIED");
     }
 
     // Same gate and status as login() — the client routes to its "set a new password" step.
@@ -859,8 +934,9 @@ export default class AuthSvc {
       throw new HttpError("Password update required", 428);
     }
 
+    if (nativeTenant) await AuthSvc.assertNativeClient(user, nativeTenant);
     AuthSvc.assertClientApp(user);
-    await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
+    if (!nativeTenant) await AuthSvc.assertTenantAccess(user.id, requestTenantCode);
 
     // Idempotent for a retry of a link that already went through.
     if (user.googleId !== googleId) {
@@ -880,7 +956,7 @@ export default class AuthSvc {
 
     const deletionCancelled = await AuthSvc.restoreIfScheduled(user);
 
-    const { accessToken, refreshToken } = loginToken(user.id, remember);
+    const { accessToken, refreshToken } = loginToken(user.id, remember, nativeTenant);
 
     const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
     await AuthRepo.createSession(user.id, refreshToken, expiresAt);
@@ -955,7 +1031,37 @@ export default class AuthSvc {
     );
   }
 
+  /** The native app's password reset: the same token and checks, plus the app's market
+   * (assertNativeClient, as at /auth/native/login), all before the token is spent. It signs nobody
+   * in: no session, no sign-in audit, and a scheduled deletion stays scheduled until the client
+   * signs in through /auth/native/login. */
+  static async resetPasswordNative(token: string, password: string, nativeTenant: TenantCode) {
+    await AuthSvc.auditFailedSignIn("password_reset", undefined, () =>
+      AuthSvc.spendResetToken(token, password, (owner) => AuthSvc.assertNativeClient(owner, nativeTenant)),
+    );
+  }
+
   private static async resetPasswordAndSignIn(token: string, password: string, remember: boolean) {
+    const userId = await AuthSvc.spendResetToken(token, password, async () => {});
+    // Resetting the password signs the user in (below), so it restores a scheduled account too.
+    const resetUser = await AuthRepo.findById(userId);
+    const deletionCancelled = await AuthSvc.restoreIfScheduled(resetUser);
+
+    const { accessToken, refreshToken } = loginToken(userId, remember);
+    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
+    await AuthRepo.createSession(userId, refreshToken, expiresAt);
+    await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: userId, payload: { method: "password_reset" } });
+
+    return { accessToken, refreshToken, deletionCancelled, userId };
+  }
+
+  /** Sets the new password from a reset token and ends every session. `assertSite` is the native
+   * market check (a no-op on the web). */
+  private static async spendResetToken(
+    token: string,
+    password: string,
+    assertSite: (owner: { id: string; role: Role }) => Promise<void>,
+  ): Promise<string> {
     // Refused before the token is spent: a reset opened in the other app must leave the password,
     // the token and every session untouched, so the same link still works from the right app.
     const owner = await AuthRepo.findUserByResetToken(token);
@@ -963,6 +1069,7 @@ export default class AuthSvc {
       throw new HttpError("Invalid or expired reset token", 400);
     }
     AuthSvc.assertClientApp(owner);
+    await assertSite(owner);
 
     const hashedPassword = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
     const userId = await AuthRepo.consumeResetToken(token, hashedPassword);
@@ -972,17 +1079,8 @@ export default class AuthSvc {
 
     await AuthRepo.deleteSessionsByUserId(userId);
     await SecurityAuditSvc.record({ action: "auth.password_reset", actorId: userId });
-    // Resetting the password signs the user in (below), so it restores a scheduled account too.
-    const resetUser = await AuthRepo.findById(userId);
-    const deletionCancelled = await AuthSvc.restoreIfScheduled(resetUser);
-
-    const { accessToken, refreshToken } = loginToken(userId, remember);
-    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
-    await AuthRepo.createSession(userId, refreshToken, expiresAt);
     await AuditSvc.record({ action: AuditAction.PasswordChanged, actorId: userId, payload: { via: "reset_link" } });
-    await AuditSvc.record({ action: AuditAction.LoginSucceeded, actorId: userId, payload: { method: "password_reset" } });
-
-    return { accessToken, refreshToken, deletionCancelled, userId };
+    return userId;
   }
 
   /** Consumes the one-time login link sent in the account approval email (AdminSvc.transition) or

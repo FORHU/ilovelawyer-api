@@ -19,10 +19,10 @@ describe("Support content validation", () => {
 
   it("seeds every flow the issue lists, on the right menu", () => {
     const signedIn = SUPPORT_CONTENT_V1.menus.SIGNED_IN.map((c) => c.title);
-    expect(signedIn).to.deep.equal(["Getting started", "Credits & payments", "My lawyer request", "Account & sign-in", "Report an issue"]);
+    expect(signedIn).to.deep.equal(["Getting started", "Payments & refunds", "My lawyer request", "Account & sign-in", "Report an issue"]);
     expect(SUPPORT_CONTENT_V1.menus.SIGNED_OUT).to.have.length(5);
     expect(Object.keys(SUPPORT_CONTENT_V1.flows)).to.include.members([
-      "credits-how", "credits-ran-out", "topup-missing", "promo", "refund", "pay-quote",
+      "payments", "is-it-free", "refund", "pay-quote",
       "request-status", "request-expired", "request-withdraw", "request-end", "lawyer-complaint",
       "change-password", "export-data", "delete-account", "report-issue", "legal-question",
       "so-cant-sign-in", "so-no-code", "so-forgot-password", "so-cancel-deletion", "so-something-else",
@@ -53,32 +53,32 @@ describe("Support content validation", () => {
 
   it("refuses a step nothing leads to", () => {
     const content = fresh();
-    content.flows["credits-how"].steps.orphan = { id: "orphan", type: "MESSAGE", text: "Nobody gets here" };
-    expect(problem(content, "STEP_UNREACHABLE")?.path).to.equal("flows.credits-how.steps.orphan");
+    content.flows["pay-quote"].steps.orphan = { id: "orphan", type: "MESSAGE", text: "Nobody gets here" };
+    expect(problem(content, "STEP_UNREACHABLE")?.path).to.equal("flows.pay-quote.steps.orphan");
   });
 
   it("refuses a button that points to a missing step or flow", () => {
     const content = fresh();
-    const hub = content.flows["credits-payments"].steps.start;
+    const hub = content.flows["payments"].steps.start;
     if (hub.type !== "CHOICES") throw new Error("seed changed");
     hub.options[0].target = { kind: "STEP", stepId: "nope" };
     hub.options[1].target = { kind: "FLOW", flowId: "nope" };
     const found = validateSupportContent(content);
-    expect(found.find((p) => p.code === "TARGET_STEP_MISSING")?.path).to.equal("flows.credits-payments.steps.start.options[0].target");
-    expect(found.find((p) => p.code === "TARGET_FLOW_MISSING")?.path).to.equal("flows.credits-payments.steps.start.options[1].target");
+    expect(found.find((p) => p.code === "TARGET_STEP_MISSING")?.path).to.equal("flows.payments.steps.start.options[0].target");
+    expect(found.find((p) => p.code === "TARGET_FLOW_MISSING")?.path).to.equal("flows.payments.steps.start.options[1].target");
   });
 
   it("refuses a missing start step, a missing related flow and a menu card with no flow", () => {
     const content = fresh();
-    content.flows.promo.startStepId = "nope";
-    content.flows.promo.relatedFlowIds = ["nope"];
+    content.flows["is-it-free"].startStepId = "nope";
+    content.flows["is-it-free"].relatedFlowIds = ["nope"];
     content.menus.SIGNED_IN[0].flowId = "nope";
     expect(codes(content)).to.include.members(["START_STEP_MISSING", "TARGET_FLOW_MISSING", "MENU_FLOW_MISSING"]);
   });
 
   it("refuses an action that isn't in the catalog", () => {
     const content = fresh();
-    const step = content.flows["credits-how"].steps.check;
+    const step = content.flows["pay-quote"].steps.check;
     if (step.type !== "ACTION") throw new Error("seed changed");
     (step as { actionKey: string }).actionKey = "REFUND_EVERYTHING";
     expect(codes(content)).to.include("UNKNOWN_ACTION");
@@ -87,21 +87,21 @@ describe("Support content validation", () => {
   it("refuses an account-reading action on a signed-out path", () => {
     const content = fresh();
     const flow = content.flows["so-forgot-password"];
-    flow.steps.send = { id: "send", type: "ACTION", actionKey: "SHOW_CREDITS", onSuccess: { kind: "STEP", stepId: "sent" }, onFailure: { kind: "STEP", stepId: "fail" } };
-    expect(SUPPORT_ACTIONS.SHOW_CREDITS.readsAccount).to.equal(true);
+    flow.steps.send = { id: "send", type: "ACTION", actionKey: "SHOW_LAWYER_REQUESTS", onSuccess: { kind: "STEP", stepId: "sent" }, onFailure: { kind: "STEP", stepId: "fail" } };
+    expect(SUPPORT_ACTIONS.SHOW_LAWYER_REQUESTS.readsAccount).to.equal(true);
     expect(problem(content, "ACTION_AUDIENCE_MISMATCH")?.path).to.equal("flows.so-forgot-password.steps.send.actionKey");
   });
 
   it("refuses a flow for both audiences that uses an action only one can run", () => {
     const content = fresh();
-    content.flows["credits-how"].audience = "BOTH";
+    content.flows["pay-quote"].audience = "BOTH";
     expect(codes(content)).to.include("ACTION_AUDIENCE_MISMATCH");
   });
 
   it("refuses a signed-out menu card for a signed-in flow, and a signed-out flow reaching a signed-in one", () => {
     const content = fresh();
-    content.menus.SIGNED_OUT[0].flowId = "credits-how";
-    content.flows["so-cant-sign-in"].relatedFlowIds = ["credits-how"];
+    content.menus.SIGNED_OUT[0].flowId = "pay-quote";
+    content.flows["so-cant-sign-in"].relatedFlowIds = ["pay-quote"];
     expect(codes(content)).to.include.members(["MENU_FLOW_AUDIENCE", "FLOW_AUDIENCE_MISMATCH"]);
   });
 
@@ -147,8 +147,8 @@ describe("Support content validation", () => {
 
   it("refuses ids that don't match their keys", () => {
     const content = fresh();
-    content.flows.promo.id = "other";
-    content.flows.promo.steps.start.id = "other";
+    content.flows["is-it-free"].id = "other";
+    content.flows["is-it-free"].steps.start.id = "other";
     expect(codes(content)).to.include("ID_MISMATCH");
   });
 });

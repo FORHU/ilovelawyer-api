@@ -5,7 +5,6 @@ import HttpError from "../../../utils/http-error";
 import { LawPreview, toLawPreview } from "../../../utils/law-preview";
 import { callKoreanLawTool, isNotFound, KoreanLawMcpUnavailableError } from "../../../utils/korean-law-mcp";
 import {
-  SEARCH_NOTICE,
   type SearchResult,
   type BrowseResult,
   type DocumentResult,
@@ -25,13 +24,21 @@ import {
   cleanBatchArticles,
   decisionDetailInput,
   decisionHitToCreateInput,
+  isNtsDecision,
   lawDetailInput,
+  ntsDecisionDetailInput,
   lawHitToCreateInput,
   parseDecisionSearch,
   parseDecisionText,
   parseLawSearch,
   parseLawToc,
 } from "./kr-law-parsers";
+
+/** The search notice (law.service's SEARCH_NOTICE) in Korean: the KR Library is read in Korean, and
+ * the English sentence showed under every result list. Same meaning, and like the English one it
+ * never says where a hit came from. */
+export const KR_SEARCH_NOTICE =
+  "요약, 태그, 관련도 점수는 리서치를 돕기 위한 것이며 오류가 있을 수 있습니다. 각 결과는 반드시 공식 원문과 대조해 확인하세요.";
 
 const BROWSE_PAGE_SIZE = 20;
 /** A search or browse page is fetched from the MCP once and served from the DB for this long. */
@@ -118,7 +125,7 @@ export class KrLawSourceProvider implements LawSourceProvider {
       items: result.rows.map((r) => this.rowToItem("kr-case-law", r)),
       meta: { dataset: "kr-case-law", limit, count: result.rows.length, hasMore: result.hasMore },
       cursor: result.hasMore ? encodePage(page + 1) : null,
-      notice: SEARCH_NOTICE,
+      notice: KR_SEARCH_NOTICE,
     };
   }
 
@@ -156,7 +163,7 @@ export class KrLawSourceProvider implements LawSourceProvider {
         }),
       ),
     );
-    const rows = pages.flatMap((p) => p.rows);
+    const rows = uniqueDecisions(pages.flatMap((p) => p.rows));
     if (sources.length > 1) rows.sort((a, b) => (b.decisionDate?.getTime() ?? 0) - (a.decisionDate?.getTime() ?? 0));
     return { rows, hasMore: pages.some((p) => p.hasMore), cached: pages.every((p) => p.cached) };
   }
@@ -240,9 +247,22 @@ export class KrLawSourceProvider implements LawSourceProvider {
 
   private async fillDecision(row: Law): Promise<Law> {
     const id = row.jurisSourceId.slice(KR_PRECEDENT_ID_PREFIX.length);
-    const text = await callKoreanLawTool("get_decision_text", { domain: "precedent", id, full: true });
-    if (isNotFound(text)) return row;
-    return LawRepo.updateDetail(row.id, decisionDetailInput(parseDecisionText(text)));
+    const ntsHeld = isNtsDecision(row.caseNumber);
+    let text: string;
+    try {
+      text = await callKoreanLawTool("get_decision_text", { domain: "precedent", id, full: true });
+    } catch (err) {
+      // law.go.kr has no text for an NTS-held decision, so a failed fill is final: mark it filled
+      // rather than call the MCP (and fail) on every open.
+      if (ntsHeld) return LawRepo.updateDetail(row.id, ntsDecisionDetailInput());
+      throw err;
+    }
+    if (isNotFound(text)) return ntsHeld ? LawRepo.updateDetail(row.id, ntsDecisionDetailInput()) : row;
+    const decision = parseDecisionText(text);
+    if (ntsHeld && !decision.fullText && !decision.holdings && decision.issues.length === 0) {
+      return LawRepo.updateDetail(row.id, ntsDecisionDetailInput());
+    }
+    return LawRepo.updateDetail(row.id, decisionDetailInput(decision));
   }
 
   /** The table of contents, then every article's text in batches of 50 (a few batches at a time). */
@@ -307,7 +327,7 @@ export class KrLawSourceProvider implements LawSourceProvider {
 
   private toResult(wire: KrCategoryWire, q: string, limit: number, rows: Law[], cached: boolean): SearchResult {
     const items = rows.map((r) => this.rowToItem(wire, r));
-    return { items, meta: { dataset: wire, query: q, limit, count: items.length, source: cached ? "cache" : "korean-law-mcp" }, notice: SEARCH_NOTICE };
+    return { items, meta: { dataset: wire, query: q, limit, count: items.length, source: cached ? "cache" : "korean-law-mcp" }, notice: KR_SEARCH_NOTICE };
   }
 
   private toDocumentResult(wire: KrCategoryWire, row: Law, source: "cache" | "korean-law-mcp"): DocumentResult {
@@ -340,6 +360,8 @@ export class KrLawSourceProvider implements LawSourceProvider {
         sections: (row.sections as unknown[] | null) ?? null,
         key_provisions: row.keyProvisions,
         date_enacted: row.dateEnacted,
+        date_promulgated: row.datePromulgated,
+        date_effective: row.dateEffective,
         legislative_agenda_purpose: row.legislativeAgendaPurpose,
         affected_laws_amendments: row.affectedLawsAmendments,
         principal_authors: row.principalAuthors,
@@ -353,11 +375,26 @@ export class KrLawSourceProvider implements LawSourceProvider {
         related_cases_cited: row.relatedCasesCited,
         cited_gr_numbers: row.citedGrNumbers,
         cited_ra_numbers: row.citedRaNumbers,
+        // law.go.kr forwards this decision to the NTS's site and holds no text for it.
+        full_text_publisher: row.category === "JURISPRUDENCE" && !row.fullText && isNtsDecision(row.caseNumber) ? "nts" : null,
       },
       source,
-      notice: SEARCH_NOTICE,
+      notice: KR_SEARCH_NOTICE,
     };
   }
+}
+
+/** law.go.kr can list one decision under two ids (seen with NTS-held ones); show it once, keyed by
+ * case number and date. Rows with no case number are kept as they are. */
+export function uniqueDecisions(rows: Law[]): Law[] {
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    if (!r.caseNumber) return true;
+    const key = `${r.caseNumber.trim()}|${r.decisionDate?.toISOString() ?? ""}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 const normal = (q: string) => q.trim().toLowerCase().replace(/\s+/g, " ");

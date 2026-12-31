@@ -5,8 +5,15 @@ import { RelatedCase } from "../utils/chatWonder";
 import type { MarkTiming } from "../utils/audio-overview-render";
 import { consultationDeletionDueAt } from "../constants/consultation-deletion.constants";
 import { openMessage, openMessages, sealMessageContent, sealPendingReply } from "../utils/message-content";
-import { confidenceViewEnabled, openConfidencePayload, sealConfidencePayload } from "../utils/message-confidence";
+import { confidenceViewEnabled, confidenceViewEnabledForPersona, openConfidencePayload, sealConfidencePayload } from "../utils/message-confidence";
 import type { ConfidencePayload } from "../utils/response-parser";
+import logger from "../utils/logger";
+
+/** Prisma's "table does not exist" (P2021) or "column does not exist" (P2022): the database is
+ * behind the schema, a migration not yet applied. */
+export function isMissingSchema(err: unknown): boolean {
+  return err instanceof Prisma.PrismaClientKnownRequestError && (err.code === "P2021" || err.code === "P2022");
+}
 
 export default class ChatRepo {
   /** userId is stamped for "created by" audit purposes only — a Consultation is a shared org resource. */
@@ -82,7 +89,7 @@ export default class ChatRepo {
   static async findConsultationWithCase(consultationId: string) {
     return prisma.consultation.findUnique({
       where: { id: consultationId },
-      include: { case: { include: { parties: true } } },
+      include: { case: { include: { parties: { where: filedPartyWhere } } } },
     });
   }
 
@@ -199,7 +206,7 @@ export default class ChatRepo {
   }
 
   static async listMessagesByConsultation(consultationId: string, db: import("@prisma/client").Prisma.TransactionClient = prisma) {
-    const rows = await db.message.findMany({
+    const find = (withProposedEdit: boolean) => db.message.findMany({
       where: { consultationId },
       orderBy: { createdAt: "asc" },
       include: {
@@ -215,6 +222,8 @@ export default class ChatRepo {
         researchSteps: true,
         // Confidence view — sealed payload, opened below (and left out when the flag is off).
         confidence: true,
+        // The confirm card for a Terminal edit the reply offered (ChatTerminalEditSvc), if any.
+        proposedEdit: withProposedEdit ? { select: { status: true, payload: true } } : false,
         documents: { include: { file: true } },
         generatedDocument: { include: { file: true } },
         // Verification rows for this reply (docs/plans/grounding-verifier.md). `passage` is
@@ -226,10 +235,27 @@ export default class ChatRepo {
         },
       },
     });
+    let rows: Awaited<ReturnType<typeof find>>;
+    try {
+      rows = await find(true);
+    } catch (err) {
+      // A database without the proposed-edit migration must still show the chat: the cards are
+      // left out, not the conversation. Only outside a transaction, where a retry can still run.
+      if (db !== prisma || !isMissingSchema(err)) throw err;
+      logger.error("Chat: proposed-edit table unavailable, listing messages without cards; run prisma migrate deploy", { err });
+      rows = await find(false);
+    }
     const showConfidence = confidenceViewEnabled();
-    return openMessages(rows).map(({ confidence, ...row }) => {
-      const payload = showConfidence ? openConfidencePayload(confidence?.payload) : null;
-      return { ...row, confidence: payload ? { payload } : null };
+    return openMessages(rows).map(({ confidence, proposedEdit, ...row }) => {
+      const opened = showConfidence ? openConfidencePayload(confidence?.payload) : null;
+      // Per tenant too (by the payload's persona): a KR payload saved while KR was on stays
+      // hidden once KR is taken out of CONFIDENCE_VIEW_TENANTS.
+      const payload = opened && confidenceViewEnabledForPersona(opened.persona) ? opened : null;
+      return {
+        ...row,
+        confidence: payload ? { payload } : null,
+        proposedEdit: proposedEdit ? { ...(proposedEdit.payload as object), status: proposedEdit.status } : null,
+      };
     });
   }
 
@@ -484,7 +510,7 @@ export default class ChatRepo {
 
   static async saveGeneratedDocument(
     messageId: string,
-    data: { fileId: string; documentType?: string; documentName?: string },
+    data: { fileId: string; documentType?: string; documentName?: string; content?: string | null; format?: string | null; templateKey?: string | null },
   ) {
     return prisma.messageGeneratedDocument.create({ data: { messageId, ...data } });
   }
@@ -648,3 +674,4 @@ export default class ChatRepo {
     });
   }
 }
+import { filedPartyWhere } from "../constants/case-party.constants";

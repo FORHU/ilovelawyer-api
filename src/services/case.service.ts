@@ -26,15 +26,23 @@ export default class CaseSvc {
     scope: WorkspaceScope,
     userId: string,
     role: OrganizationRole,
-    data: CaseData & { caseName: string; confidential?: boolean; clientCredits?: number },
+    data: CaseData & { caseName: string; confidential?: boolean },
   ) {
-    await AccountLimitsSvc.assertCanCreateCase(userId);
+    const caseLimit = await AccountLimitsSvc.assertCanCreateCase(userId);
     const { confidential = false, ...fields } = data;
     if (confidential && (!scope.organizationId || (await OrganizationRepo.isPersonal(scope.organizationId)))) {
       throw new HttpError("A case in your portfolio is already private to you", 400);
     }
 
-    const created = await CaseRepo.create(scope, userId, { ...fields, confidential });
+    // The check above passes for every create sent at once, so with a limit the count is taken
+    // again under a lock on the lawyer, in the same transaction as the write.
+    const created = caseLimit
+      ? await prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`case-create:${userId}`}))`;
+          if ((await tx.case.count({ where: { userId } })) >= caseLimit) throw AccountLimitsSvc.caseLimitReached(caseLimit);
+          return CaseRepo.create(scope, userId, { ...fields, confidential }, tx);
+        })
+      : await CaseRepo.create(scope, userId, { ...fields, confidential });
     const permission: CasePermission | null = confidential ? "ADMIN" : role === "MANAGER" || role === "MEMBER" ? "EDIT" : null;
     if (permission) {
       await OrganizationRepo.grantCaseAccess(created.id, userId, permission);
@@ -123,12 +131,8 @@ export default class CaseSvc {
    * organization doesn't reach it through this one. */
   static async update(id: string, scope: WorkspaceScope, actorId: string, data: CaseData) {
     await CaseAccess.assertCanEdit(id, actorId);
-    const before = data.clientSide !== undefined ? await CaseRepo.findById(id, scope) : null;
     const updated = await CaseRepo.update(id, scope, data);
     if (!updated) throw new HttpError("Case not found", 404);
-    // The findings were written for the other side — the next Terminal load regenerates them
-    // (CaseFindingAiSvc.scheduleIfOutdated).
-    if (before && before.clientSide !== data.clientSide) await CaseRepo.clearFindingsFormatVersion(id);
     return CaseRepo.findById(id, scope);
   }
 

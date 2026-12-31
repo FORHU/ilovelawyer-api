@@ -3,7 +3,7 @@ import { forhu, type StripeTenant } from "./forhu-payment";
 
 /**
  * Gives money back on a client app payment taken through Stripe Checkout (ClientBillingAdminSvc.refund).
- * It goes by the payment's stored provider, not CLIENT_PAYMENT_PROVIDER: a Stripe payment is always
+ * It goes by the payment's stored provider: a Stripe payment is always
  * refunded through Stripe, even on a server since switched to the dummy.
  */
 export interface ClientRefundRequest {

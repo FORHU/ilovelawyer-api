@@ -317,6 +317,18 @@ describe("Chat Wonder LlmUsage rows", () => {
       expect(rows[0]).to.include({ source: "REPORTED", model: "gpt-y", inputTokens: 120, outputTokens: 4, cachedInputTokens: null, passCount: null });
     });
 
+    it("sends the label language for a Korean case, and none otherwise", async () => {
+      const bodies: Record<string, unknown>[] = [];
+      (axios as any).post = async (_url: string, body: Record<string, unknown>) => {
+        bodies.push(body);
+        return { data: { category: "임대차계약서" } };
+      };
+      expect(await categorizeDocument("text", "a.pdf", undefined, "ko")).to.equal("임대차계약서");
+      await categorizeDocument("text", "a.pdf");
+      expect(bodies[0]).to.include({ language: "ko" });
+      expect(bodies[1]).not.to.have.property("language");
+    });
+
     it("never lets a usage frame that arrives before __END__ into a generated title, and records its numbers", async () => {
       script = [frame({ prompt_tokens: 300, cached_input_tokens: 0, completion_tokens: 12, pass_count: 1, model: "gpt-4o-mini" }), "Employment: Dismissal", "__END__"];
       const title = await generateTitleViaWs("Title this", { userId: "user-1", consultationId: "c-1" });
@@ -350,8 +362,8 @@ describe("Chat Wonder LlmUsage rows", () => {
           ],
         };
         expect(parseReportedUsage(withByModel)?.byModel).to.deep.equal([
-          { model: "gpt-5.6-luna", inputTokens: 3000, cachedInputTokens: null, outputTokens: 300, calls: 2, routingMode: "MANUAL", decisionSource: "manual" },
-          { model: "deepseek-reasoner", inputTokens: 2000, cachedInputTokens: null, outputTokens: 100, calls: 1, routingMode: "MANUAL", decisionSource: "tool_override" },
+          { model: "gpt-5.6-luna", inputTokens: 3000, cachedInputTokens: null, outputTokens: 300, calls: 2, longContext: null, videoSeconds: null, routingMode: "MANUAL", decisionSource: "manual" },
+          { model: "deepseek-reasoner", inputTokens: 2000, cachedInputTokens: null, outputTokens: 100, calls: 1, longContext: null, videoSeconds: null, routingMode: "MANUAL", decisionSource: "tool_override" },
         ]);
       });
 
@@ -400,6 +412,19 @@ describe("Chat Wonder LlmUsage rows", () => {
       expect(rows[0]).to.include({ provider: "DEEPSEEK", model: "deepseek-reasoner" });
     });
 
+    it("records a call Chat Wonder's Bedrock backup served as BEDROCK, keeping the Bedrock model name and its cost", () => {
+      recordChatWonderUsage({
+        usage: { feature: "chat" },
+        startedAt: Date.now(),
+        inputChars: 0,
+        outputChars: 0,
+        traceStarts: null,
+        success: true,
+        reported: { model: "bedrock/global.openai.gpt-6.2-astra", inputTokens: 1_000_000, cachedInputTokens: null, outputTokens: 100_000, passCount: null, routingMode: "AUTO", decisionSource: "auto", byModel: [] },
+      });
+      expect(rows[0]).to.include({ provider: "BEDROCK", model: "bedrock/global.openai.gpt-6.2-astra" });
+    });
+
     it("writes one row per by_model entry, each with its own provider, instead of folding them into the dominant model's row", () => {
       recordChatWonderUsage({
         usage: { feature: "chat", caseId: "case-9" },
@@ -429,6 +454,12 @@ describe("Chat Wonder LlmUsage rows", () => {
       expect(providerForModel("deepseek-reasoner")).to.equal("DEEPSEEK");
       expect(providerForModel("deepseek-chat")).to.equal("DEEPSEEK");
       expect(providerForModel("DeepSeek-Chat")).to.equal("DEEPSEEK");
+    });
+
+    it("maps a bedrock/ model (Chat Wonder's Bedrock backup) to BEDROCK, case-insensitively", () => {
+      expect(providerForModel("bedrock/global.openai.gpt-6.2-astra")).to.equal("BEDROCK");
+      expect(providerForModel("bedrock/global.openai.gpt-5.6-luna")).to.equal("BEDROCK");
+      expect(providerForModel(" Bedrock/us.openai.gpt-6-sol")).to.equal("BEDROCK");
     });
 
     it("defaults everything else, including null, to OPENAI", () => {

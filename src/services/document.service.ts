@@ -3,7 +3,7 @@ import path from "path";
 import type { Document, Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import type { ClientWorkspace } from "./client-case.service";
-import { saveEvidenceDate } from "./client-timeline.service";
+import { saveEvidenceDates } from "./client-timeline.service";
 import { lockClientFolderCase, topLevelFolderFor } from "./client-document-folder.service";
 import DocumentRepo from "../repositories/document.repository";
 import FilesRepo from "../repositories/files.repository";
@@ -17,6 +17,7 @@ import { s3UrlForKey, getPresignedUploadUrl, getProxyFileUrl, getObjectBuffer, g
 import { CONTENT_SNIFF_BYTES, contentMatchesExtension, extensionOf, heicToJpeg } from "../utils/upload-content";
 import logger from "../utils/logger";
 import { extractText } from "../utils/document-text-extraction";
+import { CLIENT_INTAKE_EVIDENCE_NOTE } from "../constants/missing-evidence.constants";
 import HttpError from "../utils/http-error";
 import CaseAccess from "../utils/case-access";
 // Cycle with chat.service (it imports mapDocumentToDto from here) — safe, both are only used
@@ -26,16 +27,27 @@ import ChatRepo from "../repositories/chat.repository";
 import { ALLOWED_DOCUMENT_EXTENSIONS, DOCUMENT_CONFIRM_TX_TIMEOUT_MS } from "../constants";
 import { DocumentStatus } from "@prisma/client";
 import SecurityAuditSvc from "./security-audit.service";
+import GraphifyEventsSvc from "./graphify-events.service";
 import type { WorkspaceScope } from "../utils/workspace";
 
 export interface EvidenceDraftFields {
-  timelineEvent?: import("./evidence-date.service").EvidenceDate;
+  timelineEvents?: import("./evidence-date.service").EvidenceDate[];
   evidenceDraftId: string;
   evidenceSource: "FILE" | "GMAIL";
   evidenceSuggestionId?: string;
 }
 
 type OnBatchCreated = (tx: Prisma.TransactionClient, docs: Document[]) => Promise<void>;
+
+/** One file of a batch confirm (createMany / createEach). */
+export type BatchUploadItem = { key: string; name: string; contentType?: string; fileSize?: number; folderId?: string | null; category?: string; documentType?: string };
+
+/** A file `createEach` refused, with the reason to show for it. */
+export interface FailedUpload {
+  key: string;
+  name: string;
+  error: string;
+}
 
 /** Flattens the related File row's fileUrl onto the Document, matching the Swagger `UserDocument`
  * contract (a top-level `fileUrl`, not a nested `file` object) — see docs/adr for the fileUrl gap
@@ -204,26 +216,40 @@ export default class DocumentSvc {
   }
 
   /** Checks that each uploaded file is what its extension says (the extension alone is trivially
-   * faked), removing and refusing one that isn't, and converts HEIC photos to JPEG so they can be
-   * read and shown. A converted file replaces the original: new key, `.jpg` name, JPEG type. */
+   * faked), refusing the batch at the first one that isn't, and converts HEIC photos to JPEG so
+   * they can be read and shown. A converted file replaces the original: new key, `.jpg` name,
+   * JPEG type. */
   private static async verifyUploads<T extends { key: string; name: string; contentType?: string; fileSize?: number }>(items: T[]): Promise<T[]> {
     const checked: T[] = [];
-    for (const item of items) {
-      let head: Buffer;
-      try {
-        head = await getObjectHead(item.key, CONTENT_SNIFF_BYTES);
-      } catch (err) {
-        throw new HttpError("Uploaded object is not available. Retry confirmation after upload completes.", 409);
-      }
-      if (!contentMatchesExtension(item.name, head)) {
-        throw new HttpError(
-          `${item.name} doesn't look like a real .${extensionOf(item.name)} file. Supported formats: ${ALLOWED_DOCUMENT_EXTENSIONS.join(", ").toUpperCase()}.`,
-          400,
-        );
-      }
-      checked.push(extensionOf(item.name) === "heic" ? await DocumentSvc.convertHeic(item) : item);
-    }
+    for (const item of items) checked.push(await DocumentSvc.verifyUpload(item));
     return checked;
+  }
+
+  /** One file's content check (see verifyUploads). Throws an HttpError naming the file when it is
+   * empty (400 EMPTY_FILE), its bytes are missing (409, the apps retry), they don't match its
+   * extension, or a HEIC photo can't be converted. */
+  private static async verifyUpload<T extends { key: string; name: string; contentType?: string; fileSize?: number }>(item: T): Promise<T> {
+    // A 0-byte file (often a cloud placeholder that was never downloaded) uploads fine, but S3
+    // refuses any byte range of an empty object (416), which read as "not uploaded yet, retry".
+    if (item.fileSize === 0) throw DocumentSvc.emptyFile(item.name);
+    let head: Buffer;
+    try {
+      head = await getObjectHead(item.key, CONTENT_SNIFF_BYTES);
+    } catch (err) {
+      if ((err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode === 416) throw DocumentSvc.emptyFile(item.name);
+      throw new HttpError("Uploaded object is not available. Retry confirmation after upload completes.", 409);
+    }
+    if (!contentMatchesExtension(item.name, head)) {
+      throw new HttpError(
+        `${item.name} doesn't look like a real .${extensionOf(item.name)} file. Supported formats: ${ALLOWED_DOCUMENT_EXTENSIONS.join(", ").toUpperCase()}.`,
+        400,
+      );
+    }
+    return extensionOf(item.name) === "heic" ? DocumentSvc.convertHeic(item) : item;
+  }
+
+  private static emptyFile(name: string) {
+    return new HttpError(`${name} is empty. Check that it opens on your device, then upload it again.`, 400, "EMPTY_FILE");
   }
 
   private static async convertHeic<T extends { key: string; name: string; contentType?: string; fileSize?: number }>(item: T): Promise<T> {
@@ -272,15 +298,17 @@ export default class DocumentSvc {
       const grant = draft ? await tx.documentUploadGrant.findUniqueOrThrow({ where: { key: data.key }, select: { pendingClientNote: true } }) : null;
       const note = grant?.pendingClientNote;
       const noteFields = note == null ? {} : { clientNote: note || null, clientNoteBy: "CLIENT" as const };
-      const {timelineEvent,...documentFields}=draft ?? {};
+      const {timelineEvents,...documentFields}=draft ?? {};
       // A client upload into a named folder (the old flat-folder flow the mobile app uses): the
       // case's top-level folder of that name, made for it if missing (client upload parity, phase 2).
       const folderId = clientFolder && data.caseId ? await topLevelFolderFor(tx, data.caseId, clientFolder.name, userId) : undefined;
       const created = await DocumentRepo.create(organizationId, userId, { ...documentFields, ...noteFields, ...(clientFolder && { category: clientFolder.name, clientCategorySet: true, folderId }), name: verified.name, fileId: file.id, caseId: data.caseId,
         consultationId: data.consultationId, mimeType: verified.contentType, fileSize: verified.fileSize }, tx);
-      if (timelineEvent && data.caseId) await saveEvidenceDate(tx,data.caseId,created.id,timelineEvent);
+      if (timelineEvents?.length && data.caseId) await saveEvidenceDates(tx,data.caseId,created.id,timelineEvents);
       if (draft?.evidenceSuggestionId) {
-        await tx.caseMissingEvidence.updateMany({ where: { id: draft.evidenceSuggestionId, caseId: data.caseId, filledByDocumentId: null },
+        // The client's choice of file replaces one only the AI matched (fillClientIntake).
+        await tx.caseMissingEvidence.updateMany({ where: { id: draft.evidenceSuggestionId, caseId: data.caseId,
+          OR: [{ filledByDocumentId: null }, { notes: CLIENT_INTAKE_EVIDENCE_NOTE, filledViaIntake: false }] },
           data: { filledByDocumentId: created.id, filledAt: new Date(), filledViaIntake: true } });
       }
       return created;
@@ -293,20 +321,69 @@ export default class DocumentSvc {
   /** Bulk variant of `create()` — confirms several files uploaded to S3 in one transaction.
    * Extraction is queued when either caseId or consultationId is given. Per item, `folderId`,
    * `category` and `documentType` are stored as given (the lawyer upload endpoints check the
-   * folder first); a folder or category means extraction skips AI categorization. No size limit. */
+   * folder first); a folder or category means extraction skips AI categorization. No size limit.
+   * All or nothing: one file failing its content check refuses the whole batch (see
+   * `createEach` for the per-file variant). */
   static async createMany(
     scope: WorkspaceScope,
     userId: string,
-    items: { key: string; name: string; contentType?: string; fileSize?: number; folderId?: string | null; category?: string; documentType?: string }[],
+    items: BatchUploadItem[],
     caseId?: string,
     consultationId?: string,
     onCreated?: OnBatchCreated,
   ) {
     await DocumentSvc.assertCanUploadTo(scope, userId, caseId, consultationId);
     const documentOrganizationId = await DocumentSvc.organizationFor(scope, caseId, consultationId);
-    const originals = items;
-    await DocumentSvc.checkUploads(userId, originals, caseId, consultationId);
-    items = await DocumentSvc.verifyUploads(originals);
+    await DocumentSvc.checkUploads(userId, items, caseId, consultationId);
+    const verified = await DocumentSvc.verifyUploads(items);
+    return DocumentSvc.insertVerified(documentOrganizationId, userId, items, verified, caseId, consultationId, onCreated);
+  }
+
+  /** Like `createMany`, but each file is checked on its own (#888): the files that pass become
+   * documents and the ones that fail their content check come back in `failed`, each with its
+   * own reason, instead of refusing the whole batch. A failed file's upload grant is left
+   * unused, so the client can release it (POST /lawyer/uploads/cancel). `documents` keeps the
+   * order of the passing items. Access, grant and storage checks still apply to the batch. */
+  static async createEach(
+    scope: WorkspaceScope,
+    userId: string,
+    items: BatchUploadItem[],
+    caseId?: string,
+    consultationId?: string,
+  ) {
+    await DocumentSvc.assertCanUploadTo(scope, userId, caseId, consultationId);
+    const documentOrganizationId = await DocumentSvc.organizationFor(scope, caseId, consultationId);
+    await DocumentSvc.checkUploads(userId, items, caseId, consultationId);
+    const originals: BatchUploadItem[] = [];
+    const verified: BatchUploadItem[] = [];
+    const failed: FailedUpload[] = [];
+    for (const item of items) {
+      try {
+        verified.push(await DocumentSvc.verifyUpload(item));
+        originals.push(item);
+      } catch (err) {
+        // Only a refusal of this one file; anything else (S3 down, a bug) still fails the batch.
+        if (!(err instanceof HttpError) || err.statusCode >= 500) throw err;
+        failed.push({ key: item.key, name: item.name, error: err.message });
+      }
+    }
+    if (!originals.length) return { documents: [], failed };
+    const documents = await DocumentSvc.insertVerified(documentOrganizationId, userId, originals, verified, caseId, consultationId);
+    return { documents, failed };
+  }
+
+  /** The transaction shared by `createMany` and `createEach`: consumes each original's grant and
+   * creates its File and Document from the verified (possibly HEIC-converted) item at the same
+   * position. Only these items' grants are consumed. */
+  private static async insertVerified(
+    documentOrganizationId: string | null,
+    userId: string,
+    originals: BatchUploadItem[],
+    items: BatchUploadItem[],
+    caseId?: string,
+    consultationId?: string,
+    onCreated?: OnBatchCreated,
+  ) {
     const { createdDocuments, files } = await prisma.$transaction(async (tx) => {
       await DocumentSvc.checkUploads(userId, originals, caseId, consultationId, tx);
       const filesToCreate = items.map(item => ({ filename: item.name, fileUrl: s3UrlForKey(item.key), s3Key: item.key }));
@@ -478,6 +555,8 @@ export default class DocumentSvc {
     // serving this document out of Redis for up to CACHE_TTL_S after it's archived.
     await DocumentChunkSvc.invalidateCacheForDocument(updated);
     await DocumentSvc.scheduleMindMapResync(updated, actorId);
+    // Takes it out of the client's document graph (client cases only, fire-and-forget).
+    GraphifyEventsSvc.documentArchived(id, updated.caseId);
     return mapDocumentToDto(updated);
   }
 
@@ -500,6 +579,8 @@ export default class DocumentSvc {
     // from while this document was excluded shouldn't linger past the moment it's restored.
     await DocumentChunkSvc.invalidateCacheForDocument(updated);
     await DocumentSvc.scheduleMindMapResync(updated, actorId);
+    // Puts an indexed document back in the client's document graph, linked again.
+    if (updated.ragStatus === "READY") GraphifyEventsSvc.documentReady(id, updated.caseId);
     return mapDocumentToDto(updated);
   }
 
@@ -600,6 +681,7 @@ export default class DocumentSvc {
     });
 
     if (doc.caseId) await CaseTimelineRepo.detachDocument(id);
+    GraphifyEventsSvc.documentDeleted(id, doc.caseId);
 
     // Only a READY document actually changes the case's READY corpus — deleting a
     // PENDING/FAILED one has nothing for the fingerprint check to see change.

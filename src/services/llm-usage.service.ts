@@ -3,7 +3,7 @@ import LlmUsageRepo, { LlmUsageDayRow, LlmUsageFilter, LlmUsageGroup } from "../
 import EngagementAiBudgetSvc from "./engagement-ai-budget.service";
 import { getRequestContext } from "../lib/request-context";
 import { getLlmUsageScope, LlmUsageScope, runInLlmUsageScope } from "../lib/llm-usage-scope";
-import { estimateCostUsd, FREE_CREDIT_UNPRICED_MODEL } from "../constants/llm-pricing.constants";
+import { billedCostUsd, estimateCostUsd, FREE_CREDIT_UNPRICED_MODEL } from "../constants/llm-pricing.constants";
 import { LLM_USAGE_TOP_N } from "../constants/llm-usage.constants";
 import logger from "../utils/logger";
 import { JevUsageEntry, setJevUsageRecorder } from "../utils/typesafeClient";
@@ -21,6 +21,10 @@ export interface LlmUsageEntry {
   outputTokens: number;
   /** A subset of inputTokens, when the provider reports it. */
   cachedInputTokens?: number | null;
+  /** The price tier of this row's calls, when the provider reports it (TokenCounts longContext). */
+  longContext?: boolean | null;
+  /** Seconds of video the calls read, for a model priced per second (TwelveLabs Pegasus). */
+  videoSeconds?: number | null;
   passCount?: number | null;
   /** chat-wonder-v2-api#150 (CW-9): routing_overrides.py's mode and model_router.py's decision
    * for this call, when reported. Null for every provider/path that doesn't report it. */
@@ -34,6 +38,17 @@ export interface LlmUsageEntry {
   consultationId?: string | null;
   durationMs?: number | null;
   success?: boolean;
+  /** False to record a call without charging it to the user (LlmUsage.chargedToUser): a
+   * video-analysis retry caused by an empty or cut-off model output. Defaults to true. */
+  chargedToUser?: boolean;
+  /** The tenant to file the row under when its user, organization, case and consultation name none (the
+   * database's tenant stamp goes by those first). */
+  tenantId?: string | null;
+}
+
+/** A graphify usage report, recorded once per `graphifyUsageId` however often graphify sends it. */
+export interface GraphifyUsageEntry extends LlmUsageEntry {
+  graphifyUsageId: string;
 }
 
 interface UsageTotals {
@@ -93,12 +108,22 @@ export default class LlmUsageSvc {
         .then(() => {
           // An engagement's AI budget is only ever metered on a case (its lawyer's workspace
           // copy): nothing to check for usage scoped to a consultation alone.
-          if (row.caseId) void EngagementAiBudgetSvc.checkThresholds(row.caseId, row.estimatedCostUsd ?? 0);
+          if (row.caseId && row.chargedToUser !== false) void EngagementAiBudgetSvc.checkThresholds(row.caseId, row.estimatedCostUsd ?? 0);
         })
         .catch((err) => logger.warn("LLM usage: failed to write row", { err, feature: entry.feature }));
     } catch (err) {
       logger.warn("LLM usage: could not build row", { err, feature: entry?.feature });
     }
+  }
+
+  /** Records a graphify usage report once. Unlike record() it is awaited and throws when the row can't be
+   * written, so the callback fails and graphify sends the report again; a resent report whose id is already
+   * recorded writes nothing. True when this call wrote the row, false when the id was already recorded. */
+  static async recordGraphifyReport(entry: GraphifyUsageEntry): Promise<boolean> {
+    const row = { ...LlmUsageSvc.buildRow(entry), graphifyUsageId: entry.graphifyUsageId };
+    const written = await LlmUsageRepo.createOnce(row);
+    if (written && row.caseId) void EngagementAiBudgetSvc.checkThresholds(row.caseId, row.estimatedCostUsd ?? 0);
+    return written;
   }
 
   /** Records one Jev call, as reported by jevAsk's usage hook (#403, #407). Rows are named
@@ -132,6 +157,9 @@ export default class LlmUsageSvc {
     const inputTokens = Math.max(0, Math.round(entry.inputTokens));
     const outputTokens = Math.max(0, Math.round(entry.outputTokens));
     const cachedInputTokens = entry.cachedInputTokens == null ? null : Math.max(0, Math.round(entry.cachedInputTokens));
+    // An OpenAI Batch API call (graphify's backfill, via "batch") costs half the listed price.
+    const videoSeconds = entry.videoSeconds == null ? null : Math.max(0, entry.videoSeconds);
+    const estimatedCostUsd = billedCostUsd(entry.model, { inputTokens, outputTokens, cachedInputTokens, longContext: entry.longContext, videoSeconds }, entry.via);
     return {
       provider: entry.provider,
       via: entry.via ?? null,
@@ -146,7 +174,7 @@ export default class LlmUsageSvc {
       passCount: entry.passCount ?? null,
       routingMode: entry.routingMode ?? null,
       decisionSource: entry.decisionSource ?? null,
-      estimatedCostUsd: estimateCostUsd(entry.model, { inputTokens, outputTokens, cachedInputTokens }),
+      estimatedCostUsd,
       // An id the call names wins, then the scope an entry point set (queue, cron, pane run), then
       // the HTTP request's own user and organization.
       userId: entry.userId !== undefined ? entry.userId : (scope?.userId ?? context?.userId() ?? null),
@@ -155,6 +183,9 @@ export default class LlmUsageSvc {
       consultationId: entry.consultationId ?? scope?.consultationId ?? null,
       durationMs: entry.durationMs ?? null,
       success: entry.success ?? true,
+      chargedToUser: entry.chargedToUser ?? true,
+      tenantId: entry.tenantId ?? null,
+      videoSeconds,
     };
   }
 
@@ -189,7 +220,7 @@ export default class LlmUsageSvc {
     return scope ? runInLlmUsageScope(scope, fn) : fn();
   }
 
-  /** What one user has spent on OpenAI through Chat Wonder, in USD: what their free credit is
+  /** What one user has spent on OpenAI through Chat Wonder (its Bedrock backup included), in USD: what their free credit is
    * measured against (freeCreditLimit). A row with no cost still counts, priced at FREE_CREDIT_UNPRICED_MODEL's rate,
    * so an estimate with no model reported is never free. */
   static async chatWonderSpendUsd(userId: string): Promise<number> {

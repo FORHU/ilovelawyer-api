@@ -130,18 +130,18 @@ describe("Support tickets", () => {
 
     it("opens a ticket with their first message, and attaches only where it came from", async () => {
       const res = await client
-        .send("My top-up never arrived", { flowPath: ["credits-payments", "topup-missing"], page: "/cases/abc?token=secret#frag", clientRequestId: requestId })
+        .send("Is it free?", { flowPath: ["payments", "is-it-free"], page: "/cases/abc?token=secret#frag", clientRequestId: requestId })
         .expect(201);
       expect(res.body).to.deep.include({ status: "OPEN", unreadCount: 0 });
       expect(res.body.messages).to.have.length(1);
-      expect(res.body.messages[0]).to.deep.include({ author: "CLIENT", body: "My top-up never arrived" });
+      expect(res.body.messages[0]).to.deep.include({ author: "CLIENT", body: "Is it free?" });
 
       const [ticket] = await ticketsOf(clientId);
-      expect(ticket).to.deep.include({ source: "SIGNED_IN", openUserId: `UK:${clientId}`, flowId: "topup-missing", email: clientEmail, name: "Cleo Client" });
+      expect(ticket).to.deep.include({ source: "SIGNED_IN", openUserId: `UK:${clientId}`, flowId: "is-it-free", email: clientEmail, name: "Cleo Client" });
       expect(ticket.context).to.deep.equal({
         name: "Cleo Client",
         email: clientEmail,
-        flowPath: ["credits-payments", "topup-missing"],
+        flowPath: ["payments", "is-it-free"],
         page: "/cases/abc",
         caseId,
         clientRequestId: requestId,

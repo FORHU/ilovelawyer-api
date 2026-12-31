@@ -132,7 +132,7 @@ export default class AdminCtrl {
   }
 
   static async blockUser(req: Request, res: Response) {
-    const user = await AdminSvc.block(req.params.id);
+    const user = await AdminSvc.block(req.params.id, req.user.userId);
     return res.status(200).json(user);
   }
 
@@ -244,7 +244,8 @@ export default class AdminCtrl {
     if (value.accountTopUpRate !== undefined) {
       await AccountTopUpPricingSvc.setRate(code, value.accountTopUpRate, req.user.userId);
     }
-    if (!tenant) tenant = (await TenantSettingSvc.listForAdmin()).find((t) => t.code === code);
+    if (value.allowBigVideos !== undefined) await TenantSettingSvc.setAllowBigVideos(code, value.allowBigVideos, req.user.userId);
+    if (!tenant || value.allowBigVideos !== undefined) tenant = (await TenantSettingSvc.listForAdmin()).find((t) => t.code === code);
     const accountTopUp = await AccountTopUpPricingSvc.listForAdmin().then((all) => all.find((p) => p.code === code));
     return res.status(200).json({ ...tenant, accountTopUp });
   }

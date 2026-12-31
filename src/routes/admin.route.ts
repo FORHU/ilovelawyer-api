@@ -5,10 +5,10 @@ import requireAdmin from "../middleware/require-admin.middleware";
 import AdminCtrl from "../controllers/admin.controller";
 import SecurityAuditCtrl from "../controllers/security-audit.controller";
 import LlmUsageCtrl from "../controllers/llm-usage.controller";
+import VideoAnalysisAdminCtrl from "../controllers/video-analysis-admin.controller";
 import PersonaRoutingOverrideCtrl from "../controllers/persona-routing-override.controller";
 import ClientBillingAdminCtrl from "../controllers/client-billing-admin.controller";
 import ClientRequestAdminCtrl from "../controllers/client-request-admin.controller";
-import ClientPricingAdminCtrl from "../controllers/client-pricing-admin.controller";
 import LawyerPricingAdminCtrl from "../controllers/lawyer-pricing-admin.controller";
 import PayoutAdminCtrl from "../controllers/payout-admin.controller";
 import PracticeAreaAdminCtrl from "../controllers/practice-area-admin.controller";
@@ -47,6 +47,7 @@ router.post("/lawyer-verifications/:userId/reject", asyncHandler(AdminCtrl.rejec
 // free trial of the admin's chosen length (LawyerInviteSvc, docs/adr/0023).
 router.get("/lawyer-invites", asyncHandler(LawyerInviteCtrl.list));
 router.post("/lawyer-invites", asyncHandler(LawyerInviteCtrl.create));
+router.post("/lawyer-invites/bulk", asyncHandler(LawyerInviteCtrl.createMany));
 router.post("/lawyer-invites/:id/resend", asyncHandler(LawyerInviteCtrl.resend));
 router.post("/lawyer-invites/:id/revoke", asyncHandler(LawyerInviteCtrl.revoke));
 
@@ -90,14 +91,6 @@ router.patch("/settings/tenants/:code/payment-plans/:planId", asyncHandler(Admin
 router.delete("/settings/tenants/:code/payment-plans/:planId", asyncHandler(AdminCtrl.deactivatePaymentPlan));
 router.post("/tenants/:code/approve-pending", asyncHandler(AdminCtrl.approvePending));
 
-// The client app's per-tenant prices and promo codes (ClientPricingSvc).
-router.get("/settings/client-pricing", asyncHandler(ClientPricingAdminCtrl.get));
-router.patch("/settings/tenants/:code/client-pricing/case", asyncHandler(ClientPricingAdminCtrl.updateCase));
-router.post("/settings/tenants/:code/client-pricing/packs", asyncHandler(ClientPricingAdminCtrl.createPack));
-router.patch("/settings/client-pricing/packs/:id", asyncHandler(ClientPricingAdminCtrl.updatePack));
-router.post("/settings/client-pricing/packs/:id/default", asyncHandler(ClientPricingAdminCtrl.setDefaultPack));
-router.post("/settings/tenants/:code/client-promos", asyncHandler(ClientPricingAdminCtrl.createPromo));
-router.patch("/settings/client-promos/:id", asyncHandler(ClientPricingAdminCtrl.updatePromo));
 // What lawyers pay per tenant: the introduction fee and the AI top-up packs (LawyerPricingSvc, #598).
 router.get("/settings/lawyer-pricing", asyncHandler(LawyerPricingAdminCtrl.get));
 router.patch("/settings/tenants/:code/lawyer-pricing/intro-fee", asyncHandler(LawyerPricingAdminCtrl.updateIntroFee));
@@ -114,6 +107,10 @@ router.get("/audit-log/export", asyncHandler(SecurityAuditCtrl.exportForAdmin));
 router.get("/llm-usage/summary", asyncHandler(LlmUsageCtrl.summary));
 router.get("/llm-usage/people", asyncHandler(LlmUsageCtrl.people));
 router.get("/llm-usage", asyncHandler(LlmUsageCtrl.list));
+// Video analysis on gpt-6.3-astra: each video's estimate beside what it has cost, and a re-drive
+// for a job in the dead-letter queue.
+router.get("/video-analysis/jobs", asyncHandler(VideoAnalysisAdminCtrl.list));
+router.post("/video-analysis/jobs/:id/redrive", asyncHandler(VideoAnalysisAdminCtrl.redrive));
 
 // chat-wonder-v2-api's per-persona manual routing override (CW-8). The read chat-wonder itself
 // polls is a separate, api-key-guarded route: /api/persona-routing.

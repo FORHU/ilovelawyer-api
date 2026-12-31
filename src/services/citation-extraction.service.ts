@@ -1,10 +1,10 @@
 import LawRepo from "../repositories/law.repository";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import CitationEdgeRepo from "../repositories/citation-edge.repository";
 import { fetchLawFullText } from "../utils/law-fulltext";
 import { resolveCitationToLaw } from "../utils/citation-resolution";
 import { buildCitationExtractionPrompt } from "../legal/ph/prompts";
 import { extractCitations } from "../utils/citation-extraction-parse";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import HttpError from "../utils/http-error";
 import logger from "../utils/logger";
 
@@ -45,18 +45,7 @@ export default class CitationExtractionSvc {
       isFullText: !!fullText,
     });
 
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
-        usage: { feature: "citationExtraction" },
-      });
-    } catch {
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
-        usage: { feature: "citationExtraction" },
-      });
-    }
+    const result = await streamPaneTurn(prompt, {}, { usage: { feature: "citationExtraction" } });
 
     const extracted = extractCitations(result.content) ?? [];
 

@@ -4,6 +4,7 @@ import requireConsent from "../middleware/require-consent.middleware";
 import { blockTrialWrites, trialMessageLimit } from "../middleware/trial.middleware";
 import { consultationSpendLimit } from "../middleware/account-spend-limit.middleware";
 import validSession from "../middleware/valid-session.middleware";
+import requireLawyer from "../middleware/require-lawyer.middleware";
 import { resolveOrganizationAllowingGuests } from "../middleware/resolve-organization.middleware";
 import { consultationCaseOf, guestItemNeedsCase, guestListNeedsCase, guestRefused } from "../middleware/guest-case-items.middleware";
 import ChatCtrl from "../controllers/chat.controller";
@@ -14,7 +15,7 @@ const router = express.Router();
 
 // Allows guests: someone a portfolio case was shared with reads its consultations (never a
 // standalone one, and never writes — see the middleware).
-router.use(validSession, asyncHandler(resolveOrganizationAllowingGuests));
+router.use(validSession, asyncHandler(requireLawyer), asyncHandler(resolveOrganizationAllowingGuests));
 router.param("consultationId", guestItemNeedsCase(consultationCaseOf));
 router.use("/invites", guestRefused);
 
@@ -40,6 +41,10 @@ router.get(
   "/consultations/:consultationId/messages/:messageId/audio-overview/audio/poll",
   asyncHandler(ChatCtrl.pollAudioOverviewAudio),
 );
+// The confirm card a case chat reply carries when it offers a Terminal edit (ChatTerminalEditSvc).
+router.post("/consultations/:consultationId/messages/:messageId/proposed-edit/apply", blockTrialWrites, asyncHandler(ChatCtrl.applyProposedEdit));
+router.post("/consultations/:consultationId/messages/:messageId/proposed-edit/dismiss", blockTrialWrites, asyncHandler(ChatCtrl.dismissProposedEdit));
+router.post("/consultations/:consultationId/messages/:messageId/proposed-edit/undo", blockTrialWrites, asyncHandler(ChatCtrl.undoProposedEdit));
 router.post("/consultations/:consultationId/mind-map/expand", blockTrialWrites, asyncHandler(ChatCtrl.expandMindMapNode));
 router.post("/consultations/:consultationId/mind-map/revert", asyncHandler(ChatCtrl.revertMindMap));
 router.patch("/consultations/:consultationId/mind-map", asyncHandler(ChatCtrl.editMindMapNode));

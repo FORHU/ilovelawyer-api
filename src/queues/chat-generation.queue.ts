@@ -5,6 +5,7 @@ import { sendMessage, receiveMessages, deleteMessage, withVisibilityHeartbeat } 
 import * as config from "../config";
 import { TenantCode } from "../types/tenant-code";
 import logger from "../utils/logger";
+import type { DraftRequest } from "../types/draft-request";
 
 /** Which app's chat a turn came from — and so which queue (and worker) it runs on. The lawyer
  * app's chat and the client app's chat each have their own SQS queue, so a burst on one never
@@ -48,6 +49,12 @@ export interface ChatGenerationJob {
    * check) at enqueue time — a bad/foreign caseId 404s immediately in the request instead of
    * surfacing only after a round trip through SQS. */
   effectiveCaseId: string | null;
+  /** The UI language the sender had selected when they sent this turn ("en" | "ko" | "tl"), if
+   * their client said. Optional so a job enqueued before this field existed still parses. */
+  uiLanguage?: string;
+  /** Set by the "Draft a document" menu (DraftingSvc.request): chat-wonder forces the template's
+   * drafting tool on the turn's first model call, and the stored draft is labelled with its key. */
+  draftRequest?: DraftRequest;
   /** Stamped by the queue it was enqueued on, for logs. Optional so a job enqueued before this
    * field existed (still in flight across a deploy) still parses. */
   source?: ChatGenerationSource;

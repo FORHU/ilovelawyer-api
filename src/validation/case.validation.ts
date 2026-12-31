@@ -51,10 +51,11 @@ export const createCaseSchema = Joi.object({
   ukJurisdiction: Joi.string()
     .valid(...UK_JURISDICTIONS)
     .optional(),
+  // Chosen once, here — read-only afterwards (see updateCaseSchema).
   clientSide: Joi.string()
     .valid(...CLIENT_SIDES)
-    .allow(null)
-    .optional(),
+    .required()
+    .messages({ "any.required": "Choose which side you act for.", "any.only": "Choose which side you act for." }),
   notes,
   parties: Joi.array().items(partySchema).optional(),
   // Behind a wall from the start â€” see CaseSvc.create.
@@ -82,10 +83,9 @@ export const updateCaseSchema = Joi.object({
   ukJurisdiction: Joi.string()
     .valid(...UK_JURISDICTIONS)
     .optional(),
-  clientSide: Joi.string()
-    .valid(...CLIENT_SIDES)
-    .allow(null)
-    .optional(),
+  // Which side we act for is set when the case is created and can't change afterwards: the
+  // findings are written from that side (#875).
+  clientSide: Joi.any().forbidden().messages({ "any.unknown": "Who we act for can't be changed after the case is created." }),
   notes,
   parties: Joi.array().items(partySchema).optional(),
 }).min(1);

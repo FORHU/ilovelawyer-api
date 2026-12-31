@@ -4,7 +4,7 @@
  * Chat Wonder and the repositories are monkeypatched on their CommonJS module objects. No DB. */
 import { expect } from "chai";
 import { describe, it, beforeEach, afterEach } from "mocha";
-import { redactBrief, labelForDesignation, type RedactionContext } from "../src/utils/brief-redaction";
+import { redactBrief, redactionPeople, labelForDesignation, type RedactionContext } from "../src/utils/brief-redaction";
 import ClientRequestBriefSvc, { BRIEF_FALLBACK_AFTER_MS, FALLBACK_BRIEF_FINGERPRINT, FALLBACK_BRIEF_SUMMARY, briefFingerprint, parseBriefReply, ukDay, urgencyFor } from "../src/services/client-request-brief.service";
 import CaseAreaRepo from "../src/repositories/case-area.repository";
 import ClientRequestRepo from "../src/repositories/client-request.repository";
@@ -21,6 +21,11 @@ const ctx: RedactionContext = {
   ],
   documentNames: ["Employment contract 2023.pdf", "Payslips Jan-Aug.pdf"],
 };
+
+it("anonymises using the corrected role even when the original form says opposing party", () => {
+  const people = redactionPeople([{ name: "Morgan Lane", designation: "Opposing party" }], [{ name: "Morgan Lane", kind: "client" }], "a person");
+  expect(redactBrief("Morgan Lane wants the deposit returned.", { people, documentNames: [] })).to.equal("the client wants the deposit returned.");
+});
 
 describe("Anonymised case brief", () => {
   describe("redactBrief", () => {
@@ -277,6 +282,20 @@ describe("Anonymised case brief", () => {
       await ClientRequestBriefSvc.generate("req-1");
       await ClientRequestBriefSvc.current("req-1");
       expect(aiCalls).to.equal(1);
+    });
+
+    it("withdraws an open brief after the same document is re-extracted, including when the rewrite fails", async () => {
+      source.case.documents[0].extractionRevision = "receipt-v1";
+      aiReply = JSON.stringify({ summary: "The receipt total was £137.", urgency: "ROUTINE", knownDeadline: null });
+      await ClientRequestBriefSvc.generate("req-1");
+      expect((await ClientRequestBriefSvc.current("req-1", false))?.summary).to.equal("The receipt total was £137.");
+      source.case.documents[0].extractionRevision = "receipt-v2";
+      aiReply = new Error("Reader unavailable");
+      expect(await ClientRequestBriefSvc.current("req-1", false)).to.be.null;
+      expect(aiCalls).to.equal(1);
+      const current = await ClientRequestBriefSvc.current("req-1");
+      expect(current?.summary).to.equal(FALLBACK_BRIEF_SUMMARY);
+      expect(aiCalls).to.equal(2);
     });
 
     it("writes it again when the case changes before a lawyer claims it", async () => {

@@ -3,7 +3,7 @@ import { maxPlanTrialDays } from "../constants/plan-trial.constants";
 import { LAWYER_REJECTION_REASONS } from "../services/lawyer-verification.service";
 import { LAWYER_VERIFICATION_STATUSES, UK_JURISDICTIONS } from "../types/client-handoff";
 import { LAWYER_COUNTRIES } from "../constants/lawyer-application.constants";
-import { LAWYER_INVITE_MAX_TRIAL_DAYS, LAWYER_INVITE_TRIAL_DAYS, LAWYER_INVITE_VIEW_STATUSES } from "../constants/lawyer-invite.constants";
+import { LAWYER_INVITE_BULK_MAX, LAWYER_INVITE_MAX_TRIAL_DAYS, LAWYER_INVITE_TRIAL_DAYS, LAWYER_INVITE_VIEW_STATUSES } from "../constants/lawyer-invite.constants";
 import { TENANT_CODES } from "../types/tenant-code";
 import { PLAN_CURRENCY_CODES } from "../constants/payment-plan.constants";
 
@@ -68,6 +68,15 @@ export const createLawyerInviteSchema = Joi.object({
   note: Joi.string().trim().max(1000).allow("").optional(),
 });
 
+// Several addresses at once: each is checked on its own (LawyerInviteSvc.createMany), so one bad
+// address is reported, not a reason to refuse the rest.
+export const bulkLawyerInviteSchema = Joi.object({
+  emails: Joi.array().items(Joi.string().trim().max(254)).min(1).max(LAWYER_INVITE_BULK_MAX).required(),
+  site: Joi.string().valid(...LAWYER_COUNTRIES).optional(),
+  trialDays: lawyerInviteTrialDays.default(LAWYER_INVITE_TRIAL_DAYS),
+  note: Joi.string().trim().max(1000).allow("").optional(),
+});
+
 export const resendLawyerInviteSchema = Joi.object({
   trialDays: lawyerInviteTrialDays.optional(),
 });
@@ -117,9 +126,11 @@ export const updateTenantSettingsSchema = Joi.object({
   // How much of the site's currency buys $1 of AI usage on a top-up (won on KR). AccountTopUpPricingSvc
   // checks the range and refuses it on a US-dollar site.
   accountTopUpRate: Joi.number().positive().optional(),
+  // The "Allow big videos" button (TenantSettingSvc.setAllowBigVideos).
+  allowBigVideos: Joi.boolean().strict().optional(),
 })
   .and("accountTopUpFeeType", "accountTopUpFeeAmount")
-  .or("autoApproveSignups", "accountTopUpFeeType", "accountTopUpRate", "planTrialDays");
+  .or("autoApproveSignups", "accountTopUpFeeType", "accountTopUpRate", "planTrialDays", "allowBigVideos");
 
 export const createPaymentPlanSchema = Joi.object({
   defaultAiModel: Joi.string().max(80).allow(null).optional(),

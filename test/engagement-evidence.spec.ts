@@ -451,4 +451,26 @@ describe("versioned engagement evidence", function () {
       }
     }
   });
+
+  it("answers engaged: false, not 404, for an open matter with no client, and 404 for one the lawyer can't open (#1211)", async () => {
+    const ownId = randomUUID();
+    const copyId = randomUUID();
+    const studioOf = (id: string) => `/api/my-cases/${id}/studio-evidence`;
+    await prisma.case.createMany({ data: [
+      { id: ownId, caseName: "Lawyer-made matter", userId: lawyerId, caseAreas: [] },
+      { id: copyId, caseName: "Portfolio copy", userId: lawyerId, copiedFromCaseId: matterId, caseAreas: [] },
+    ] });
+    try {
+      for (const id of [ownId, copyId]) {
+        const empty = await request(app).get(studioOf(id)).set(lawyerAuth(lawyerId)).expect(200).expect("Cache-Control", "private, no-store");
+        expect(empty.body).to.deep.equal({ items: [], nextCursor: null, engaged: false });
+        await request(app).get(studioOf(id)).set(lawyerAuth(otherLawyerId)).expect(404);
+        // A client account never reaches the lawyer routers (requireLawyer).
+        await request(app).get(studioOf(id)).set(clientHeaders).expect(403);
+      }
+      await request(app).get(studioOf(randomUUID())).set(lawyerAuth(lawyerId)).expect(404);
+    } finally {
+      await prisma.case.deleteMany({ where: { id: { in: [ownId, copyId] } } });
+    }
+  });
 });

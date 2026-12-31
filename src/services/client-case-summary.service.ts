@@ -1,10 +1,10 @@
-import ClientCaseSvc, { type ClientWorkspace } from "./client-case.service";
+import type { ClientWorkspace } from "./client-case.service";
 import ClientIntakeSvc from "./client-intake.service";
 import SecurityAuditSvc from "./security-audit.service";
-import DocumentRepo from "../repositories/document.repository";
+import CaseAreaSvc from "./case-area.service";
 import type { ExportFileSource } from "./data-export.service";
 import { getObjectStream } from "../utils/s3";
-import { firmScope } from "../utils/workspace";
+import { languageOf } from "../utils/client-questions-plan";
 import HttpError from "../utils/http-error";
 import { buildCaseSummaryDocument, caseSummaryFilename, type SummaryLang } from "../utils/client-case-summary-document";
 import { renderCaseSummaryToPdf } from "../utils/client-case-summary-pdf-renderer";
@@ -17,7 +17,7 @@ const s3FileSource: ExportFileSource = { open: getObjectStream };
  * The client's "Download case summary" (ilovelawyer-client#137): GET /api/client/cases/:caseId/export.
  *
  * Built at download time from the stored intake — ClientIntakeSvc.get is a plain read, so this never
- * starts an AI run and never spends credits. Sent straight back rather than stored: unlike the
+ * starts an AI run. Sent straight back rather than stored: unlike the
  * lawyer's Case Brief (CaseBriefExportSvc) there is no preview or history to serve it again, and a
  * stored copy would be one more file of the client's to find and delete with their account.
  *
@@ -25,31 +25,38 @@ const s3FileSource: ExportFileSource = { open: getObjectStream };
  * account never gets this far (requireClientAccount).
  */
 export default class ClientCaseSummarySvc {
-  static async exportPdf(workspace: ClientWorkspace, userId: string, caseId: string, lang: SummaryLang): Promise<{ buffer: Buffer; filename: string }> {
-    const found = await ClientCaseSvc.get(workspace, caseId);
-    const intake = await ClientIntakeSvc.get(workspace, caseId);
-
-    // Same rule as the client app's summaryAvailability: a run in flight would date the file the
-    // moment it saved, and with nothing saved there's nothing to summarise.
+  private static async snapshot(workspace: ClientWorkspace, caseId: string, lang: SummaryLang | "story", includeFiles = false) {
+    const { source, intake } = await ClientIntakeSvc.getWithSource(workspace, caseId, includeFiles);
     if (intake.status === "RUNNING") {
       throw new HttpError("Your overview is still being prepared. Try again in a moment.", 409, "INTAKE_RUNNING");
+    }
+    if (intake.status === "FAILED") {
+      throw new HttpError("The overview could not be rebuilt. Refresh it before downloading.", 409, "INTAKE_FAILED");
     }
     if (!intake.generatedAt) {
       throw new HttpError("There's nothing to put in a case summary yet. Tell us about your case in the chat first.", 409, "INTAKE_EMPTY");
     }
-
+    if (intake.status !== "READY") {
+      throw new HttpError("Your case has changed. Refresh the overview before downloading.", 409, "INTAKE_STALE");
+    }
+    const areas = await CaseAreaSvc.refsOf(CaseAreaSvc.clientPicks(source), workspace.tenantCode);
     const summary = buildCaseSummaryDocument({
-      title: found.title,
-      areas: found.areas.map((a) => a.name),
-      ukJurisdiction: found.ukJurisdiction,
-      outsideUk: found.outsideUk,
-      where: found.where,
-      notes: found.notes,
-      documentNames: found.documents.map((d) => d.name),
+      title: source.caseName,
+      areas: areas.map(a => a.name),
+      ukJurisdiction: source.ukJurisdiction,
+      outsideUk: source.outsideUk,
+      where: source.jurisdiction ?? "",
+      notes: source.notes ?? "",
+      documentNames: source.documents.map(d => d.name),
       intake,
       tenantCode: workspace.tenantCode,
-      lang,
+      lang: lang === "story" ? intake.storyLanguage ?? languageOf(intake.summary ?? source.notes ?? "", workspace.tenantCode) : lang,
     });
+    return { summary, intake, documents: source.documents };
+  }
+
+  static async exportPdf(workspace: ClientWorkspace, userId: string, caseId: string, lang: SummaryLang | "story"): Promise<{ buffer: Buffer; filename: string }> {
+    const { summary, intake } = await ClientCaseSummarySvc.snapshot(workspace, caseId, lang);
     const buffer = await renderCaseSummaryToPdf(summary);
 
     await SecurityAuditSvc.record({
@@ -58,10 +65,10 @@ export default class ClientCaseSummarySvc {
       targetType: "case",
       targetId: caseId,
       caseId,
-      payload: { format: "pdf", lang, intakeStatus: intake.status, bytes: buffer.length },
+      payload: { format: "pdf", lang: summary.lang, intakeStatus: intake.status, bytes: buffer.length },
     });
 
-    return { buffer, filename: caseSummaryFilename(found.title, new Date(), workspace.tenantCode) };
+    return { buffer, filename: caseSummaryFilename(summary.title, new Date(), workspace.tenantCode) };
   }
 
   /** The same case summary PDF plus every file the client uploaded to the case, as a streamed ZIP
@@ -74,36 +81,14 @@ export default class ClientCaseSummarySvc {
     workspace: ClientWorkspace,
     userId: string,
     caseId: string,
-    lang: SummaryLang,
+    lang: SummaryLang | "story",
     sink: ZipSink,
     files: ExportFileSource = s3FileSource,
     onFilename?: (filename: string) => void,
   ): Promise<{ filename: string; filesIncluded: number; filesSkipped: number }> {
-    const found = await ClientCaseSvc.get(workspace, caseId);
-    const intake = await ClientIntakeSvc.get(workspace, caseId);
-
-    if (intake.status === "RUNNING") {
-      throw new HttpError("Your overview is still being prepared. Try again in a moment.", 409, "INTAKE_RUNNING");
-    }
-    if (!intake.generatedAt) {
-      throw new HttpError("There's nothing to put in a case summary yet. Tell us about your case in the chat first.", 409, "INTAKE_EMPTY");
-    }
-
-    const filename = caseBundleFilename(found.title, new Date(), workspace.tenantCode);
+    const { summary, intake, documents } = await ClientCaseSummarySvc.snapshot(workspace, caseId, lang, true);
+    const filename = caseBundleFilename(summary.title, new Date(), workspace.tenantCode);
     onFilename?.(filename);
-
-    const summary = buildCaseSummaryDocument({
-      title: found.title,
-      areas: found.areas.map((a) => a.name),
-      ukJurisdiction: found.ukJurisdiction,
-      outsideUk: found.outsideUk,
-      where: found.where,
-      notes: found.notes,
-      documentNames: found.documents.map((d) => d.name),
-      intake,
-      tenantCode: workspace.tenantCode,
-      lang,
-    });
     const pdfBuffer = await renderCaseSummaryToPdf(summary);
 
     const zip = new ZipWriter(sink);
@@ -111,7 +96,6 @@ export default class ClientCaseSummarySvc {
 
     let filesIncluded = 0;
     let filesSkipped = 0;
-    const documents = await DocumentRepo.listByCase(firmScope(workspace.id), caseId, "ACTIVE");
     for (const doc of documents) {
       const s3Key = doc.file?.s3Key;
       if (!s3Key) {
@@ -139,7 +123,7 @@ export default class ClientCaseSummarySvc {
       targetType: "case",
       targetId: caseId,
       caseId,
-      payload: { format: "zip", lang, intakeStatus: intake.status, filesIncluded, filesSkipped },
+      payload: { format: "zip", lang: summary.lang, intakeStatus: intake.status, filesIncluded, filesSkipped },
     });
 
     return { filename, filesIncluded, filesSkipped };

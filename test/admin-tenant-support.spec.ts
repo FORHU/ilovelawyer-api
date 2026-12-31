@@ -15,7 +15,7 @@ describe("Admin tenant support and model routing", () => {
   const tickets = { KR: randomUUID(), PH: randomUUID(), UK: randomUUID() };
   const path = (site: string) => `/api/admin/tenants/${site}`;
   const siteOrigin = (site: string) => `https://${site.toLowerCase()}-client.ilovelawyer.com`;
-  const testedPersonas = ["auto", "intake_kr", "intake", "legal_kr", "legal", "legal_uk"];
+  const testedPersonas = ["auto", "intake_ph", "intake_kr", "intake", "legal_kr", "legal", "legal_uk"];
   let previousOverrides: Awaited<ReturnType<typeof prisma.tenantPersonaRoutingOverride.findMany>>;
 
   before(async () => {
@@ -66,7 +66,8 @@ describe("Admin tenant support and model routing", () => {
   });
 
   it("allows a different pin for each market's intake persona and keeps auto out of the picker", async () => {
-    const intakePersonaBySite = { KR: "intake_kr", PH: "intake", UK: "intake" };
+    const pins = { KR: "gpt-5.6-luna", PH: "gpt-6-luna", UK: "gpt-6-astra" };
+    const intakePersonaBySite = { KR: "intake_kr", PH: "intake_ph", UK: "intake" };
     // An old admin-created row must not turn the untagged fallback back into a visible,
     // editable persona after the picker stopped offering it.
     await prisma.tenantPersonaRoutingOverride.upsert({
@@ -76,11 +77,11 @@ describe("Admin tenant support and model routing", () => {
     });
     for (const site of sites) {
       await request(app).patch(`${path(site)}/persona-routing/${intakePersonaBySite[site]}`).set(auth)
-        .send({ routingMode: "MANUAL", manualPinnedModel: `test-${site}` }).expect(200);
+        .send({ routingMode: "MANUAL", manualPinnedModel: pins[site] }).expect(200);
     }
     for (const site of sites) {
       const { body } = await request(app).get(`${path(site)}/persona-routing`).set(auth).expect(200);
-      expect(body.overrides.find((r: { persona: string }) => r.persona === intakePersonaBySite[site]).manualPinnedModel).to.equal(`test-${site}`);
+      expect(body.overrides.find((r: { persona: string }) => r.persona === intakePersonaBySite[site]).manualPinnedModel).to.equal(pins[site]);
       expect(body.availablePersonas).to.include(intakePersonaBySite[site]);
       // "auto" is the generic untagged-chat fallback, not a real tenant-specific persona --
       // it must not be offered as an override target, and a write to it is rejected.

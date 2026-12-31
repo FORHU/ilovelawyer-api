@@ -13,6 +13,7 @@ import DocumentRepo from "../src/repositories/document.repository";
 import EvidenceIntelligenceSvc from "../src/services/evidence-intelligence.service";
 import CaseStrategySvc from "../src/services/case-strategy.service";
 import CaseFindingAiSvc from "../src/services/case-finding-ai.service";
+import CaseAuthorityAiSvc from "../src/services/case-authority-ai.service";
 import CaseOutlookAiSvc from "../src/services/case-outlook-ai.service";
 import CaseMindMapSvc from "../src/services/case-mind-map.service";
 import DamagesExtractSvc from "../src/services/damages-extract.service";
@@ -79,7 +80,7 @@ describe("Analysis refresh — waves of side-by-side steps", () => {
     };
   }
   const WAVE_1 = ["contradictions", "strategy", "findings", "witnessExtract", "damagesExtract", "reconstruction", "reconstructionEvents", "missingEvidence"];
-  const WAVE_2 = ["reconstructionScenes", "outlook", "damagesRerate", "witnessScore", "theory", "mindMap"];
+  const WAVE_2 = ["reconstructionScenes", "outlook", "damagesRerate", "witnessScore", "theory", "lawPrecedent", "mindMap"];
   const started = () => events.filter((e) => e.startsWith("start:")).map((e) => e.slice(6));
 
   beforeEach(() => {
@@ -106,6 +107,7 @@ describe("Analysis refresh — waves of side-by-side steps", () => {
       [DamagesExtractSvc, "refreshStep", step("damagesRerate", { heads: 0 })],
       [WitnessScoringSvc, "scoreFromDocuments", step("witnessScore", { skipped: false })],
       [CaseTheorySvc, "refreshAiDraft", step("theory", { skipped: false })],
+      [CaseAuthorityAiSvc, "suggestForGrounds", step("lawPrecedent", "saved")],
       [CaseMindMapSvc, "generateFromDocuments", step("mindMap", { skipped: null, map: null })],
       [RedTeamSvc, "generateFromDocuments", step("redTeam", { skipped: false })],
       [AudioOverviewSvc, "generateForCase", step("audioOverview", { skipped: false, id: "ao-1" })],
@@ -139,8 +141,8 @@ describe("Analysis refresh — waves of side-by-side steps", () => {
     await CaseRefreshSvc.runQueued("case-1", "user-1", "post-extraction");
     const order = started();
     expect(order.slice(0, 8)).to.have.members(WAVE_1);
-    expect(order.slice(8, 14)).to.have.members(WAVE_2);
-    expect(order.slice(14)).to.have.members(["redTeam", "audioOverview"]);
+    expect(order.slice(8, 15)).to.have.members(WAVE_2);
+    expect(order.slice(15)).to.have.members(["redTeam", "audioOverview"]);
   });
 
   it("starts a wave's steps together, and the next wave only once the slowest of them has finished", async () => {

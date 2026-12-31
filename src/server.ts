@@ -22,6 +22,7 @@ import TrialGuestPurgeQueue from "./queues/trial-guest-purge.queue";
 import ClientRequestSweepQueue from "./queues/client-request-sweep.queue";
 import SupportTicketSweepQueue from "./queues/support-ticket-sweep.queue";
 import PlanTrialSweepQueue from "./queues/plan-trial-sweep.queue";
+import VideoAnalysisQueue from "./queues/video-analysis.queue";
 
 import { DOCUMENT_EXTRACTION_IN_API, FREE_CREDIT_USD, PORT } from "./config";
 import logger from "./utils/logger";
@@ -30,6 +31,7 @@ import { confidenceViewEnabled } from "./utils/message-confidence";
 import { verifyDocumentBucketRegion } from "./utils/s3";
 import LlmUsageSvc from "./services/llm-usage.service";
 import EngagementEvidenceSvc from "./services/engagement-evidence.service";
+import PushSvc from "./services/push.service";
 
 void verifyDocumentBucketRegion();
 
@@ -38,6 +40,9 @@ LlmUsageSvc.registerJevRecorder();
 
 // Off when a separate extraction worker consumes the queue instead (see DOCUMENT_EXTRACTION_IN_API).
 if (DOCUMENT_EXTRACTION_IN_API) DocumentExtractionQueue.start();
+// Video analysis on gpt-6.3-astra, wherever extraction runs; off when VIDEO_ANALYSIS_QUEUE_URL is
+// unset (see VideoAnalysisQueue). It holds no video on disk: MediaConvert cuts the segments in S3.
+if (DOCUMENT_EXTRACTION_IN_API) VideoAnalysisQueue.start();
 let processingSharedEvidence = false;
 setInterval(() => {
   if (processingSharedEvidence) return;
@@ -75,6 +80,9 @@ ClientRequestSweepQueue.start();
 SupportTicketSweepQueue.start();
 PlanTrialSweepQueue.start();
 DictationSweepQueue.start();
+
+// A deploy that changed a client privacy notice revision tells that market's phones (best effort).
+void PushSvc.announcePrivacyRevisions();
 
 if (FREE_CREDIT_USD === null) logger.error("FREE_CREDIT_USD is not set: new accounts get no free AI credit and are not limited");
 

@@ -1,25 +1,29 @@
-import { assertCaseRefreshCurrent } from "./case-refresh-write";
+import { assertCaseRefreshCurrent, caseRefreshInputs } from "./case-refresh-write";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import { RefreshProgress } from "../types/case-refresh";
 import { refreshCorpus } from "../utils/case-refresh-progress";
 import { isJobStale } from "../utils/ai-generation-lock.utils";
 import ConsentSvc from "./consent.service";
 import CaseChangeRun from "./case-change-run.service";
-import { diffFindings } from "../utils/case-change-delta";
+import { diffFindings, diffLawPrecedent } from "../utils/case-change-delta";
+import CaseChangeReads from "./case-change-reads";
 import CaseAccess from "../utils/case-access";
 import DocumentRepo from "../repositories/document.repository";
 import CaseFindingRepo from "../repositories/case-finding.repository";
 import CaseRepo from "../repositories/case.repository";
 import AiGenerationJobRepo from "../repositories/ai-generation-job.repository";
+import { FindingCategory } from "@prisma/client";
 import { FINDINGS_FORMAT_VERSION } from "../constants";
 import HttpError from "../utils/http-error";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { getCaseFindingPromptBuilder } from "../legal/prompt-registry";
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
-import { extractCaseFindings } from "../utils/case-finding-parse";
+import { readCaseFindings } from "../utils/case-finding-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
+import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import FindingJevSvc from "./finding-jev.service";
+import CaseAuthorityAiSvc from "./case-authority-ai.service";
 import logger from "../utils/logger";
 
 // A findings run that failed this recently isn't retried on open — a case whose documents keep
@@ -137,6 +141,10 @@ export default class CaseFindingAiSvc {
         () => CaseFindingRepo.list(caseId),
         () => CaseFindingAiSvc.generateFromDocumentsInner(caseId, category),
         (before, after) => diffFindings(before, after, category),
+        // Legal Issues' Regenerate also redoes Law & Precedent, so the summary names its authorities too.
+        category === "LEGAL_ISSUE"
+          ? { pane: "lawPrecedent", read: () => CaseChangeReads.lawPrecedent(caseId), diff: diffLawPrecedent }
+          : undefined,
       ),
     );
   }
@@ -170,20 +178,15 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     // than callChatWonderRest's 90s limit, which sits just under Cloudflare's ~100s edge timeout
     // in front of Chat Wonder — the run failed and the case kept its old findings. Same fix as
     // CaseReconstructionSvc's narrative and RedTeamSvc.generate.
-    const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds };
+    const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseFindings", caseId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch {
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { grounding, tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     const text = String(result.content || "");
-    const parsed = extractCaseFindings(text);
+    const { findings: parsed, problems: allProblems } = readCaseFindings(text);
+    // A panel's run only asked for its own block; the others may be left out.
+    const problems = only ? allProblems.filter((p) => p.category === only) : allProblems;
     logger.info("Chat Wonder case finding reply", {
       caseId,
       readyCount: ready.length,
@@ -191,8 +194,14 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       factChunkCount: pack.factCount,
       replyChars: text.length,
       findingCount: parsed?.length ?? null,
+      // Why a category couldn't be read: no block, not a JSON array, or rows without a usable
+      // label (with the first row's field names). Structure only, never the case's text.
+      ...(problems.length && { unreadable: problems }),
     });
 
+    // A block the model wrote but that can't be read is not "nothing found": replacing the panel's
+    // rows with nothing would empty it with no error (seen on Legal Issues, Dec 30).
+    if (only && problems.length) throw new HttpError("Chat Wonder returned no usable findings", 502);
     if (!parsed) {
       // A panel's Regenerate must report the failure; the background run just stays outdated (below).
       if (only) throw new HttpError("Chat Wonder returned no usable findings", 502);
@@ -204,11 +213,32 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     const rows = await FindingJevSvc.verifyParsed(caseId, batch);
     logger.info("Case findings verified", { caseId, only: only ?? null, jevChecked: rows.filter((r) => r.jev !== undefined).length });
     await assertCaseRefreshCurrent(caseId);
-    if (only) return CaseFindingRepo.replaceAiFindings(caseId, rows, only);
+    if (only) {
+      const saved = await CaseFindingRepo.replaceAiFindings(caseId, rows, only);
+      // Law & Precedent's authorities are pinned to the legal issues, so they follow them. The
+      // Legal Issues pane's own Regenerate is a request for new output, so it always redoes them.
+      if (only === "LEGAL_ISSUE") await CaseAuthorityAiSvc.suggestForGrounds(caseId, { force: true });
+      return saved;
+    }
+    if (problems.length) {
+      // Keep each unreadable category's saved rows and replace only the categories that were read.
+      // The case stays outdated, so the next load (after OUTDATED_RETRY_AFTER_MS) tries again.
+      const unreadable = new Set(problems.map((p) => p.category));
+      for (const category of Object.values(FindingCategory)) {
+        if (unreadable.has(category)) continue;
+        await CaseFindingRepo.replaceAiFindings(caseId, rows.filter((r) => r.category === category), category);
+      }
+      if (!caseRefreshInputs.getStore()) await CaseAuthorityAiSvc.suggestForGrounds(caseId);
+      return CaseFindingRepo.list(caseId);
+    }
     const saved = await CaseFindingRepo.replaceAiFindings(caseId, rows);
     // Only a parsed, saved batch counts as current — an unparseable reply leaves the case outdated
     // so the next load (after OUTDATED_RETRY_AFTER_MS) tries again.
     await CaseRepo.setFindingsFormatVersion(caseId, FINDINGS_FORMAT_VERSION);
+    // Never throws, so a failed suggestion run leaves the findings saved and current. Inside a case
+    // refresh it is its own step (lawPrecedent), so the steps that wait on the findings don't also
+    // wait on this second model call.
+    if (!caseRefreshInputs.getStore()) await CaseAuthorityAiSvc.suggestForGrounds(caseId);
     return saved;
   }
 }

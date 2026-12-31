@@ -1,6 +1,7 @@
 import prisma from "../lib/prisma";
+import { assertCaseFilingReviewed } from "../services/client-filing-audit.service";
 import { IntakeMessageRole, IntakeMessageReplyStatus, type Prisma } from "@prisma/client";
-import { openIntakeMessage, openIntakeMessages, sealIntakeMessageContent, sealIntakePendingReply } from "../utils/intake-message-content";
+import { openIntakeMessage, openIntakeMessages, sealIntakeMessageContent, sealIntakePendingReply, sealIntakeSuggestions } from "../utils/intake-message-content";
 
 /** Stable 32-bit key for a case id, for the advisory lock below — same idiom as cron-lock.ts's
  * lockKey, duplicated rather than imported since that one hashes a job name, not a case id, and
@@ -18,12 +19,16 @@ function lockKeyFor(caseId: string): number {
  * checkpoint, cancellation) as its own, separate code — see intake-field-crypto.ts's doc comment
  * for why duplication here is deliberate, not an oversight. */
 export default class IntakeChatRepo {
-  static async listByCase(caseId: string, db: import("@prisma/client").Prisma.TransactionClient = prisma) {
+  static async listByCase(caseId: string, db: Prisma.TransactionClient = prisma, includeJobStatus = false) {
+    await assertCaseFilingReviewed(caseId, db);
     const rows = await db.intakeMessage.findMany({
       where: { caseId },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
-    return openIntakeMessages(rows);
+    return openIntakeMessages(rows).flatMap(row => {
+      if (row.role !== "user" || !row.replyStatus || row.replyStatus === "DONE") return [row];
+      return includeJobStatus ? [{ ...row, content: "", audioKey: null, documentIds: [], pendingReplyContent: null }] : [];
+    });
   }
 
   static async createMessage(
@@ -65,7 +70,7 @@ export default class IntakeChatRepo {
   /** A slow generation can only append to the transcript it read. Use the streaming composer's
    * case lock. An opening reply links to the client's already saved story. */
   static async appendConversation(tx: Prisma.TransactionClient, caseId: string, userId: string,
-    after: string | null, messageId: string, text: string | undefined, reply: string): Promise<boolean> {
+    after: string | null, messageId: string, text: string | undefined, reply: string, suggestions: string[] = []): Promise<boolean> {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockKeyFor(caseId)})`;
     const last = await tx.intakeMessage.findFirst({ where: { caseId, role: { in: ["user", "assistant"] } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, createdAt: true, replyStatus: true } });
@@ -75,23 +80,13 @@ export default class IntakeChatRepo {
       id: messageId, caseId, userId, role: "user", content: sealIntakeMessageContent(text), createdAt: new Date(at),
     } });
     await tx.intakeMessage.create({ data: { caseId, role: "assistant", parentMessageId: messageId,
-      content: sealIntakeMessageContent(reply), createdAt: new Date(at + 1) } });
+      content: sealIntakeMessageContent(reply), suggestions: sealIntakeSuggestions(suggestions), createdAt: new Date(at + 1) } });
     return true;
   }
 
-  /** True when this case's most recent intake turn is a user turn still awaiting its reply — the
-   * intake pipeline's own one-turn-at-a-time guard, same reasoning as ChatRepo.hasPendingTurn: one
-   * Chat Wonder session per case, two turns generating concurrently on it would silently orphan
-   * one of them. Not safe against two near-simultaneous callers both passing this check before
-   * either's insert lands — see createUserMessageIfNoPendingTurn below for the atomic version
-   * enqueueIntakeGeneration actually uses. */
+  /** A queued Interview may still be waiting while another entry point adds a filed turn. */
   static async hasPendingTurn(caseId: string): Promise<boolean> {
-    const last = await prisma.intakeMessage.findFirst({
-      where: { caseId },
-      orderBy: { createdAt: "desc" },
-      select: { role: true, replyStatus: true },
-    });
-    return last?.role === "user" && last.replyStatus === "PENDING";
+    return !!await prisma.intakeMessage.findFirst({ where: { caseId, role: "user", replyStatus: "PENDING" }, select: { id: true } });
   }
 
   /** The check-then-insert hasPendingTurn + createMessage would otherwise be, made atomic: a
@@ -109,12 +104,8 @@ export default class IntakeChatRepo {
   ) {
     return prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockKeyFor(caseId)})`;
-      const last = await tx.intakeMessage.findFirst({
-        where: { caseId },
-        orderBy: { createdAt: "desc" },
-        select: { role: true, replyStatus: true },
-      });
-      if (last?.role === "user" && last.replyStatus === "PENDING") return null;
+      const pending = await tx.intakeMessage.findFirst({ where: { caseId, role: "user", replyStatus: "PENDING" }, select: { id: true } });
+      if (pending) return null;
       const stored = await tx.intakeMessage.create({
         data: { caseId, role: "user", content: sealIntakeMessageContent(content), userId, documentIds: documentIds ?? [], replyStatus: "PENDING", audioKey },
       });
@@ -161,30 +152,22 @@ export default class IntakeChatRepo {
     return row ? openIntakeMessage(row) : row;
   }
 
-  /** Ends a turn that never got its full answer (Stop, or a failure) and gives the client back the
-   * credit it cost — PENDING -> CANCELLED/FAILED and the refund in ONE transaction, the status
-   * flip conditional on the turn still being PENDING. Whoever ends the turn first (Stop, the
-   * worker, the stale sweep) wins; everyone after gets false and refunds nothing, so a turn is
-   * refunded at most once. A KR case's turn cost nothing (ClientBillingSvc.chargesChatCredits), so
-   * nothing goes back. */
+  /** Ends a turn that never got its full answer (Stop, or a failure): PENDING -> CANCELLED/FAILED,
+   * conditional on the turn still being PENDING. Whoever ends the turn first (Stop, the worker, the
+   * stale sweep) wins; everyone after gets false. */
   static async endPendingTurn(messageId: string, caseId: string, status: "FAILED" | "CANCELLED"): Promise<boolean> {
     return prisma.$transaction(async (tx) => {
       const { count } = await tx.intakeMessage.updateMany({
         where: { id: messageId, caseId, role: "user", replyStatus: "PENDING" },
         data: { replyStatus: status, pendingReplyContent: null },
       });
-      if (count !== 1) return false;
-      await tx.case.updateMany({
-        where: { id: caseId, NOT: { organization: { is: { tenant: { is: { code: "KR" } } } } } },
-        data: { clientCredits: { increment: 1 } },
-      });
-      return true;
+      return count === 1;
     });
   }
 
   /** Saves the answer and marks its turn DONE in one transaction — only while the turn is still
-   * PENDING. Null when the turn was already stopped or failed (and refunded): that answer is
-   * dropped, so a late worker never delivers an answer the client got their credit back for. */
+   * PENDING. Null when the turn was already stopped or failed: that answer is dropped, so a late
+   * worker never delivers an answer to a turn that already ended. */
   static async completeTurn(parentMessageId: string, caseId: string, content: string, suggestions: string[] = []) {
     return prisma.$transaction(async (tx) => {
       const { count } = await tx.intakeMessage.updateMany({
@@ -193,7 +176,7 @@ export default class IntakeChatRepo {
       });
       if (count !== 1) return null;
       const stored = await tx.intakeMessage.create({
-        data: { caseId, role: "assistant", content: sealIntakeMessageContent(content), documentIds: [], parentMessageId, suggestions },
+        data: { caseId, role: "assistant", content: sealIntakeMessageContent(content), documentIds: [], parentMessageId, suggestions: sealIntakeSuggestions(suggestions) },
       });
       return openIntakeMessage(stored) ?? stored;
     });

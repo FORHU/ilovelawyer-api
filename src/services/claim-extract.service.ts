@@ -1,4 +1,5 @@
 import { krAnalysisLocale } from "../legal/kr/prompts/output-language";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 import CaseAccess from "../utils/case-access";
 import CaseRepo from "../repositories/case.repository";
 import DocumentRepo from "../repositories/document.repository";
@@ -8,7 +9,6 @@ import OrganizationRepo from "../repositories/organization.repository";
 import AiGenerationLockSvc from "./ai-generation-lock.service";
 import CaseGraphSvc from "./case-graph.service";
 import { getClaimExtractPromptBuilder } from "../legal/prompt-registry";
-import { getChatWonderSessionId, streamChatWonderMessage } from "../utils/chatWonder";
 import { newTraceRun } from "./trace-collector.service";
 import { claimTitleKey, extractClaims } from "../utils/claim-extract-parse";
 import HttpError from "../utils/http-error";
@@ -66,14 +66,7 @@ export default class ClaimExtractSvc {
     // Streaming WS path, not the blocking REST call — same reason as RedTeamSvc (Cloudflare 524).
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("claimExtract", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch {
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, undefined, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, { tenantCode, replyLanguage }, { skipLegalVerify: true, trace });
 
     // Quotes are checked against the full text, not the clipped prompt copy — see WitnessExtractSvc.
     const found = extractClaims(result.content, fullTexts);

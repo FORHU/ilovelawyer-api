@@ -38,10 +38,12 @@ describe("one-shot Chat Wonder calls skip the legal-answer flow", () => {
   for (const name of STRUCTURED_CALL_SERVICES) {
     it(`${name}: every streamChatWonderMessage call sends skipLegalVerify`, () => {
       const source = fs.readFileSync(path.join(__dirname, "..", "src", "services", `${name}.service.ts`), "utf8");
+      // Most panes call through streamPaneTurn (utils/chat-wonder-call.ts), which passes its options on unchanged.
       const starts: number[] = [];
-      for (let i = source.indexOf("streamChatWonderMessage("); i !== -1; i = source.indexOf("streamChatWonderMessage(", i + 1)) {
-        starts.push(i);
+      for (const call of ["streamChatWonderMessage(", "streamPaneTurn("]) {
+        for (let i = source.indexOf(call); i !== -1; i = source.indexOf(call, i + 1)) starts.push(i);
       }
+      starts.sort((a, b) => a - b);
       expect(starts.length, `${name} makes no streamChatWonderMessage call`).to.be.greaterThan(0);
       starts.forEach((start, n) => {
         const end = Math.min(start + CALL_WINDOW, starts[n + 1] ?? Infinity);

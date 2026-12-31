@@ -11,7 +11,7 @@
  * suite uses for repositories/services.
  */
 import { expect } from "chai";
-import { describe, it, afterEach } from "mocha";
+import { describe, it, beforeEach, afterEach } from "mocha";
 import prisma from "../src/lib/prisma";
 import CaseFindingRepo from "../src/repositories/case-finding.repository";
 import ProceduralDeadlineRepo from "../src/repositories/procedural-deadline.repository";
@@ -26,7 +26,18 @@ describe("CaseFindingRepo.replaceAiFindings", () => {
     nodeDeleteMany: prisma.caseGraphNode.deleteMany,
     nodeCreateMany: prisma.caseGraphNode.createMany,
     procedureUpdateMany: prisma.procedureItem.updateMany,
+    authorityFindMany: prisma.caseAuthority.findMany,
+    authorityUpdateMany: prisma.caseAuthority.updateMany,
   };
+  // Law & Precedent authorities pinned to a stale finding, which follow it to its new id.
+  let pinnedAuthorities: { id: string; findingId: string }[];
+  let movedAuthorities: any[];
+  beforeEach(() => {
+    pinnedAuthorities = [];
+    movedAuthorities = [];
+    (prisma.caseAuthority as any).findMany = async () => pinnedAuthorities;
+    (prisma.caseAuthority as any).updateMany = async (args: any) => (movedAuthorities.push(args), { count: args.where.id.in.length });
+  });
 
   afterEach(() => {
     (prisma as any).$transaction = originals.transaction;
@@ -36,6 +47,8 @@ describe("CaseFindingRepo.replaceAiFindings", () => {
     (prisma.caseGraphNode as any).deleteMany = originals.nodeDeleteMany;
     (prisma.caseGraphNode as any).createMany = originals.nodeCreateMany;
     (prisma.procedureItem as any).updateMany = originals.procedureUpdateMany;
+    (prisma.caseAuthority as any).findMany = originals.authorityFindMany;
+    (prisma.caseAuthority as any).updateMany = originals.authorityUpdateMany;
   });
 
   // replaceAiFindings makes two lookups before list(): the stale AI rows to replace (selects id,
@@ -175,6 +188,28 @@ describe("CaseFindingRepo.replaceAiFindings", () => {
     expect(moved).to.deep.equal([
       { where: { caseId: "case-1", sourceKind: "FINDING", sourceId: "ai-old-1" }, data: { sourceId: "new-0" } },
     ]);
+  });
+
+  // A refresh that finds the same legal issue again keeps Law & Precedent's authorities on it, so a
+  // run with unchanged issues need not suggest them again (CaseAuthorityAiSvc).
+  it("moves a Law & Precedent authority onto the regenerated copy of its legal issue", async () => {
+    (prisma as any).$transaction = async (fn: any) => fn(prisma);
+    (prisma.caseFinding as any).deleteMany = async () => ({ count: 2 });
+    (prisma.caseFinding as any).createManyAndReturn = async (args: any) =>
+      args.data.map((d: any, i: number) => ({ id: `new-${i}`, category: d.category, label: d.label }));
+    stubFindMany(["ai-old-1", "ai-old-2"], [], [
+      { id: "ai-old-1", category: "LEGAL_ISSUE", label: "Unprotected tenancy deposit" },
+      { id: "ai-old-2", category: "LEGAL_ISSUE", label: "Dropped in this refresh" },
+    ]);
+    stubNodes();
+    stubProcedureItems();
+    pinnedAuthorities = [{ id: "auth-1", findingId: "ai-old-1" }, { id: "auth-2", findingId: "ai-old-2" }];
+
+    await CaseFindingRepo.replaceAiFindings("case-1", [
+      { category: "LEGAL_ISSUE", label: "Unprotected tenancy deposit", sourceLabel: null },
+    ]);
+
+    expect(movedAuthorities).to.deep.equal([{ where: { id: { in: ["auth-1"] } }, data: { findingId: "new-0" } }]);
   });
 });
 

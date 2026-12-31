@@ -2,28 +2,32 @@ import { maskResidentNumbers } from "../utils/kr-resident-number";
 import { DocumentFailureReason, Prisma, RagStatus } from "@prisma/client";
 import prisma from "../lib/prisma";
 import { emitToUser, type DocumentSocketEvent, type DocumentSocketPayload } from "../lib/socket";
+import { bumpCaseSnapshotSoon } from "../utils/case-snapshot-cache";
 import DocumentRepo from "../repositories/document.repository";
 import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import OrganizationRepo from "../repositories/organization.repository";
-import { downloadObjectToTempFile } from "../utils/s3";
+import { deleteFromS3, downloadObjectToTempFile, s3UriForKey } from "../utils/s3";
 import { extractPagesFromFile, isImageDocument, type ExtractedPage } from "../utils/document-text-extraction";
 import { TRANSCRIBE_JOB_FAILED, transcribeS3Media } from "./transcription.service";
-import { MEDIA_DOCUMENT_EXTENSIONS, MEDIA_DOCUMENT_MIME_TYPES } from "../constants";
+import { MEDIA_DOCUMENT_EXTENSIONS, MEDIA_DOCUMENT_MIME_TYPES, VIDEO_AUDIO_EXTRACT_EXTENSIONS, VIDEO_AUDIO_PULL_MAX_MS } from "../constants";
+import { probeS3Video } from "../utils/video-split";
+import { audioJobSettings, createMediaConvertJob, getMediaConvertJob, isMediaConvertConfigured, requestTokenFor } from "../lib/mediaconvert";
+import VideoAnalysisSvc, { isVideoDocument } from "./video-analysis.service";
+import VideoAnalysisRepo from "../repositories/video-analysis.repository";
+import { isRecording, RECORDING_LANGUAGES, RECORDINGS_CATEGORY } from "../utils/recording";
+import { isTenantCode } from "../types/tenant-code";
 import { chunkPages, resolveChunkingProfile } from "../utils/chunking";
-import { embedTexts, isRateLimit } from "../utils/embedding";
+import { isEmbeddingUnavailable, isRateLimit } from "../utils/embedding";
+import { embedTextsOrDefer } from "../utils/embedding-defer";
 import { categorizeDocument, describeImage, extractEvidenceFacts } from "../utils/chatWonder";
+import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import FolderSvc from "./folder.service";
 import { VISION_FALLBACK_MAX_BYTES } from "../utils/ocr";
 import logger from "../utils/logger";
 import LlmUsageSvc from "./llm-usage.service";
 import ConsentSvc from "./consent.service";
-
-/** mp3/mp4 evidence — transcribed via AWS Transcribe rather than text-extracted. */
-function isMediaDocument(mimeType?: string | null, filename?: string): boolean {
-  if (mimeType && MEDIA_DOCUMENT_MIME_TYPES.includes(mimeType)) return true;
-  const ext = filename?.split(".").pop()?.toLowerCase();
-  return !!ext && MEDIA_DOCUMENT_EXTENSIONS.includes(ext);
-}
+import GraphifyEventsSvc from "./graphify-events.service";
+import ClientJobNoticesSvc from "./client-job-notices.service";
 
 /**
  * Transcribes mp3/mp4 evidence. Music, sound effects and silent screen recordings complete
@@ -43,8 +47,72 @@ export function failureReasonOf(err: unknown, stage: "read" | "transcribe"): Doc
   return "CORRUPTED";
 }
 
-async function transcribeMedia(s3Key: string, documentId: string, filename: string): Promise<string> {
-  const transcript = (await transcribeS3Media(s3Key, `document-${documentId}`)).trim();
+/** mov, avi and mkv: AWS Transcribe doesn't take these containers, so AWS Elemental MediaConvert
+ * pulls their audio track out to M4A in S3, next to the upload, for the job to read; it is
+ * removed after. Nothing is downloaded: the track is found from the file's header in S3, and
+ * MediaConvert reads and writes S3 itself. A file with no audio track has no transcript to make.
+ * Returns null for any other file. */
+export async function transcribeExtractedAudio(
+  s3Key: string,
+  documentId: string,
+  filename: string,
+  languageOptions?: string[],
+  onTimed?: (timed: string) => void,
+): Promise<string | null> {
+  const ext = filename.split(".").pop()?.toLowerCase() ?? "";
+  if (!VIDEO_AUDIO_EXTRACT_EXTENSIONS.includes(ext)) return null;
+  if (!isMediaConvertConfigured()) {
+    // Our setup, not the file: PROCESSING_FAILED (failureReasonOf), so the client isn't told it's broken.
+    throw Object.assign(new Error(`MEDIACONVERT_ROLE_ARN is not set, so the audio of a .${ext} file can't be pulled out for transcription`), { code: "EMEDIACONVERT" });
+  }
+  const probe = await probeS3Video(s3Key);
+  if (!probe.hasAudio) return `[Video file "${filename}" has no audio track, so there is no transcript to index.]`;
+
+  // Named from the file's ETag, not the time: a retry of the same pull gets MediaConvert's earlier
+  // job back (same request token), and that job wrote to this same key.
+  const version = requestTokenFor(`${documentId}:audio:${probe.etag ?? s3Key}`).slice(0, 16);
+  const audioBase = `transcribe-audio/${documentId}-${version}`;
+  const audioKey = `${audioBase}.m4a`;
+  const jobId = await createMediaConvertJob(audioJobSettings(s3UriForKey(s3Key), s3UriForKey(audioBase)), `${documentId}:audio:${probe.etag ?? s3Key}`, { documentId });
+  try {
+    await waitForMediaConvert(jobId, documentId);
+    return (await transcribeS3Media(audioKey, `document-${documentId}`, { languageOptions, onTimed })).trim();
+  } finally {
+    await deleteFromS3(audioKey).catch((err) => logger.warn("Document extraction: could not remove extracted audio", { err, documentId }));
+  }
+}
+
+/** Waits for a MediaConvert job, checking every AUDIO_PULL_POLL_MS. Throws when it fails or takes
+ * longer than VIDEO_AUDIO_PULL_MAX_MS. */
+async function waitForMediaConvert(jobId: string, documentId: string): Promise<void> {
+  const deadline = Date.now() + VIDEO_AUDIO_PULL_MAX_MS;
+  for (;;) {
+    const job = await getMediaConvertJob(jobId);
+    if (job.status === "COMPLETE") return;
+    if (job.status === "ERROR" || job.status === "CANCELED") {
+      throw Object.assign(new Error(`MediaConvert could not pull the audio out: ${job.error ?? job.status}`), { code: "EMEDIACONVERT" });
+    }
+    if (Date.now() > deadline) throw Object.assign(new Error("MediaConvert took too long to pull the audio out"), { code: "EMEDIACONVERT" });
+    logger.debug("Document extraction: waiting on MediaConvert", { documentId, jobId, status: job.status });
+    await new Promise((resolve) => setTimeout(resolve, AUDIO_PULL_POLL_MS));
+  }
+}
+
+const AUDIO_PULL_POLL_MS = 10_000;
+
+/** `onTimed` is given the transcript with a time on every line (a video's analysis keeps it). */
+async function transcribeMedia(
+  s3Key: string,
+  documentId: string,
+  filename: string,
+  tenantCode: string | undefined,
+  onTimed?: (timed: string) => void,
+): Promise<string> {
+  const languageOptions = isTenantCode(tenantCode) ? RECORDING_LANGUAGES[tenantCode] : undefined;
+  const transcript = (
+    (await transcribeExtractedAudio(s3Key, documentId, filename, languageOptions, onTimed)) ??
+    (await transcribeS3Media(s3Key, `document-${documentId}`, { languageOptions, onTimed }))
+  ).trim();
   if (transcript) return transcript;
   logger.info("Document extraction: media has no recognizable speech", { documentId, name: filename });
   return `[Audio/video file "${filename}" — no speech was detected, so there is no transcript to index.]`;
@@ -95,6 +163,8 @@ export default class DocumentExtractionSvc {
     ragStatus: RagStatus,
     extra: Pick<DocumentSocketPayload, "pageCount" | "category" | "folderId"> = {},
   ): void {
+    // The Terminal refetches its snapshot on this push, so the case's cached copy goes first.
+    bumpCaseSnapshotSoon(doc.caseId);
     try {
       const payload: DocumentSocketPayload = {
         documentId: doc.id,
@@ -120,6 +190,23 @@ export default class DocumentExtractionSvc {
   ): Promise<void> {
     const doc = await DocumentRepo.updateRagStatus(documentId, ragStatus, failureReason);
     DocumentExtractionSvc.emit(doc, event, ragStatus);
+    if (ragStatus === "FAILED" && doc.caseId) DocumentExtractionSvc.rereadClientIntake(doc.caseId, doc.userId);
+  }
+
+  /** A READY document re-reads a client case's overview through scheduleCasePostExtraction; a FAILED
+   * one went nowhere near it. The overview counts every file's state in its fingerprint, so a file
+   * that failed left the client's overview stale for good ("Your latest message isn't included yet")
+   * until something else happened on the case (client#443). A failure takes the same road as a READY
+   * file: the quiet period, waiting until no file on the case is still being read, and the consent
+   * check, so a bulk upload with an early failure still reads the case once at the end. Client cases
+   * only: a lawyer's case refresh counts READY files alone, which a failure doesn't change. */
+  private static rereadClientIntake(caseId: string, userId: string): void {
+    void (async () => {
+      const { default: CaseRepo } = await import("../repositories/case.repository");
+      if (!(await CaseRepo.isClientWorkspaceCase(caseId))) return;
+      const { scheduleCasePostExtraction } = await import("../queues/case-post-extraction");
+      scheduleCasePostExtraction(caseId, userId);
+    })().catch((err) => logger.warn("Client intake: re-read after a failed document couldn't start", { err, caseId }));
   }
 
   /**
@@ -220,9 +307,13 @@ export default class DocumentExtractionSvc {
       // the Transcription page uses, reading straight from S3 so the file is never buffered here)
       // and index the transcript through the normal pipeline below. A failed/timed-out job throws,
       // which the catch at the bottom resolves to ragStatus FAILED.
-      // Everything else is streamed to a temp file rather than buffered (uploads go up to 1 GB),
+      // Everything else is streamed to a temp file rather than buffered (uploads have no size limit),
       // and the file is removed as soon as extraction is done with it.
-      const isMedia = isMediaDocument(doc.mimeType, doc.name);
+      const isMedia = isRecording(doc);
+      // Only a video has an analysis job whose chunks sit in front of the transcript.
+      const isVideo = isMedia && isVideoDocument(doc.mimeType, doc.name);
+      // A video's transcript with a time on every line, kept on its analysis job (VideoAnalysisSvc).
+      let timedTranscript: string | null = null;
       const download = isMedia ? null : await downloadObjectToTempFile(doc.file.s3Key);
       const tDownloaded = Date.now();
       let extracted: Awaited<ReturnType<typeof extractPagesFromFile>>;
@@ -239,7 +330,9 @@ export default class DocumentExtractionSvc {
       } else {
         let text: string;
         try {
-          text = await transcribeMedia(doc.file.s3Key, documentId, doc.name);
+          text = await transcribeMedia(doc.file.s3Key, documentId, doc.name, tenantCode, (timed) => {
+            timedTranscript = timed;
+          });
         } catch (err) {
           failureReason = failureReasonOf(err, "transcribe");
           throw err;
@@ -318,12 +411,19 @@ export default class DocumentExtractionSvc {
           category: doc.category,
         });
         categoryPromise = Promise.resolve(null);
+      } else if (isMedia) {
+        // Its text is what someone talks about ("my demand letter"), not what the file is.
+        categoryPromise = Promise.resolve(RECORDINGS_CATEGORY);
       } else {
+        // A Korean case's groups in the Evidence pane are named in its language, like the rest of it.
+        const categoryLanguage = tenantCode === "KR"
+          ? (doc.caseId ? await krCaseAnalysisLanguage(doc.caseId, "KR").catch(() => "ko" as const) : "ko")
+          : undefined;
         categoryPromise = categorizeDocument(leadingText(trimmedPages, 3000), doc.name, {
           userId: doc.userId,
           caseId: doc.caseId,
           consultationId: doc.consultationId,
-        });
+        }, categoryLanguage);
       }
 
       const totalChars = trimmedPages.reduce((sum, page) => sum + page.text.length, 0);
@@ -365,10 +465,22 @@ export default class DocumentExtractionSvc {
       const singleRound = chunks.length <= EMBED_ROUND_CHUNKS;
       if (!singleRound) {
         partialChunksWritten = true;
-        await DocumentChunkRepo.deleteByDocument(documentId);
+        if (isVideo) {
+          // Under the video job's row lock, as in the single-round path (VideoAnalysisRepo.resetPrefix).
+          await prisma.$transaction(async (tx) => {
+            await DocumentChunkRepo.deleteByDocument(documentId, tx);
+            await VideoAnalysisRepo.resetPrefix(documentId, tx);
+          });
+        } else {
+          await DocumentChunkRepo.deleteByDocument(documentId);
+        }
       }
       let embedMs = 0;
       let storeMs = 0;
+      // Set when OpenAI embeddings turned out to be unavailable (no credits or a refused key): the
+      // rest of the chunks are saved without vectors, the document still becomes READY (keyword
+      // search finds it), and the embedding backfill fills the vectors in once OpenAI answers again.
+      const deferred = { embeddings: false };
       for (let roundStart = 0; roundStart < chunks.length; roundStart += EMBED_ROUND_CHUNKS) {
         const roundChunks = chunks.slice(roundStart, roundStart + EMBED_ROUND_CHUNKS);
         const batches: string[][] = [];
@@ -377,10 +489,10 @@ export default class DocumentExtractionSvc {
         }
 
         const tRoundStart = Date.now();
-        const rows: { caseDocumentId: string; chunkIndex: number; chunkText: string; charCount: number; embedding: number[]; pageNumber: number | null }[] = [];
+        const rows: { caseDocumentId: string; chunkIndex: number; chunkText: string; charCount: number; embedding: number[] | null; pageNumber: number | null }[] = [];
         for (let i = 0; i < batches.length; i += embeddingConcurrency) {
           const group = batches.slice(i, i + embeddingConcurrency);
-          const groupEmbeddings = await Promise.all(group.map((batch) => embedTexts(batch)));
+          const groupEmbeddings = await Promise.all(group.map((batch) => embedTextsOrDefer(batch, deferred)));
           group.forEach((batch, g) => {
             const baseInRound = (i + g) * embeddingBatchSize;
             batch.forEach((chunk, j) =>
@@ -389,7 +501,7 @@ export default class DocumentExtractionSvc {
                 chunkIndex: roundStart + baseInRound + j,
                 chunkText: chunk,
                 charCount: chunk.length,
-                embedding: groupEmbeddings[g][j],
+                embedding: groupEmbeddings[g]?.[j] ?? null,
                 pageNumber: roundChunks[baseInRound + j]?.pageNumber ?? null,
               }),
             );
@@ -410,6 +522,8 @@ export default class DocumentExtractionSvc {
             async (tx) => {
               await DocumentChunkRepo.deleteByDocument(documentId, tx);
               await DocumentChunkRepo.insertMany(rows, tx);
+              // The video analysis chunks went with the old chunks (VideoAnalysisRepo.resetPrefix).
+              if (isVideo) await VideoAnalysisRepo.resetPrefix(documentId, tx);
             },
             { timeout: Math.min(600_000, Math.max(120_000, rows.length * 40)) },
           );
@@ -430,7 +544,14 @@ export default class DocumentExtractionSvc {
       });
 
       const { chunkCount, embeddedCount } = await DocumentChunkRepo.verify(documentId);
-      if (chunkCount !== chunks.length || embeddedCount !== chunkCount) {
+      if (deferred.embeddings) {
+        logger.warn("Document extraction: indexed without embeddings, the backfill will add them", {
+          documentId,
+          chunks: chunkCount,
+          embedded: embeddedCount,
+        });
+      }
+      if (chunkCount !== chunks.length || (!deferred.embeddings && embeddedCount !== chunkCount)) {
         logger.error("Document extraction: chunk verification mismatch", {
           documentId,
           expected: chunks.length,
@@ -486,6 +607,17 @@ export default class DocumentExtractionSvc {
 
         const { scheduleCasePostExtraction } = await import("../queues/case-post-extraction");
         scheduleCasePostExtraction(doc.caseId, doc.userId);
+        // The client document graph (ilovelawyer-graphify); client cases only, fire-and-forget.
+        GraphifyEventsSvc.documentReady(documentId, doc.caseId);
+        // The client is told their evidence was read (client cases only; batched per case, never throws).
+        void ClientJobNoticesSvc.evidenceRead(doc.caseId);
+      }
+      // A video is READY on its transcript; gpt-6.3-astra's analysis of the picture is queued now
+      // and goes on top of the text when it's done (VideoAnalysisSvc). Never for KR, like photos.
+      // Never throws.
+      // The timed transcript is masked the same way as the indexed one.
+      if (isMedia) {
+        void VideoAnalysisSvc.enqueueForDocument(doc, tenantCode, undefined, timedTranscript ? maskResidentNumbers(timedTranscript, tenantCode) : null);
       }
     } catch (err) {
       logger.error("Document extraction failed", { err, documentId });
@@ -494,9 +626,10 @@ export default class DocumentExtractionSvc {
           logger.error("Failed to delete partial chunks after extraction error", { cleanupErr, documentId });
         });
       }
-      // 429 is transient — leave PENDING so the next boot/retry can embed instead of
-      // permanently skipping RAG for this document.
-      const ragStatus = isRateLimit(err) ? "PENDING" : "FAILED";
+      // A rate limit is transient, and so is OpenAI running out of credits or refusing the key
+      // (EmbeddingUnavailableError) once someone tops up or fixes it — leave PENDING so the sweep
+      // embeds it later instead of permanently skipping RAG for this document.
+      const ragStatus = isRateLimit(err) || isEmbeddingUnavailable(err) ? "PENDING" : "FAILED";
       await DocumentExtractionSvc.setStatus(
         documentId,
         ragStatus,

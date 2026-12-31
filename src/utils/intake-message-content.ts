@@ -17,10 +17,14 @@ export const sealIntakeMessageContent = (plain: string): string => sealIntakeFie
 
 export const sealIntakePendingReply = (plain: string): string => sealIntakeField(plain, INTAKE_PENDING_REPLY, true);
 
+const INTAKE_SUGGESTION = "IntakeMessage.suggestions";
+export const sealIntakeSuggestions = (labels: string[]) => labels.map(label => sealIntakeField(label, INTAKE_SUGGESTION, true));
+
 type IntakeMessageText = {
   id?: string;
   content?: string;
   pendingReplyContent?: string | null;
+  suggestions?: string[];
 };
 
 /** `row` with its message text opened, or null when its content is sealed and cannot be opened: that
@@ -37,6 +41,9 @@ export function openIntakeMessage<T extends IntakeMessageText>(row: T): T | null
   }
   if (typeof row.pendingReplyContent === "string") {
     out.pendingReplyContent = openIntakeField(row.pendingReplyContent, INTAKE_PENDING_REPLY);
+  }
+  if (row.suggestions) {
+    out.suggestions = row.suggestions.map(label => openIntakeField(label, INTAKE_SUGGESTION)).filter((label): label is string => label !== null);
   }
   return out;
 }

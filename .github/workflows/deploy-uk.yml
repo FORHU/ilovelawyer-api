@@ -225,6 +225,7 @@ jobs:
           CLIENT_URL: ${{ vars.UK_CLIENT_URL }}
           USER_APP_URL: ${{ vars.UK_USER_APP_URL }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          FIREBASE_SERVICE_ACCOUNT_BASE64: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_BASE64 }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_TOKEN_ENC_KEY: ${{ secrets.UK_GOOGLE_TOKEN_ENC_KEY }}
           FIELD_ENCRYPTION_KEY: ${{ secrets.FIELD_ENCRYPTION_KEY }}
@@ -239,6 +240,12 @@ jobs:
           CLOUDFRONT_URL: ${{ vars.UK_CLOUDFRONT_URL }}
           FILE_TOKEN_SECRET: ${{ secrets.FILE_TOKEN_SECRET }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # Bedrock embeddings (Cohere Embed v4), the second vector set searched while OpenAI is out.
+          # Off unless the variable is "true" and the Bedrock API key secret is set.
+          BEDROCK_EMBEDDINGS_ENABLED: ${{ vars.BEDROCK_EMBEDDINGS_ENABLED }}
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          BEDROCK_EMBEDDING_MODEL: ${{ vars.BEDROCK_EMBEDDING_MODEL }}
+          BEDROCK_EMBEDDING_REGION: ${{ vars.BEDROCK_EMBEDDING_REGION }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           TYPESAFE_DEFAULT_MODEL: ${{ vars.TYPESAFE_DEFAULT_MODEL }}
           # Payments: each provider unset means its dummy (charges and pays out nothing). "stripe" goes
@@ -275,6 +282,8 @@ jobs:
           USE_FULL_CONTRADICTION_SCAN: ${{ vars.USE_FULL_CONTRADICTION_SCAN }}
           USE_GROUNDING_VERIFIER: ${{ vars.USE_GROUNDING_VERIFIER }}
           CONFIDENCE_VIEW_ENABLED: ${{ vars.CONFIDENCE_VIEW_ENABLED }}
+          CONFIDENCE_VIEW_TENANTS: ${{ vars.CONFIDENCE_VIEW_TENANTS }}
+          KR_CITATION_LINKS_ENABLED: ${{ vars.KR_CITATION_LINKS_ENABLED }}
           GROUNDING_MAX_ASSERTIONS: ${{ vars.GROUNDING_MAX_ASSERTIONS }}
           JURIS_PH_API_URL: ${{ secrets.JURIS_PH_API_URL }}
           UK_CASELAW_BASE_URL: ${{ secrets.UK_CASELAW_BASE_URL }}
@@ -287,6 +296,11 @@ jobs:
           CASE_SPEND_LIMIT_USD: ${{ vars.CASE_SPEND_LIMIT_USD }}
           # Cloudflare Turnstile secret for the signed-out Support Ticket form. Unset: signed-out tickets are refused.
           TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
+          # Video analysis (infra/video-analysis-queue.yml, deployed in eu-west-2 as the
+          # uk-video-analysis stack, Env=uk). Off unless VIDEO_ANALYSIS_ENABLED is "true".
+          # VIDEO_ANALYSIS_FOR: "lawyers" (the default when unset) or "everyone".
+          VIDEO_ANALYSIS_ENABLED: ${{ vars.VIDEO_ANALYSIS_ENABLED }}
+          VIDEO_ANALYSIS_FOR: ${{ vars.VIDEO_ANALYSIS_FOR }}
         run: |
           set -euo pipefail
           umask 077
@@ -324,6 +338,19 @@ jobs:
           # empty.
           add() { [ -n "${2:-}" ] && printf '%s=%s\n' "$1" "$2" >> env.tmp; return 0; }
 
+          # Video analysis: the uk-video-analysis stack's queues and MediaConvert role, worked out
+          # from the stack's fixed names. Not read from a variable: the Singapore deploy shares
+          # this GitHub environment and needs its own stack's role.
+          if [ "${VIDEO_ANALYSIS_ENABLED:-}" = true ]; then
+            printf 'VIDEO_ANALYSIS_QUEUE_URL=https://sqs.%s.amazonaws.com/%s/uk-video-analysis\n' \
+              '${{ env.AWS_REGION }}' '${{ env.ACCOUNT_ID }}' >> env.tmp
+            printf 'VIDEO_ANALYSIS_DLQ_URL=https://sqs.%s.amazonaws.com/%s/uk-video-analysis-dlq\n' \
+              '${{ env.AWS_REGION }}' '${{ env.ACCOUNT_ID }}' >> env.tmp
+            printf 'MEDIACONVERT_ROLE_ARN=arn:aws:iam::%s:role/uk-video-analysis-mediaconvert\n' \
+              '${{ env.ACCOUNT_ID }}' >> env.tmp
+          fi
+          add VIDEO_ANALYSIS_FOR "${VIDEO_ANALYSIS_FOR:-}"
+
           add DATABASE_URL                             "${DATABASE_URL:-}"
           add SECRET_KEY                               "${SECRET_KEY:-}"
           add MAILER_TRANSPORT_HOST                    "${MAILER_TRANSPORT_HOST:-}"
@@ -343,6 +370,7 @@ jobs:
           add CLIENT_URL                               "${CLIENT_URL:-}"
           add USER_APP_URL                             "${USER_APP_URL:-}"
           add GOOGLE_CLIENT_ID                         "${GOOGLE_CLIENT_ID:-}"
+          add FIREBASE_SERVICE_ACCOUNT_BASE64          "${FIREBASE_SERVICE_ACCOUNT_BASE64:-}"
           add GOOGLE_CLIENT_SECRET                     "${GOOGLE_CLIENT_SECRET:-}"
           add GOOGLE_TOKEN_ENC_KEY                     "${GOOGLE_TOKEN_ENC_KEY:-}"
           add FIELD_ENCRYPTION_KEY                     "${FIELD_ENCRYPTION_KEY:-}"
@@ -357,6 +385,10 @@ jobs:
           add CLOUDFRONT_URL                           "${CLOUDFRONT_URL:-}"
           add FILE_TOKEN_SECRET                        "${FILE_TOKEN_SECRET:-}"
           add OPENAI_API_KEY                           "${OPENAI_API_KEY:-}"
+          add BEDROCK_EMBEDDINGS_ENABLED               "${BEDROCK_EMBEDDINGS_ENABLED:-}"
+          add AWS_BEARER_TOKEN_BEDROCK                 "${AWS_BEARER_TOKEN_BEDROCK:-}"
+          add BEDROCK_EMBEDDING_MODEL                  "${BEDROCK_EMBEDDING_MODEL:-}"
+          add BEDROCK_EMBEDDING_REGION                 "${BEDROCK_EMBEDDING_REGION:-}"
           add TYPESAFE_API_KEY                         "${TYPESAFE_API_KEY:-}"
           add CLIENT_PAYMENT_PROVIDER                  "${CLIENT_PAYMENT_PROVIDER:-}"
           add LAWYER_PAYMENT_PROVIDER                  "${LAWYER_PAYMENT_PROVIDER:-}"
@@ -395,6 +427,8 @@ jobs:
           add USE_FULL_CONTRADICTION_SCAN              "${USE_FULL_CONTRADICTION_SCAN:-}"
           add USE_GROUNDING_VERIFIER                   "${USE_GROUNDING_VERIFIER:-}"
           add CONFIDENCE_VIEW_ENABLED                  "${CONFIDENCE_VIEW_ENABLED:-}"
+          add CONFIDENCE_VIEW_TENANTS                  "${CONFIDENCE_VIEW_TENANTS:-}"
+          add KR_CITATION_LINKS_ENABLED                "${KR_CITATION_LINKS_ENABLED:-}"
           add GROUNDING_MAX_ASSERTIONS                 "${GROUNDING_MAX_ASSERTIONS:-}"
           add JURIS_PH_API_URL                         "${JURIS_PH_API_URL:-}"
           add UK_CASELAW_BASE_URL                      "${UK_CASELAW_BASE_URL:-}"
@@ -416,9 +450,13 @@ jobs:
           # ssm:GetParameter is no longer sufficient on its own, and CloudTrail
           # attributes every Decrypt to this key — which matters for a parameter
           # holding UK personal-data connection strings.
+          # Intelligent-Tiering: the Singapore production env file passed the 4,096-character
+          # Standard limit on 2026-12-29 (PutParameter ValidationException), and this one is
+          # close behind. AWS moves the parameter to the Advanced tier (8 KB) only when it needs it.
           aws ssm put-parameter \
             --name "${{ env.ENV_PARAM }}" \
             --type SecureString --overwrite \
+            --tier Intelligent-Tiering \
             --key-id "${{ env.ENV_KMS_KEY }}" \
             --value "file://env.tmp" \
             --region "${{ env.AWS_REGION }}" > /dev/null

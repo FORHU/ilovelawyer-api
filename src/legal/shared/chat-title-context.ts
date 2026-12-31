@@ -3,7 +3,7 @@
 export interface ChatTitleContext {
   /** Names of the files attached to the message being titled. */
   attachmentNames?: string[];
-  /** Start of the assistant's reply — only on the post-reply retry (see ChatSvc.titleAfterReply). */
+  /** Start of the assistant's reply — only on the post-reply retry (see ChatTitleSvc.titleAfterReply). */
   replyExcerpt?: string;
 }
 

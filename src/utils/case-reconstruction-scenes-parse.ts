@@ -1,5 +1,6 @@
 import { parseAiJson } from "./response-parser";
 import { stripChatWonderNoise } from "./chat-wonder-noise";
+import { locateQuote } from "./case-reconstruction-events-parse";
 
 const MAX_SCENES = 20;
 const MAX_ACTORS = 10;
@@ -124,6 +125,14 @@ export function parseRawScenes(text: string, preserveDialogue = false): RawScene
   return scenes.length > 0 ? scenes : undefined;
 }
 
+/** Whether a quote is in a source's text. Excerpts join a page's chunks with line breaks and the
+ * full text joins them with spaces, and a PDF wraps sentences across lines, so a quote copied
+ * word for word can differ from the text in its whitespace (and case): those are ignored, the
+ * words themselves must match. */
+function quoteIn(text: string, quote: string): boolean {
+  return locateQuote(text, quote) >= 0;
+}
+
 /** Verifies each scene's sourceRefs against the case's actual documents (docId must resolve)
  * and, if a quote is given, against that document's sampled excerpt text — same verify-before-
  * ship discipline as legal_decisions.py's audit_decision_records, just for scenes instead of
@@ -142,15 +151,16 @@ export function auditScenes(
       for (const ref of rawSourceRefs) {
         if (!ref || typeof ref !== "object") continue;
         const r = ref as Record<string, unknown>;
-        const docId = trimmedString(r.docId, 100);
+        // A model sometimes copies the excerpt header ("[<id> p.2]") or wraps the id in backticks.
+        const docId = trimmedString(typeof r.docId === "string" ? r.docId.replace(/^[\s[`]+|[\s\]`]+$/g, "").replace(/\s+p\.\s*\d+$/, "") : r.docId, 100);
         if (!docId || !readyDocIds.has(docId)) continue;
         const page = typeof r.page === "number" ? r.page : null;
         const quote = (excerpts ? verbatimText : trimmedString)(r.quote, MAX_QUOTE_CHARS) ?? null;
         const corpus = corpusByDocId.get(docId) ?? "";
         const verified = excerpts
           ? (r.quote == null || quote !== null) && (excerpts.byDocument.get(docId) ?? [])
-              .some((source) => (page === null || page === source.page) && (!quote || source.text.includes(quote)))
-          : !quote || corpus.includes(quote);
+              .some((source) => (page === null || page === source.page) && (!quote || quoteIn(source.text, quote)))
+          : !quote || quoteIn(corpus, quote);
         if (!verified) continue;
         sourceRefs.push({ docId, page, quote, verified: true });
         if (sourceRefs.length >= MAX_SOURCE_REFS) break;
@@ -164,7 +174,7 @@ export function auditScenes(
 
     const dialogue = excerpts
       ? rest.dialogue.filter(({ line }) => sourceRefs.some(({ docId, page }) =>
-          excerpts.byDocument.get(docId)?.some((source) => (page === null || page === source.page) && source.text.includes(line)),
+          excerpts.byDocument.get(docId)?.some((source) => (page === null || page === source.page) && quoteIn(source.text, line)),
         ))
       : rest.dialogue;
     return { ...rest, dialogue, sourceRefs, unresolved };

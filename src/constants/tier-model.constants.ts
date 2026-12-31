@@ -5,7 +5,10 @@ import HttpError from "../utils/http-error";
 
 // Interactive legal models whose rate was confirmed in our pricing ledger.
 // Missing or explicitly unconfirmed rates cannot be assigned to a paid tier.
-const LEGAL_MODELS = ["gpt-5.6-terra", "deepseek-chat", "deepseek-reasoner"];
+const LEGAL_MODELS = [
+  "gpt-5.6-terra", "gpt-6-luna", "gpt-6.1-terra", "gpt-6-astra", "gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol",
+  "deepseek-chat", "deepseek-reasoner",
+];
 export const TIER_ACTION_LIMIT_MICROS = 250_000;
 export const TIER_ACTION_TTL_SECONDS = 900;
 

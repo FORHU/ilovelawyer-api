@@ -1,4 +1,5 @@
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
+import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import CaseChangeReads from "./case-change-reads";
@@ -12,10 +13,13 @@ import { newTraceRun } from "./trace-collector.service";
 import { getCaseStrategyPromptBuilder } from "../legal/prompt-registry";
 import {
   extractCaseStrategy,
-  attachKeyDateDocuments,
+  attachKeyDateDocuments, oncePerEvent,
   attachItemSources,
   pickStrategy,
-  strategyNeedsRetry,
+  strategyRetryBlocks,
+  missingBlocksReminder,
+  pickKeyDates,
+  wrongLanguageKeyDates,
 } from "../utils/case-strategy-parse";
 import { buildFactExcerptPack, wrapExtractedText } from "../utils/case-document-excerpts";
 import CaseTimelineSvc from "./case-timeline.service";
@@ -25,6 +29,7 @@ import { STRATEGY_GENERATED_ACTION } from "../utils/strategy-staleness";
 import { checkStrategyItems, isCaseStrategyJevEnabled } from "../utils/case-strategy-jev";
 import logger from "../utils/logger";
 import HttpError from "../utils/http-error";
+import { streamPaneTurn } from "../utils/chat-wonder-call";
 
 export default class CaseStrategySvc {
   /** Fast half of a lawyer-triggered refresh of the Case Strategy panel — access check + claiming
@@ -98,25 +103,24 @@ export default class CaseStrategySvc {
 ${wrapExtractedText("Use only these excerpts and the attached case documents.", excerptsWithHandles(pack.text, ready))}
 `;
 
-    const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds };
+    const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
     // One trace run for both attempts: a retry on a fresh session adds to the same entry in the AI Reasoning pane.
     const trace = newTraceRun("caseStrategy", caseId, userId);
-    let sessionId = await getChatWonderSessionId();
-    let result: { content: string };
     const tCallStart = Date.now();
     let usedSessionRetry = false;
-    try {
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    } catch (err) {
-      logger.warn("Chat Wonder case strategy: first call failed, retrying with a new session", {
-        err,
-        caseId,
-        durationMs: Date.now() - tCallStart,
-      });
-      usedSessionRetry = true;
-      sessionId = await getChatWonderSessionId();
-      result = await streamChatWonderMessage(sessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
-    }
+    const result = await streamPaneTurn(prompt, {
+      grounding,
+      tenantCode,
+      replyLanguage,
+      onRetry: (err) => {
+        logger.warn("Chat Wonder case strategy: first call failed, retrying with a new session", {
+          err,
+          caseId,
+          durationMs: Date.now() - tCallStart,
+        });
+        usedSessionRetry = true;
+      },
+    }, { skipLegalVerify: true, trace });
     const callMs = Date.now() - tCallStart;
     logger.info("Chat Wonder case strategy: main call done", { caseId, durationMs: callMs, usedSessionRetry, packMs });
 
@@ -126,27 +130,35 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
     // The model must produce three blocks in the same reply. If [DATES] came back missing, or the
     // plan ([STRATEGY]) came back missing, unreadable, or empty beside a list of to-dos, retry
     // once before giving up, rather than leaving the timeline stale or the Recommended approach
-    // blank. Whatever the first reply did get right is kept; the retry only fills the gaps. This
-    // is a second full round-trip — the likeliest place for a slow run to double its own latency,
-    // hence the explicit timing.
+    // blank. Whatever the first reply did get right is kept, and the retry asks only for the
+    // blocks that need it, so its reply is short. It is still a second round-trip, hence the
+    // explicit timing.
+    // A key date titled in another language than the one asked for (a KR case read in English
+    // given Korean titles, ilovelawyer-api#920) counts as incomplete too: the titles go straight
+    // onto the client's timeline.
     let datesRetryMs: number | null = null;
-    if (parsed && (parsed.dates === undefined || strategyNeedsRetry(parsed))) {
-      logger.warn("Chat Wonder case strategy reply: incomplete, retrying once", {
+    const wrongLanguageDates = wrongLanguageKeyDates(parsed?.dates, replyLanguage);
+    const retryBlocks = parsed ? strategyRetryBlocks(parsed, wrongLanguageDates) : [];
+    if (parsed && retryBlocks.length) {
+      logger.warn("Chat Wonder case strategy reply: incomplete, asking again for the missing blocks", {
         caseId,
+        retryBlocks,
         datesMissing: parsed.dates === undefined,
         strategyMissing: parsed.strategy === undefined,
         strategyEmpty: parsed.strategy?.length === 0,
+        wrongLanguageDates,
+        replyLanguage,
       });
       const tRetryStart = Date.now();
       try {
         const retrySessionId = await getChatWonderSessionId();
-        const retryResult = await streamChatWonderMessage(retrySessionId, prompt, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
+        const retryResult = await streamChatWonderMessage(retrySessionId, `${prompt}${missingBlocksReminder(retryBlocks)}`, () => {}, undefined, grounding, undefined, tenantCode, undefined, undefined, replyLanguage, { skipLegalVerify: true, trace });
         const retryParsed = extractCaseStrategy(retryResult.content);
         if (retryParsed) {
           parsed = {
             strategy: pickStrategy(parsed.strategy, retryParsed.strategy),
             todos: parsed.todos ?? retryParsed.todos,
-            dates: parsed.dates ?? retryParsed.dates,
+            dates: pickKeyDates(parsed.dates, retryParsed.dates, replyLanguage),
           };
         }
       } catch (err) {
@@ -197,14 +209,22 @@ ${wrapExtractedText("Use only these excerpts and the attached case documents.", 
       if (parsed.dates.length === 0 && ready.length > 0) {
         logger.warn("Chat Wonder case strategy: DATES block parsed but empty", { caseId, readyCount: ready.length });
       }
-      const dates = attachKeyDateDocuments(parsed.dates, ready);
-      const unsourced = dates.filter((d) => !d.documentId).length;
+      // Still in the wrong language after the retry: saved all the same, since a dated event from the
+      // documents is worth more on the timeline than its title's language, and the next run titles it
+      // again. Logged so it shows up.
+      const stillWrong = wrongLanguageKeyDates(parsed.dates, replyLanguage);
+      if (stillWrong) {
+        logger.warn("Chat Wonder case strategy: key date titles not in the requested language", { caseId, replyLanguage, count: stillWrong, total: parsed.dates.length });
+      }
+      const attached = attachKeyDateDocuments(parsed.dates, ready);
+      const dates = oncePerEvent(attached);
+      const unsourced = attached.filter((d) => !d.documentId).length;
       if (unsourced) {
         logger.info("Chat Wonder case strategy: key dates with no matching document", {
           caseId,
           unsourced,
-          total: dates.length,
-          sample: parsed.dates.filter((d, i) => !dates[i]!.documentId).slice(0, 5).map((d) => d.documentId),
+          total: attached.length,
+          sample: parsed.dates.filter((d, i) => !attached[i]!.documentId).slice(0, 5).map((d) => d.documentId),
         });
       }
       const tWriteStart = Date.now();

@@ -31,10 +31,10 @@ describe("Organization pending deletion", () => {
   const createdEmails: string[] = [];
   let restore: (() => void)[] = [];
 
-  async function makeUser() {
+  async function makeUser(role: "LAWYER" | "USER" = "LAWYER") {
     const userId = crypto.randomUUID();
     await prisma.user.create({
-      data: { id: userId, email: `pending-${userId}@example.com`, username: `pending-${userId}` },
+      data: { role, id: userId, email: `pending-${userId}@example.com`, username: `pending-${userId}` },
     });
     createdUserIds.push(userId);
     return userId;
@@ -119,7 +119,8 @@ describe("Organization pending deletion", () => {
     });
 
     it("leaves a parked personal workspace alone", async () => {
-      const userId = await makeUser();
+      // A personal workspace is a client account's (role USER).
+      const userId = await makeUser("USER");
       const personal = await OrganizationSvc.create(userId, "Flo", undefined, "PH", true);
       const inviting = await makeOrg("Gus Firm");
       await OrganizationInviteRepo.create(inviting.organizationId, userId, "MEMBER");

@@ -128,12 +128,9 @@ export const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY?.trim() || 
 /** Who's emailed when client requests expire unclaimed 48h after routing (#510): one digest per
  * sweep run, comma-separated. Unset, the expiry is only logged. */
 export const OPS_ALERT_EMAILS = (process.env.OPS_ALERT_EMAILS || "").split(",").map((email) => email.trim()).filter(Boolean);
-/** Who takes the client app's payments (payments/client-payment-provider.ts): "stripe" (through
- * forhu-payment), or "dummy" (the default) which charges nothing. */
-export const CLIENT_PAYMENT_PROVIDER = (process.env.CLIENT_PAYMENT_PROVIDER || "dummy").trim().toLowerCase();
 /** Who saves a law firm's card on file (payments/organization-card-provider.ts): "stripe" (Stripe's
  * hosted card setup, through forhu-payment), or "dummy" (the default), which saves a test card at once.
- * Separate from CLIENT_PAYMENT_PROVIDER so each side can go live on its own. */
+ * Separate from the other providers so each side can go live on its own. */
 export const LAWYER_PAYMENT_PROVIDER = (process.env.LAWYER_PAYMENT_PROVIDER || "dummy").trim().toLowerCase();
 /** Who takes a client's payment for a lawyer's quote (payments/quotation-payment-provider.ts):
  * "stripe" (a PaymentIntent the client app confirms with Stripe's Payment Element, through
@@ -158,6 +155,10 @@ export const OWN_STRIPE_ACCOUNT_SITES = (process.env.OWN_STRIPE_ACCOUNT_SITES ||
   .split(",")
   .map((site) => site.trim().toLowerCase())
   .filter(Boolean);
+/** The service account key PushSvc sends client push notifications with (FCM HTTP v1): the
+ * key's JSON, base64-encoded on one line, since the deploy writes one line per variable. Unset,
+ * push is off (src/lib/fcm.ts). Setup: HANDOFF-firebase-push-phase0.md. */
+export const FIREBASE_SERVICE_ACCOUNT_BASE64 = process.env.FIREBASE_SERVICE_ACCOUNT_BASE64?.trim() || undefined;
 export const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID as string;
 export const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET as string;
 /** Encrypts User.googleRefreshToken at rest (src/utils/google-token-crypto.ts): 32 bytes, as
@@ -255,6 +256,37 @@ export const DOCUMENT_EXTRACTION_QUEUE_URL = process.env.DOCUMENT_EXTRACTION_QUE
  * emitted from whichever process extracts, and socket.io rooms live only in the API process, so
  * with a separate worker the web app picks up status changes by polling instead of instantly. */
 export const DOCUMENT_EXTRACTION_IN_API = process.env.DOCUMENT_EXTRACTION_IN_API !== "false";
+/** Video analysis on gpt-6.3-astra (VideoAnalysisQueue). Unset = video analysis is off: videos are
+ * still transcribed and indexed, and no analysis job is queued. Its dead-letter queue takes jobs
+ * that failed VIDEO_MAX_ATTEMPTS times or failed permanently; set the main queue's redrive policy
+ * to it too (maxReceiveCount above VIDEO_MAX_ATTEMPTS, as a safety net). */
+export const VIDEO_ANALYSIS_QUEUE_URL = process.env.VIDEO_ANALYSIS_QUEUE_URL || "";
+export const VIDEO_ANALYSIS_DLQ_URL = process.env.VIDEO_ANALYSIS_DLQ_URL || "";
+/** AWS Elemental MediaConvert, which cuts video segments and pulls audio out of mov/avi/mkv for
+ * transcription, straight from S3 to S3 (no video is ever on this app's disk). The role it runs
+ * as (read the bucket, write video-segments/ and transcribe-audio/) and, optionally, a queue of
+ * its own. Video analysis stays off without the role. */
+export const MEDIACONVERT_ROLE_ARN = process.env.MEDIACONVERT_ROLE_ARN || "";
+export const MEDIACONVERT_QUEUE_ARN = process.env.MEDIACONVERT_QUEUE_ARN || "";
+/** The organization monthly cap on video analysis (Organization.videoMonthlyCapUsd). Built and off
+ * for now: only "true" turns it on. */
+export const VIDEO_ORG_MONTHLY_CAP_ENABLED = process.env.VIDEO_ORG_MONTHLY_CAP_ENABLED === "true";
+function videoLimitUsd(name: string, fallback: number): number {
+  const raw = process.env[name];
+  const value = raw === undefined || raw.trim() === "" ? fallback : Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+/** What one user's videos may be charged in a calendar month (UTC) before more are held. On by
+ * default; 0 turns it off. A client's videos count against their own free credit, so this keeps
+ * ten long uploads from using it up. */
+export const VIDEO_USER_MONTHLY_LIMIT_USD = videoLimitUsd("VIDEO_USER_MONTHLY_LIMIT_USD", 50);
+/** The same for every video in a tenant together. On by default; 0 turns it off. */
+export const VIDEO_TENANT_MONTHLY_LIMIT_USD = videoLimitUsd("VIDEO_TENANT_MONTHLY_LIMIT_USD", 500);
+/** Whose videos are analyzed: "lawyers" (the default: videos uploaded by a lawyer or admin
+ * account, in the lawyer app) or "everyone" (client uploads too, which are charged to the
+ * client's own credit). Anything else counts as "lawyers". A video that isn't analyzed keeps its
+ * transcript as before. */
+export const VIDEO_ANALYSIS_FOR: "lawyers" | "everyone" = process.env.VIDEO_ANALYSIS_FOR === "everyone" ? "everyone" : "lawyers";
 export const CITATION_EXTRACTION_QUEUE_URL = process.env.CITATION_EXTRACTION_QUEUE_URL as string;
 export const AUDIO_OVERVIEW_QUEUE_URL = process.env.AUDIO_OVERVIEW_QUEUE_URL as string;
 export const CASE_RECONSTRUCTION_AUDIO_QUEUE_URL = process.env.CASE_RECONSTRUCTION_AUDIO_QUEUE_URL as string;
@@ -285,6 +317,20 @@ export const INTAKE_CHAT_GENERATION_QUEUE_URL = process.env.INTAKE_CHAT_GENERATI
  * two independent consumers polling the same queue will randomly steal each other's messages,
  * since SQS has no concept of message "type" routing between consumers. */
 export const CASE_GRAPH_PROMOTION_QUEUE_URL = process.env.CASE_GRAPH_PROMOTION_QUEUE_URL as string;
+/** ilovelawyer-graphify, the client document-graph service (a separate repo). Off unless set to "true":
+ * with it off the API publishes no graphify events and the client graph routes answer 404 GRAPHIFY_DISABLED. */
+export const GRAPHIFY_ENABLED = process.env.GRAPHIFY_ENABLED === "true";
+/** The queue graphify's worker reads: document.ready / archived / deleted and case.deleted, client cases only.
+ * Its own physical queue, with graphify-events-dlq as the dead-letter queue (5 receives). */
+export const GRAPHIFY_EVENTS_QUEUE_URL = process.env.GRAPHIFY_EVENTS_QUEUE_URL as string;
+/** Base URL of graphify's HTTP API (e.g. http://localhost:3005), which the client graph routes proxy to. */
+export const GRAPHIFY_API_URL = process.env.GRAPHIFY_API_URL as string;
+/** One shared key, both directions: sent as `Authorization: Bearer` to graphify's /v1 routes, and
+ * required from graphify on /api/internal/graphify. Must equal GRAPHIFY_API_KEY in graphify's .env. */
+export const GRAPHIFY_API_KEY = process.env.GRAPHIFY_API_KEY as string;
+/** Verifies graphify's signed "graph updated" callback (X-Graphify-Signature, HMAC-SHA256 over the raw body).
+ * Must equal GRAPHIFY_CALLBACK_SECRET in graphify's .env. */
+export const GRAPHIFY_CALLBACK_SECRET = process.env.GRAPHIFY_CALLBACK_SECRET as string;
 export const CLOUDFRONT_URL = process.env.CLOUDFRONT_URL as string;
 /** Signs/verifies the `/files/<jwt>` proxy links minted by getProxyFileUrl (src/utils/s3.ts) —
  * a missing secret would otherwise sign tokens with the literal string "undefined". */
@@ -296,6 +342,27 @@ export const FILE_TOKEN_SECRET = (() => {
   return secret;
 })();
 export const OPENAI_API_KEY = process.env.OPENAI_API_KEY as string;
+/** After OpenAI reports no credits (or refuses the key) for an embedding, how long embeddings are
+ * skipped before OpenAI is tried again (src/utils/embedding.ts). Search uses BM25 keyword ranking
+ * meanwhile. */
+/** Bedrock embeddings, the second set of chunk vectors (src/utils/bedrock-embedding.ts). Off unless
+ * BEDROCK_EMBEDDINGS_ENABLED=true and AWS_BEARER_TOKEN_BEDROCK (a Bedrock API key) is set. The
+ * model and region are settings because Cohere Embed v4's availability differs by region. */
+export const BEDROCK_EMBEDDINGS_ENABLED = process.env.BEDROCK_EMBEDDINGS_ENABLED?.trim().toLowerCase() === "true";
+export const AWS_BEARER_TOKEN_BEDROCK = process.env.AWS_BEARER_TOKEN_BEDROCK?.trim() || "";
+export const BEDROCK_EMBEDDING_MODEL = process.env.BEDROCK_EMBEDDING_MODEL?.trim() || "cohere.embed-v4:0";
+export const BEDROCK_EMBEDDING_REGION =
+  process.env.BEDROCK_EMBEDDING_REGION?.trim() || process.env.AWS_REGION?.trim() || "ap-southeast-1";
+/** Chunks given Bedrock vectors per backfill run (every 5 minutes): the first runs re-embed every
+ * existing chunk, so this sets how fast that one-time job goes. */
+export const BEDROCK_EMBEDDING_BACKFILL_DOCUMENTS_PER_RUN = (() => {
+  const value = Number(process.env.BEDROCK_EMBEDDING_BACKFILL_DOCUMENTS_PER_RUN ?? 50);
+  return Number.isInteger(value) && value > 0 ? value : 50;
+})();
+export const EMBEDDING_UNAVAILABLE_COOLDOWN_SECONDS = (() => {
+  const value = Number(process.env.EMBEDDING_UNAVAILABLE_COOLDOWN_SECONDS ?? 300);
+  return Number.isFinite(value) && value >= 0 ? value : 300;
+})();
 export const SEED_ADMIN_EMAIL = process.env.SEED_ADMIN_EMAIL as string;
 export const SEED_ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD as string;
 /** Defaults to relying on PATH (works in the Docker image — `apk add ffmpeg` puts it there).

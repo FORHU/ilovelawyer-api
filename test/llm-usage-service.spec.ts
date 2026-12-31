@@ -285,6 +285,37 @@ describe("estimateCostUsd", () => {
       expect(estimateCostUsd("text-embedding-3-small", { inputTokens: 1_000_000, outputTokens: 0 })).to.be.closeTo(0.02, 1e-12);
     });
 
+    it("prices Chat Wonder's Bedrock backup at Bedrock's Global rate, which is OpenAI's own", () => {
+      const tokens = { inputTokens: 1_000_000, cachedInputTokens: 400_000, outputTokens: 100_000 };
+      // AWS's model card: $8 in / $0.40 cached / $40 out.
+      expect(estimateCostUsd("bedrock/global.openai.gpt-6.2-astra", tokens)).to.be.closeTo(0.6 * 8 + 0.4 * 0.4 + 0.1 * 40, 1e-9);
+      expect(estimateCostUsd("bedrock/global.openai.gpt-6.3-astra", { ...tokens, longContext: false })).to.be.closeTo(0.6 * 8 + 0.4 * 0.4 + 0.1 * 40, 1e-9);
+      // Its long-context rate above 272,000 input tokens, as on OpenAI ($16 / $0.80 / $60).
+      expect(estimateCostUsd("bedrock/global.openai.gpt-6.3-astra", tokens)).to.be.closeTo(0.6 * 16 + 0.4 * 0.8 + 0.1 * 60, 1e-9);
+      // Same as OpenAI for a model both price.
+      for (const model of ["gpt-5.6-terra", "gpt-6-luna", "gpt-6-sol", "gpt-6-astra"]) {
+        expect(estimateCostUsd(`bedrock/global.openai.${model}`, tokens), model).to.be.closeTo(estimateCostUsd(model, tokens)!, 1e-9);
+      }
+      // Bedrock lists a cached rate for gpt-5.6-luna that the OpenAI line lacks.
+      expect(estimateCostUsd("bedrock/global.openai.gpt-5.6-luna", tokens)).to.be.closeTo(0.6 * 0.2 + 0.4 * 0.02 + 0.1 * 1.2, 1e-9);
+    });
+
+    it("prices a Bedrock model with no line of its own at OpenAI's rate for it, and leaves it null when that has none", () => {
+      const tokens = { inputTokens: 1_000_000, outputTokens: 1_000_000 };
+      expect(estimateCostUsd("bedrock/global.openai.gpt-6.1-terra", tokens)).to.be.closeTo(estimateCostUsd("gpt-6.1-terra", tokens)!, 1e-9);
+      expect(estimateCostUsd("bedrock/global.openai.gpt-5.6-sol", tokens)).to.be.closeTo(estimateCostUsd("gpt-5.6-sol", tokens)!, 1e-9);
+      expect(estimateCostUsd("bedrock/global.openai.gpt-6.2-sol", tokens)).to.equal(null);
+      expect(estimateCostUsd("bedrock/global.openai.some-new-model", tokens)).to.equal(null);
+    });
+
+    it("adds Bedrock's 10% to a geographic or in-Region call, and leaves GovCloud null", () => {
+      const tokens = { inputTokens: 1_000_000, outputTokens: 1_000_000 };
+      expect(estimateCostUsd("bedrock/us.openai.gpt-6.2-astra", tokens)).to.be.closeTo(8.8 + 44, 1e-9);
+      expect(estimateCostUsd("bedrock/openai.gpt-6.2-astra", tokens)).to.be.closeTo(8.8 + 44, 1e-9);
+      expect(estimateCostUsd("bedrock/in.openai.gpt-5.6-terra", tokens)).to.be.closeTo(2.2 + 13.2, 1e-9);
+      expect(estimateCostUsd("bedrock/us-gov.openai.gpt-5.6-terra", tokens)).to.equal(null);
+    });
+
     it("still gives a model nobody has priced a null cost, not zero", () => {
       for (const model of ["gpt-5.6-lunar", "gpt-4o-audio-preview", "some-new-model"]) {
         expect(estimateCostUsd(model, { inputTokens: 1000, outputTokens: 1000 }), model).to.equal(null);

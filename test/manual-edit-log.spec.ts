@@ -11,7 +11,7 @@ import CaseChangeSvc from "../src/services/case-change.service";
 import CaseManualEditRepo from "../src/repositories/case-manual-edit.repository";
 import CaseChangeSummaryRepo from "../src/repositories/case-change-summary.repository";
 import CaseAccess from "../src/utils/case-access";
-import { runWithRequestContext } from "../src/lib/request-context";
+import { runAsChatEdit, runWithRequestContext } from "../src/lib/request-context";
 
 type Patch = [object, string, unknown];
 const restores: Patch[] = [];
@@ -133,6 +133,30 @@ describe("ManualEditLog.record", () => {
       ManualEditLog.record("case-1", undefined, { pane: "law", kind: "authority", itemId: "a1", action: "added", label: "Art. 297" }),
     );
     expect(created[0].actorId).to.equal("ben");
+  });
+
+  it("tags an edit applied from chat with the reply that proposed it", async () => {
+    const context = { requestId: "r1", ip: null, userAgent: null, userId: () => "ben", organizationId: () => null, tenantCode: () => null };
+    await runWithRequestContext(context, () =>
+      runAsChatEdit("msg-1", () =>
+        ManualEditLog.record("case-1", undefined, { pane: "witnesses", kind: "witness", itemId: "w1", action: "added", label: "M. Reyes" }),
+      ),
+    );
+    expect(created[0]).to.include({ actorId: "ben", sourceMessageId: "msg-1" });
+  });
+
+  it("leaves an edit made in the pane untagged", async () => {
+    await ManualEditLog.record("case-1", "ana", { pane: "witnesses", kind: "witness", itemId: "w1", action: "added", label: "M. Reyes" });
+    expect(created[0]).to.not.have.property("sourceMessageId");
+  });
+
+  it("only folds a chat edit into rows from the same reply", async () => {
+    const asked: (string | null)[] = [];
+    patch([[CaseManualEditRepo, "findRecentEdit", async (...args: any[]) => (asked.push(args[5]), null)]]);
+    await runAsChatEdit("msg-1", () => ManualEditLog.record("case-1", "ana", edited([{ field: "impact", from: 2, to: 3 }])));
+    await ManualEditLog.record("case-1", "ana", edited([{ field: "impact", from: 3, to: 4 }]));
+    expect(asked).to.deep.equal(["msg-1", null]);
+    expect(created.map((c) => c.sourceMessageId)).to.deep.equal(["msg-1", undefined]);
   });
 
   it("never fails the edit it describes", async () => {

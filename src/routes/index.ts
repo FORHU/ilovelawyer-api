@@ -6,6 +6,7 @@ import { blockTrialWrites } from "../middleware/trial.middleware";
 import { freeCreditLimit } from "../middleware/free-credit.middleware";
 import { previewOnlyDenyWrites } from "../middleware/preview-only.middleware";
 import { planGate } from "../middleware/plan-gate.middleware";
+import { blockedAccountGate } from "../middleware/blocked-account.middleware";
 import chatRoute from "./chat.route";
 import legalRagRoute from "./legal-rag.route";
 import filesRoute from "./files.route";
@@ -24,6 +25,7 @@ import transcriptionRoute from "./transcription.route";
 import eventRoute from "./event.route";
 import notificationRoute from "./notification.route";
 import noteRoute from "./note.route";
+import savedPromptRoute from "./saved-prompt.route";
 import folderRoute from "./folder.route";
 import lawyerUploadRoute from "./lawyer-upload.route";
 import calendarRoute from "./calendar.route";
@@ -51,6 +53,7 @@ import practiceAreaRoute from "./practice-area.route";
 import lawyerMatchingRoute from "./lawyer-matching.route";
 import intakeCaseRoute from "./intake-case.route";
 import supportRoute from "./support.route";
+import contactRoute from "./contact.route";
 
 const router = express.Router();
 router.get("/legal-notices/kr/lawyer-addendum", (_req, res) => res.json(LawyerAddendumSvc.document()));
@@ -68,13 +71,16 @@ router.use(previewOnlyDenyWrites);
 // (planGate).
 router.use(planGate);
 
+// A blocked account reaches only sign-out, refresh and its own account (blockedAccountGate).
+router.use(blockedAccountGate);
+
 // A trial guest (see TrialSvc) can read around the app but not write through these. That includes
 // the routers whose POSTs call a paid model or the speech service (legal-rag, tts, law's citation
 // expansion, source analysis); a guest's only AI is the capped chat send (trialMessageLimit).
 router.use(
   [
     "/organizations", "/case-document", "/generated-document", "/my-cases", "/shared-cases", "/documents", "/folders", "/lawyer/uploads",
-    "/transcriptions", "/send-email", "/terminal", "/legal-rag", "/tts", "/law", "/legal-source-analysis", "/persona-routing",
+    "/transcriptions", "/send-email", "/terminal", "/saved-prompts", "/legal-rag", "/tts", "/law", "/legal-source-analysis", "/persona-routing",
   ],
   blockTrialWrites,
 );
@@ -85,6 +91,8 @@ router.use("/case-document", caseDocumentRoute);
 router.use("/generated-document", generatedDocumentRoute);
 router.use("/auth", authRoute);
 router.use("/trial", trialRoute);
+// Public: the lawyer site's contact form.
+router.use("/contact", contactRoute);
 router.use("/chat", chatRoute);
 router.use("/legal-rag", legalRagRoute);
 router.use("/files", filesRoute);
@@ -107,6 +115,7 @@ router.use("/transcriptions", transcriptionRoute);
 router.use("/events", eventRoute);
 router.use("/notifications", notificationRoute);
 router.use("/notes", noteRoute);
+router.use("/saved-prompts", savedPromptRoute);
 router.use("/calendar", calendarRoute);
 router.use("/legal", legalRoute);
 router.use("/send-email", sendEmailRoute);

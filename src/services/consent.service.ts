@@ -16,6 +16,7 @@ import {
 } from "../constants/consent.constants";
 import { isTenantCode } from "../types/tenant-code";
 import { termsVersionFor } from "../constants/auth.constants";
+import GraphifyEventsSvc from "./graphify-events.service";
 
 export type ConsentStatus = "granted" | "withdrawn" | "not_set";
 
@@ -164,7 +165,11 @@ export default class ConsentSvc {
       payload: { purpose, granted, version, source },
     });
     // Documents added while the AI couldn't read them were held back from indexing; index them now.
-    if (granted && (purpose === "AI_PROCESSING" || purpose === "SENSITIVE_INFO" || purpose === "OVERSEAS_TRANSFER_AI")) await ConsentSvc.releaseHeldDocuments(userId);
+    const aiPurpose = purpose === "AI_PROCESSING" || purpose === "SENSITIVE_INFO" || purpose === "OVERSEAS_TRANSFER_AI";
+    if (granted && aiPurpose) await ConsentSvc.releaseHeldDocuments(userId);
+    // The client document graph (ilovelawyer-graphify) re-checks each document: a withdrawal removes what its
+    // model read from them, a grant lets it read them. Fire-and-forget; off unless GRAPHIFY_ENABLED.
+    if (aiPurpose) GraphifyEventsSvc.aiConsentChanged(userId);
     return ConsentSvc.list(userId);
   }
 
@@ -173,6 +178,10 @@ export default class ConsentSvc {
       if (!(await ConsentSvc.mayRunAi(userId))) return;
       const ids = await ConsentRepo.findPendingDocumentIds(userId);
       if (ids.length) DocumentExtractionQueue.enqueueMany(ids);
+      // Video analyses held for consent: their transcripts are READY, so extraction won't queue them.
+      // Imported here: the video service reaches back into this one for the consent check.
+      const { default: VideoAnalysisSvc } = await import("./video-analysis.service");
+      await VideoAnalysisSvc.releaseHeldForUser(userId);
     } catch (err) {
       // The answer is saved either way; a document left waiting is picked up by the case's next refresh.
       logger.warn("Consent: couldn't queue documents held for consent", { err, userId });

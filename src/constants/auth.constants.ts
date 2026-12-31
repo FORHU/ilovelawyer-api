@@ -6,8 +6,10 @@ export const OTP_EXPIRY_MS = 60 * 60 * 1000; // 1 hour — password-reset token
 // Signup email verification — shorter-lived than the password-reset token above
 // since it's meant to be entered immediately in the same browser session.
 export const EMAIL_VERIFICATION_CODE_LENGTH = 6;
-export const EMAIL_VERIFICATION_EXPIRY_MS = 5 * 60 * 1000; // 5 minutes
-export const EMAIL_VERIFICATION_RESEND_COOLDOWN_MS = 30 * 1000; // 30 seconds
+export const EMAIL_VERIFICATION_EXPIRY_MS = 3 * 60 * 1000; // 3 minutes
+// Same as the expiry: a new code can be asked for only once the last one has expired.
+// ilovelawyer-app and ilovelawyer-client count down the same 3 minutes (RESEND_COOLDOWN_SECONDS).
+export const EMAIL_VERIFICATION_RESEND_COOLDOWN_MS = EMAIL_VERIFICATION_EXPIRY_MS;
 export const EMAIL_VERIFICATION_MAX_ATTEMPTS = 5;
 
 // Login-link token sent in the admin-approval email — longer-lived than the password-reset
@@ -22,7 +24,7 @@ export const TERMS_VERSION = "2026-10";
 
 // The client app's (ilovelawyer-client, USER accounts) own Terms, versioned independently of the
 // lawyer Terms above. Bump this whenever ilovelawyer-client/src/lib/auth/terms.ts materially changes.
-export const CLIENT_TERMS_VERSION = "client-2026-12-direct-pay";
+export const CLIENT_TERMS_VERSION = "client-2026-12-free-ai-chat";
 
 /** The site a client account (USER) is opened in when the request doesn't come from one site's own
  * client host (utils/tenant-host.ts CLIENT_HOST_TENANT_MAP): localhost:3004, client-local, and the
@@ -55,7 +57,8 @@ export function termsVersionFor(role: string, site?: TenantCode | null): string 
  * ilovelawyer-client: bump it whenever that sentence materially changes. */
 export const AGE_CONFIRMATION_VERSION = "kr-t12-draft";
 
-/** Sites whose new client (USER) accounts must confirm they are 18 or older at sign-up. */
+/** Sites whose new client (USER) accounts must confirm they are 18 or older at sign-up. A client
+ * that confirms on another site has it recorded all the same (AuthSvc.ageConfirmationVersionFor). */
 const AGE_CONFIRMATION_SITES: ReadonlySet<TenantCode> = new Set(["KR"]);
 
 /** Whether a new account of `role` opened on `site` must send the 18+ confirmation. */

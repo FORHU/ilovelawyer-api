@@ -3,6 +3,7 @@
  * deduped AI entries → audit. Chat Wonder is a local `ws` server replying with a scripted
  * block (same idiom as mind-map-data-frame.spec.ts); repositories are monkeypatched, no DB.
  */
+import type { CaseDamagesChatContext } from "../src/services/damage-claim.service";
 import { expect } from "chai";
 import { describe, it, before, after, beforeEach, afterEach } from "mocha";
 import { AddressInfo } from "net";
@@ -409,7 +410,10 @@ describe("DamagesExtractSvc", () => {
   });
 
   it("sends the case's damages model as case_damages on a chat turn that carries it", async () => {
-    const caseDamages = { currency: "PHP", total: 1, heads: [{ category: "MORAL", amount: 1 }] };
+    const caseDamages: CaseDamagesChatContext = {
+      currency: "PHP", total: 1, low: 1, high: 1, asOf: null, provisional: false, pendingEvidence: [],
+      heads: [{ category: "MORAL", label: "Moral damages", amount: 1, status: "CLAIMED", basis: null, pendingEvidence: null }],
+    };
     await chatWonder.streamChatWonderMessage("sess-1", "How much can we claim?", () => {}, undefined, undefined, undefined, "PH", undefined, undefined, undefined, {
       resolveOnAnswerEnd: true,
       caseDamages,

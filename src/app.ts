@@ -7,6 +7,7 @@ import router from "./routes";
 import CaseLawyerInviteCtrl from "./controllers/case-lawyer-invite.controller";
 import LawyerInviteCtrl from "./controllers/lawyer-invite.controller";
 import ForhuPaymentWebhookCtrl from "./controllers/forhu-payment-webhook.controller";
+import graphifyInternalRouter from "./routes/graphify-internal.route";
 import asyncHandler from "./utils/async-handler";
 import KrAiTransferNoticeSvc from "./services/kr-ai-transfer-notice.service";
 import errorHandler from "./middleware/error-handler.middleware";
@@ -19,6 +20,7 @@ import cookieParser from "cookie-parser";
 import { createServer } from "http";
 import { initSocket } from "./lib/socket";
 import { requestContextMiddleware } from "./lib/request-context";
+import { snapshotWriteMiddleware } from "./utils/case-snapshot-cache";
 
 const app = express();
 
@@ -33,10 +35,17 @@ app.use(cors(apiCorsOptions(CLIENT_URL)));
 // it never reaches the /api router.
 app.post("/api/webhooks/forhu-payment", express.raw({ type: "application/json", limit: "1mb" }), asyncHandler(ForhuPaymentWebhookCtrl.handle));
 
+// ilovelawyer-graphify (the client document graph) reads documents and posts a signed callback here. Its callback
+// is verified against the raw bytes, so it is mounted ahead of express.json() like the webhook above; every route
+// needs the graphify service key (see routes/graphify-internal.route.ts).
+app.use("/api/internal/graphify", graphifyInternalRouter);
+
 app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());
 // After the body parsers, which can drop AsyncLocalStorage context across their callbacks.
 app.use(requestContextMiddleware);
+// Any successful write drops the writer's cached Terminal snapshots (utils/case-snapshot-cache.ts).
+app.use(snapshotWriteMiddleware);
 
 // Set up rate limiting middleware
 const limiter = rateLimit({

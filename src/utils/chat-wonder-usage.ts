@@ -2,13 +2,16 @@ import { LlmProvider } from "@prisma/client";
 import { TraceRun } from "../services/trace-collector.service";
 import LlmUsageSvc from "../services/llm-usage.service";
 import { estimateTokensFromChars } from "./token-estimate";
+import { isBedrockModel } from "../constants/ai-model-policy.constants";
 import logger from "./logger";
 
 /** Which vendor actually served a model name, for `LlmUsage.provider`. Chat Wonder's own
  * dispatch (model_registry.py's is_deepseek_model) is the source of truth this mirrors --
  * everything it doesn't recognize as deepseek-* is still routed through OpenAI's SDK, so OPENAI
- * stays the default rather than null/unknown. */
+ * stays the default rather than null/unknown. A "bedrock/" name is Chat Wonder's Bedrock backup,
+ * so BEDROCK. */
 export function providerForModel(model: string | null | undefined): LlmProvider {
+  if (isBedrockModel(model)) return LlmProvider.BEDROCK;
   if (model && model.trim().toLowerCase().startsWith("deepseek-")) return LlmProvider.DEEPSEEK;
   return LlmProvider.OPENAI;
 }
@@ -22,6 +25,8 @@ export interface ChatWonderUsageOptions {
   organizationId?: string | null;
   caseId?: string | null;
   consultationId?: string | null;
+  /** LlmUsage.tenantId, where the caller knows it (video analysis, for its tenant monthly limit). */
+  tenantId?: string | null;
 }
 
 /** One model's slice of a turn (chat-wonder-v2-api llm_usage.py's `by_model` row) -- a turn can
@@ -36,6 +41,12 @@ export interface ReportedUsageByModel {
   cachedInputTokens: number | null;
   outputTokens: number;
   calls: number;
+  /** Whether this row's calls were each over the model's long-context line (`long_context`); null
+   * when not reported, and the row is then priced by its own input count. */
+  longContext?: boolean | null;
+  /** Seconds of video this row's calls read (`video_seconds`), for a model priced per second
+   * (TwelveLabs Pegasus, the video analysis backup's sound notes); null when not reported. */
+  videoSeconds?: number | null;
   routingMode: string | null;
   decisionSource: string | null;
 }
@@ -96,6 +107,8 @@ function parseByModelRow(raw: unknown): ReportedUsageByModel | undefined {
     cachedInputTokens: cached !== null && cached <= inputTokens ? cached : null,
     outputTokens,
     calls: count(row.calls) ?? 1,
+    longContext: typeof row.long_context === "boolean" ? row.long_context : null,
+    videoSeconds: typeof row.video_seconds === "number" && Number.isFinite(row.video_seconds) && row.video_seconds >= 0 ? row.video_seconds : null,
     routingMode: str(row.routing_mode),
     decisionSource: str(row.decision_source),
   };
@@ -139,6 +152,9 @@ interface FinishedCall {
   /** Chat Wonder's own numbers, when it sent them. */
   reported?: ReportedUsage;
   success: boolean;
+  /** False to record without charging the user (LlmUsage.chargedToUser): a video-analysis retry
+   * caused by an empty or cut-off model output. Defaults to true. */
+  chargedToUser?: boolean;
 }
 
 /** Records the one LlmUsage row for a Chat Wonder call — exactly one per call, whatever its
@@ -174,15 +190,22 @@ export function recordChatWonderUsage(call: FinishedCall): void {
     organizationId: call.usage?.organizationId,
     caseId: call.usage?.caseId ?? call.trace?.caseId ?? null,
     consultationId: call.usage?.consultationId ?? null,
+    tenantId: call.usage?.tenantId ?? null,
     durationMs: Date.now() - call.startedAt,
     success: call.success,
+    chargedToUser: call.chargedToUser ?? true,
   };
 
   // A turn can span more than one model (CW-7: a tool override mid-turn diverts one tool call to
   // a different model than the turn's own default) -- one row per model so each one's real
   // vendor/tokens/decision_source is kept, not folded into the dominant model's row and lost.
   if (reported && reported.byModel.length > 0) {
+    // A video call can report one model in two rows (calls over and under its long-context line):
+    // the turn's pass count goes on the first of them only.
+    let passCountPlaced = false;
     for (const row of reported.byModel) {
+      const carriesPassCount = !passCountPlaced && row.model === reported.model;
+      if (carriesPassCount) passCountPlaced = true;
       LlmUsageSvc.record({
         ...shared,
         provider: providerForModel(row.model),
@@ -190,9 +213,11 @@ export function recordChatWonderUsage(call: FinishedCall): void {
         inputTokens: row.inputTokens,
         outputTokens: row.outputTokens,
         cachedInputTokens: row.cachedInputTokens,
+        longContext: row.longContext,
+        videoSeconds: row.videoSeconds ?? null,
         // passCount is a whole-turn count (research-loop iterations), not per-model -- it stays
         // on the dominant row (reported.model) only, so it isn't duplicated across every model's row.
-        passCount: row.model === reported.model ? (reported.passCount ?? passCount) : null,
+        passCount: carriesPassCount ? (reported.passCount ?? passCount) : null,
         routingMode: row.routingMode,
         decisionSource: row.decisionSource,
       });

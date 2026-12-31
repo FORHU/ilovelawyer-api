@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
 import HttpError from "../utils/http-error";
 import { MAX_CASES_PER_ACCOUNT, CASE_SPEND_LIMIT_USD } from "../config";
-import { emitToUser } from "../lib/socket";
+import NotificationSvc from "./notification.service";
 import AuthRepo from "../repositories/auth.repository";
 import PlanGateSvc from "./plan-gate.service";
 import { tierHoldsMicros } from "./tier-model-budget.service";
@@ -53,12 +53,14 @@ export default class AccountLimitsSvc {
    * A lawyer already OVER the limit (grandfathered in from a tier backfill) gets a one-time notice
    * the first time they're turned back, but keeps every case they already have — this only ever
    * blocks creating one more. */
-  static async assertCanCreateCase(userId: string, db: typeof prisma = prisma) {
+  /** Returns the case limit that applies (null when none does), so CaseSvc.create can count again
+   * under a lock as it writes the case: two creates at once both pass this check. */
+  static async assertCanCreateCase(userId: string, db: typeof prisma = prisma): Promise<number | null> {
     const user = await db.user.findUnique({
       where: { id: userId },
       select: { role: true, tenantId: true, caseLimitNotifiedAt: true, planTrialEndsAt: true, paymentPlan: { select: { caseLimit: true } } },
     });
-    if (user?.role !== "LAWYER") return;
+    if (user?.role !== "LAWYER") return null;
     await PlanGateSvc.assertOpen(userId, db);
     if (await AccountLimitsSvc.planTrialOver(userId, user.planTrialEndsAt, db)) {
       throw new HttpError("Your free trial has ended. Choose a plan to create new cases.", 403, "PLAN_TRIAL_ENDED");
@@ -66,15 +68,18 @@ export default class AccountLimitsSvc {
 
     // No tier (no tenant, or canceled): the global MAX_CASES_PER_ACCOUNT fallback.
     const limit = user.paymentPlan?.caseLimit ?? MAX_CASES_PER_ACCOUNT;
-    if (!limit) return;
+    if (!limit) return null;
 
     const owned = await db.case.count({ where: { userId } });
     if (owned > limit && !user.caseLimitNotifiedAt) {
       await AccountLimitsSvc.notifyOverCaseLimit(userId, limit, owned, db);
     }
-    if (owned >= limit) {
-      throw new HttpError(`You can have up to ${limit} cases. Delete one to create another, or contact us if you need more.`, 403, "CASE_LIMIT_REACHED");
-    }
+    if (owned >= limit) throw AccountLimitsSvc.caseLimitReached(limit);
+    return limit;
+  }
+
+  static caseLimitReached(limit: number) {
+    return new HttpError(`You can have up to ${limit} cases. Delete one to create another, or contact us if you need more.`, 403, "CASE_LIMIT_REACHED");
   }
 
   /** Throws when a lawyer can't take on another client request (the UK client hand-off) right now:
@@ -122,7 +127,7 @@ export default class AccountLimitsSvc {
         message: `Your plan includes up to ${limit} cases, and you already have ${owned}. You can keep using every case you have — to create a new one, free one up or move to a higher plan.`,
       },
     });
-    emitToUser(userId, "notification:new", notification);
+    NotificationSvc.announce(notification);
     await db.user.update({ where: { id: userId }, data: { caseLimitNotifiedAt: new Date() } });
   }
 
@@ -201,7 +206,7 @@ export default class AccountLimitsSvc {
     }
 
     const { _sum } = await db.llmUsage.aggregate({
-      where: { userId, ...(user.allowancePeriodStart ? { createdAt: { gte: user.allowancePeriodStart } } : {}) },
+      where: { userId, chargedToUser: true, ...(user.allowancePeriodStart ? { createdAt: { gte: user.allowancePeriodStart } } : {}) },
       _sum: { estimatedCostUsd: true },
     });
     const reserved = user.paymentPlan?.defaultAiModel
@@ -245,7 +250,7 @@ export default class AccountLimitsSvc {
       select: { extraAiAllowanceUsd: true, allowancePeriodStart: true, paymentPlan: { select: { includedAllowanceUsd: true } } },
     });
     const { _sum } = await db.llmUsage.aggregate({
-      where: { userId, ...(user.allowancePeriodStart ? { createdAt: { gte: user.allowancePeriodStart } } : {}) },
+      where: { userId, chargedToUser: true, ...(user.allowancePeriodStart ? { createdAt: { gte: user.allowancePeriodStart } } : {}) },
       _sum: { estimatedCostUsd: true },
     });
     const included = user.paymentPlan?.includedAllowanceUsd ?? 0;

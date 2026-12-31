@@ -1,7 +1,6 @@
 /** ClientCaseSummarySvc.streamZip — the "Download case files" ZIP (case-summary.pdf plus every
- * uploaded document). No live Postgres/S3: ClientCaseSvc.get, ClientIntakeSvc.get and
- * DocumentRepo.listByCase are monkeypatched on their module objects, same idiom as
- * test/client-case.spec.ts; the file storage is a fake ExportFileSource. */
+ * uploaded document). The case fields, intake and attachment manifest share the
+ * same case snapshot. The file storage is a fake ExportFileSource. */
 import { expect } from "chai";
 import { describe, it, afterEach, beforeEach } from "mocha";
 import { Readable } from "stream";
@@ -13,7 +12,7 @@ import loginToken from "../src/utils/loginToken";
 import ClientCaseSummarySvc from "../src/services/client-case-summary.service";
 import ClientCaseSvc, { type ClientWorkspace } from "../src/services/client-case.service";
 import ClientIntakeSvc from "../src/services/client-intake.service";
-import DocumentRepo from "../src/repositories/document.repository";
+import CaseAreaSvc from "../src/services/case-area.service";
 import SecurityAuditSvc from "../src/services/security-audit.service";
 import type { CaseIntake } from "../src/types/client-intake";
 import type { ExportFileSource } from "../src/services/data-export.service";
@@ -37,11 +36,11 @@ const workspace: ClientWorkspace = { id: "org-personal", role: "OWNER", tenantCo
 
 function fakeCase(overrides: Record<string, unknown> = {}) {
   return {
-    title: "Landlord won't return my deposit",
-    areas: [],
+    caseName: "Landlord won't return my deposit",
+    caseAreas: [],
     ukJurisdiction: "England and Wales",
     outsideUk: false,
-    where: "Leeds",
+    jurisdiction: "Leeds",
     notes: "",
     documents: [],
     ...overrides,
@@ -68,23 +67,20 @@ function fakeIntake(overrides: Partial<CaseIntake> = {}): CaseIntake {
 }
 
 describe("ClientCaseSummarySvc.streamZip", () => {
-  let restore: () => void;
-
-  afterEach(() => restore?.());
+  const restores: (() => void)[] = [];
+  beforeEach(() => {
+    restores.push(stash(ClientIntakeSvc, ["getWithSource"]), stash(CaseAreaSvc, ["refsOf"]), stash(SecurityAuditSvc, ["record"]));
+    CaseAreaSvc.refsOf = async () => [];
+    SecurityAuditSvc.record = async () => undefined;
+    (ClientIntakeSvc as any).getWithSource = async () => ({ source: fakeCase(), intake: fakeIntake() });
+  });
+  afterEach(() => { while (restores.length) restores.pop()!(); });
 
   it("bundles the case summary PDF and every uploaded document, skipping one that can't be read", async () => {
-    restore = stash(ClientCaseSvc, ["get"]);
-    const restoreIntake = stash(ClientIntakeSvc, ["get"]);
-    const restoreDocs = stash(DocumentRepo, ["listByCase"]);
-    const restoreAudit = stash(SecurityAuditSvc, ["record"]);
-
-    (ClientCaseSvc as any).get = async () => fakeCase();
-    (ClientIntakeSvc as any).get = async () => fakeIntake();
-    (DocumentRepo as any).listByCase = async () => [
+    (ClientIntakeSvc as any).getWithSource = async () => ({ source: fakeCase({ documents: [
       { id: "doc-good-1", name: "tenancy.pdf", file: { s3Key: "good-key", filename: "tenancy.pdf" } },
       { id: "doc-bad-1", name: "missing.pdf", file: { s3Key: "missing-key", filename: "missing.pdf" } },
-    ];
-    (SecurityAuditSvc as any).record = async () => undefined;
+    ] }), intake: fakeIntake() });
 
     const fakeFiles: ExportFileSource = {
       open: async (key: string) => {
@@ -118,47 +114,35 @@ describe("ClientCaseSummarySvc.streamZip", () => {
     // onFilename must fire before the first byte reaches the sink, so a caller can still set
     // Content-Disposition on the response at that point.
     expect(filenameAtFirstChunk).to.equal(result.filename);
-
-    restoreIntake();
-    restoreDocs();
-    restoreAudit();
   });
 
   it("throws INTAKE_RUNNING while a refresh is in flight", async () => {
-    restore = stash(ClientCaseSvc, ["get"]);
-    const restoreIntake = stash(ClientIntakeSvc, ["get"]);
-    (ClientCaseSvc as any).get = async () => fakeCase();
-    (ClientIntakeSvc as any).get = async () => fakeIntake({ status: "RUNNING" });
+    (ClientIntakeSvc as any).getWithSource = async () => ({ source: fakeCase(), intake: fakeIntake({ status: "RUNNING" }) });
 
     const err = await errorOf(ClientCaseSummarySvc.streamZip(workspace, "user-1", "case-1", "en", () => undefined));
     expect(err?.code).to.equal("INTAKE_RUNNING");
+  });
 
-    restoreIntake();
+  it("rejects a stale current PDF and ZIP before emitting any headers or bytes", async () => {
+    (ClientIntakeSvc as any).getWithSource = async () => ({ source: fakeCase(), intake: fakeIntake({ status: "STALE" }) });
+    const chunks: Buffer[] = [];
+    let filename: string | undefined;
+    const pdf = await errorOf(ClientCaseSummarySvc.exportPdf(workspace, "user", "case-1", "story"));
+    const zip = await errorOf(ClientCaseSummarySvc.streamZip(workspace, "user", "case-1", "story",
+      chunk => { chunks.push(chunk); }, undefined, name => { filename = name; }));
+    for (const result of [pdf, zip]) expect(result).to.include({ status: 409, code: "INTAKE_STALE" });
+    expect(chunks).to.be.empty;
+    expect(filename).to.be.undefined;
   });
 
   it("throws INTAKE_EMPTY when nothing has been generated yet", async () => {
-    restore = stash(ClientCaseSvc, ["get"]);
-    const restoreIntake = stash(ClientIntakeSvc, ["get"]);
-    (ClientCaseSvc as any).get = async () => fakeCase();
-    (ClientIntakeSvc as any).get = async () => fakeIntake({ generatedAt: null, status: "EMPTY" });
+    (ClientIntakeSvc as any).getWithSource = async () => ({ source: fakeCase(), intake: fakeIntake({ generatedAt: null, status: "EMPTY" }) });
 
     const err = await errorOf(ClientCaseSummarySvc.streamZip(workspace, "user-1", "case-1", "en", () => undefined));
     expect(err?.code).to.equal("INTAKE_EMPTY");
-
-    restoreIntake();
   });
 
   it("succeeds with just case-summary.pdf when the case has no uploaded documents", async () => {
-    restore = stash(ClientCaseSvc, ["get"]);
-    const restoreIntake = stash(ClientIntakeSvc, ["get"]);
-    const restoreDocs = stash(DocumentRepo, ["listByCase"]);
-    const restoreAudit = stash(SecurityAuditSvc, ["record"]);
-
-    (ClientCaseSvc as any).get = async () => fakeCase();
-    (ClientIntakeSvc as any).get = async () => fakeIntake();
-    (DocumentRepo as any).listByCase = async () => [];
-    (SecurityAuditSvc as any).record = async () => undefined;
-
     const chunks: Buffer[] = [];
     const result = await ClientCaseSummarySvc.streamZip(workspace, "user-1", "case-1", "en", (c) => {
       chunks.push(c);
@@ -168,10 +152,6 @@ describe("ClientCaseSummarySvc.streamZip", () => {
     expect(Object.keys(zip.files)).to.deep.equal(["case-summary.pdf"]);
     expect(result.filesIncluded).to.equal(0);
     expect(result.filesSkipped).to.equal(0);
-
-    restoreIntake();
-    restoreDocs();
-    restoreAudit();
   });
 });
 

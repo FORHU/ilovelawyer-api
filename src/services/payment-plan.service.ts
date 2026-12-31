@@ -204,7 +204,7 @@ export default class PaymentPlanSvc {
 
   static async update(planId: string, patch: PaymentPlanPatch, adminId: string): Promise<PaymentPlan> {
     const before = await prisma.paymentPlan.findUnique({ where: { id: planId }, include: { tenant: { select: { code: true } } } });
-    // The client app's B2C rows share this table; they're edited through ClientPricingSvc.
+    // The client app's old B2C rows share this table; nothing edits them now.
     if (!before || before.planType !== "B2B_SUBSCRIPTION") throw new HttpError("Unknown subscription tier", 404);
     await validateTierModel(asTenantCode(before.tenant.code), before.code, patch.defaultAiModel);
     const currency = await PaymentPlanSvc.siteCurrency(before.tenantId, asTenantCode(before.tenant.code));
@@ -329,7 +329,7 @@ export default class PaymentPlanSvc {
    * stay valid. */
   static async setActive(planId: string, isActive: boolean, adminId: string): Promise<PaymentPlan> {
     const before = await prisma.paymentPlan.findUnique({ where: { id: planId }, include: { tenant: { select: { code: true } } } });
-    // The client app's B2C rows share this table; they're edited through ClientPricingSvc.
+    // The client app's old B2C rows share this table; nothing edits them now.
     if (!before || before.planType !== "B2B_SUBSCRIPTION") throw new HttpError("Unknown subscription tier", 404);
 
     const plan = await prisma.paymentPlan.update({ where: { id: planId }, data: { isActive, updatedById: adminId } });

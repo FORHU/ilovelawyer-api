@@ -489,7 +489,7 @@ const swaggerSpec: OAS3Definition = {
                   confirmedAdult: {
                     type: "boolean",
                     enum: [true],
-                    description: "\"I am 18 or older\" ticked. Required for a KR client sign-up; recorded as ageConfirmedAt/ageConfirmationVersion. Ignored everywhere else",
+                    description: "\"I am 18 or older\" ticked. Required for a KR client sign-up; recorded as ageConfirmedAt/ageConfirmationVersion for a client on any site. Ignored for a lawyer",
                   },
                 },
               },
@@ -616,7 +616,7 @@ const swaggerSpec: OAS3Definition = {
                   },
                   confirmedAdult: {
                     type: "boolean",
-                    description: "\"I am 18 or older\" ticked. Required only when this call would create a KR client account; ignored otherwise",
+                    description: "\"I am 18 or older\" ticked. Required only when this call would create a KR client account; recorded for a new client account on any site; ignored otherwise",
                   },
                 },
               },
@@ -2545,6 +2545,42 @@ const swaggerSpec: OAS3Definition = {
       },
     },
 
+    // ── Contact form ──────────────────────────────────────────────────────
+    "/contact": {
+      post: {
+        tags: ["Email"],
+        summary: "Send the lawyer site's contact form to the ilovelawyer inbox",
+        description:
+          "Public: no account needed. Limited to 5 messages an hour per address (429). Emailed as plain text to the ilovelawyer inbox (CONTACT_INBOX overrides it), with Reply-To set to the visitor. `website` is a honeypot: when filled in, nothing is sent but the answer is the same 202.",
+        security: [],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["name", "email", "subject", "message"],
+                properties: {
+                  name: { type: "string", maxLength: 120 },
+                  email: { type: "string", format: "email" },
+                  firm: { type: "string", maxLength: 160, description: "Optional" },
+                  subject: { type: "string", maxLength: 160 },
+                  message: { type: "string", maxLength: 5000 },
+                  website: { type: "string", description: "Honeypot: leave empty" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          202: { description: "Sent", content: { "application/json": { schema: { type: "object", properties: { message: { type: "string" } } } } } },
+          400: { description: "Validation error", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          429: { description: "Too many messages from this address" },
+          502: { description: "code CONTACT_SEND_FAILED: the mail server didn't take it", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+
     // ── RSVP ──────────────────────────────────────────────────────────────
     "/rsvp/{eventId}": {
       post: {
@@ -2633,14 +2669,36 @@ const swaggerSpec: OAS3Definition = {
         security: [{ bearerAuth: [] }],
         parameters: [{ name: "caseId", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
         responses: {
-          200: { description: "The linked thread", content: { "application/json": { schema: {
-            type: "object", required: ["requestId", "claimId", "clientName", "closed", "ended"],
+          200: { description: "The linked thread, or null when the caller can open the case but no client is linked to it (a case they made, or a portfolio copy)", content: { "application/json": { schema: {
+            type: "object", nullable: true, required: ["requestId", "claimId", "clientName", "closed", "ended"],
             properties: {
               requestId: { type: "string", format: "uuid" }, claimId: { type: "string", format: "uuid" },
               clientName: { type: "string" }, closed: { type: "boolean" }, ended: { type: "boolean" },
             },
           } } } },
-          404: { description: "No unique accessible thread in this workspace" },
+          404: { description: "The case can't be opened in this workspace, or its client link is ambiguous or doesn't check out" },
+        },
+      },
+    },
+    "/my-cases/{caseId}/studio-evidence": {
+      get: {
+        tags: ["Legal Terminal"], summary: "List the files the engaged client shared into this case, for Studio",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "caseId", in: "path", required: true, schema: { type: "string", format: "uuid" } },
+          { name: "limit", in: "query", schema: { type: "integer" } },
+          { name: "cursor", in: "query", schema: { type: "string" } },
+        ],
+        responses: {
+          200: { description: "The shared files. engaged is false, with no items, when the caller can open the case but no client is engaged on it; the app stops polling then.", content: { "application/json": { schema: {
+            type: "object", required: ["items", "nextCursor", "engaged"],
+            properties: {
+              items: { type: "array", items: { type: "object" } },
+              nextCursor: { type: "string", nullable: true },
+              engaged: { type: "boolean" },
+            },
+          } } } },
+          404: { description: "Guest, a case that can't be opened, or an engagement that doesn't check out" },
         },
       },
     },

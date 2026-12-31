@@ -4,6 +4,9 @@ import { ClientSide } from "@prisma/client";
 import CaseSvc from "../services/case.service";
 import DocumentChunkSvc from "../services/document-chunk.service";
 import HttpError from "../utils/http-error";
+import CaseAccess from "../utils/case-access";
+import prisma from "../lib/prisma";
+import VideoAnalysisSvc from "../services/video-analysis.service";
 import { PartyInput } from "../repositories/case.repository";
 import { IncomingCaseDocument } from "../types/case.types";
 import { normalizeCaseBody } from "../utils/case.utils";
@@ -121,6 +124,16 @@ export default class CaseCtrl {
 
     const result = await CaseSvc.deleteMany(value.ids, workspaceOf(req), req.user.userId);
     return res.status(200).json(result);
+  }
+
+  /** GET /cases/:caseId/documents/:documentId/video-analysis: the case first (404 if it isn't
+   * visible to the user), then the document on it. */
+  static async videoAnalysisStatus(req: Request, res: Response) {
+    const { caseId, documentId } = req.params;
+    await CaseAccess.loadAccessibleCase(caseId, req.user.userId);
+    const doc = await prisma.document.findFirst({ where: { id: documentId, caseId }, select: { id: true } });
+    if (!doc) throw new HttpError("Document not found", 404);
+    return res.status(200).json(await VideoAnalysisSvc.statusForDocument(doc.id));
   }
 
   static async handleCreateCaseWithDocument(req: Request, res: Response) {

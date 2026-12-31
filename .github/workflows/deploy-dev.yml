@@ -138,11 +138,14 @@ jobs:
           CLIENT_URL: ${{ vars.DEV_CLIENT_URL }}
           USER_APP_URL: ${{ vars.DEV_USER_APP_URL }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          FIREBASE_SERVICE_ACCOUNT_BASE64: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_BASE64 }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_TOKEN_ENC_KEY: ${{ secrets.DEV_GOOGLE_TOKEN_ENC_KEY }}
           FIELD_ENCRYPTION_KEY: ${{ secrets.DEV_FIELD_ENCRYPTION_KEY }}
           FIELD_ENCRYPTION_ENABLED: ${{ vars.DEV_FIELD_ENCRYPTION_ENABLED }}
           CONFIDENCE_VIEW_ENABLED: ${{ vars.CONFIDENCE_VIEW_ENABLED }}
+          CONFIDENCE_VIEW_TENANTS: ${{ vars.CONFIDENCE_VIEW_TENANTS }}
+          KR_CITATION_LINKS_ENABLED: ${{ vars.KR_CITATION_LINKS_ENABLED }}
           CHAT_WONDER_API_URL: ${{ vars.DEV_CHAT_WONDER_API_URL }}
           CASE_SESSION_ERASURE_TARGETS: ${{ vars.CASE_SESSION_ERASURE_TARGETS }}
           PRIVACY_NOTICE_VERSION_UK_CLIENT: ${{ vars.DEV_PRIVACY_NOTICE_VERSION_UK_CLIENT }}
@@ -157,6 +160,12 @@ jobs:
           TRACE_STREAM_API_KEY: ${{ secrets.TRACE_STREAM_API_KEY }}
           CLOUDFRONT_URL: ${{ vars.DEV_CLOUDFRONT_URL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # Bedrock embeddings (Cohere Embed v4), the second vector set searched while OpenAI is out.
+          # Off unless the variable is "true" and the Bedrock API key secret is set.
+          BEDROCK_EMBEDDINGS_ENABLED: ${{ vars.BEDROCK_EMBEDDINGS_ENABLED }}
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          BEDROCK_EMBEDDING_MODEL: ${{ vars.BEDROCK_EMBEDDING_MODEL }}
+          BEDROCK_EMBEDDING_REGION: ${{ vars.BEDROCK_EMBEDDING_REGION }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           # Payments: each provider unset means its dummy (charges and pays out nothing). "stripe" goes
           # through forhu-payment (FORHU_PAYMENT_* below); this API holds no Stripe key.
@@ -184,6 +193,13 @@ jobs:
           TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
           KOREAN_LAW_MCP_URL: ${{ vars.KOREAN_LAW_MCP_URL }}
           KOREAN_LAW_MCP_API_KEY: ${{ secrets.KOREAN_LAW_MCP_API_KEY }}
+          # Video analysis (infra/video-analysis-queue.yml, deployed as the dev-video-analysis
+          # stack). Off unless VIDEO_ANALYSIS_ENABLED is "true": the queue URLs are written only
+          # then, and the deploy refuses to go on without the stack's MediaConvert role.
+          # VIDEO_ANALYSIS_FOR: "lawyers" (the default when unset) or "everyone".
+          VIDEO_ANALYSIS_ENABLED: ${{ vars.VIDEO_ANALYSIS_ENABLED }}
+          MEDIACONVERT_ROLE_ARN: ${{ vars.MEDIACONVERT_ROLE_ARN }}
+          VIDEO_ANALYSIS_FOR: ${{ vars.VIDEO_ANALYSIS_FOR }}
           # forhu-payment: this API's only way to Stripe. The URL is a container name on the
           # forhu-dev network, NOT payment.forhu.ai — that hostname only accepts Stripe's
           # inbound webhooks and 404s /v1 on purpose. The key is the test project's (fp_test_).
@@ -194,6 +210,15 @@ jobs:
           # because production and UK read this same environment and must not inherit dev's
           # rollout.
           OWN_STRIPE_ACCOUNT_SITES: ${{ vars.DEV_OWN_STRIPE_ACCOUNT_SITES }}
+          # graphify: the client document-graph service. Off unless GRAPHIFY_ENABLED is
+          # "true" - with it off this API publishes no graphify events and the client
+          # graph routes answer 404 GRAPHIFY_DISABLED, which is the safe default.
+          # The URL is a container name on the forhu-dev network, not a public hostname:
+          # graphify has no Caddy vhost on purpose.
+          GRAPHIFY_ENABLED: ${{ vars.DEV_GRAPHIFY_ENABLED }}
+          GRAPHIFY_API_URL: ${{ vars.DEV_GRAPHIFY_API_URL }}
+          GRAPHIFY_API_KEY: ${{ secrets.GRAPHIFY_API_KEY }}
+          GRAPHIFY_CALLBACK_SECRET: ${{ secrets.GRAPHIFY_CALLBACK_SECRET }}
         run: |
           set -euo pipefail
           umask 077
@@ -220,6 +245,7 @@ jobs:
           printf 'AI_GENERATION_QUEUE_URL=%s/dev-ai_generate\n'                        "$Q" >> env.tmp
           printf 'MESSAGE_PERSISTENCE_QUEUE_URL=%s/dev-message-queue\n'                "$Q" >> env.tmp
           printf 'CLIENT_CHAT_GENERATION_QUEUE_URL=%s/dev-client-chat-generation\n' "$Q" >> env.tmp
+          printf 'GRAPHIFY_EVENTS_QUEUE_URL=%s/dev-graphify-events\n' "$Q" >> env.tmp
 
           # CASE_GRAPH_PROMOTION_QUEUE_URL is deliberately absent: written empty
           # it reads as configured and the worker logs "refusing to start".
@@ -245,11 +271,14 @@ jobs:
           add CLIENT_URL                "${CLIENT_URL:-}"
           add USER_APP_URL              "${USER_APP_URL:-}"
           add GOOGLE_CLIENT_ID          "${GOOGLE_CLIENT_ID:-}"
+          add FIREBASE_SERVICE_ACCOUNT_BASE64 "${FIREBASE_SERVICE_ACCOUNT_BASE64:-}"
           add GOOGLE_CLIENT_SECRET      "${GOOGLE_CLIENT_SECRET:-}"
           add GOOGLE_TOKEN_ENC_KEY      "${GOOGLE_TOKEN_ENC_KEY:-}"
           add FIELD_ENCRYPTION_KEY      "${FIELD_ENCRYPTION_KEY:-}"
           add FIELD_ENCRYPTION_ENABLED  "${FIELD_ENCRYPTION_ENABLED:-}"
           add CONFIDENCE_VIEW_ENABLED   "${CONFIDENCE_VIEW_ENABLED:-}"
+          add CONFIDENCE_VIEW_TENANTS   "${CONFIDENCE_VIEW_TENANTS:-}"
+          add KR_CITATION_LINKS_ENABLED "${KR_CITATION_LINKS_ENABLED:-}"
           add CHAT_WONDER_API_URL       "${CHAT_WONDER_API_URL:-}"
           add CASE_SESSION_ERASURE_TARGETS "${CASE_SESSION_ERASURE_TARGETS:-}"
           add PRIVACY_NOTICE_VERSION_UK_CLIENT "${PRIVACY_NOTICE_VERSION_UK_CLIENT:-}"
@@ -264,6 +293,10 @@ jobs:
           add TRACE_STREAM_API_KEY      "${TRACE_STREAM_API_KEY:-}"
           add CLOUDFRONT_URL            "${CLOUDFRONT_URL:-}"
           add OPENAI_API_KEY            "${OPENAI_API_KEY:-}"
+          add BEDROCK_EMBEDDINGS_ENABLED "${BEDROCK_EMBEDDINGS_ENABLED:-}"
+          add AWS_BEARER_TOKEN_BEDROCK  "${AWS_BEARER_TOKEN_BEDROCK:-}"
+          add BEDROCK_EMBEDDING_MODEL   "${BEDROCK_EMBEDDING_MODEL:-}"
+          add BEDROCK_EMBEDDING_REGION  "${BEDROCK_EMBEDDING_REGION:-}"
           add TYPESAFE_API_KEY          "${TYPESAFE_API_KEY:-}"
           add CLIENT_PAYMENT_PROVIDER   "${CLIENT_PAYMENT_PROVIDER:-}"
           add LAWYER_PAYMENT_PROVIDER   "${LAWYER_PAYMENT_PROVIDER:-}"
@@ -286,6 +319,20 @@ jobs:
           add KOREAN_LAW_MCP_URL        "${KOREAN_LAW_MCP_URL:-}"
           add KOREAN_LAW_MCP_API_KEY    "${KOREAN_LAW_MCP_API_KEY:-}"
 
+          # Video analysis: dev- prefixed queues, like the others, from the dev-video-analysis
+          # stack (Env=dev). Both URLs and the role, or none: a queue URL without the role leaves
+          # videos queued with nothing to cut them.
+          if [ "${VIDEO_ANALYSIS_ENABLED:-}" = true ]; then
+            if [ -z "${MEDIACONVERT_ROLE_ARN:-}" ]; then
+              echo "::error::VIDEO_ANALYSIS_ENABLED is true but MEDIACONVERT_ROLE_ARN is unset (the dev-video-analysis stack's MediaConvertRoleArn output)."
+              exit 1
+            fi
+            printf 'VIDEO_ANALYSIS_QUEUE_URL=%s/dev-video-analysis\n'     "$Q" >> env.tmp
+            printf 'VIDEO_ANALYSIS_DLQ_URL=%s/dev-video-analysis-dlq\n'   "$Q" >> env.tmp
+            add MEDIACONVERT_ROLE_ARN   "${MEDIACONVERT_ROLE_ARN}"
+          fi
+          add VIDEO_ANALYSIS_FOR        "${VIDEO_ANALYSIS_FOR:-}"
+
           # All three or none. With a URL but no key every /v1 call 401s; with a key
           # but no callback secret every inbound delivery fails its signature check.
           # Leaving them unset is no longer safe: config.ts no longer reads STRIPE_SECRET_KEY,
@@ -304,6 +351,19 @@ jobs:
           # Empty routes every site to the shared "uk" account. Widen one site at a time
           # ("kr", then "kr,ph"); an object already made stays on the account that issued it.
           add OWN_STRIPE_ACCOUNT_SITES      "${OWN_STRIPE_ACCOUNT_SITES:-}"
+
+          # All three or none. With GRAPHIFY_ENABLED=true but no URL or key, every
+          # client graph route 500s and every event published is one graphify cannot
+          # be asked about. Refuse to deploy instead.
+          if [ "${GRAPHIFY_ENABLED:-}" = "true" ] \
+             && { [ -z "${GRAPHIFY_API_URL:-}" ] || [ -z "${GRAPHIFY_API_KEY:-}" ] || [ -z "${GRAPHIFY_CALLBACK_SECRET:-}" ]; }; then
+            echo "::error::GRAPHIFY_ENABLED is true but GRAPHIFY_API_URL, GRAPHIFY_API_KEY or GRAPHIFY_CALLBACK_SECRET is unset."
+            exit 1
+          fi
+          add GRAPHIFY_ENABLED          "${GRAPHIFY_ENABLED:-}"
+          add GRAPHIFY_API_URL          "${GRAPHIFY_API_URL:-}"
+          add GRAPHIFY_API_KEY          "${GRAPHIFY_API_KEY:-}"
+          add GRAPHIFY_CALLBACK_SECRET  "${GRAPHIFY_CALLBACK_SECRET:-}"
 
           # No AWS_ACCESS_KEY / AWS_SECRET_ACCESS_KEY: the host's instance role
           # grants S3 and SQS. An empty pair here makes the SDK skip its

@@ -6,7 +6,7 @@ const filterKeys = {
   // controller (the last 30 days), not here, so "no range" and "an invalid range" stay distinct.
   from: Joi.date().iso().optional(),
   to: Joi.date().iso().optional(),
-  provider: Joi.string().valid("OPENAI", "TYPESAFE").optional(),
+  provider: Joi.string().valid("OPENAI", "TYPESAFE", "BEDROCK").optional(),
   model: Joi.string().trim().max(128).optional(),
   feature: Joi.string().trim().max(128).optional(),
   source: Joi.string().valid("ESTIMATED", "REPORTED").optional(),

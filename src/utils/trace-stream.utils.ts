@@ -14,6 +14,9 @@ export const USER_TRACE_TYPES: ReadonlySet<string> = new Set([
  * bounds a runaway one. */
 export const MAX_TRACE_SUMMARY_CHARS = 4000;
 
+/** The languages chat-wonder writes a summary in (its trace_locale.py). */
+const SUMMARY_LANGUAGES = ["en", "ko", "tl"] as const;
+
 /** Incremental parser for a `text/event-stream` body. Network chunks do not respect event
  * boundaries, so a half-received event is held until the rest arrives. Only `data:` fields are
  * kept (chat-wonder sends nothing else); one event's several data lines join with "\n". */
@@ -43,6 +46,10 @@ export class SseParser {
 export interface ParsedTraceEvent {
   type: string;
   summary: string;
+  /** The language chat-wonder wrote `summary` in, when it said so. */
+  summaryLanguage?: "en" | "ko" | "tl";
+  /** The English line it was translated from. */
+  translations?: { en: string };
   createdAt: Date;
 }
 
@@ -66,22 +73,30 @@ export function parseStreamPayload(raw: string, turnId: string): ParsedStreamPay
   const summary = typeof payload.summary === "string" ? payload.summary.trim() : "";
   if (!summary) return { kind: "ignore" };
   const ts = typeof payload.ts === "number" && Number.isFinite(payload.ts) ? new Date(payload.ts * 1000) : new Date();
+  const language = SUMMARY_LANGUAGES.find((code) => code === payload.summary_language);
+  const english = typeof payload.summary_en === "string" ? payload.summary_en.trim() : "";
   return {
     kind: "event",
-    event: { type: payload.type, summary: summary.slice(0, MAX_TRACE_SUMMARY_CHARS), createdAt: ts },
+    event: {
+      type: payload.type,
+      summary: summary.slice(0, MAX_TRACE_SUMMARY_CHARS),
+      ...(language && { summaryLanguage: language }),
+      ...(language && language !== "en" && english && { translations: { en: english.slice(0, MAX_TRACE_SUMMARY_CHARS) } }),
+      createdAt: ts,
+    },
   };
 }
 
 const PROMPT_TITLE_MAX_CHARS = 80;
 
 /** One-line label for a turn in the pane's pager: the question the user asked, flattened and cut.
- * Falls back to a numbered label when the message is gone or blank. */
-export function promptTitle(content: string | undefined | null, turnNumber: number): string {
+ * Falls back to a numbered label, in the app's language, when the message is gone or blank. */
+export function promptTitle(content: string | undefined | null, turnNumber: number, language: "en" | "ko" = "en"): string {
   const flat = (content ?? "")
     .replace(/[#*_`>]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  if (!flat) return `Turn ${turnNumber}`;
+  if (!flat) return `${language === "ko" ? "질문" : "Turn"} ${turnNumber}`;
   return flat.length > PROMPT_TITLE_MAX_CHARS ? `${flat.slice(0, PROMPT_TITLE_MAX_CHARS - 1).trimEnd()}…` : flat;
 }
 
@@ -89,6 +104,9 @@ export function promptTitle(content: string | undefined | null, turnNumber: numb
  * trace stream sends: ilovelawyer-api writes it, last, from the reasoning explanation the turn
  * returned (the same text the chat shows as "How I got this"). */
 export const EXPLANATION_TYPE = "explanation";
+
+/** The line above a closing entry's sources. Stored in English and shown in the app's language. */
+export const SOURCES_LABEL = { en: "Sources behind it:", ko: "근거 자료:" } as const;
 
 /** The text of a run's closing entry: the plain-language "why this answer", then the sources behind
  * it with why each was cited. Null when the turn returned no explanation (chat-wonder makes none
@@ -101,6 +119,6 @@ export function explanationSummary(
   const sources = (reasoning?.citation_reasons ?? [])
     .filter((c) => c.title?.trim() && c.why_cited?.trim())
     .map((c) => `• ${c.title!.trim()} — ${c.why_cited!.trim()}`);
-  const body = sources.length > 0 ? `${why}\n\nSources behind it:\n${sources.join("\n")}` : why;
+  const body = sources.length > 0 ? `${why}\n\n${SOURCES_LABEL.en}\n${sources.join("\n")}` : why;
   return body.slice(0, MAX_TRACE_SUMMARY_CHARS);
 }

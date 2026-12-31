@@ -1,22 +1,16 @@
-/** Client app payments through Stripe Checkout (ilovelawyer-api#537): a payment starts PENDING with
- * an embedded checkout, settles once on the webhook or when the app asks, a retried webhook is never
- * applied twice, and a forged one is refused. Stripe itself is replaced by a fake provider; webhook
- * signatures use the real Stripe library with a test secret. No live Postgres: the repository is
- * monkeypatched, same idiom as test/client-billing.spec.ts. */
+/** Client app payments through Stripe Checkout (ilovelawyer-api#537). Clients can't start a payment
+ * any more (credit top-ups were withdrawn), but one still PENDING from before settles once, on the
+ * webhook or when the app asks, and a retried webhook is never applied twice. Stripe is a fake
+ * forhu-payment; no live Postgres: the repository is monkeypatched, same idiom as
+ * test/client-billing.spec.ts. */
 import { expect } from "chai";
 import { describe, it, beforeEach, afterEach } from "mocha";
 import Stripe from "stripe";
 import ClientBillingSvc, { returnOrigin } from "../src/services/client-billing.service";
 import StripeWebhookSvc from "../src/services/stripe-webhook.service";
 import ClientPaymentRepo from "../src/repositories/client-payment.repository";
-import {
-  outcomeOfSession,
-  setClientPaymentProvider,
-  type CheckoutClientPaymentProvider,
-  type CheckoutOutcome,
-  type ClientCheckoutRequest,
-} from "../src/payments/client-payment-provider";
-import { clientPriceRows, installClientPricing, welcomePromo, type ClientPricingState } from "./support/client-pricing-fixture";
+import { outcomeOfSession } from "../src/payments/client-payment-provider";
+import { clearForhuPaymentCache, forhuPaymentTransport } from "../src/payments/forhu-payment";
 import { CLIENT_URL, USER_APP_URL } from "../src/config";
 
 function stash<T extends object>(target: T, keys: string[]) {
@@ -37,74 +31,63 @@ function sessionEvent(id: string, type: string, session: Record<string, unknown>
   return { id, type, data: { object: session } } as unknown as Stripe.Event;
 }
 
+type Session = { status: string; payment_status: string };
+
 describe("Client app payments through Stripe Checkout", () => {
   let restore: () => void;
+  let savedTransport: typeof forhuPaymentTransport;
   let payments: Map<string, any>;
   let credits: Record<string, number>;
   let recordedEvents: Set<string>;
-  let checkoutRequests: ClientCheckoutRequest[];
-  let outcome: CheckoutOutcome | Error;
-  let createFails: boolean;
+  /** What the fake Stripe says the checkout is, or an Error when it can't be reached. */
+  let session: Session | Error;
 
-  const fakeStripe: CheckoutClientPaymentProvider = {
-    name: "STRIPE",
-    mode: "checkout",
-    async createCheckout(request) {
-      checkoutRequests.push(request);
-      if (createFails) throw new Error("Stripe is down");
-      return { externalId: `cs_test_${request.paymentId}`, clientSecret: `cs_secret_${request.paymentId}`, publishableKey: "pk_test_123" };
-    },
-    async checkoutOutcome() {
-      if (outcome instanceof Error) throw outcome;
-      return outcome;
-    },
-  };
+  const json = (status: number, payload: unknown) => new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
+
+  async function fakeForhu(url: string): Promise<Response> {
+    if (session instanceof Error) throw session;
+    const id = /\/checkout\/sessions\/([^/?]+)/.exec(url)?.[1];
+    return id ? json(200, { id: decodeURIComponent(id), object: "checkout.session", ...session }) : json(404, { error: { code: "NOT_FOUND", message: url } });
+  }
+
+  /** A 25-credit top-up on case-1, still at Stripe from before top-ups were withdrawn. */
+  function pendingTopUp(id = "pay-1", userId = "u1") {
+    payments.set(id, {
+      id,
+      userId,
+      caseId: "case-1",
+      kind: "TOP_UP",
+      provider: "STRIPE",
+      externalId: `cs_test_${id}`,
+      stripeTenant: "uk",
+      amountMinor: 499,
+      currency: "USD",
+      credits: 25,
+      promoCode: null,
+      status: "PENDING",
+      failureReason: null,
+      createdAt: new Date(),
+    });
+  }
 
   const savedUserAppUrl = [...USER_APP_URL];
   const savedClientUrl = [...CLIENT_URL];
 
   beforeEach(() => {
-    restore = stash(ClientPaymentRepo, [
-      "create",
-      "hasPaidTopUp",
-      "addCredits",
-      "creditsOf",
-      "setExternalId",
-      "findForUser",
-      "findById",
-      "findEmail",
-      "settle",
-      "recordWebhookEvent",
-      "isWebhookEventRecorded",
-    ]);
+    restore = stash(ClientPaymentRepo, ["findForUser", "findById", "settle", "recordWebhookEvent", "isWebhookEventRecorded"]);
     payments = new Map();
     credits = { "case-1": 3 };
     recordedEvents = new Set();
-    checkoutRequests = [];
-    outcome = "open";
-    createFails = false;
+    session = { status: "open", payment_status: "unpaid" };
     USER_APP_URL.splice(0, USER_APP_URL.length, "https://app.example.com", "https://ilovelawyer.example.com");
     CLIENT_URL.splice(0, CLIENT_URL.length, "http://localhost:3004");
 
     const repo = ClientPaymentRepo as any;
-    repo.create = async (data: any) => {
-      const row = { id: `pay-${payments.size + 1}`, usedAt: null, createdAt: new Date(), ...data };
-      payments.set(row.id, row);
-      if (data.status === "SUCCEEDED" && data.kind === "TOP_UP" && data.caseId) credits[data.caseId] = (credits[data.caseId] ?? 0) + data.credits;
-      return { ...row };
-    };
-    repo.hasPaidTopUp = async () => false;
-    repo.addCredits = async (caseId: string, n: number) => (credits[caseId] = (credits[caseId] ?? 0) + n);
-    repo.creditsOf = async (caseId: string) => credits[caseId] ?? 0;
-    repo.setExternalId = async (id: string, externalId: string) => {
-      payments.get(id).externalId = externalId;
-    };
     repo.findForUser = async (id: string, userId: string) => {
       const p = payments.get(id);
       return p && p.userId === userId ? { ...p } : null;
     };
     repo.findById = async (id: string) => (payments.has(id) ? { ...payments.get(id) } : null);
-    repo.findEmail = async () => "client@example.com";
     // The real settle is one conditional update: only a PENDING payment moves, once.
     repo.settle = async (id: string, result: { paid: boolean; reason?: string }) => {
       const p = payments.get(id);
@@ -120,72 +103,21 @@ describe("Client app payments through Stripe Checkout", () => {
       return true;
     };
     repo.isWebhookEventRecorded = async (id: string) => recordedEvents.has(id);
-    setClientPaymentProvider(fakeStripe);
+
+    savedTransport = { ...forhuPaymentTransport };
+    Object.assign(forhuPaymentTransport, { baseUrl: "http://forhu.test", apiKey: "fp_test_abcdefgh_secretsecretsecretsecret", fetch: fakeForhu });
+    clearForhuPaymentCache();
   });
 
-  let restorePricing: () => void;
-  beforeEach(() => {
-    restorePricing = installClientPricing({ rows: clientPriceRows(), promos: [welcomePromo()], redemptions: {} } as ClientPricingState);
-  });
-  afterEach(() => restorePricing());
   afterEach(() => {
     restore();
-    setClientPaymentProvider(null);
+    Object.assign(forhuPaymentTransport, savedTransport);
     USER_APP_URL.splice(0, USER_APP_URL.length, ...savedUserAppUrl);
     CLIENT_URL.splice(0, CLIENT_URL.length, ...savedClientUrl);
   });
 
-  describe("starting a payment", () => {
-    it("opens an embedded checkout for the discounted top-up and keeps it PENDING until Stripe says it's paid", async () => {
-      const started = await ClientBillingSvc.topUp("u1", "case-1", { packId: "p100", promoCode: "WELCOME5", origin: "https://ilovelawyer.example.com" });
-      expect(started).to.deep.equal({
-        paymentId: "pay-1",
-        status: "PENDING",
-        credits: 3,
-        added: 100,
-        amount: { amountMinor: 999, currency: "USD" },
-        checkout: { provider: "STRIPE", clientSecret: "cs_secret_pay-1", publishableKey: "pk_test_123" },
-      });
-      expect(payments.get("pay-1")).to.include({ kind: "TOP_UP", provider: "STRIPE", status: "PENDING", externalId: "cs_test_pay-1", promoCode: "WELCOME5" });
-      expect(checkoutRequests[0]).to.include({
-        paymentId: "pay-1",
-        userId: "u1",
-        customerEmail: "client@example.com",
-        amountMinor: 999,
-        returnUrl: "https://ilovelawyer.example.com/payments/return?paymentId=pay-1",
-      });
-    });
-
-    it("settles a top-up a promo makes free without Stripe", async () => {
-      restorePricing();
-      restorePricing = installClientPricing({ rows: clientPriceRows(), promos: [welcomePromo({ discountMinor: 5000 })], redemptions: {} } as ClientPricingState);
-      const started = await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25", promoCode: "WELCOME5" });
-      expect(started).to.include({ status: "SUCCEEDED", credits: 28, checkout: null });
-      expect(payments.get("pay-1")).to.include({ provider: "FREE", amountMinor: 0 });
-      expect(checkoutRequests).to.deep.equal([]);
-    });
-
-    it("adds a top-up's credits only once it's paid", async () => {
-      const started = await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25" });
-      expect(started).to.include({ status: "PENDING", credits: 3, added: 25 });
-      expect(started.checkout).to.include({ clientSecret: "cs_secret_pay-1" });
-      expect(credits["case-1"]).to.equal(3);
-    });
-
-    it("fails the payment and says so when the checkout can't be opened", async () => {
-      createFails = true;
-      expect(await errorOf(ClientBillingSvc.topUp("u1", "case-1", { packId: "p25" }))).to.deep.equal({ status: 502, code: "PAYMENT_PROVIDER_ERROR" });
-      expect(payments.get("pay-1")).to.include({ status: "FAILED" });
-    });
-
-    it("ignores the dummy's decline switch: Stripe's own test cards do that", async () => {
-      const started = await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25", testOutcome: "decline" });
-      expect(started.status).to.equal("PENDING");
-    });
-  });
-
   describe("returnOrigin", () => {
-    it("sends the client back where they came from when it's a known app origin, else the first USER_APP_URL", () => {
+    it("sends the payer back where they came from when it's a known app origin, else the first USER_APP_URL", () => {
       expect(returnOrigin("https://ilovelawyer.example.com/")).to.equal("https://ilovelawyer.example.com");
       expect(returnOrigin("http://localhost:3004")).to.equal("http://localhost:3004");
       expect(returnOrigin("https://evil.example.com")).to.equal("https://app.example.com");
@@ -193,30 +125,31 @@ describe("Client app payments through Stripe Checkout", () => {
     });
   });
 
-  describe("paymentStatus (the app asking after the client paid)", () => {
-    it("settles a paid checkout at once, without waiting for the webhook", async () => {
-      await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25" });
-      outcome = "paid";
+  describe("paymentStatus (the app asking about a payment)", () => {
+    it("settles a paid checkout at once, without waiting for the webhook, and adds its credits", async () => {
+      pendingTopUp();
+      session = { status: "complete", payment_status: "paid" };
       expect(await ClientBillingSvc.paymentStatus("u1", "pay-1")).to.include({ status: "SUCCEEDED", kind: "TOP_UP" });
+      expect(credits["case-1"]).to.equal(28);
     });
 
     it("fails an expired checkout, and leaves one still open alone", async () => {
-      await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25" });
+      pendingTopUp();
       expect(await ClientBillingSvc.paymentStatus("u1", "pay-1")).to.include({ status: "PENDING" });
-      outcome = "expired";
+      session = { status: "expired", payment_status: "unpaid" };
       const after = await ClientBillingSvc.paymentStatus("u1", "pay-1");
       expect(after).to.include({ status: "FAILED" });
       expect(after.failureReason).to.match(/expired/);
     });
 
     it("leaves the payment PENDING when Stripe can't be reached", async () => {
-      await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25" });
-      outcome = new Error("timeout");
+      pendingTopUp();
+      session = new Error("timeout");
       expect(await ClientBillingSvc.paymentStatus("u1", "pay-1")).to.include({ status: "PENDING" });
     });
 
     it("answers 404 for another client's payment", async () => {
-      await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25" });
+      pendingTopUp();
       expect(await errorOf(ClientBillingSvc.paymentStatus("u2", "pay-1"))).to.deep.include({ status: 404 });
     });
   });
@@ -232,14 +165,14 @@ describe("Client app payments through Stripe Checkout", () => {
     });
 
     it("settles a paid checkout, and adds a top-up's credits", async () => {
-      await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25" });
+      pendingTopUp();
       await ClientBillingSvc.handleStripeEvent(sessionEvent("evt_1", "checkout.session.completed", completed("pay-1")));
       expect(payments.get("pay-1").status).to.equal("SUCCEEDED");
       expect(credits["case-1"]).to.equal(28);
     });
 
     it("applies a retried delivery only once", async () => {
-      await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25" });
+      pendingTopUp();
       const event = sessionEvent("evt_1", "checkout.session.completed", completed("pay-1"));
       await StripeWebhookSvc.handle(event);
       expect(await StripeWebhookSvc.handle(event)).to.deep.equal({ duplicate: true });
@@ -247,15 +180,15 @@ describe("Client app payments through Stripe Checkout", () => {
     });
 
     it("never pays twice when the webhook and the app both settle the same payment", async () => {
-      await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25" });
-      outcome = "paid";
+      pendingTopUp();
+      session = { status: "complete", payment_status: "paid" };
       await ClientBillingSvc.paymentStatus("u1", "pay-1");
       await ClientBillingSvc.handleStripeEvent(sessionEvent("evt_1", "checkout.session.completed", completed("pay-1")));
       expect(credits["case-1"]).to.equal(28);
     });
 
     it("waits on a completed checkout whose bank payment is still clearing, then settles on its outcome", async () => {
-      await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25" });
+      pendingTopUp();
       await ClientBillingSvc.handleStripeEvent(sessionEvent("evt_1", "checkout.session.completed", completed("pay-1", { payment_status: "unpaid" })));
       expect(payments.get("pay-1").status).to.equal("PENDING");
       await ClientBillingSvc.handleStripeEvent(sessionEvent("evt_2", "checkout.session.async_payment_failed", completed("pay-1", { payment_status: "unpaid" })));
@@ -263,13 +196,13 @@ describe("Client app payments through Stripe Checkout", () => {
     });
 
     it("fails an expired checkout", async () => {
-      await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25" });
+      pendingTopUp();
       await ClientBillingSvc.handleStripeEvent(sessionEvent("evt_1", "checkout.session.expired", completed("pay-1", { status: "expired", payment_status: "unpaid" })));
       expect(payments.get("pay-1")).to.include({ status: "FAILED" });
     });
 
     it("ignores a session that isn't one of ours, or doesn't match the payment it names", async () => {
-      await ClientBillingSvc.topUp("u1", "case-1", { packId: "p25" });
+      pendingTopUp();
       await StripeWebhookSvc.handle(sessionEvent("evt_1", "checkout.session.completed", completed("pay-from-another-env")));
       await StripeWebhookSvc.handle(sessionEvent("evt_2", "checkout.session.completed", completed("pay-1", { id: "cs_test_other" })));
       expect(payments.get("pay-1").status).to.equal("PENDING");
@@ -289,5 +222,4 @@ describe("Client app payments through Stripe Checkout", () => {
       expect(outcomeOfSession({ status: "expired", payment_status: "unpaid" })).to.equal("expired");
     });
   });
-
 });

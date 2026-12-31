@@ -6,11 +6,13 @@ import type { CaseData } from "../repositories/case.repository";
 import ClientPaymentRepo from "../repositories/client-payment.repository";
 import ClientRequestRepo from "../repositories/client-request.repository";
 import DocumentRepo from "../repositories/document.repository";
+import LawyerProfileRepo from "../repositories/lawyer-profile.repository";
 import OrganizationMemberRepo from "../repositories/organization-member.repository";
 import ClientBillingSvc from "./client-billing.service";
 import CaseSvc from "./case.service";
 import IntakeChatSvc from "./intake-chat.service";
 import ClientRequestSvc from "./client-request.service";
+import { caseAreasOf } from "./client-request-matching.service";
 import ClientRequestNotifySvc from "./client-request-notify.service";
 import ClientCaseDeletionSvc from "./client-case-deletion.service";
 import DocumentSvc, { documentFileUrl, type EvidenceDraftFields } from "./document.service";
@@ -22,7 +24,7 @@ import DocumentExtractionQueue from "../queues/document-extraction.queue";
 import { asTenantCode, isTenantCode, type TenantCode } from "../types/tenant-code";
 import { JevUnavailableError } from "../utils/typesafeClient";
 import {
-  READINESS_CRITERIA,
+  readinessCriteria,
   assessLawyerReadiness,
   isLawyerReadinessJevEnabled,
   type ReadinessAssessment,
@@ -31,10 +33,14 @@ import logger from "../utils/logger";
 import MissingEvidenceRepo from "../repositories/missing-evidence.repository";
 import CaseTimelineRepo from "../repositories/case-timeline.repository";
 import CaseQuestionsRepo from "../repositories/case-questions.repository";
+import ClientIntakeRepo from "../repositories/client-intake.repository";
+import { ukPlaceChipOf } from "../utils/client-questions-plan";
 import { caseProgress } from "../utils/client-case-progress";
+import { isShownTitle, shownTitle } from "../utils/intake-translation";
 import ClientIntakeSvc from "./client-intake.service";
+import ConsentSvc from "./consent.service";
 import { DEFAULT_CLIENT_TENANT_CODE } from "../constants/auth.constants";
-import { assertClientAiOpen } from "../constants/client-sites.constants";
+import { assertClientIntakeOpen, CLIENT_INTAKE_OPEN_TENANTS } from "../constants/client-sites.constants";
 import AuthRepo from "../repositories/auth.repository";
 import { CLIENT_DOCUMENT_LINK_SECONDS } from "../constants/client-case.constants";
 import CaseAreaSvc, { type CaseAreaRef } from "./case-area.service";
@@ -46,6 +52,7 @@ import { evidenceSyncStatus } from "../utils/evidence-sync-status";
 import { suggestNextEvidence } from "../utils/chatWonder";
 import { supportsExplicitEvidence } from "../utils/engagement-evidence-policy";
 import { defaultCaseLanguage } from "../utils/case-analysis-language";
+import { caseFilingReviews } from "./client-filing-audit.service";
 
 type EngagedLawyer = NonNullable<Awaited<ReturnType<typeof ClientRequestRepo.findEngagedLawyerForCase>>>;
 
@@ -65,16 +72,17 @@ export interface NewClientCase {
   title: string;
   /** CaseArea codes, one or more. */
   areas: string[];
-  /** Null when it's outside the UK or not known yet; outsideUk tells which. */
+  /** One of the UK's three jurisdictions, or null when it isn't known yet. */
   ukJurisdiction: string | null;
-  /** With ukJurisdiction null: true is outside the UK, false not known yet. Left out, null means
-   * outside the UK (apps from before #973). */
+  /** Only ever false: "outside the UK" is no longer offered, and true is refused (OUTSIDE_UK_NOT_OFFERED). */
   outsideUk?: boolean;
   where?: string;
   side?: ClientSide | null;
   others?: { name: string; role: string }[];
   /** What happened and what the client wants, as one block of text. */
   notes?: string;
+  /** The lawyer the client chose before the case existed (Find a lawyer). */
+  chosenLawyerId?: string | null;
 }
 
 /** What the client may change on a case they've made. Anything left out stays as it is. */
@@ -83,7 +91,7 @@ export interface ClientCaseChanges {
   /** Replaces the case's areas. */
   areas?: string[];
   ukJurisdiction?: string | null;
-  /** As on NewClientCase. Sent alone, false only clears "outside the UK". */
+  /** As on NewClientCase. Sent alone, false only clears "outside the UK" from an older case. */
   outsideUk?: boolean;
   where?: string;
   side?: ClientSide | null;
@@ -91,8 +99,8 @@ export interface ClientCaseChanges {
   notes?: string;
 }
 
-/** Where a case is: one of the UK's three jurisdictions, outside the UK (the client said so), or not
- * known yet (ukJurisdiction null, outsideUk false). */
+/** Where a case is: one of the UK's three jurisdictions, or not known yet (ukJurisdiction null,
+ * outsideUk false). outsideUk true is only on cases from when "outside the UK" could be picked. */
 interface Region {
   ukJurisdiction: string | null;
   outsideUk: boolean;
@@ -100,13 +108,15 @@ interface Region {
 
 /**
  * The region a create or an edit asks for, or undefined when it leaves the region alone. A UK
- * jurisdiction always clears outsideUk. A null ukJurisdiction with no outsideUk means outside the UK,
- * since that's what it meant to apps from before outsideUk existed (#973).
+ * jurisdiction always clears outsideUk, and a null one means not known yet. "Outside the UK" is no
+ * longer offered, as there are no lawyers outside the UK to take the case: outsideUk true is refused.
  */
 function regionOf(input: { ukJurisdiction?: string | null; outsideUk?: boolean }): Region | undefined {
+  if (input.outsideUk === true) {
+    throw new HttpError("Pick England and Wales, Scotland or Northern Ireland.", 400, "OUTSIDE_UK_NOT_OFFERED");
+  }
   if (input.ukJurisdiction) return { ukJurisdiction: input.ukJurisdiction, outsideUk: false };
-  if (input.ukJurisdiction === null) return { ukJurisdiction: null, outsideUk: input.outsideUk ?? true };
-  if (input.outsideUk === true) return { ukJurisdiction: null, outsideUk: true };
+  if (input.ukJurisdiction === null) return { ukJurisdiction: null, outsideUk: false };
   return undefined;
 }
 
@@ -119,11 +129,6 @@ const LAWYER_HELD: ClientRequestStatus[] = ["CLAIMED", "QUOTED", "CONFIRMED", "E
 /** Several lawyers (phase 5): a ROUTED request is held once any lawyer has joined it. */
 const isHeld = (live: { status: ClientRequestStatus; lawyersOn?: number }) => LAWYER_HELD.includes(live.status) || (live.lawyersOn ?? 0) > 0;
 const LAWYER_COMMITTED: ClientRequestStatus[] = ["CONFIRMED", "ENGAGED"];
-
-/** KR (#1087): a case is archived before it's deleted, and a case with an open lawyer request (still
- * up for request, or accepted by a lawyer) can't be archived: nothing is withdrawn on the client's
- * behalf. UK and PH keep withdrawing an uncommitted request when the case is set aside. */
-const archiveFirst = (workspace: ClientWorkspace) => workspace.tenantCode === "KR";
 
 /** A document as the client app lists it. A Document has no upload time of its own: it's made when
  * the upload is confirmed, so createdAt is when it was uploaded. createdAt stays for older apps. */
@@ -172,25 +177,40 @@ export function toDocumentDto(d: {
   };
 }
 
+/** The lawyer the client chose first, with what the app checks they take the case on. Null for one
+ * no longer listed on the client's site: they can't be asked, so there's nobody to offer. */
+function chosenLawyerDto(row: ClientCaseRow, tenantCode: TenantCode) {
+  const profile = row.chosenLawyer?.clientRequestProfile;
+  if (!row.chosenLawyer || profile?.verificationStatus !== "VERIFIED" || profile.country !== tenantCode) return null;
+  return {
+    id: row.chosenLawyer.id,
+    name: row.chosenLawyer.name ?? "",
+    caseAreas: caseAreasOf(profile.practiceAreas.map((a) => a.practiceArea)),
+    qualifiedJurisdictions: profile.ukRegistration?.qualifiedJurisdictions ?? [],
+  };
+}
+
 /** `label` names the case's areas (CaseAreaSvc.labeller). */
 function toDto(row: ClientCaseRow, label: (codes: string[]) => CaseAreaRef[], tenantCode: TenantCode) {
   return {
     id: row.id,
-    title: row.caseName,
+    title: shownTitle(row, tenantCode),
     /** In the site's order. A switched-off one the case still has is among them. */
     areas: label(CaseAreaSvc.clientPicks(row)),
     /** The first area's code, for an app that predates several per case. */
     area: CaseAreaSvc.clientPicks(row)[0] ?? OTHER_CASE_AREA,
-    /** Null when outside the UK or not known yet; outsideUk tells which. */
+    /** Null when not known yet, or on an older case marked outside the UK (outsideUk). */
     ukJurisdiction: row.ukJurisdiction,
-    /** True: the client said it's outside the UK. False with no ukJurisdiction: not known yet. */
+    /** True only on a case from when "outside the UK" could be picked. */
     outsideUk: row.outsideUk,
     where: row.jurisdiction ?? "",
+    /** Off the UK site, the region or province the client gave, apart from the town (#928). */
+    region: row.region ?? null,
     notes: row.notes ?? "",
     side: row.clientSide,
     others: row.parties.map((p) => ({ id: p.id, name: p.name, role: p.designation })),
     documents: row.documents.map(d => toDocumentDto(d, tenantCode)),
-    credits: row.clientCredits,
+    chosenLawyer: chosenLawyerDto(row, tenantCode),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -249,11 +269,11 @@ function notReadyMessage(docs: { name: string; ragStatus: string }[]) {
   return sentences.join(" ");
 }
 
-function unchecked(ukJurisdiction: string | null, unavailable = false): LawyerReadiness {
+function unchecked(ukJurisdiction: string | null, site: string, unavailable = false): LawyerReadiness {
   return {
     enabled: true,
     ready: false,
-    criteria: READINESS_CRITERIA.map((c) => ({ key: c.key, label: c.label, met: false, confidence: 0 })),
+    criteria: readinessCriteria(site).map((c) => ({ key: c.key, label: c.label, met: false, confidence: 0 })),
     caseAreas: [],
     ukJurisdiction,
     blockedBy: null,
@@ -268,8 +288,7 @@ function unchecked(ukJurisdiction: string | null, unavailable = false): LawyerRe
  * in their personal workspace on the client tenant, with one Consultation that the chat runs in,
  * so the AI, document extraction and access rules are the same ones lawyers use. This is a thin,
  * client-shaped layer over CaseSvc, ChatSvc and DocumentSvc. Its own rules: only your own cases,
- * a case is free and starts with the tenant's chat credits, and each message to the AI takes one
- * (ClientBillingSvc), with top-ups for more.
+ * and a case and its AI chat are free (no credits; the chat rate limit bounds it).
  */
 export default class ClientCaseSvc {
   /** The workspace every client request runs in, made the first time it's needed, in the account's
@@ -297,23 +316,33 @@ export default class ClientCaseSvc {
   static async list(workspace: ClientWorkspace, archived = false) {
     const [rows, label] = await Promise.all([ClientCaseRepo.list(workspace.id, archived ? "ARCHIVED" : "ACTIVE"), CaseAreaSvc.labeller(workspace.tenantCode)]);
     const ids = rows.map((row) => row.id);
-    const [events, questions, missing] = await Promise.all([
+    const [events, questions, missing, reviews, otherSide] = await Promise.all([
       CaseTimelineRepo.countByCase(ids),
       CaseQuestionsRepo.findMany(ids),
       MissingEvidenceRepo.topOpenForClient(ids),
+      caseFilingReviews(ids),
+      // #928: a case with nobody entered on the form still has an other side when its overview names one.
+      ClientIntakeRepo.otherSideNames(rows.filter((row) => !row.parties.length).map((row) => row.id)),
     ]);
-    return rows.map((row) => ({
-      ...toDto(row, label, workspace.tenantCode),
-      progress: caseProgress({
-        notes: row.notes,
-        areaCount: CaseAreaSvc.clientPicks(row).length,
-        place: row.jurisdiction || row.ukJurisdiction,
-        documentCount: row.documents.length,
-        eventCount: events.get(row.id) ?? 0,
-        questions: questions.get(row.id) ?? null,
-        topMissingEvidence: missing.get(row.id) ?? null,
-      }),
-    }));
+    return rows.map((original) => {
+      const filingReview = reviews.get(original.id);
+      const row = filingReview?.quarantine ? withheldCase(original) : original;
+      return {
+        ...toDto(row, label, workspace.tenantCode),
+        /** The other side the overview names, for the case card when `others` is empty (#928). */
+        otherSide: row.parties.length || filingReview?.quarantine ? [] : otherSide.get(row.id) ?? [],
+        filingReview,
+        progress: caseProgress({
+          notes: row.notes,
+          areaCount: CaseAreaSvc.clientPicks(row).length,
+          place: row.jurisdiction || row.ukJurisdiction,
+          documentCount: row.documents.length,
+          eventCount: events.get(row.id) ?? 0,
+          questions: questions.get(row.id) ?? null,
+          topMissingEvidence: filingReview?.quarantine ? null : missing.get(row.id) ?? null,
+        }),
+      };
+    });
   }
 
   static async get(workspace: ClientWorkspace, caseId: string) {
@@ -354,14 +383,16 @@ export default class ClientCaseSvc {
     return { gaps, suggestion: picked };
   }
 
-  /** Cases are free: a new one starts with the chat credits an admin set for the client's tenant
-   * (the B2C_CASE row, ClientPricingSvc), written with the case itself. */
+  /** Cases are free, and so is the AI chat in them: no credits, only the chat rate limit. */
   static async create(workspace: ClientWorkspace, userId: string, input: NewClientCase) {
     // The site's own list: a KR case takes KR's areas.
     const caseAreas = await CaseAreaSvc.forCase(input.areas, [], workspace.tenantCode);
-    const { credits } = (await ClientBillingSvc.pricing(userId)).case;
     const region = (workspace.tenantCode === "UK" ? regionOf(input) : undefined) ?? { ukJurisdiction: null, outsideUk: false };
+    // #928: a case placed in Glasgow is in Scotland, though the form left the part of the UK open.
+    if (workspace.tenantCode === "UK" && !region.ukJurisdiction && input.where) region.ukJurisdiction = ukPlaceChipOf(input.where);
     const language = defaultCaseLanguage(workspace.tenantCode);
+    // One who isn't listed any more never stops the case being made.
+    const chosenLawyerId = input.chosenLawyerId && (await ClientCaseSvc.isListed(workspace, input.chosenLawyerId)) ? input.chosenLawyerId : null;
     const created = await CaseSvc.create(firmScope(workspace.id), userId, workspace.role, {
       caseName: input.title,
       caseAreas,
@@ -372,21 +403,60 @@ export default class ClientCaseSvc {
       clientSide: input.side ?? null,
       parties: (input.others ?? []).map((o) => ({ name: o.name, designation: o.role })),
       ...(input.notes ? { notes: input.notes } : {}),
+      ...(chosenLawyerId ? { chosenLawyerId } : {}),
       ...(language ? { language } : {}),
-      clientCredits: credits,
     });
+    if (input.notes?.trim()) await ClientCaseSvc.readFormNote(workspace, userId, created.id);
     // No Consultation pre-created here anymore — the intake pipeline has no thread/session
     // concept of its own (IntakeMessage keys straight to Case.id), so there is nothing for one to
     // back. See the 2026-10-28 intake-pipeline separation.
     return ClientCaseSvc.get(workspace, created.id);
   }
 
+  /** Reads what the client wrote on the form, so the Overview and the Interview have it from the start.
+   * Making a case needs no AI consent, so it's checked here; the case is made whatever happens. */
+  private static async readFormNote(workspace: ClientWorkspace, userId: string, caseId: string) {
+    try {
+      if (!CLIENT_INTAKE_OPEN_TENANTS.has(workspace.tenantCode) || !(await ConsentSvc.mayRunAi(userId))) return;
+      await ClientIntakeSvc.scheduleAuto(caseId, userId, "case-details");
+    } catch (err) {
+      logger.warn("Client intake: couldn't start reading the case form", { err, caseId });
+    }
+  }
+
+  /** Whether the client could ask this lawyer: verified, on the client's own site. */
+  private static async isListed(workspace: ClientWorkspace, lawyerId: string) {
+    const lawyer = await LawyerProfileRepo.findVerifiedById(lawyerId);
+    return lawyer?.country === workspace.tenantCode;
+  }
+
+  /** The client's choice of lawyer for the case, or null when they go another way. Nothing is sent to
+   * the lawyer. 404 LAWYER_NOT_FOUND; 409 REQUEST_ALREADY_OPEN once a request is. */
+  static async chooseLawyer(workspace: ClientWorkspace, caseId: string, lawyerId: string | null) {
+    await ClientCaseSvc.load(workspace, caseId);
+    if (lawyerId && !(await ClientCaseSvc.isListed(workspace, lawyerId))) throw new HttpError("That lawyer isn't listed.", 404, "LAWYER_NOT_FOUND");
+    if (!(await ClientCaseRepo.setChosenLawyer(caseId, workspace.id, lawyerId))) {
+      throw new HttpError("This case already has a lawyer request open.", 409, "REQUEST_ALREADY_OPEN");
+    }
+    return ClientCaseSvc.get(workspace, caseId);
+  }
+
+  /** The lawyer chosen before a story became this case. A story sent again keeps what the case has,
+   * and nothing here stops the story: its case is already made. */
+  static async keepChosenLawyer(workspace: ClientWorkspace, caseId: string, lawyerId: string) {
+    try {
+      if (await ClientCaseSvc.isListed(workspace, lawyerId)) await ClientCaseRepo.setChosenLawyer(caseId, workspace.id, lawyerId, { onlyIfNone: true });
+    } catch (err) {
+      logger.warn("Client case: couldn't keep the chosen lawyer", { err, caseId });
+    }
+  }
+
   /**
    * Changes a case's details. The lawyer-request brief rewrites itself when it next reads the case
    * (its fingerprint covers these fields), but the stored readiness check is keyed by the last AI
    * answer, so it's cleared here to be asked again. While a lawyer holds the request the problem,
-   * the place and the people are fixed (409 CASE_LOCKED_BY_REQUEST), and a case can't move outside
-   * the UK while any request is open, since a lawyer can't be asked for one.
+   * the place and the people are fixed (409 CASE_LOCKED_BY_REQUEST), and a case's part of the UK
+   * can't be cleared while any request is open, since a lawyer can't be asked for one without it.
    */
   static async update(
     workspace: ClientWorkspace,
@@ -395,9 +465,10 @@ export default class ClientCaseSvc {
     input: ClientCaseChanges,
     /** refreshIntake false: the caller is an intake run itself (a story case's suggested details),
      * which saves its own up-to-date result, so a second run would only repeat it. */
-    { refreshIntake = true }: { refreshIntake?: boolean } = {},
+    { refreshIntake = true, intakeTool = false }: { refreshIntake?: boolean; intakeTool?: boolean } = {},
   ) {
     const data = await ClientCaseSvc.prepareChanges(workspace, caseId, input);
+    if (intakeTool && data.parties) data.intakeToolParties = true;
     await CaseSvc.update(caseId, firmScope(workspace.id), userId, data);
     await ClientCaseRepo.clearReadiness(caseId);
     if (refreshIntake) {
@@ -406,14 +477,14 @@ export default class ClientCaseSvc {
     return ClientCaseSvc.get(workspace, caseId);
   }
 
-  static async prepareChanges(workspace: ClientWorkspace, caseId: string, input: ClientCaseChanges): Promise<CaseData> {
-    const row = await ClientCaseSvc.load(workspace, caseId);
+  static async prepareChanges(workspace: ClientWorkspace, caseId: string, input: ClientCaseChanges, db?: Prisma.TransactionClient): Promise<CaseData> {
+    const row = await ClientCaseSvc.load(workspace, caseId, db);
     const picked = CaseAreaSvc.clientPicks(row);
     const caseAreas = input.areas === undefined ? undefined : await CaseAreaSvc.forCase(input.areas, picked, workspace.tenantCode);
     // `outsideUk: false` on its own only clears "outside the UK"; on a case in the UK it changes nothing.
     let region = workspace.tenantCode === "UK" ? regionOf(input) : undefined;
     if (workspace.tenantCode === "UK" && !region && input.outsideUk === false && row.outsideUk) region = { ukJurisdiction: null, outsideUk: false };
-    const live = await ClientRequestRepo.findLiveForCase(caseId);
+    const live = await ClientRequestRepo.findLiveForCase(caseId, db);
     if (live) {
       const held = isHeld(live);
       // A request needs a UK jurisdiction to be matched, so it can't be taken away while one is open.
@@ -425,9 +496,7 @@ export default class ClientCaseSvc {
       if ((held && changesFixed) || leavesUk) {
         throw new HttpError(
           leavesUk && !held
-            ? region!.outsideUk
-              ? "Withdraw your lawyer request before moving this case outside the UK."
-              : "Withdraw your lawyer request before clearing which part of the UK this case is in."
+            ? "Withdraw your lawyer request before clearing which part of the UK this case is in."
             : "A lawyer is working on your request, so the type of issue, the part of the UK and the people involved can't change now.",
           409,
           "CASE_LOCKED_BY_REQUEST",
@@ -437,7 +506,8 @@ export default class ClientCaseSvc {
     }
 
     const data: CaseData = {};
-    if (input.title !== undefined) data.caseName = input.title;
+    // An app that sends every field back sends the translated title it was shown: that isn't a new title.
+    if (input.title !== undefined && !isShownTitle(row, input.title)) data.caseName = input.title;
     if (caseAreas !== undefined) {
       data.caseAreas = caseAreas;
       data.clientCaseAreas = caseAreas;
@@ -457,8 +527,7 @@ export default class ClientCaseSvc {
   /** Sets the case aside. Out of the client's list, restorable. */
   static async archive(workspace: ClientWorkspace, userId: string, caseId: string) {
     await ClientCaseSvc.load(workspace, caseId);
-    if (archiveFirst(workspace)) await ClientCaseSvc.assertNoOpenRequest(caseId);
-    else await ClientCaseSvc.stepAsideRequest(userId, caseId);
+    await ClientCaseSvc.stepAsideRequest(userId, caseId);
     await CaseSvc.archive(caseId, firmScope(workspace.id), userId);
   }
 
@@ -469,29 +538,11 @@ export default class ClientCaseSvc {
     return ClientCaseSvc.get(workspace, caseId);
   }
 
-  /** Deletes the case: in 30 days, or `now`. On KR the case must be archived first (a case left
-   * pending deletion from before #1087 counts too), and it is always deleted for good at once: KR has
-   * no 30-day hold. */
+  /** Deletes the case: in 30 days, or `now`. Every tenant does the same (#902) — archiving is a way
+   * to set a case aside, never a step the client has to take first, so Delete works on an active
+   * case and an archived one alike. */
   static async remove(workspace: ClientWorkspace, userId: string, caseId: string, now = false) {
-    if (archiveFirst(workspace)) {
-      const state = await ClientCaseRepo.removalState(caseId, workspace.id, userId);
-      if (!state) throw new HttpError("Case not found", 404);
-      if (!state.clientPurgeAt && state.status !== "ARCHIVED") throw new HttpError("사건을 먼저 보관한 뒤 삭제할 수 있습니다.", 409, "CASE_NOT_ARCHIVED");
-      // An archived case can't take a new request, so this only catches one left over from before #1087.
-      await ClientCaseSvc.assertNoOpenRequest(caseId);
-      return ClientCaseDeletionSvc.deleteImmediately(workspace.id, userId, caseId);
-    }
     return now ? ClientCaseDeletionSvc.deleteNow(workspace.id, userId, caseId) : ClientCaseDeletionSvc.schedule(workspace.id, userId, caseId);
-  }
-
-  /** KR: refuses (409) while the case has an open lawyer request, rather than withdrawing it. */
-  private static async assertNoOpenRequest(caseId: string) {
-    const live = await ClientRequestRepo.findLiveForCase(caseId);
-    if (!live) return;
-    if (LAWYER_COMMITTED.includes(live.status)) {
-      throw new HttpError("변호사가 이 사건을 수락했습니다. 변호사 탭에서 의뢰를 종료한 뒤 다시 시도해 주세요.", 409, "CASE_HAS_ACTIVE_ENGAGEMENT", { requestId: live.id, status: live.status });
-    }
-    throw new HttpError("이 사건에 진행 중인 변호사 요청이 있습니다. 변호사 탭에서 요청을 철회한 뒤 다시 시도해 주세요.", 409, "CASE_HAS_OPEN_REQUEST", { requestId: live.id, status: live.status });
   }
 
   /** Undo a failed creation before the client has been given the case. */
@@ -529,49 +580,38 @@ export default class ClientCaseSvc {
   /** The chat, oldest first. `replying` is true while the AI is still answering the last message,
    * so the app shows it's typing until chat:done or chat:error arrives over the socket. Reads the
    * intake pipeline's own table (IntakeMessage) — never Message/Consultation. */
-  static async listMessages(workspace: ClientWorkspace, userId: string, caseId: string) {
+  static async listMessages(workspace: ClientWorkspace, userId: string, caseId: string, includeAccount = false) {
     // consultationOf used to do this ownership check as a side effect of resolving a
     // consultationId; IntakeChatSvc.listMessages needs no such resolution, so the check has to be
     // explicit here now.
     await ClientCaseSvc.load(workspace, caseId);
-    return IntakeChatSvc.listMessages(workspace, userId, caseId);
+    return IntakeChatSvc.listMessages(workspace, userId, caseId, includeAccount);
   }
 
-  /** Asks the AI, for one chat credit. The answer is generated in the background, on the intake
+  /** Asks the AI. The answer is generated in the background, on the intake
    * pipeline's own queue (IntakeChatGenerationQueue — not ChatGenerationQueue/
    * ClientChatGenerationQueue, nothing shared with the lawyer side), shows up in listMessages, and
-   * is announced to the client by the chat:done / chat:error socket events. The credit comes back
-   * once if the message couldn't be queued, or if its answer ends FAILED or CANCELLED (stopped) —
-   * see IntakeChatRepo.endPendingTurn. `documentIds` are the case's documents sent with it, each
-   * READY (checked before the credit is spent, so a refused send costs nothing). */
+   * is announced to the client by the chat:done / chat:error socket events. `documentIds` are the
+   * case's documents sent with it, each READY. */
   static async sendMessage(workspace: ClientWorkspace, userId: string, caseId: string, text: string, documentIds: string[] = []) {
     // The intake persona is the UK's: never let it answer a client of a site that has none yet.
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     // Same ownership check consultationOf used to do as a side effect — explicit now that nothing
     // resolves a consultation here anymore.
     await ClientCaseSvc.load(workspace, caseId);
     const ids = [...new Set(documentIds)];
     if (ids.length) await ClientCaseSvc.assertAttachable(workspace, caseId, ids);
-    const charged = ClientBillingSvc.chargesChatCredits(workspace.tenantCode);
-    if (charged) await ClientBillingSvc.spendCredit(caseId);
-    try {
-      return await IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, text, ids.length ? ids : undefined);
-    } catch (err) {
-      if (charged) await ClientBillingSvc.refundCredit(caseId);
-      throw err;
-    }
+    return IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, text, ids.length ? ids : undefined);
   }
 
-  /** The Stop button: ends an answer that's still being written, keeps what was written so far as
-   * the reply, and gives the message's credit back (once — a second Stop refunds nothing). An
-   * answer that already finished or failed comes back with its current replyStatus. */
+  /** Stops a pending Interview. Completed turns return their terminal state. */
   static async cancelMessage(workspace: ClientWorkspace, userId: string, caseId: string, messageId: string) {
     await ClientCaseSvc.load(workspace, caseId);
     return IntakeChatSvc.cancelIntakeGeneration(workspace, userId, caseId, messageId);
   }
 
   /** Deletes a message from the case's chat (a question together with its answer, or just an
-   * answer). No credit back; 409 TURN_IN_PROGRESS while its answer is still being written. */
+   * answer). 409 TURN_IN_PROGRESS while its answer is still being written. */
   static async deleteMessage(workspace: ClientWorkspace, caseId: string, messageId: string) {
     await ClientCaseSvc.load(workspace, caseId);
     await IntakeChatSvc.deleteMessage(workspace, caseId, messageId);
@@ -584,23 +624,27 @@ export default class ClientCaseSvc {
    * it isn't personal injury. When Jev can't be reached the answer is "unavailable", never "ready".
    */
   static async lawyerReadiness(workspace: ClientWorkspace, userId: string, caseId: string): Promise<LawyerReadiness> {
-    if (!isLawyerReadinessJevEnabled()) return { ...unchecked(null), enabled: false };
+    if (!isLawyerReadinessJevEnabled()) return { ...unchecked(null, workspace.tenantCode), enabled: false };
     const row = await ClientCaseSvc.load(workspace, caseId);
     const { messages } = await ClientCaseSvc.listMessages(workspace, userId, caseId);
     const latestAnswer = [...messages].reverse().find((m) => m.role === "ai");
-    if (!latestAnswer) return unchecked(row.ukJurisdiction);
+    if (!latestAnswer) return unchecked(row.ukJurisdiction, workspace.tenantCode);
 
+    // A client can correct a fact while the assistant is still composing its reply.
+    const latestMessageId = messages.at(-1)!.id;
     const cached = row.lawyerReadiness as unknown as LawyerReadiness | null;
     // A check from before a case could have several areas (it has no caseAreas) is asked again, and
     // so is one from before outsideUk (#973) that called a not-known-yet case outside the UK.
     const staleOutsideUk = cached?.blockedBy === "OUTSIDE_UK" && !row.outsideUk;
-    if (cached?.basedOnMessageId === latestAnswer.id && Array.isArray(cached.caseAreas) && !staleOutsideUk) return cached;
+    const stalePlace = workspace.tenantCode !== "UK" && cached?.criteria?.some(c => c.key === "place" && /\bUK\b/.test(c.label));
+    if (cached?.basedOnMessageId === latestMessageId && Array.isArray(cached.caseAreas) && !staleOutsideUk && !stalePlace) return cached;
 
     // The case's own site's areas (a KR case's codes are KR's list).
     const [options, label] = await Promise.all([CaseAreaSvc.forJev(workspace.tenantCode), CaseAreaSvc.labeller(workspace.tenantCode)]);
     let assessment: ReadinessAssessment;
     try {
       assessment = await assessLawyerReadiness({
+        tenantCode: workspace.tenantCode,
         caseDetails: {
           title: row.caseName,
           areas: label(CaseAreaSvc.clientPicks(row)).map((a) => a.name),
@@ -616,7 +660,7 @@ export default class ClientCaseSvc {
     } catch (err) {
       if (!(err instanceof JevUnavailableError)) throw err;
       logger.warn("Lawyer readiness: Jev unavailable", { caseId, reason: err.reason });
-      return unchecked(row.ukJurisdiction, true);
+      return unchecked(row.ukJurisdiction, workspace.tenantCode, true);
     }
 
     // The UK's rules: outside the UK, and personal injury (the UK bans referral fees on it), block a
@@ -638,18 +682,13 @@ export default class ClientCaseSvc {
       blockedBy,
       unavailable: false,
       checkedAt: new Date().toISOString(),
-      basedOnMessageId: latestAnswer.id,
+      basedOnMessageId: latestMessageId,
     };
     // Once the case is ready, Jev's areas are the ones matching uses, replacing the client's picks.
     // When Jev is sure of none, the client's stay.
     const settledAreas = ready && assessment.caseAreas.length ? assessment.caseAreas.map((a) => a.code) : undefined;
     await ClientCaseRepo.saveReadiness(caseId, result as unknown as Prisma.InputJsonValue, settledAreas);
     return result;
-  }
-
-  static async topUp(workspace: ClientWorkspace, userId: string, caseId: string, input: { packId: string; promoCode?: string; testOutcome?: "decline"; origin?: string }) {
-    await ClientCaseSvc.load(workspace, caseId);
-    return ClientBillingSvc.topUp(userId, caseId, input);
   }
 
   /** Step one of an upload: a URL the browser PUTs the file to, straight to S3. */
@@ -668,20 +707,14 @@ export default class ClientCaseSvc {
     return { uploadUrl, key };
   }
 
-  /** Step two: the recording is already in S3 (presignVoiceMessage's key) — same credit/queue path
-   * as sendMessage, except the intake worker transcribes this turn before generating a reply (see
+  /** Step two: the recording is already in S3 (presignVoiceMessage's key) — same queue path as
+   * sendMessage, except the intake worker transcribes this turn before generating a reply (see
    * IntakeChatSvc.enqueueIntakeGeneration's audioKey param). */
   static async sendVoiceMessage(workspace: ClientWorkspace, userId: string, caseId: string, audioKey: string) {
-    assertClientAiOpen(workspace.tenantCode);
+    assertClientIntakeOpen(workspace.tenantCode);
     await ClientCaseSvc.load(workspace, caseId);
-    const charged = ClientBillingSvc.chargesChatCredits(workspace.tenantCode);
-    if (charged) await ClientBillingSvc.spendCredit(caseId);
-    try {
-      return await IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, "[Voice message — transcribing…]", undefined, audioKey);
-    } catch (err) {
-      if (charged) await ClientBillingSvc.refundCredit(caseId);
-      throw err;
-    }
+    if (!audioKey.startsWith(`voice-messages/${caseId}/`) || audioKey.includes("..")) throw new HttpError("Recording not found", 404);
+    return IntakeChatSvc.enqueueIntakeGeneration(workspace, userId, caseId, "[Voice message — transcribing…]", undefined, audioKey);
   }
 
   /** Step two: records the uploaded file on the case. Extraction starts from here, and the AI uses
@@ -746,6 +779,13 @@ export default class ClientCaseSvc {
     return { url, expiresAt: new Date(Date.now() + CLIENT_DOCUMENT_LINK_SECONDS * 1000) };
   }
 
+  /** A video's analysis status (VideoAnalysisSvc.statusForDocument); null status for any other file. */
+  static async videoAnalysisStatus(workspace: ClientWorkspace, caseId: string, documentId: string) {
+    const doc = await ClientCaseSvc.loadDocument(workspace, caseId, documentId);
+    const { default: VideoAnalysisSvc } = await import("./video-analysis.service");
+    return VideoAnalysisSvc.statusForDocument(doc.id);
+  }
+
   /** Reads a document that couldn't be read again, now rather than at the next sweep. Only a FAILED
    * one: a PENDING one is already queued, and a READY one has nothing to retry. */
   static async retryDocument(workspace: ClientWorkspace, caseId: string, documentId: string) {
@@ -779,9 +819,15 @@ export default class ClientCaseSvc {
 
   /** The client's own case, or 404. Also used by GmailCaseImportSvc to check the case before
    * reading Gmail. */
-  static async load(workspace: ClientWorkspace, caseId: string) {
-    const row = await ClientCaseRepo.findById(caseId, workspace.id);
+  static async load(workspace: ClientWorkspace, caseId: string, db?: Prisma.TransactionClient) {
+    const row = await ClientCaseRepo.findById(caseId, workspace.id, db);
     if (!row) throw new HttpError("Case not found", 404);
-    return row;
+    const review = (await caseFilingReviews([caseId], db)).get(caseId);
+    return review?.quarantine ? withheldCase(row) : row;
   }
+}
+
+function withheldCase(row: ClientCaseRow): ClientCaseRow {
+  return { ...row, caseName: "Filing review required", notes: null, jurisdiction: null, ukJurisdiction: null,
+    clientSide: null, parties: [], documents: [], lawyerReadiness: null };
 }

@@ -40,7 +40,7 @@ export function confirmedDocumentNote(d?: NoteRow) {
 }
 
 /** At most this many notes are drafted for one case in one go (a bulk upload waits for the next). */
-const DRAFT_BATCH = 10;
+export const DRAFT_BATCH = 10;
 
 /** The client's notes on their documents (Document.clientNote): sealed on the way in, opened on the
  * way out. */
@@ -49,10 +49,15 @@ export default class DocumentNoteRepo {
   static async listNeedingDraft(caseId: string) {
     return prisma.document.findMany({
       where: { caseId, status: "ACTIVE", ragStatus: RagStatus.READY, clientNoteBy: null, clientNote: null },
-      select: { id: true, name: true, category: true },
+      select: { id: true, name: true, mimeType: true, category: true, evidenceSuggestionId: true },
       orderBy: { createdAt: "desc" },
       take: DRAFT_BATCH,
     });
+  }
+
+  /** Whether a document still has no note, asked once it's claimed for drafting. */
+  static async needsDraft(id: string): Promise<boolean> {
+    return (await prisma.document.count({ where: { id, status: "ACTIVE", clientNoteBy: null, clientNote: null } })) === 1;
   }
 
   /** Saves the AI's draft, unless the client wrote a note meanwhile (never overwritten). A null

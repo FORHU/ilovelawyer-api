@@ -23,6 +23,11 @@ export default class CaseEdgeRepo {
   }
 
   /** The edge CaseTheorySvc.addClaim mirrors a graph-linked claim as (tagged via metadata). */
+  /** The Mind Map links a graph-linked theory claim mirrors (CaseTheorySvc.addClaim). */
+  static async listByTheoryClaim(caseId: string, theoryClaimId: string) {
+    return prisma.caseEdge.findMany({ where: { caseId, metadata: { path: ["theoryClaimId"], equals: theoryClaimId } } });
+  }
+
   static async deleteByTheoryClaim(caseId: string, theoryClaimId: string) {
     return prisma.caseEdge.deleteMany({
       where: { caseId, metadata: { path: ["theoryClaimId"], equals: theoryClaimId } },

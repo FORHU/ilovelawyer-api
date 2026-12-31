@@ -49,8 +49,8 @@ describe("GET /api/law/search (app-facing, tenant-gated)", () => {
       create: { code: "UK", name: "United Kingdom" },
     });
 
-    await prisma.user.create({ data: { id: phUser, email: `law-ph-${phUser}@example.com`, username: `law-ph-${phUser}` } });
-    await prisma.user.create({ data: { id: ukUser, email: `law-uk-${ukUser}@example.com`, username: `law-uk-${ukUser}` } });
+    await prisma.user.create({ data: { role: "LAWYER", id: phUser, email: `law-ph-${phUser}@example.com`, username: `law-ph-${phUser}` } });
+    await prisma.user.create({ data: { role: "LAWYER", id: ukUser, email: `law-uk-${ukUser}@example.com`, username: `law-uk-${ukUser}` } });
 
     await prisma.organization.create({
       data: {
@@ -198,8 +198,8 @@ describe("GET /api/law/browse (facet browse, tenant-gated)", () => {
     const phTenant = await prisma.tenant.upsert({ where: { code: "PH" }, update: {}, create: { code: "PH", name: "Philippines" } });
     const ukTenant = await prisma.tenant.upsert({ where: { code: "UK" }, update: {}, create: { code: "UK", name: "United Kingdom" } });
 
-    await prisma.user.create({ data: { id: phUser, email: `law-br-ph-${phUser}@example.com`, username: `law-br-ph-${phUser}` } });
-    await prisma.user.create({ data: { id: ukUser, email: `law-br-uk-${ukUser}@example.com`, username: `law-br-uk-${ukUser}` } });
+    await prisma.user.create({ data: { role: "LAWYER", id: phUser, email: `law-br-ph-${phUser}@example.com`, username: `law-br-ph-${phUser}` } });
+    await prisma.user.create({ data: { role: "LAWYER", id: ukUser, email: `law-br-uk-${ukUser}@example.com`, username: `law-br-uk-${ukUser}` } });
 
     await prisma.organization.create({
       data: { id: phOrgId, name: "Law Browse PH", slug: `law-br-ph-${phOrgId}`, tenantId: phTenant.id, createdById: phUser, members: { create: { userId: phUser, role: "OWNER" } } },
@@ -340,8 +340,8 @@ describe("GET /api/law/document (detail, local-first with detail)", () => {
     const phTenant = await prisma.tenant.upsert({ where: { code: "PH" }, update: {}, create: { code: "PH", name: "Philippines" } });
     const ukTenant = await prisma.tenant.upsert({ where: { code: "UK" }, update: {}, create: { code: "UK", name: "United Kingdom" } });
 
-    await prisma.user.create({ data: { id: phUser, email: `law-doc-ph-${phUser}@example.com`, username: `law-doc-ph-${phUser}` } });
-    await prisma.user.create({ data: { id: ukUser, email: `law-doc-uk-${ukUser}@example.com`, username: `law-doc-uk-${ukUser}` } });
+    await prisma.user.create({ data: { role: "LAWYER", id: phUser, email: `law-doc-ph-${phUser}@example.com`, username: `law-doc-ph-${phUser}` } });
+    await prisma.user.create({ data: { role: "LAWYER", id: ukUser, email: `law-doc-uk-${ukUser}@example.com`, username: `law-doc-uk-${ukUser}` } });
 
     await prisma.organization.create({
       data: { id: phOrgId, name: "Law Doc PH", slug: `law-doc-ph-${phOrgId}`, tenantId: phTenant.id, createdById: phUser, members: { create: { userId: phUser, role: "OWNER" } } },

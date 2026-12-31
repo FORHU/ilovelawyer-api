@@ -74,38 +74,18 @@ const signedInFlows: SupportFlow[] = [
     helped(),
   ]),
 
-  // Credits & payments
-  flow("credits-payments", "Credits & payments", "SIGNED_IN", [], [], [
-    choices("start", "Credits and payments. What's the problem?", [
-      opt("How do credits work?", flowTo("credits-how")),
-      opt("I ran out of credits", flowTo("credits-ran-out")),
-      opt("My top-up didn't add credits", flowTo("topup-missing")),
-      opt("My promo code didn't work", flowTo("promo")),
+  // Payments & refunds
+  flow("payments", "Payments & refunds", "SIGNED_IN", [], [], [
+    choices("start", "Payments and refunds. What's the problem?", [
+      opt("Do I have to pay anything?", flowTo("is-it-free")),
       opt("I want a refund", flowTo("refund")),
       opt("A charge looks wrong", flowTo("disputed-charge")),
       opt("Paying a lawyer's quote", flowTo("pay-quote")),
     ]),
   ]),
-  flow("credits-how", "How credits work", "SIGNED_IN", ["credits", "credit balance", "how many credits", "chat credits", "how much", "free credits", "cost"], ["credits-ran-out", "topup-missing"], [
-    msg("start", "Starting a case is free. Each message you send to the AI uses one Chat Credit, and credits belong to the case they were added to.", step("check")),
-    act("check", "SHOW_CREDITS", step("help"), step("fail")),
-    msg("fail", "I couldn't load your credits just now. Please try again in a moment.", step("help")),
-    helped(),
-  ]),
-  flow("credits-ran-out", "I ran out of credits", "SIGNED_IN", ["ran out", "no credits", "out of credits", "buy credits", "top up", "topup", "add credits", "more credits"], ["credits-how", "topup-missing"], [
-    msg("start", "You can add credits to a case with a top-up. Open the case and choose Add credits in the chat. Credits are added to that case only.", step("help")),
-    helped(),
-  ]),
-  flow("topup-missing", "My top-up didn't add credits", "SIGNED_IN", ["top up", "topup", "payment", "paid", "credits missing", "not added", "charged", "pending", "didn't get credits"], ["credits-how", "refund", "disputed-charge"], [
-    msg("start", "Let me check your recent payments.", step("check")),
-    act("check", "CHECK_PAYMENT", step("help"), step("fail")),
-    msg("fail", "I couldn't check your payments just now. If you were charged and have no credits, a person can look into it.", step("offer")),
-    choices("offer", "Would you like to talk to a person?", [opt("Talk to a person", TALK), opt("No thanks", END)]),
-    helped(),
-  ]),
-  flow("promo", "My promo code didn't work", "SIGNED_IN", ["promo", "promo code", "coupon", "discount", "voucher", "code not working"], ["credits-how", "topup-missing"], [
-    msg("start", "Promo codes come off a credit top-up. Check the spelling, and note that some codes are only for a first top-up, can be used once, or have expired.", step("more")),
-    msg("more", "The code is entered when you choose a top-up pack, before you pay. If it still says it isn't valid, tell me and I'll offer you a person.", step("help")),
+  // The keywords catch the old vocabulary ("credits", "top up") too, so a client who remembers it lands here.
+  flow("is-it-free", "Do I have to pay anything?", "SIGNED_IN", ["free", "cost", "how much", "price", "pay", "credits", "chat credits", "ran out", "top up", "topup", "buy"], ["refund", "pay-quote"], [
+    msg("start", "No. Creating a case, chatting with the AI, adding documents and requesting a lawyer are all free. If you hire a lawyer, you agree their fee and pay them directly.", step("help")),
     helped(),
   ]),
   toPerson(
@@ -272,7 +252,7 @@ export const SUPPORT_CONTENT_V1: SupportContent = {
   menus: {
     SIGNED_IN: [
       card("m-getting-started", "Getting started", "What ilovelawyer does and how to begin", "getting-started"),
-      card("m-credits", "Credits & payments", "Credits, top-ups, promo codes, refunds", "credits-payments"),
+      card("m-payments", "Payments & refunds", "What's free, refunds, a lawyer's quote", "payments"),
       card("m-lawyer", "My lawyer request", "Status, quotes, withdrawing, ending", "lawyer-request"),
       card("m-account", "Account & sign-in", "Password, your data, closing your account", "account"),
       card("m-issue", "Report an issue", "Something isn't working", "report-issue"),

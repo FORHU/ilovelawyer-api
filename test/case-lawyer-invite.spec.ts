@@ -476,6 +476,7 @@ describe("CaseLawyerInvite", function () {
     }
 
     it("redeem attaches the lawyer: creates an ENGAGED ClientRequest+Claim, seeds a Case, sets lawyerCaseId, marks the invite ACCEPTED", async () => {
+      await prisma.case.update({ where: { id: caseId }, data: { chosenLawyerId: lawyerId } });
       const invite = await CaseLawyerInviteRepo.create({ caseId, clientId, token: makeToken(), expiresAt: future });
 
       const result = await CaseLawyerInviteSvc.redeem({ id: lawyerId, email: lawyerEmail }, invite.token);
@@ -491,6 +492,9 @@ describe("CaseLawyerInvite", function () {
       expect(request.requestedLawyerId).to.equal(lawyerId);
       expect(request.requestedOnly).to.equal(true);
       expect(request.engagedAt).to.be.instanceOf(Date);
+
+      // The lawyer chosen first on Find a lawyer isn't offered once a lawyer is on the case (ilovelawyer-client#394).
+      expect((await prisma.case.findUniqueOrThrow({ where: { id: caseId } })).chosenLawyerId).to.equal(null);
 
       const claim = await prisma.clientRequestClaim.findFirstOrThrow({ where: { requestId: ok.requestId } });
       expect(claim.lawyerId).to.equal(lawyerId);

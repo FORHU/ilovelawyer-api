@@ -238,7 +238,7 @@ describe("Client app decides the account role", () => {
       expect(created.map((d: any) => d.termsVersion)).to.deep.equal([CLIENT_TERMS_VERSION, TERMS_VERSION]);
     });
 
-    describe("18+ confirmation (KR clients only)", () => {
+    describe("18+ confirmation (required of KR clients, recorded for any client)", () => {
       const signupWith = (requestTenantCode: "PH" | "UK" | "KR" | null, confirmedAdult: boolean) =>
         AuthSvc.signup("a", "a@b.com", "Password123!", "A", requestTenantCode, true, confirmedAdult);
 
@@ -252,13 +252,24 @@ describe("Client app decides the account role", () => {
         expect(created.map((d: any) => d.ageConfirmationVersion)).to.deep.equal([AGE_CONFIRMATION_VERSION]);
       });
 
-      it("asks no UK or PH client and no KR lawyer, and records nothing even if one is sent", async () => {
+      it("doesn't require it of a UK or PH client, and records nothing without it", async () => {
         await inApp("user", () => signupWith("UK", false));
         await inApp("user", () => signupWith("PH", false));
+        expect(created.map((d: any) => d.ageConfirmationVersion)).to.deep.equal([null, null]);
+      });
+
+      it("records it for a UK or PH client who ticked the box (the web client asks on every site)", async () => {
+        await inApp("user", () => signupWith("UK", true));
+        await inApp("user", () => signupWith("PH", true));
         await inApp("user", () => signupWith(null, true));
+        expect(created.map((d: any) => d.ageConfirmationVersion)).to.deep.equal(Array(3).fill(AGE_CONFIRMATION_VERSION));
+      });
+
+      it("asks no lawyer, and records nothing even if one is sent", async () => {
         await inApp("lawyer", () => signupWith("KR", false));
         await inApp("lawyer", () => signupWith("KR", true));
-        expect(created.map((d: any) => d.ageConfirmationVersion)).to.deep.equal([null, null, null, null, null]);
+        await inApp("lawyer", () => signupWith("UK", true));
+        expect(created.map((d: any) => d.ageConfirmationVersion)).to.deep.equal([null, null, null]);
       });
     });
 

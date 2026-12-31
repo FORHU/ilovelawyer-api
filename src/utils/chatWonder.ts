@@ -1,14 +1,20 @@
 import type { AudioOverviewLanguage } from "@prisma/client";
-import { maskResidentNumbers } from "./kr-resident-number";
+import type { DraftRequest } from "../types/draft-request";
+import { maskForAi } from "./personal-number-mask";
 import type { CaseDamagesChatContext } from "../services/damage-claim.service";
 import axios from "axios";
 import WebSocket from "ws";
 import { routingTenantHeaders } from "./routing-tenant-headers";
+import { runInAiMaskScope } from "../lib/ai-mask-scope";
+import { currentAiJobSignal } from "../lib/ai-job-abort";
 import { resolveLawyerTierPin } from "../lib/lawyer-tier-action";
 import { CHAT_WONDER_API_URL, CHAT_WONDER_WS_URL } from "../config";
 import HttpError from "./http-error";
+import { promptCacheKeyFor } from "./chat-wonder-cache-key";
 import logger from "./logger";
 import TraceCollectorSvc, { TraceRun } from "../services/trace-collector.service";
+import type { TraceSource } from "../constants/trace.constants";
+import { traceRunAnalysisLanguage } from "./case-analysis-language";
 import prisma from "../lib/prisma";
 import { isTenantCode, TenantCode } from "../types/tenant-code";
 import { ChatWonderUsageOptions, ChatWonderUsageProbe, ReportedUsage, parseReportedUsage, recordChatWonderUsage } from "./chat-wonder-usage";
@@ -30,6 +36,8 @@ import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import DocumentRepo from "../repositories/document.repository";
 import { registerTurnDocuments } from "../services/case-document-callback-scope.service";
 import { embedText } from "./embedding";
+import { keywordChunkIdsForDocuments, withKeywordPicksForUnembedded } from "./keyword-chunk-rank";
+import { bedrockDocumentChunkIds } from "./bedrock-search";
 import { getPresignedGetUrl } from "./s3";
 import {
   parseStructuredDataPayload,
@@ -48,6 +56,22 @@ import {
   TraceStep,
 } from "./response-parser";
 
+/** The panes that send the case text in their own prompt and want a tagged JSON block back: they
+ * ask Chat Wonder for one plain model call (short prompt, no tools, an output cap) instead of the
+ * full legal research agent (Legal Terminal plan, change 9; chat-wonder-v2-api light_extraction.py).
+ * Grounded panes and those that need legal judgment (strategy, findings, theory, cross-examination,
+ * red team) are not here and keep the full agent. */
+export const LIGHT_EXTRACTION_SOURCES: ReadonlySet<TraceSource> = new Set<TraceSource>([
+  "witnessExtract", "claimExtract", "damagesExtract", "citationGround", "theoryDiff", "witnessScoring", "caseScenes", "caseEvents",
+]);
+
+/** Whether a call asks for light extraction: when it says so, or when it is one of those panes'
+ * calls (by its trace) and attaches no case documents, which the full agent would fetch with tools. */
+export function wantsLightExtraction(opts: { lightExtraction?: boolean; trace?: TraceRun } | undefined, caseDocumentIds?: string[]): boolean {
+  if (opts?.lightExtraction !== undefined) return opts.lightExtraction;
+  return !!opts?.trace && LIGHT_EXTRACTION_SOURCES.has(opts.trace.source) && !caseDocumentIds?.length;
+}
+
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -55,19 +79,38 @@ function sleep(ms: number) {
 export interface CaseDocumentGrounding {
   caseDocumentIds: string[];
   caseDocumentChunkIds?: string[];
+  /** false: never inline the whole case (fullTextsFor) for this call, for a caller whose prompt
+   * already carries the excerpt pack (see PANE_FULL_TEXT_INLINE). Default: inline when it fits. */
+  inlineFullText?: boolean;
 }
+
+// As many chunks as findRelevantByDocument's default, for the keyword fallback below.
+const KEYWORD_DOCUMENT_CHUNK_LIMIT = 10;
 
 /** Chunk ids to send Chat Wonder for a given (document, question) pair. Embeds the
  * user's question and ranks this document's chunks by cosine similarity — this is what
- * actually uses the `embedding` column each chunk was stored with. Falls back to every
- * chunk (unfiltered, chunkIndex order) if embedding/similarity search fails for any
- * reason — a degraded but still-correct result, never a broken chat turn. */
+ * actually uses the `embedding` column each chunk was stored with. If embedding/similarity
+ * search fails (OpenAI out of credits, a refused key, an outage), ranks the chunks by keywords
+ * (BM25, keyword-chunk-rank.ts); with no keyword match, every chunk in chunkIndex order — a
+ * degraded but still-correct result, never a broken chat turn. */
 async function relevantChunkIdsFor(caseDocumentId: string, query: string): Promise<string[]> {
   try {
     const queryEmbedding = await embedText(query);
-    return await DocumentChunkRepo.findRelevantByDocument(caseDocumentId, queryEmbedding);
+    const vectorIds = await DocumentChunkRepo.findRelevantByDocument(caseDocumentId, queryEmbedding);
+    // A document indexed during an OpenAI outage has chunks without vectors until the backfill.
+    return await withKeywordPicksForUnembedded(vectorIds, [caseDocumentId], query, KEYWORD_DOCUMENT_CHUNK_LIMIT, KEYWORD_DOCUMENT_CHUNK_LIMIT)
+      .catch(() => vectorIds);
   } catch {
-    return DocumentChunkRepo.findIdsByDocument(caseDocumentId);
+    // Bedrock embeddings when they're on (bedrock-search.ts), then keywords.
+    const bedrockIds = await bedrockDocumentChunkIds(caseDocumentId, query, KEYWORD_DOCUMENT_CHUNK_LIMIT);
+    if (bedrockIds?.length) return bedrockIds;
+    const keywordIds = await keywordChunkIdsForDocuments(
+      [caseDocumentId],
+      query,
+      KEYWORD_DOCUMENT_CHUNK_LIMIT,
+      KEYWORD_DOCUMENT_CHUNK_LIMIT,
+    ).catch(() => [] as string[]);
+    return keywordIds.length ? keywordIds : DocumentChunkRepo.findIdsByDocument(caseDocumentId);
   }
 }
 
@@ -79,7 +122,7 @@ async function manifestFor(caseDocumentIds: string[], tenantCode?: TenantCode): 
   if (!caseDocumentIds.length) return [];
   try {
     const docs = await DocumentRepo.findManifestByIds(caseDocumentIds);
-    return docs.map((d) => ({ id: d.id, name: maskResidentNumbers(d.name, tenantCode), category: d.category ? maskResidentNumbers(d.category, tenantCode) : null }));
+    return docs.map((d) => ({ id: d.id, name: maskForAi(d.name, tenantCode), category: d.category ? maskForAi(d.category, tenantCode) : null }));
   } catch (err) {
     logger.warn("Chat Wonder case document manifest lookup failed", { err });
     return [];
@@ -98,6 +141,7 @@ export async function fullTextsFor(
     // One character past the inline limit is enough to tell a document is too big to inline.
     const texts = await DocumentChunkRepo.findFullTextsByDocuments(caseDocumentIds, {
       maxCharsPerDocument: CASE_FULL_TEXT_INLINE_CHARS + 1,
+      maxTotalChars: CASE_FULL_TEXT_INLINE_CHARS,
     });
     let total = 0;
     for (const t of texts.values()) total += t.length;
@@ -126,6 +170,20 @@ function normalizeGrounding(
   return grounding;
 }
 
+/** A post-answer extra Chat Wonder can run after `__END__` (chat-wonder-v2-api's ChatRequest.extras):
+ * "structured_data" (timeline and map), "reasoning" (the AI Reasoning pane's explanation) and
+ * "decisions" (decision records). Each is one more model call the caller waits on. */
+export type ChatWonderExtra = "structured_data" | "reasoning" | "decisions";
+
+/** The extras to ask Chat Wonder for. A traced pane generation (`trace` set: witness scoring, case
+ * strategy, red team, ...) only reads the reasoning, which closes its AI Reasoning pane entry; the
+ * timeline and decision records are read by lawyer chat alone (ChatSvc), which passes traceTurnId,
+ * not `trace`, and so keeps them all. Undefined sends nothing, which Chat Wonder reads as "all". */
+export function paneExtras(opts?: { extras?: ChatWonderExtra[]; trace?: unknown }): ChatWonderExtra[] | undefined {
+  if (opts?.extras) return opts.extras;
+  return opts?.trace ? ["reasoning"] : undefined;
+}
+
 export async function callChatWonderRest(
   prompt: string,
   sessionId: string,
@@ -138,13 +196,21 @@ export async function callChatWonderRest(
   opts?: {
     audience?: "clients" | "lawyers";
     replyLanguage?: string;
+    /** Sent as `analysis_language` (see streamChatWonderMessage's). Omitted on a traced run, a
+     * KR case's own language is sent, so the AI Reasoning pane follows the workspace language. */
+    analysisLanguage?: string;
     trace?: TraceRun;
     /** Who the usage row for this call is for (LlmUsage, epic #399). Defaults to `trace`'s source,
      * case and user, then "unknown". */
     usage?: ChatWonderUsageOptions;
+    /** Sent as `skip_legal_verify` (see streamChatWonderMessage's): no verify→refine round and, on
+     * UK, no forced research call. For evidence-only calls whose prompt cites no law (contradiction
+     * scan, case outlook). Chat Wonder builds before chat-wonder-v2-api fix/rest-chat-skip-verify
+     * read it on /chat-stream only, so it changes nothing there. */
+    skipLegalVerify?: boolean;
   },
 ): Promise<{ response?: string; intermediate_response?: string; source_metadata?: unknown; reasoning?: ReasoningExplanation }> {
-  prompt = maskResidentNumbers(prompt, tenantCode);
+  prompt = maskForAi(prompt, tenantCode);
   const resolved = normalizeGrounding(grounding);
   const payload: {
     client_app: boolean;
@@ -158,7 +224,11 @@ export async function callChatWonderRest(
     // process_persona), unrelated to our internal TenantCode rename.
     jurisdiction?: TenantCode;
     reply_language?: string;
+    analysis_language?: string;
     trace_turn_id?: string;
+    skip_legal_verify?: boolean;
+    extras?: ChatWonderExtra[];
+    prompt_cache_key?: string;
   } = {
     client_app: opts?.audience === "clients",
     session_id: sessionId,
@@ -166,9 +236,16 @@ export async function callChatWonderRest(
   };
   if (tenantCode) payload.jurisdiction = tenantCode;
   if (opts?.replyLanguage) payload.reply_language = opts.replyLanguage;
+  const analysisLanguage = opts?.analysisLanguage ?? (await traceRunAnalysisLanguage(opts?.trace, tenantCode));
+  if (analysisLanguage) payload.analysis_language = analysisLanguage;
   const caseId = opts?.usage?.caseId ?? opts?.trace?.caseId;
   if (caseId) payload.case_id = caseId;
+  const promptCacheKey = promptCacheKeyFor(caseId);
+  if (promptCacheKey) payload.prompt_cache_key = promptCacheKey;
   if (opts?.trace) payload.trace_turn_id = opts.trace.turnId;
+  if (opts?.skipLegalVerify) payload.skip_legal_verify = true;
+  const extras = paneExtras(opts);
+  if (extras) payload.extras = extras;
   // Lets Chat Wonder pull chunks itself via GET /api/v1/case-document/:caseDocumentId
   // instead of us inlining the full document text into the prompt. Chunk ids are ranked
   // by embedding similarity when not already provided — see relevantChunkIdsFor.
@@ -251,7 +328,7 @@ export async function getChatWonderSessionId(): Promise<string> {
  * Wonder picks itself (no fixed taxonomy, never user-supplied). Best-effort: any failure
  * (Chat Wonder unreachable, malformed response) returns null rather than throwing, so a
  * categorization miss never fails the extraction pipeline that calls this alongside it. */
-async function documentRouting(userId?: string | null) {
+export async function documentRouting(userId?: string | null) {
   const user = userId && await prisma.user.findUnique({ where: { id: userId }, select: { role: true, tenant: { select: { code: true } } } });
   if (!user || !isTenantCode(user.tenant?.code)) return { fields: {}, headers: {} };
   const client = user.role === "USER";
@@ -263,6 +340,8 @@ export async function categorizeDocument(
   filename: string,
   /** Who the usage row is for; its feature is always "documentCategorize". */
   usage?: Omit<ChatWonderUsageOptions, "feature">,
+  /** The language the label is written in ("ko" for a Korean case); left out, Chat Wonder writes English. */
+  language?: string,
 ): Promise<string | null> {
   const startedAt = Date.now();
   let category = "";
@@ -271,7 +350,8 @@ export async function categorizeDocument(
   try {
     const route = await documentRouting(usage?.userId);
     const { data } = await axios.post(`${CHAT_WONDER_API_URL}/api/legal/categorize-document`, {
-      text, filename, ...route.fields,
+      text: maskForAi(text, route.fields.jurisdiction ?? null), filename: maskForAi(filename, route.fields.jurisdiction ?? null), ...route.fields,
+      ...(language ? { language } : {}),
     }, { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS });
     category = typeof data?.category === "string" ? data.category.trim() : "";
     success = true;
@@ -418,7 +498,7 @@ export async function suggestNextEvidence(
     const route = await documentRouting(usage?.userId);
     const { data } = await axios.post(
       `${CHAT_WONDER_API_URL}/api/legal/suggest-next-evidence`,
-      { ...route.fields, gaps: gaps.map((g) => ({ id: g.id, label: g.label, detail: g.detail ?? null })) },
+      { ...route.fields, gaps: gaps.map((g) => ({ id: g.id, label: maskForAi(g.label, route.fields.jurisdiction ?? null), detail: g.detail ? maskForAi(g.detail, route.fields.jurisdiction ?? null) : null })) },
       { headers: route.headers, timeout: CHAT_WONDER_REST_TIMEOUT_MS },
     );
     if (!data?.success || !data.suggestion) return null;
@@ -526,7 +606,9 @@ export async function generateTitleViaWs(
     ws.onopen = () => {
       ws.send(JSON.stringify({
         type: "chat",
-        user_input: prompt,
+        // Masked but not counted: the title prompt repeats earlier messages, so counting it would
+        // show numbers from past turns under this turn's reply.
+        user_input: runInAiMaskScope({ tally: undefined }, () => maskForAi(prompt)),
         session_id: sessionId,
         use_full_legal_chain: false,
       }));
@@ -589,10 +671,10 @@ export interface ChatWonderStreamResult {
    * Absent whenever the turn produced no legal-analysis conclusions worth recording, or
    * generation failed silently. Absence is the normal case for many turns, not an error. */
   decisions?: DecisionRecordsPayload;
-  /** From Chat Wonder's post-`__END__` `{"type":"confidence","v":1,...}` typed message (legal/
-   * legal_uk only; see confidence.py) — Confidence view's per-sentence provenance. Citation `ref`s
-   * are still chat-wonder's original hrefs here; persistAssistantTurn remaps them to the Library
-   * hrefs rewriteLegalCitationLinks writes. Absent from older chat-wonder builds, when its
+  /** From Chat Wonder's post-`__END__` `{"type":"confidence","v":1,...}` typed message (legal,
+   * legal_uk and legal_kr; see confidence.py) — Confidence view's per-sentence provenance. Citation
+   * `ref`s are still chat-wonder's original hrefs (KR: its `kr:` citation keys) here;
+   * persistAssistantTurn remaps them to the Library hrefs rewriteLegalCitationLinks writes. Absent from older chat-wonder builds, when its
    * CONFIDENCE_SPANS flag is off, or for any other persona — the normal case, not an error. */
   confidence?: ConfidencePayload;
   /** From Chat Wonder's pre-`__END__` `[GENERATED_FILE_DATA]` frame (legal persona only) — the
@@ -618,6 +700,22 @@ export interface ChatWonderStreamResult {
    * CASE_FULL_TEXT_INLINE_CHARS, which is exactly the case that must not be blamed on the model. */
   inlinedCaseDocumentIds: string[];
 }
+
+/** Why a stopped AI job's call ends: the job's own reason (its timeout), or a plain error. */
+function jobStopReason(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error("The AI job was stopped");
+}
+
+// A REST call to Chat Wonder made inside an AI job's work carries that job's abort signal, so it
+// ends when the job passes its time limit (see currentAiJobSignal). A call that sets its own
+// signal keeps it.
+axios.interceptors.request.use((config) => {
+  if (!config.signal && CHAT_WONDER_API_URL && config.url?.startsWith(CHAT_WONDER_API_URL)) {
+    const jobSignal = currentAiJobSignal();
+    if (jobSignal) config.signal = jobSignal;
+  }
+  return config;
+});
 
 /** Thrown by streamChatWonderMessage when its AbortSignal fires — the user pressed Stop. Not a
  * failure: callers (ChatSvc.processChatGenerationJob) treat it as a normal end of the turn. */
@@ -670,12 +768,14 @@ async function streamChatWonderMessageTraced(...args: Parameters<typeof streamCh
   const run = opts?.trace;
   if (!run) return streamChatWonderMessageOnce(...args);
 
+  // A pane's run has no UI language of its own: on a KR case its trace follows the case language.
+  const analysisLanguage = opts?.analysisLanguage ?? (await traceRunAnalysisLanguage(run, args[6]));
   const collector = await TraceCollectorSvc.startRun(run, sessionId);
   // Set only on a successful attempt, so a failed attempt that is retried does not close the run.
   let reasoning: ReasoningExplanation | undefined;
   try {
     const traced = [...args] as typeof args;
-    traced[10] = { ...opts, traceTurnId: run.turnId };
+    traced[10] = { ...opts, traceTurnId: run.turnId, ...(analysisLanguage ? { analysisLanguage } : {}) };
     const result = await streamChatWonderMessageOnce(...traced);
     reasoning = result.reasoning;
     return result;
@@ -733,9 +833,16 @@ function streamChatWonderMessageOnce(
     resolveOnAnswerEnd?: boolean;
     /** Separate script generator locale. Earlier Chat Wonder builds ignore unknown fields. */
     audioOverviewLanguage?: AudioOverviewLanguage;
+    /** Sent as `analysis_language`: the language chat-wonder writes the decision records and the
+     * reasoning explanation in, separately from `reply_language` (which follows the language the
+     * message was written in). Omitted, chat-wonder falls back to reply_language. */
+    analysisLanguage?: string;
     mindMapRequested?: boolean;
     mindMapContext?: string;
     skipLegalVerify?: boolean;
+    /** Sent as `light_extraction` (see LIGHT_EXTRACTION_SOURCES, which sets it for the text-only
+     * JSON panes). A Chat Wonder build that doesn't know the field runs the full agent, as before. */
+    lightExtraction?: boolean;
     /** Sent as `case_damages`: the case's Damages & Remedies model (DamageClaimSvc.chatContext),
      * which chat-wonder's legal personas inject so answers quote the lawyer's own figures. A
      * chat-wonder build that doesn't know the field drops it. */
@@ -765,10 +872,20 @@ function streamChatWonderMessageOnce(
      * whose extra runs reliably longer than the generic budget (AudioOverviewSvc's
      * AUDIO_OVERVIEW_WAIT_MS; see its comment for the measured timings behind that number). */
     structuredDataWaitMs?: number;
+    /** Sent as `draft_request`: the "Draft a document" menu's request (DraftingSvc.request). chat-wonder
+     * forces its tool on the first model call. A chat-wonder build that doesn't know the field drops it. */
+    draftRequest?: DraftRequest;
+    /** Sent as `extras`: which post-`__END__` extras this call wants (see paneExtras). Omitted, a
+     * traced pane generation (`trace` set) asks for the reasoning only, and any other call for all. */
+    extras?: ChatWonderExtra[];
   },
 ): Promise<ChatWonderStreamResult> {
-  userInput = maskResidentNumbers(userInput, tenantCode);
+  userInput = maskForAi(userInput, tenantCode);
   if (signal?.aborted) return Promise.reject(new GenerationCancelledError());
+  // Set inside an AI job's work (AiGenerationLockSvc.finishWith): fires when the job passes its
+  // time limit, and closes the socket the same way a user's cancel does.
+  const jobSignal = currentAiJobSignal();
+  if (jobSignal?.aborted) return Promise.reject(jobStopReason(jobSignal));
   return new Promise((resolve, reject) => {
     const streamStartedAt = Date.now();
     logger.info("Chat Wonder: WS connecting", { sessionId, url: CHAT_WONDER_WS_URL });
@@ -827,6 +944,7 @@ function streamChatWonderMessageOnce(
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", onAbort);
+      jobSignal?.removeEventListener("abort", onJobAbort);
       if (postEndTimer) clearTimeout(postEndTimer);
       try {
         ws.close();
@@ -862,6 +980,7 @@ function streamChatWonderMessageOnce(
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", onAbort);
+      jobSignal?.removeEventListener("abort", onJobAbort);
       if (postEndTimer) clearTimeout(postEndTimer);
       try {
         ws.close();
@@ -881,6 +1000,8 @@ function streamChatWonderMessageOnce(
 
     const onAbort = () => fail(new GenerationCancelledError());
     signal?.addEventListener("abort", onAbort, { once: true });
+    const onJobAbort = () => fail(jobStopReason(jobSignal!));
+    jobSignal?.addEventListener("abort", onJobAbort, { once: true });
 
     const armPostEndWait = () => {
       if (postEndTimer) return;
@@ -910,7 +1031,7 @@ function streamChatWonderMessageOnce(
         .then(async ([chunkIds, manifest]) => {
           // Before the payload goes out: Chat Wonder may call back for these ids at once.
           await registerTurnDocuments(resolved?.caseDocumentIds ?? []);
-          const fullTexts = resolved ? await fullTextsFor(resolved.caseDocumentIds, manifest) : [];
+          const fullTexts = resolved && resolved.inlineFullText !== false ? await fullTextsFor(resolved.caseDocumentIds, manifest) : [];
           inlinedCaseDocumentIds = fullTexts.map((t) => t.id);
           const payload: {
             type: string;
@@ -924,13 +1045,18 @@ function streamChatWonderMessageOnce(
             case_document_manifest?: { id: string; name: string; category: string | null }[];
             case_document_texts?: { id: string; name: string; text: string }[];
             reply_language?: string;
+            analysis_language?: string;
             audio_overview_language?: AudioOverviewLanguage;
             jurisdiction?: TenantCode;
             mind_map_requested?: boolean;
             case_mind_map_context?: string;
             skip_legal_verify?: boolean;
+            light_extraction?: boolean;
+            draft_request?: Pick<DraftRequest, "tool" | "document_type" | "pleading_type">;
             case_damages?: unknown;
             trace_turn_id?: string;
+            extras?: ChatWonderExtra[];
+            prompt_cache_key?: string;
           } = {
             type: "chat",
             user_input: withLegalTag(userInput, tenantCode) + (caseId ? MINDMAP_RULE : ""),
@@ -939,10 +1065,13 @@ function streamChatWonderMessageOnce(
             ...(caseId && { case_id: caseId }),
           };
           if (documentContext) {
-            payload.document_context = maskResidentNumbers(documentContext, tenantCode);
+            payload.document_context = maskForAi(documentContext, tenantCode);
           }
           if (replyLanguage) {
             payload.reply_language = replyLanguage;
+          }
+          if (opts?.analysisLanguage) {
+            payload.analysis_language = opts.analysisLanguage;
           }
           if (opts?.audioOverviewLanguage) {
             payload.audio_overview_language = opts.audioOverviewLanguage;
@@ -960,21 +1089,39 @@ function streamChatWonderMessageOnce(
           if (opts?.skipLegalVerify) {
             payload.skip_legal_verify = true;
           }
+          const promptCacheKey = promptCacheKeyFor(caseId ?? opts?.trace?.caseId);
+          if (promptCacheKey) {
+            payload.prompt_cache_key = promptCacheKey;
+          }
+          const extras = paneExtras(opts);
+          if (extras) {
+            payload.extras = extras;
+          }
+          if (opts?.draftRequest) {
+            // Only which tool to force: chat-wonder reads nothing else, and the form's values are
+            // already in user_input, where they are masked like the rest of the message. Sending
+            // them here as well would carry them past that masking.
+            const { tool, document_type, pleading_type } = opts.draftRequest;
+            payload.draft_request = { tool, ...(document_type && { document_type }), ...(pleading_type && { pleading_type }) };
+          }
           if (opts?.caseDamages) {
             const damages = opts.caseDamages;
             payload.case_damages = tenantCode === "KR" ? {
               ...damages,
-              pendingEvidence: damages.pendingEvidence.map(text => maskResidentNumbers(text, tenantCode)),
-              heads: damages.heads.map(head => ({ ...head, category: maskResidentNumbers(head.category, tenantCode),
-                label: maskResidentNumbers(head.label, tenantCode), basis: head.basis && maskResidentNumbers(head.basis, tenantCode),
-                pendingEvidence: head.pendingEvidence && maskResidentNumbers(head.pendingEvidence, tenantCode) })),
+              pendingEvidence: damages.pendingEvidence.map(text => maskForAi(text, tenantCode)),
+              heads: damages.heads.map(head => ({ ...head, category: maskForAi(head.category, tenantCode),
+                label: maskForAi(head.label, tenantCode), basis: head.basis && maskForAi(head.basis, tenantCode),
+                pendingEvidence: head.pendingEvidence && maskForAi(head.pendingEvidence, tenantCode) })),
             } : damages;
           }
           if (opts?.traceTurnId) {
             payload.trace_turn_id = opts.traceTurnId;
           }
+          if (wantsLightExtraction(opts, resolved?.caseDocumentIds)) {
+            payload.light_extraction = true;
+          }
           if (opts?.mindMapContext) {
-            payload.case_mind_map_context = maskResidentNumbers(opts.mindMapContext, tenantCode);
+            payload.case_mind_map_context = maskForAi(opts.mindMapContext, tenantCode);
           }
           // Always send case_document_ids (including []) so chat-wonder replaces
           // session-scoped active_case_documents instead of keeping prior-case docs.
@@ -983,7 +1130,7 @@ function streamChatWonderMessageOnce(
           if (resolved) {
             if (chunkIds.length) payload.case_document_chunk_ids = chunkIds;
             payload.case_document_manifest = manifest;
-            if (fullTexts.length) payload.case_document_texts = fullTexts.map(doc => ({ ...doc, name: maskResidentNumbers(doc.name, tenantCode), text: maskResidentNumbers(doc.text, tenantCode) }));
+            if (fullTexts.length) payload.case_document_texts = fullTexts.map(doc => ({ ...doc, name: maskForAi(doc.name, tenantCode), text: maskForAi(doc.text, tenantCode) }));
           }
           // What this call sent the model, for its usage row (LlmUsage): the text fields, not the ids.
           if (opts?.usageProbe) {

@@ -1,0 +1,10 @@
+<mj-text font-size="22px" line-height="30px" font-weight="bold" color="#0b0b0f">ilovelawyer에 변호사님을 초대합니다</mj-text>
+<mj-text>안녕하세요,</mj-text>
+<mj-text>ilovelawyer에 변호사님을 초대합니다. 이번 초대에는 <strong>{{trialDays}}일 무료 체험</strong>이 포함되어 있습니다.</mj-text>
+<mj-text>ilovelawyer는 사건 기록과 문서, 주요 일자를 한곳에서 관리하고, 한국 법령·자치법규·법원 판결을 근거로 한 AI 리서치 답변을 인용된 원문과 함께 검토할 수 있는 변호사용 업무 공간입니다.</mj-text>
+<mj-text>시작하는 데 몇 분이면 충분합니다.</mj-text>
+<mj-text padding="0 32px 6px 32px"><ol style="margin:0;padding-left:20px;"><li>이 이메일 주소로 계정을 만드세요.</li><li>변호사 신청서를 작성하세요.</li><li>신청서를 제출하는 즉시 무료 체험이 시작됩니다. 초대받으신 분은 별도 심사를 기다리지 않으셔도 됩니다.</li></ol></mj-text>
+<mj-button href="{{signupLink}}">초대 수락하기</mj-button>
+<mj-text>이 초대는 <strong>{{expiresOn}}</strong>에 만료됩니다.</mj-text>
+<mj-text>ilovelawyer 팀 드림</mj-text>
+<mj-text font-size="13px" line-height="20px" color="#71717a">버튼이 작동하지 않으면 아래 링크를 복사해 브라우저 주소창에 붙여 넣으세요: {{signupLink}}</mj-text>

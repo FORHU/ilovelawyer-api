@@ -89,10 +89,26 @@ export function clientSiteOfOrigin(origin: string): TenantCode | null {
   }
 }
 
-/** The client app's origin for `site` (USER_APP_URL, in list order), for a link that has to open
+/** The client app's origins: USER_APP_URL when it's set, else the CLIENT_URL origins whose host is
+ * one site's own client host (CLIENT_HOST_TENANT_MAP), in list order. Production's deploy has never
+ * set USER_APP_URL, but its CLIENT_URL has to list the *-client hosts for CORS, so without this
+ * fallback every link emailed to a client opened the lawyer app, which refuses them (WRONG_APP).
+ * Empty where neither names a client host, so an environment without the client app is unchanged. */
+export function clientAppOrigins(): string[] {
+  if (USER_APP_URL.length > 0) return USER_APP_URL;
+  return CLIENT_URL.filter((origin) => {
+    try {
+      return resolveClientTenantFromHost(new URL(origin).hostname) !== null;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** The client app's origin for `site` (clientAppOrigins, in list order), for a link that has to open
  * that site: an emailed link, or the wrong-site screen's button. Null when none is configured. */
 export function clientOriginForSite(site: string): string | null {
-  return USER_APP_URL.find((origin) => clientSiteOfOrigin(origin) === site) ?? null;
+  return clientAppOrigins().find((origin) => clientSiteOfOrigin(origin) === site) ?? null;
 }
 
 /** Strips a trailing `:port` (present on `Host`/`Origin` headers in local dev, e.g.
@@ -181,16 +197,17 @@ export function emailLinkOrigin(tenantCode: string | null | undefined, requestOr
  * account gets the client app on its own site — the origin it asked from when that's a client
  * origin of its site, else its site's first USER_APP_URL, else the first USER_APP_URL — never the
  * lawyer app, which would refuse it (WRONG_APP). Every other account keeps emailLinkOrigin's
- * behaviour. Falls back to emailLinkOrigin when USER_APP_URL is unset, so an environment without
- * the client app behaves exactly as before. */
+ * behaviour. The client origins are clientAppOrigins; with none, it falls back to emailLinkOrigin,
+ * so an environment without the client app behaves exactly as before. */
 export function emailLinkOriginForAccount(
   account: { role: Role; tenant?: { code: string } | null } | null,
   requestOrigin: string | null,
 ): string {
-  if (account?.role === "USER" && USER_APP_URL.length > 0) {
-    const site = account.tenant?.code ?? DEFAULT_CLIENT_TENANT_CODE;
-    if (requestOrigin && USER_APP_URL.includes(requestOrigin) && clientSiteOfOrigin(requestOrigin) === site) return requestOrigin;
-    return clientOriginForSite(site) ?? USER_APP_URL[0];
+  const clientOrigins = account?.role === "USER" ? clientAppOrigins() : [];
+  if (clientOrigins.length > 0) {
+    const site = account?.tenant?.code ?? DEFAULT_CLIENT_TENANT_CODE;
+    if (requestOrigin && clientOrigins.includes(requestOrigin) && clientSiteOfOrigin(requestOrigin) === site) return requestOrigin;
+    return clientOriginForSite(site) ?? clientOrigins[0];
   }
   return emailLinkOrigin(account?.tenant?.code, requestOrigin);
 }

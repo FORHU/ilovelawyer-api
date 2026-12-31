@@ -13,8 +13,11 @@ import {
   parseDecisionText,
   parseLawSearch,
   parseLawToc,
+  lawDetailInput,
+  isNtsDecision,
 } from "../src/legal/law-source/kr/kr-law-parsers";
 import { getLawSourceProvider } from "../src/legal/law-source/law-source.registry";
+import { uniqueDecisions } from "../src/legal/law-source/kr/kr-law-source.provider";
 import { lawBrowseSchema, lawSearchSchema } from "../src/validation/law.validation";
 
 const fixture = (name: string) => fs.readFileSync(path.join(__dirname, "fixtures", "kr-law", name), "utf8");
@@ -50,12 +53,46 @@ describe("KR Library", () => {
       expect(d.fullText).to.not.include("전문:");
     });
 
+    it("tells the decisions law.go.kr forwards to the National Tax Service by their case number", () => {
+      expect(isNtsDecision("대법원-2026-두-31386")).to.equal(true);
+      expect(isNtsDecision("서울중앙지방법원-2025-가소-329585")).to.equal(true);
+      expect(isNtsDecision("서울행정법원-2025-구합-53785")).to.equal(true);
+      expect(isNtsDecision("2025다220329")).to.equal(false);
+      expect(isNtsDecision("2023두54914")).to.equal(false);
+      expect(isNtsDecision(null)).to.equal(false);
+    });
+
+    it("shows a decision law.go.kr lists under two ids once", () => {
+      const day = new Date("2026-12-18T00:00:00Z");
+      const rows = [
+        { id: "a", caseNumber: "대법원-2026-두-31386", decisionDate: day },
+        { id: "b", caseNumber: "대법원-2026-두-31248", decisionDate: day },
+        { id: "c", caseNumber: "대법원-2026-두-31386", decisionDate: day },
+        { id: "d", caseNumber: null, decisionDate: day },
+        { id: "e", caseNumber: null, decisionDate: day },
+      ] as any[];
+      expect(uniqueDecisions(rows).map((r) => r.id)).to.deep.equal(["a", "b", "d", "e"]);
+    });
+
     it("reads a statute's articles from its table of contents", () => {
       const toc = parseLawToc(fixture("law-toc.txt"));
       expect(toc).to.include({ title: "근로기준법", promulgatedOn: "20260407", effectiveOn: "20261008" });
       expect(toc.articles).to.have.length(133);
       expect(toc.articles[0]).to.deep.equal({ jo: "제1조", heading: "목적" });
       expect(toc.articles.map((a) => a.jo)).to.include("제100조의2");
+    });
+
+    it("stores a statute's 공포일 and 시행일 as their own dates, never as 제정일", () => {
+      const input = lawDetailInput(parseLawToc(fixture("law-toc.txt")), "본문");
+      expect(input).to.include({ datePromulgated: "2026.04.07", dateEffective: "2026.10.08" });
+      expect(input).to.not.have.property("dateEnacted");
+    });
+
+    it("keeps the one date a statute has when the other is missing", () => {
+      const onlyEffective = lawDetailInput(parseLawToc("법령명: 가나법\n시행일: 20261008\n"), null);
+      expect(onlyEffective).to.include({ datePromulgated: null, dateEffective: "2026.10.08" });
+      const onlyPromulgated = lawDetailInput(parseLawToc("법령명: 가나법\n공포일: 20260407\n"), null);
+      expect(onlyPromulgated).to.include({ datePromulgated: "2026.04.07", dateEffective: null });
     });
 
     it("keeps articles' text without the law's name or a repeated heading", () => {
@@ -156,6 +193,21 @@ describe("KR Library", () => {
       expect(doc.item.source_url).to.equal("https://www.law.go.kr/LSW/precInfoP.do?precSeq=9999616245");
     });
 
+    it("opens an NTS-held decision once, with its NTS link and no retry", async () => {
+      // No get_decision_text answer: the stub throws, as the MCP does when law.go.kr has no text.
+      answers = { search_decisions: () => testIds(fixture("search-decisions.txt")) };
+      const found = await provider.search({ category: "JURISPRUDENCE", q: `${runId}-nts`, limit: 3 });
+      const nts = found.items.find((i) => i.case_number === "서울행정법원-2025-구합-53785")!;
+      const doc = await provider.getDocument({ category: "JURISPRUDENCE", id: nts.id });
+      expect(doc.detail.fetched).to.equal(true);
+      expect(doc.detail.full_text_publisher).to.equal("nts");
+      expect(doc.item.full_text).to.equal(null);
+      const opened = calls.filter((c) => c.name === "get_decision_text").length;
+      const again = await provider.getDocument({ category: "JURISPRUDENCE", id: nts.id });
+      expect(again.detail.full_text_publisher).to.equal("nts");
+      expect(calls.filter((c) => c.name === "get_decision_text")).to.have.length(opened);
+    });
+
     it("opens a statute with every article's text, 50 articles a request", async () => {
       answers = {
         search_law: () => fixture("search-law.txt").replace("MST: 285279", "MST: 99990285279"),
@@ -170,7 +222,9 @@ describe("KR Library", () => {
       expect(batches.map((b) => b.args.params.articles.length)).to.deep.equal([50, 50, 33]);
       expect(batches[0]!.args.params.mst).to.equal("99990285279");
       expect(doc.item.full_text).to.include("제1조 목적");
-      expect(doc.detail.date_enacted).to.equal("2026.10.08");
+      expect(doc.detail.date_enacted).to.equal(null);
+      expect(doc.detail.date_promulgated).to.equal("2026.04.07");
+      expect(doc.detail.date_effective).to.equal("2026.10.08");
     });
 
     it("serves stored decisions when the MCP is down, and 502 when nothing matches", async () => {

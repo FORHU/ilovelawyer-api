@@ -24,6 +24,9 @@ enum ApprovalStatus {
 }
 
 model User {
+  clientConversations ClientConversation[]
+  aiRedactionCounts AiRedactionCount[]
+  savedPrompts SavedPrompt[]
   lawyerAddendumAcceptances LawyerAddendumAcceptance[]
   id                   String    @id @default(uuid())
   // Always stored trimmed + lowercased (see normalizeEmail in src/utils/auth.utils.ts and the
@@ -49,6 +52,9 @@ model User {
   allowancePeriodStart DateTime?
   // One-time fence for the "you're over your tier's case limit" notice (grandfathering).
   caseLimitNotifiedAt  DateTime?
+  // Which kinds of push notification the client wants on their phones (PushPrefs): a missing key
+  // means the kind's default, and evidence is off until they turn it on. Null: every default.
+  pushPreferences      Json?
 
   // A solo lawyer's free trial of their tier (PlanTrialSvc): set once using the site duration after the
   // account is approved and solo, never cleared. Past it with no live subscription, the account is
@@ -89,9 +95,10 @@ model User {
   privacyNoticeShownAt DateTime?
 
   // "I am 18 or older", ticked at sign-up. Required for a KR client account (password or first-time
-  // Google: AGE_CONFIRMATION_REQUIRED) and asked nowhere else. ageConfirmedAt is server time;
-  // ageConfirmationVersion is the AGE_CONFIRMATION_VERSION wording shown. Both are set together or
-  // not at all. Null for every account opened before this, and for UK/PH and lawyer accounts.
+  // Google: AGE_CONFIRMATION_REQUIRED); recorded for a UK/PH client that sends it (the web client's
+  // sign-up form asks on every site). ageConfirmedAt is server time; ageConfirmationVersion is the
+  // AGE_CONFIRMATION_VERSION wording shown. Both are set together or not at all. Null for every
+  // account opened before this, for a UK/PH client that didn't send it, and for lawyer accounts.
   ageConfirmedAt         DateTime?
   ageConfirmationVersion String?
 
@@ -185,6 +192,7 @@ model User {
   events                      Event[]
   notes                       Note[]
   notifications               Notification[]
+  pushDevices                 PushDevice[]
   terminalWorkspaces          TerminalWorkspace[]
   terminalWorkspaceSelections TerminalWorkspaceSelection[]
   screenPresets               ScreenPreset[]
@@ -200,9 +208,12 @@ model User {
   deadlineConfirmations       ProceduralDeadlineConfirmation[]
   caseBriefExports            CaseBriefExport[]
   caseViews                   CaseView[]
+  caseMapVisits               CaseMapVisit[]
   clientRequests              ClientRequest[]                  @relation("ClientRequestClient")
   // Requests a client sent to this lawyer by name, from the marketplace (ClientRequest.requestedLawyerId).
   requestedClientRequests     ClientRequest[]                  @relation("ClientRequestRequestedLawyer")
+  // Client cases that chose this lawyer before any request was sent (Case.chosenLawyerId).
+  chosenOnCases               Case[]                           @relation("CaseChosenLawyer")
   engagementMessages          EngagementMessage[]
   clientRequestClaims         ClientRequestClaim[]
   clientRequestPasses         ClientRequestPass[]
@@ -440,6 +451,7 @@ model Message {
   decisionRecords   MessageDecisionRecord?
   researchSteps     MessageResearchSteps?
   confidence        MessageConfidence?
+  proposedEdit      MessageProposedEdit?
   documents         Document[]
   generatedDocument MessageGeneratedDocument?
   groundingChecks   AnswerGroundingCheck[]
@@ -575,6 +587,17 @@ model CaseClientIntake {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   case        Case      @relation(fields: [caseId], references: [id], onDelete: Cascade)
+}
+
+/// Prior reader outputs retained for audit, never served as the current case intake.
+model CaseClientIntakeRevision {
+  id          String   @id @default(cuid())
+  caseId      String
+  generatedAt DateTime
+  fingerprint String?
+  data        Json
+  case        Case     @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  @@unique([caseId, generatedAt])
 }
 
 /// The Questions step after a client's story (client-questions.service.ts): the details the
@@ -759,6 +782,12 @@ model MessageGeneratedDocument {
   fileId       String
   documentType String?
   documentName String?
+  // The draft's own text (markdown) and the format it was rendered in, kept so a draft can be
+  // read back after rendering (PH lawyer features plan, task 11.3). Null on drafts saved before.
+  content      String?  @db.Text
+  format       String?
+  // The "Draft a document" template it was asked for (constants/drafting-templates.ts), if any.
+  templateKey  String?
   createdAt    DateTime @default(now())
 
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
@@ -795,6 +824,26 @@ model MessageConfidence {
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
 }
 
+// A change to one Terminal pane item that the case chat offered under this reply (see
+// ChatTerminalEditSvc). Nothing changes until the lawyer presses Apply on the card; Undo then puts
+// it back. `caseId` is the case the reply was about, checked again on Apply. `payload` is the
+// ProposedEdit (src/types/proposed-edit.ts). `status` is kept outside it so Apply, Dismiss and
+// Undo can each claim the row atomically: proposed → applying → applied → undoing → undone, or
+// proposed → dismissed.
+model MessageProposedEdit {
+  id        String   @id @default(uuid())
+  messageId String   @unique
+  caseId    String
+  status    String   @default("proposed")
+  payload   Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([caseId])
+}
+
 // The customer-facing explanation log (the Terminal's "trace" pane): one row per plain-language
 // event chat-wonder emitted while answering a turn. Keyed by consultation and turn, never by
 // session — a consultation gets a new chat-wonder session whenever the old one expires, and on a
@@ -822,6 +871,12 @@ model ConsultationTraceEvent {
   sessionId      String
   type           String
   summary        String   @db.Text
+  // The language chat-wonder says `summary` is in. Null when it didn't say (and on every row from
+  // before #943): it is then read off the text (stepLanguage).
+  summaryLanguage String?
+  // `summary` in other languages, { "en": "...", "ko": "..." }: the English it was translated from,
+  // and what TraceTranslationSvc has translated since.
+  translations   Json?
   createdAt      DateTime @default(now())
 
   consultation Consultation? @relation(fields: [consultationId], references: [id], onDelete: Cascade)
@@ -1071,6 +1126,9 @@ enum ClientSide {
 }
 
 model Case {
+  clientConversation ClientConversation?
+  aiRedactionCounts AiRedactionCount[]
+  conversationFilings ClientConversationTurn[]
   clientUploadReceipts ClientUploadReceipt[]
   approvedHandoff ApprovedHandoff?
   clientEvidenceReferences ClientEvidenceReference[]
@@ -1102,6 +1160,9 @@ model Case {
   /// (ClientCaseSvc.lawyerReadiness), with the AI message it was based on. Null until checked.
   lawyerReadiness       Json?
   caseName              String
+  /// KR client app only: the title the AI suggested, in Korean and English ({ source, en, ko }). Read only
+  /// while caseName is still `source`, so a title the client types or edits is never translated.
+  titleTranslations     Json?
   actionType            String?
   jurisdiction          String?
   /// "England and Wales", "Scotland" or "Northern Ireland"; null when not in the UK or not known yet
@@ -1110,12 +1171,24 @@ model Case {
   /// Client app only: the client said the case is outside the UK. False with no ukJurisdiction means
   /// nobody has said where it is yet (a case started from the first message).
   outsideUk             Boolean                  @default(false)
+  /// Client app only, outside the UK site: the region or province the client gave for the case
+  /// ("Rizal", "Metro Manila", "Gyeonggi-do", "서울특별시"), kept apart from the town in jurisdiction
+  /// (#928). On the UK site ukJurisdiction holds the region. Null when the client hasn't given one.
+  region                String?
+  /// Last change to the location itself. Unrelated case edits must not invalidate a chat correction.
+  clientLocationUpdatedAt DateTime?
+  clientPartiesUpdatedAt  DateTime?
   /// The kinds of problem, as CaseArea codes ("EMPLOYMENT"). Picked in the client app, one or more,
   /// and replaced by Jev's once the case is ready for a lawyer; lawyer matching reads them. Empty on
   /// cases made in the lawyer app.
   caseAreas             String[]                 @default([])
   clientCaseAreas       String[]                 @default([])
   language              String                   @default("en")
+  /// Client cases only: the language the client last had the app in when they changed this case
+  /// ("en", "ko" or "tl", from X-App-Language). Background runs on the case (the documents' key
+  /// dates, findings, ...) have no request language, so a KR client case writes in this one rather
+  /// than `language`. Null on lawyer cases and on client cases not changed since it was added.
+  clientAppLanguage     String?
   audioOverviewLanguage AudioOverviewLanguage?
   notes                 String?                  @db.Text
   lastRefreshedAt       DateTime?
@@ -1126,12 +1199,20 @@ model Case {
   confidential          Boolean                  @default(false)
   readySetFingerprint   String?
   findingsFormatVersion Int?
+  /// What Law & Precedent's AI suggestions were last made from (CaseAuthorityAiSvc.inputKey): the
+  /// legal issues, tenant, UK jurisdiction and documents. Unchanged, the suggestions are not redone.
+  lawPrecedentInputKey  String?
   clientSide            ClientSide?
+  /// Client app only: the lawyer the client chose before the case existed (Find a lawyer), offered by
+  /// name until a request is sent or they go another way (ilovelawyer-client#394). The lawyer isn't
+  /// told. ClientRequest.requestedLawyerId is who a request was sent to.
+  chosenLawyerId        String?
   createdAt             DateTime                 @default(now())
   updatedAt             DateTime                 @updatedAt
 
   user                        User?                        @relation(fields: [userId], references: [id], onDelete: SetNull)
   organization                Organization?                @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  chosenLawyer                User?                        @relation("CaseChosenLawyer", fields: [chosenLawyerId], references: [id], onDelete: SetNull)
   documents                   Document[]
   parties                     Party[]
   consultations               Consultation[]
@@ -1169,6 +1250,7 @@ model Case {
   theoryDiffs                 TheoryDiff[]
   briefExports                CaseBriefExport[]
   views                       CaseView[]
+  mapVisits                   CaseMapVisit[]
   terminalWorkspaces          TerminalWorkspace[]
   terminalWorkspaceSelections TerminalWorkspaceSelection[]
   annotations                 Annotation[]
@@ -1180,6 +1262,7 @@ model Case {
   clientRequests              ClientRequest[]
   clientOverview              CaseClientOverview?
   clientIntake                CaseClientIntake?
+  clientIntakeRevisions       CaseClientIntakeRevision[]
   clientQuestions             CaseQuestions?
   intakeMessages              IntakeMessage[]
 
@@ -1190,6 +1273,7 @@ model Case {
   @@index([organizationId])
   @@index([organizationId, status])
   @@index([copiedFromCaseId])
+  @@index([chosenLawyerId])
 }
 
 enum AudioOverviewLanguage {
@@ -2244,6 +2328,7 @@ model PayoutSettings {
 }
 
 model Party {
+  intakeToolDraft Boolean? @default(false)
   id           String  @id @default(uuid())
   // On a portfolio copy (see CaseCopySvc): the party in the original case this was copied
   // from, so the copy can later be compared with the original item by item. No foreign key.
@@ -2305,6 +2390,7 @@ model Folder {
 }
 
 model Document {
+  conversationUpload ClientConversationUpload?
   clientEvidenceReferences ClientEvidenceReference[]
   evidenceDraftId String? @unique
   evidenceSuggestionId String?
@@ -2364,6 +2450,7 @@ model Document {
   folder             Folder?             @relation(fields: [folderId], references: [id], onDelete: SetNull)
   file               File?               @relation(fields: [fileId], references: [id])
   chunks             CaseDocumentChunk[]
+  videoAnalysisJob   VideoAnalysisJob?
   extractedWitnesses Witness[]
   crossExamQuestions CrossExamQuestion[]
   extractedDamages   DamageClaim[]
@@ -2424,6 +2511,21 @@ model CaseView {
   @@index([userId])
 }
 
+/// The client's last visit to a case's map (the client app's Graph tab), so items added since show as
+/// New. Separate from CaseView, which is written whenever a case opens and orders the case list: using it
+/// would clear New before the map draws. Written only by POST /api/client/cases/:caseId/map/visit.
+model CaseMapVisit {
+  caseId    String
+  userId    String
+  visitedAt DateTime @default(now())
+
+  case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([caseId, userId])
+  @@index([userId])
+}
+
 model CaseBriefExport {
   id        String   @id @default(uuid())
   caseId    String
@@ -2452,6 +2554,9 @@ model CaseDocumentChunk {
   charCount      Int
   pageNumber     Int?
   embedding      Unsupported("vector(1536)")?
+  /// Cohere Embed v4 on Bedrock: the second vector set, searched only while OpenAI embeddings are
+  /// unavailable (src/utils/bedrock-embedding.ts). Never compared with `embedding`.
+  embeddingBedrock Unsupported("vector(1536)")?
   createdAt      DateTime                     @default(now())
 
   caseDocument Document @relation(fields: [caseDocumentId], references: [id], onDelete: Cascade)
@@ -2459,8 +2564,13 @@ model CaseDocumentChunk {
   // CaseDocumentChunk_embedding_hnsw_idx — see 20260820133000_add_case_document_chunk_embedding_hnsw
   // HNSW cosine index on embedding is in SQL (Prisma cannot declare pgvector opclasses):
   // CaseDocumentChunk_embedding_hnsw_idx — see 20260820133000_add_case_document_chunk_embedding_hnsw
+  // Partial index CaseDocumentChunk_missing_embedding_idx (WHERE embedding IS NULL), also in SQL:
+  // see 20261228130000_chunk_missing_embedding_index. A generated migration must not drop it.
 
-  @@index([caseDocumentId])
+  // (caseDocumentId, chunkIndex): every read of a document's chunks filters by document and orders
+  // or pages by chunkIndex (findIdsByDocument, findFullTextsByDocuments). Also serves lookups by
+  // caseDocumentId alone, so it replaces the single-column index.
+  @@index([caseDocumentId, chunkIndex])
 }
 
 // ── Legal Source Analysis Cache ───────────────────────────────────────────────
@@ -2548,6 +2658,9 @@ model Law {
   sections                 Json?
   keyProvisions            String[]
   dateEnacted              String?
+  // KR statutes: this version's 공포일 / 시행일. dateEnacted stays null for KR (no source gives a 제정일).
+  datePromulgated          String?
+  dateEffective            String?
   legislativeAgendaPurpose String?  @db.Text
   affectedLawsAmendments   String?  @db.Text
   principalAuthors         String?
@@ -2819,6 +2932,32 @@ model KrApprovalEmail {
   @@map("kr_approval_emails")
 }
 
+// One row per installation of the client mobile app that may receive push notifications (FCM).
+// The app makes up `installationId` once and keeps it; registering again with the same one moves
+// the row to whoever signed in last, so a shared phone never pushes to the previous account.
+// `tenantCode` is the client's market when the device registered, sent in each push so the app
+// can refuse a tap meant for a different account. PushSvc deletes a row once FCM reports its
+// token is no longer registered.
+model PushDevice {
+  id             String   @id @default(uuid())
+  installationId String   @unique @map("installation_id")
+  token          String   @unique
+  userId         String   @map("user_id")
+  tenantCode     String   @map("tenant_code")
+  /// ANDROID | IOS
+  platform       String
+  /// The app's language for this client ("ko" or "en"), for the lock-screen line.
+  locale         String?
+  appVersion     String?  @map("app_version")
+  createdAt      DateTime @default(now()) @map("created_at")
+  lastSeenAt     DateTime @default(now()) @map("last_seen_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("push_devices")
+}
+
 // ── Transcription ─────────────────────────────────────────────────────────────
 
 model Transcription {
@@ -2861,6 +3000,8 @@ model TranscriptionChunk {
   chunkText       String
   charCount       Int
   embedding       Unsupported("vector(1536)")?
+  /// Cohere Embed v4 on Bedrock, as CaseDocumentChunk.embeddingBedrock.
+  embeddingBedrock Unsupported("vector(1536)")?
   createdAt       DateTime                     @default(now())
 
   transcription Transcription @relation(fields: [transcriptionId], references: [id], onDelete: Cascade)
@@ -4004,6 +4145,10 @@ model CaseManualEdit {
   label     String
   // [{ field, from?, to? }]: short values keep from/to; long text only names the field.
   changes   Json?
+  // The assistant reply whose proposed change this edit applied (or undid) from the case chat;
+  // null for an edit made in the pane itself. Not a foreign key, like DecisionRecord's: a deleted
+  // message just leaves the edit without a source.
+  sourceMessageId String?
   createdAt DateTime @default(now())
 
   case  Case  @relation(fields: [caseId], references: [id], onDelete: Cascade)
@@ -4135,6 +4280,7 @@ model CaseEdgeArchive {
 }
 
 model Organization {
+  clientConversations ClientConversation[]
   id                         String             @id @default(uuid())
   name                       String
   slug                       String             @unique
@@ -4155,6 +4301,10 @@ model Organization {
   createdById                String
   tenantId                   String
   status                     OrganizationStatus @default(ACTIVE)
+  /// Monthly ceiling, in USD, on this organization's video analysis (gpt-6.3-astra), summed from
+  /// the LlmUsage ledger's charged documentVideoAnalyze rows. Null = no cap. Only enforced while
+  /// VIDEO_ORG_MONTHLY_CAP_ENABLED is on (off for now): see VideoAnalysisSvc.
+  videoMonthlyCapUsd         Float?
   archivedAt                 DateTime?
   archivedById               String?
   deletionScheduledAt        DateTime?
@@ -4180,10 +4330,83 @@ model Organization {
   clientRequestClaims ClientRequestClaim[]
   billing             OrganizationBilling?
   charges             OrganizationCharge[]
+  aiSettings          OrganizationAiSettings?
+  savedPrompts        SavedPrompt[]
 
   @@index([createdById])
   @@index([tenantId])
   @@index([status, deletionScheduledAt])
+}
+
+// A firm's AI settings (PH lawyer features plan, feature 13; feature 14 adds its policy fields
+// here). For now only whether PH ID numbers are hidden before text goes to an AI model, which is
+// on with no row. Owners and admins change it on the Organization page.
+model OrganizationAiSettings {
+  organizationId String   @id
+  maskPhIds      Boolean  @default(true)
+  updatedById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}
+
+// How many ID numbers of each kind were hidden from one AI call before it left the API (feature
+// 13.4), e.g. { "TIN": 2, "SSS": 1 }. Counts only: the hidden values are never stored. messageId is
+// the user's chat message whose turn it was.
+model AiRedactionCount {
+  id             String   @id @default(uuid())
+  caseId         String?
+  consultationId String?
+  messageId      String?
+  documentId     String?
+  userId         String
+  feature        String
+  counts         Json
+  createdAt      DateTime @default(now())
+
+  user User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  case Case? @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([caseId])
+  @@index([consultationId])
+  @@index([messageId])
+  @@index([userId])
+}
+
+enum SavedPromptScope {
+  PERSONAL
+  FIRM
+}
+
+enum SavedPromptUse {
+  CHAT
+  DRAFT
+}
+
+// A prompt a lawyer saves to start a chat (or, later, a draft) from (PH lawyer features plan,
+// feature 15). PERSONAL is the author's own; FIRM is shared with everyone in organizationId.
+// The author, or a firm's OWNER or ADMIN, changes a firm prompt. Archived rows stay, hidden.
+model SavedPrompt {
+  id             String           @id @default(uuid())
+  tenantId       String?
+  organizationId String?
+  userId         String
+  scope          SavedPromptScope @default(PERSONAL)
+  title          String           @db.VarChar(120)
+  body           String           @db.Text
+  area           String?          @db.VarChar(60)
+  use            SavedPromptUse   @default(CHAT)
+  templateKey    String?
+  archivedAt     DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([userId, archivedAt])
+  @@index([organizationId, scope, archivedAt])
 }
 
 // An organization's card on file, which the client hand-off's per-case fee is charged to
@@ -4812,6 +5035,9 @@ enum LlmProvider {
   TYPESAFE
   /// chat-wonder-v2-api's CW-7 tool-override bridge (deepseek-reasoner/deepseek-chat).
   DEEPSEEK
+  /// chat-wonder-v2-api's Amazon Bedrock backup for when OpenAI is out of credits: OpenAI's models
+  /// served by Bedrock, reported as "bedrock/<Bedrock model id>" (e.g. bedrock/global.openai.gpt-6.2-astra).
+  BEDROCK
 }
 
 enum LlmUsageSource {
@@ -4832,6 +5058,9 @@ model LlmUsage {
   tierActionId String?
   tierPlanId   String?
   tierCallId   String? @unique
+  /// graphify's id for one usage report (its UsageReport.id, sent as `usageId`), the same on every resend, so a
+  /// resent report is recorded once. Null for every other row.
+  graphifyUsageId String? @unique
   /// Tenant responsible at the time of the call. Unattributed events stay outside tenant reports.
   tenantId String?
   id        String   @id @default(uuid())
@@ -4872,6 +5101,14 @@ model LlmUsage {
   consultationId String?
   durationMs     Int?
   success        Boolean @default(true)
+  /// False for a call that is recorded but not charged to the user: today, a video-analysis
+  /// retry caused by an empty or cut-off model output. Its cost still shows in the ledger; the
+  /// readers that charge a user (account allowance, tier budget, free credit, case budgets) skip it.
+  chargedToUser  Boolean @default(true)
+  /// Seconds of video the call read, for a model billed by them (TwelveLabs Pegasus on Bedrock,
+  /// the video analysis backup's sound notes: priced per second, ModelPrice.perVideoSecond). Null
+  /// for every other call.
+  videoSeconds   Float?
 
   @@index([createdAt])
   @@index([organizationId, createdAt])
@@ -5272,4 +5509,167 @@ model ApprovedHandoffTransfer {
   sourceFile    File? @relation(fields: [sourceFileId], references: [id], onDelete: Restrict)
   @@index([caseId, status])
   @@index([sourceFileId])
+}
+
+/// An account conversation may acquire a primary case. Legacy case messages remain keyed by Case.id.
+model ClientConversation {
+  id             String @id
+  userId         String
+  organizationId String
+  caseId         String? @unique
+  title          String?
+  revision       Int @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  user           User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  case           Case? @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  turns          ClientConversationTurn[]
+  uploads        ClientConversationUpload[]
+  @@index([userId, organizationId, updatedAt])
+}
+
+model ClientConversationTurn {
+  id             String @id
+  conversationId String
+  replyId        String @unique
+  text           String @db.Text
+  reply          String @db.Text
+  draft          String? @db.Text
+  filedDraft     String? @db.Text
+  corrections    String? @db.Text
+  replyNeedsRetry Boolean @default(false)
+  /// No reply could be written, so the turn holds only the short "recorded" note. It is never copied into a case (#926).
+  replyUnavailable Boolean @default(false)
+  draftNeedsRetry Boolean @default(false)
+  replyLanguage   String?
+  appliedReceipt  String? @db.Text
+  accountAudioKey String?
+  suggestions    String[] @default([])
+  documentIds    String[] @default([])
+  filing         String
+  /// Offsets into the sealed original and eligible attachment IDs; null for pre-scope turns.
+  filingScope    Json?
+  filedCaseId    String?
+  createdAt      DateTime @default(now())
+  conversation   ClientConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  filedCase      Case? @relation(fields: [filedCaseId], references: [id], onDelete: SetNull)
+  @@index([conversationId, createdAt])
+}
+
+model ClientConversationUpload {
+  key            String @id
+  conversationId String
+  documentId     String? @unique
+  conversation   ClientConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  document       Document? @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  @@index([conversationId])
+}
+
+/// Where a video's analysis by gpt-6.3-astra stands (VideoAnalysisSvc). There is no FAILED: every
+/// path returns to RUNNING or ends in DONE, and a job that keeps failing waits in DEAD_LETTER for a
+/// re-drive. The document stays READY on its transcript the whole time.
+enum VideoAnalysisStatus {
+  /// Queued, or held: the owner hasn't consented to AI processing, a big video in a tenant that
+  /// doesn't allow them, a user's or tenant's monthly limit, or the organization's monthly cap
+  /// (see holdReason).
+  PENDING
+  RUNNING
+  /// Re-queued with a growing delay after retry_later or an error (nextAttemptAt).
+  RETRY_WAIT
+  DEAD_LETTER
+  DONE
+}
+
+/// One per video document (video analysis plan, Data model). All state lives here so chat-wonder
+/// stays stateless.
+model VideoAnalysisJob {
+  id               String              @id @default(uuid())
+  documentId       String              @unique
+  status           VideoAnalysisStatus @default(PENDING)
+  /// Why a PENDING job is held: "CONSENT" | "BIG_VIDEO" | "USER_MONTHLY_LIMIT" | "TENANT_MONTHLY_LIMIT" |
+  /// "ORG_MONTHLY_CAP". Null when just queued.
+  holdReason       String?
+  attempts         Int                 @default(0)
+  nextAttemptAt    DateTime?
+  lastError        String?
+  /// Always gpt-6.3-astra: video analysis has no model fallback.
+  model            String              @default("gpt-6.3-astra")
+  /// S3 ETag of the original, so every analysis is tied to the exact file it came from (read from
+  /// S3's own record: the video is never downloaded).
+  sourceEtag       String?
+  /// Read from the file's header in S3 (mediainfo.js): length, whether it has sound, picture height.
+  durationSec      Float?
+  hasAudio         Boolean?
+  videoHeight      Int?
+  /// Up-front estimate (VIDEO_COST_PER_MINUTE_USD), checked against VIDEO_BIG_COST_USD and the ledger.
+  estimatedCostUsd Float?
+  segmentCount     Int                 @default(0)
+  segmentsDone     Int                 @default(0)
+  /// Running totals of every gpt-6.3-astra call for this video, retries included.
+  tokensIn         Int                 @default(0)
+  tokensOut        Int                 @default(0)
+  costUsd          Float               @default(0)
+  /// The final analysis (the text put at the top of the document), kept so a re-extraction of the
+  /// transcript can put it back without paying for it again.
+  analysisText     String?             @db.Text
+  /// The transcript with a time on every line ("[hh:mm:ss] Speaker 1: ..."), built from Transcribe's
+  /// word times when the video is transcribed, masked like the indexed transcript. Each part's lines
+  /// go with it to chat-wonder, for the Bedrock backup, which can't hear the video.
+  timedTranscript  String?             @db.Text
+  /// How many of the document's chunks (from chunkIndex 0) are the analysis or segment timelines
+  /// rather than the transcript.
+  prefixChunkCount Int                 @default(0)
+  /// Row lease: the worker holding the job, and until when. Keeps a second worker off the same video.
+  lockedBy         String?
+  lockedUntil      DateTime?
+  finishedAt       DateTime?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  document Document               @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  segments VideoAnalysisSegment[]
+
+  @@index([status, nextAttemptAt])
+}
+
+/// One segment of a split video: written when the video is split, filled in as it finishes.
+model VideoAnalysisSegment {
+  id              String    @id @default(uuid())
+  jobId           String
+  segmentIndex    Int
+  /// The segment's start and end in the full video. AWS Elemental MediaConvert cuts it there
+  /// exactly (it re-encodes, so cuts needn't fall on keyframes).
+  startSec        Float
+  endSec          Float
+  /// video-segments/<documentId>/<index>.mp4, written by MediaConvert straight from the original in S3.
+  s3Key           String
+  /// The MediaConvert job cutting this segment; cutReady once it finished. A failed cut is
+  /// submitted again, up to VIDEO_CUT_MAX_ATTEMPTS times. A re-drive starts a new round of tries
+  /// (cutRound, part of the request token so a new round never gets an old round's job back).
+  cutJobId        String?
+  cutReady        Boolean   @default(false)
+  cutAttempts     Int       @default(0)
+  cutRound        Int       @default(0)
+  /// The still frames MediaConvert saved (video-segments/<documentId>/<index>/frames/frame.NNNNNNN.jpg,
+  /// VIDEO_FRAME_FPS a second): how many, and the number of the first. Read from S3 once the cut finished.
+  frameCount      Int       @default(0)
+  frameFirstIndex Int       @default(0)
+  timeline        String?   @db.Text
+  /// Who made the timeline: "openai" (video_read), or "bedrock" (chat-wonder's backup while OpenAI
+  /// is out of credits: frames, the timed transcript and Pegasus's sound notes).
+  provider        String?
+  /// On the backup: whether Pegasus described the part's sound, and its notes ("[hh:mm:ss] (sound) ..."
+  /// in the full video), kept for the second look at key moments and the chat tool.
+  hasSoundNotes   Boolean?
+  soundNotes      String?   @db.Text
+  tokensIn        Int       @default(0)
+  tokensOut       Int       @default(0)
+  costUsd         Float     @default(0)
+  finishedAt      DateTime?
+  createdAt       DateTime  @default(now())
+
+  job VideoAnalysisJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, segmentIndex])
 }

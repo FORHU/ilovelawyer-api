@@ -1,4 +1,5 @@
 import { krAnalysisLocale } from "../legal/kr/prompts/output-language";
+import { PANE_FULL_TEXT_INLINE } from "../constants/chatWonder.constants";
 import { assertCaseRefreshCurrent } from "./case-refresh-write";
 import CaseChangeRun from "./case-change-run.service";
 import CaseChangeReads from "./case-change-reads";
@@ -439,7 +440,7 @@ ${wrapExtractedText(
     // REST call can hit the edge proxy's timeout — see RedTeamSvc. resolveOnAnswerEnd skips the
     // post-answer extras this call never uses. skipLegalVerify: the reply is the map's JSON, not
     // an answer, so chat-wonder's quotation/contradiction self-check would only add a rewrite round.
-    const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds };
+    const grounding = { caseDocumentIds: ready.map((d) => d.id), caseDocumentChunkIds: pack.chunkIds, inlineFullText: PANE_FULL_TEXT_INLINE };
     // One trace run for both attempts, so a retry on a fresh session adds to the same entry.
     const trace = newTraceRun("caseMindMap", caseId, userId);
     const call = (sessionId: string) =>

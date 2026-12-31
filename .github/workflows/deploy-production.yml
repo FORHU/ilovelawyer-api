@@ -43,10 +43,11 @@ name: Deploy Production
 # BEFORE THE FIRST RUN
 #   1. Repository variable AWS_DEV_DEPLOY_ROLE_ARN =
 #        arn:aws:iam::617163942417:role/forhu-deploy
-#   2. DATABASE_URL must point at the host's Postgres:
-#        postgresql://ilovelawyer_prod:<password>@10.50.1.250:5432/ilovelawyer_prod
-#      Change that secret only AT CUTOVER. Changing it earlier points the live
-#      box at a copy, and writes land somewhere nobody is reading.
+#   2. DATABASE_URL must point at the production RDS instance:
+#        postgresql://ilovelawyer_prod:<password>@forhu-prod-ilovelawyer-postgres.cd6imo04om4m.ap-southeast-1.rds.amazonaws.com:5432/ilovelawyer_prod?sslmode=require
+#      It pointed at the shared dev Postgres container (10.50.1.250) until the
+#      cutover on 2026-12-14 09:02Z. sslmode=require is not optional: the instance
+#      has rds.force_ssl on and refuses unencrypted connections.
 #   3. A Caddy vhost must exist for the production hostnames before DNS moves.
 #
 # Dispatch only, on purpose. The old workflow still deploys on push to main, and
@@ -186,8 +187,12 @@ jobs:
           REDIS_PASSWORD: ${{ secrets.REDIS_PASSWORD }}
           SERVICE_ACCOUNT: ${{ secrets.SERVICE_ACCOUNT }}
           CLIENT_URL: ${{ vars.CLIENT_URL }}
-          GOOGLE_CLIENT_ID: ${{ secrets.DEV_GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.DEV_GOOGLE_CLIENT_SECRET }}
+          # The client app's origins, the *-client hosts (see USER_APP_URL in src/config.ts).
+          # Optional: unset, the API takes them from CLIENT_URL.
+          USER_APP_URL: ${{ vars.USER_APP_URL }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          FIREBASE_SERVICE_ACCOUNT_BASE64: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_BASE64 }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_TOKEN_ENC_KEY: ${{ secrets.GOOGLE_TOKEN_ENC_KEY }}
           FIELD_ENCRYPTION_KEY: ${{ secrets.FIELD_ENCRYPTION_KEY }}
           FIELD_ENCRYPTION_ENABLED: ${{ vars.FIELD_ENCRYPTION_ENABLED }}
@@ -224,6 +229,12 @@ jobs:
           CLOUDFRONT_URL: ${{ vars.CLOUDFRONT_URL }}
           FILE_TOKEN_SECRET: ${{ secrets.FILE_TOKEN_SECRET }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # Bedrock embeddings (Cohere Embed v4), the second vector set searched while OpenAI is out.
+          # Off unless the variable is "true" and the Bedrock API key secret is set.
+          BEDROCK_EMBEDDINGS_ENABLED: ${{ vars.BEDROCK_EMBEDDINGS_ENABLED }}
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          BEDROCK_EMBEDDING_MODEL: ${{ vars.BEDROCK_EMBEDDING_MODEL }}
+          BEDROCK_EMBEDDING_REGION: ${{ vars.BEDROCK_EMBEDDING_REGION }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           TYPESAFE_DEFAULT_MODEL: ${{ vars.TYPESAFE_DEFAULT_MODEL }}
           # Client app payments: unset means the dummy provider (charges nothing). "stripe" goes through
@@ -239,6 +250,21 @@ jobs:
           OWN_STRIPE_ACCOUNT_SITES: ${{ vars.OWN_STRIPE_ACCOUNT_SITES }}
           # Who's emailed when client requests expire unclaimed (comma-separated). Unset: logged only.
           OPS_ALERT_EMAILS: ${{ vars.OPS_ALERT_EMAILS }}
+          # graphify: the client document-graph service, deployed from FORHU/forhu-graphify
+          # by its own Deploy Production workflow. Off unless GRAPHIFY_ENABLED is "true" --
+          # with it off this API publishes no graphify events and the client graph routes
+          # answer 404 GRAPHIFY_DISABLED, which is the safe default and what production did
+          # before graphify existed there.
+          #
+          # GRAPHIFY_API_URL is a container name on the ilovelawyer-prod network
+          # (http://graphify-api:3005), not a public hostname: graphify has no Caddy vhost
+          # here either. GRAPHIFY_API_KEY and GRAPHIFY_CALLBACK_SECRET must hold the SAME
+          # values as the `production` environment of FORHU/forhu-graphify -- they are one
+          # shared secret between the two services, not two independent ones.
+          GRAPHIFY_ENABLED: ${{ vars.GRAPHIFY_ENABLED }}
+          GRAPHIFY_API_URL: ${{ vars.GRAPHIFY_API_URL }}
+          GRAPHIFY_API_KEY: ${{ secrets.GRAPHIFY_API_KEY }}
+          GRAPHIFY_CALLBACK_SECRET: ${{ secrets.GRAPHIFY_CALLBACK_SECRET }}
           USE_JEV_PROPOSITION: ${{ vars.USE_JEV_PROPOSITION }}
           USE_JEV_VALIDITY: ${{ vars.USE_JEV_VALIDITY }}
           USE_JEV_MESSAGE_TRIAGE: ${{ vars.USE_JEV_MESSAGE_TRIAGE }}
@@ -257,6 +283,9 @@ jobs:
           USE_FULL_CONTRADICTION_SCAN: ${{ vars.USE_FULL_CONTRADICTION_SCAN }}
           USE_GROUNDING_VERIFIER: ${{ vars.USE_GROUNDING_VERIFIER }}
           GROUNDING_MAX_ASSERTIONS: ${{ vars.GROUNDING_MAX_ASSERTIONS }}
+          CONFIDENCE_VIEW_ENABLED: ${{ vars.CONFIDENCE_VIEW_ENABLED }}
+          CONFIDENCE_VIEW_TENANTS: ${{ vars.CONFIDENCE_VIEW_TENANTS }}
+          KR_CITATION_LINKS_ENABLED: ${{ vars.KR_CITATION_LINKS_ENABLED }}
           JURIS_PH_API_URL: ${{ secrets.JURIS_PH_API_URL }}
           UK_CASELAW_BASE_URL: ${{ secrets.UK_CASELAW_BASE_URL }}
           UK_LEGISLATION_BASE_URL: ${{ secrets.UK_LEGISLATION_BASE_URL }}
@@ -266,6 +295,11 @@ jobs:
           FREE_CREDIT_USD: ${{ vars.FREE_CREDIT_USD }}
           MAX_CASES_PER_ACCOUNT: ${{ vars.MAX_CASES_PER_ACCOUNT }}
           CASE_SPEND_LIMIT_USD: ${{ vars.CASE_SPEND_LIMIT_USD }}
+          # Video analysis (infra/video-analysis-queue.yml, deployed here as the prod-video-analysis
+          # stack, Env=prod). Off unless VIDEO_ANALYSIS_ENABLED is "true". VIDEO_ANALYSIS_FOR:
+          # "lawyers" (the default when unset) or "everyone".
+          VIDEO_ANALYSIS_ENABLED: ${{ vars.VIDEO_ANALYSIS_ENABLED }}
+          VIDEO_ANALYSIS_FOR: ${{ vars.VIDEO_ANALYSIS_FOR }}
         run: |
           set -euo pipefail
           umask 077
@@ -273,6 +307,13 @@ jobs:
           printf 'NODE_ENV=production\n'                    > env.tmp
           printf 'PORT=%s\n' '${{ env.APP_PORT }}'         >> env.tmp
           printf 'AWS_REGION=%s\n' '${{ env.AWS_REGION }}' >> env.tmp
+
+          # Not a secret and not a variable: the queue name is fixed by
+          # forhu-terraform-v2/ilovelawyer-prod/graphify-queues.tf, and the other
+          # *_QUEUE_URL values being secrets is why several of them are quietly empty
+          # today. Unprefixed `graphify-events` -- the dev- pair belongs to the dev host.
+          printf 'GRAPHIFY_EVENTS_QUEUE_URL=https://sqs.%s.amazonaws.com/%s/graphify-events\n' \
+            '${{ env.AWS_REGION }}' '${{ env.ACCOUNT_ID }}' >> env.tmp
 
           # Written only when set. The old workflow wrote every name
           # unconditionally, which is why CLOUDFRONT_URL and
@@ -290,8 +331,8 @@ jobs:
             ACCESS_TOKEN_SECRET REFRESH_TOKEN_SECRET \
             ACCESS_TOKEN_EXPIRY REFRESH_TOKEN_EXPIRY_DAYS \
             REDIS_URL REDIS_HOST REDIS_PORT REDIS_PASSWORD \
-            SERVICE_ACCOUNT CLIENT_URL \
-            GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_TOKEN_ENC_KEY \
+            SERVICE_ACCOUNT CLIENT_URL USER_APP_URL \
+            GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_TOKEN_ENC_KEY FIREBASE_SERVICE_ACCOUNT_BASE64 \
             FIELD_ENCRYPTION_KEY FIELD_ENCRYPTION_ENABLED \
             CHAT_WONDER_API_URL CHAT_WONDER_WS_URL CHAT_WONDER_API_KEY CASE_SESSION_ERASURE_TARGETS \
             PRIVACY_NOTICE_VERSION_UK_CLIENT PRIVACY_NOTICE_VERSION_UK_LAWYER \
@@ -304,6 +345,7 @@ jobs:
             AI_GENERATION_QUEUE_URL MESSAGE_PERSISTENCE_QUEUE_URL \
             CLIENT_CHAT_GENERATION_QUEUE_URL CASE_GRAPH_PROMOTION_QUEUE_URL \
             CLOUDFRONT_URL FILE_TOKEN_SECRET OPENAI_API_KEY \
+            BEDROCK_EMBEDDINGS_ENABLED AWS_BEARER_TOKEN_BEDROCK BEDROCK_EMBEDDING_MODEL BEDROCK_EMBEDDING_REGION \
             TYPESAFE_API_KEY TYPESAFE_DEFAULT_MODEL \
             USE_JEV_PROPOSITION USE_JEV_VALIDITY USE_JEV_MESSAGE_TRIAGE \
             USE_JEV_REDTEAM USE_JEV_DAMAGES USE_JEV_CONTRADICTIONS \
@@ -313,21 +355,45 @@ jobs:
             USE_JEV_RECONSTRUCTION USE_JEV_CASE_STRATEGY \
             USE_FULL_CONTRADICTION_SCAN USE_GROUNDING_VERIFIER \
             GROUNDING_MAX_ASSERTIONS \
+            CONFIDENCE_VIEW_ENABLED CONFIDENCE_VIEW_TENANTS KR_CITATION_LINKS_ENABLED \
             JURIS_PH_API_URL UK_CASELAW_BASE_URL UK_LEGISLATION_BASE_URL \
             TRIAL_MESSAGE_LIMIT TRIAL_DURATION_HOURS TRIAL_SAMPLE_CASE_ID FREE_CREDIT_USD \
             MAX_CASES_PER_ACCOUNT CASE_SPEND_LIMIT_USD \
             CLIENT_PAYMENT_PROVIDER LAWYER_PAYMENT_PROVIDER \
             FORHU_PAYMENT_URL FORHU_PAYMENT_API_KEY FORHU_PAYMENT_CALLBACK_SECRET OWN_STRIPE_ACCOUNT_SITES \
-            OPS_ALERT_EMAILS
+            OPS_ALERT_EMAILS \
+            GRAPHIFY_ENABLED GRAPHIFY_API_URL GRAPHIFY_API_KEY GRAPHIFY_CALLBACK_SECRET
           do
             add "$name" "$(printenv "$name" || true)"
           done
+
+          # Video analysis: the prod-video-analysis stack's queues and MediaConvert role, worked
+          # out from the stack's fixed names. Not read from a variable: the UK deploy shares this
+          # GitHub environment and needs its own stack's role.
+          if [ "${VIDEO_ANALYSIS_ENABLED:-}" = true ]; then
+            printf 'VIDEO_ANALYSIS_QUEUE_URL=https://sqs.%s.amazonaws.com/%s/prod-video-analysis\n' \
+              '${{ env.AWS_REGION }}' '${{ env.ACCOUNT_ID }}' >> env.tmp
+            printf 'VIDEO_ANALYSIS_DLQ_URL=https://sqs.%s.amazonaws.com/%s/prod-video-analysis-dlq\n' \
+              '${{ env.AWS_REGION }}' '${{ env.ACCOUNT_ID }}' >> env.tmp
+            printf 'MEDIACONVERT_ROLE_ARN=arn:aws:iam::%s:role/prod-video-analysis-mediaconvert\n' \
+              '${{ env.ACCOUNT_ID }}' >> env.tmp
+          fi
+          add VIDEO_ANALYSIS_FOR "${VIDEO_ANALYSIS_FOR:-}"
 
           # A provider set to "stripe" needs all three forhu-payment values: refuse to
           # deploy without them rather than start an API whose every payment fails.
           if printf '%s\n' "${CLIENT_PAYMENT_PROVIDER:-}" "${LAWYER_PAYMENT_PROVIDER:-}" | grep -qix stripe \
              && { [ -z "${FORHU_PAYMENT_URL:-}" ] || [ -z "${FORHU_PAYMENT_API_KEY:-}" ] || [ -z "${FORHU_PAYMENT_CALLBACK_SECRET:-}" ]; }; then
             echo "::error::A payment provider is \"stripe\" but FORHU_PAYMENT_URL, FORHU_PAYMENT_API_KEY or FORHU_PAYMENT_CALLBACK_SECRET is unset."
+            exit 1
+          fi
+
+          # All three or none. With GRAPHIFY_ENABLED=true but no URL or key, every client
+          # graph route 500s and every event published is one graphify cannot be asked
+          # about. Refuse to deploy instead.
+          if [ "${GRAPHIFY_ENABLED:-}" = "true" ] \
+             && { [ -z "${GRAPHIFY_API_URL:-}" ] || [ -z "${GRAPHIFY_API_KEY:-}" ] || [ -z "${GRAPHIFY_CALLBACK_SECRET:-}" ]; }; then
+            echo "::error::GRAPHIFY_ENABLED is true but GRAPHIFY_API_URL, GRAPHIFY_API_KEY or GRAPHIFY_CALLBACK_SECRET is unset."
             exit 1
           fi
 
@@ -338,15 +404,31 @@ jobs:
           # Refuse to deploy pointing at the old database. DATABASE_URL is the one
           # value that decides which instance takes production writes, and getting
           # it wrong is silent — the app starts and serves from the wrong copy.
-          if ! grep -q '^DATABASE_URL=.*10\.50\.1\.250' env.tmp; then
-            echo "::error::DATABASE_URL does not point at the host Postgres (10.50.1.250)."
-            echo "::error::Set it at cutover, not before. Refusing to deploy."
+          #
+          # Production was cut over from the shared dev Postgres container
+          # (10.50.1.250) to its own RDS instance on 2026-12-14 at 09:02Z. The old
+          # database still exists and still answers, so pointing back at it does
+          # not fail loudly — it serves and writes a copy that diverged at cutover.
+          if ! grep -q '^DATABASE_URL=.*forhu-prod-ilovelawyer-postgres\..*\.rds\.amazonaws\.com' env.tmp; then
+            echo "::error::DATABASE_URL does not point at the production RDS instance."
+            echo "::error::Production left 10.50.1.250 on 2026-12-14. Refusing to deploy."
             exit 1
           fi
 
+          # rds.force_ssl is on. Without sslmode=require every connection is refused
+          # with "no pg_hba.conf entry ... no encryption" — at runtime, not here.
+          if ! grep -q '^DATABASE_URL=.*sslmode=require' env.tmp; then
+            echo "::error::DATABASE_URL is missing sslmode=require; the RDS refuses unencrypted connections."
+            exit 1
+          fi
+
+          # Intelligent-Tiering: the env file passed the 4,096-character Standard limit on
+          # 2026-12-29 (PutParameter ValidationException). AWS moves the parameter to the
+          # Advanced tier (8 KB) only when it needs it.
           aws ssm put-parameter \
             --name "${{ env.ENV_PARAM }}" \
             --type SecureString --overwrite \
+            --tier Intelligent-Tiering \
             --value "file://env.tmp" \
             --region "${{ env.AWS_REGION }}" > /dev/null
           rm -f env.tmp

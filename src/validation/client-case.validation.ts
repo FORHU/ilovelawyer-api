@@ -1,5 +1,5 @@
 import Joi from "joi";
-import { ALLOWED_DOCUMENT_EXTENSIONS, ALLOWED_DOCUMENT_FILENAME_PATTERN } from "../constants";
+import { CLIENT_DOCUMENT_EXTENSIONS, CLIENT_DOCUMENT_FILENAME_PATTERN } from "../constants";
 import {
   CLIENT_CASE_NOTES_MAX_LENGTH,
   KR_CLIENT_CASE_NOTES_MAX_LENGTH,
@@ -29,8 +29,8 @@ export const patchEvidenceReferenceSchema = Joi.object({
 
 const filename = Joi.string()
   .required()
-  .pattern(ALLOWED_DOCUMENT_FILENAME_PATTERN)
-  .messages({ "string.pattern.base": `Unsupported file type. Supported formats: ${ALLOWED_DOCUMENT_EXTENSIONS.join(", ").toUpperCase()}.` });
+  .pattern(CLIENT_DOCUMENT_FILENAME_PATTERN)
+  .messages({ "string.pattern.base": `Unsupported file type. Supported formats: ${CLIENT_DOCUMENT_EXTENSIONS.join(", ").toUpperCase()}.` });
 const fileSize = Joi.number().integer().min(0);
 
 const otherParties = Joi.array()
@@ -55,20 +55,22 @@ const notes = Joi.string().trim().allow("").when("$tenantCode", {
 const areas = Joi.array().items(Joi.string().max(40)).min(1).unique();
 const area = Joi.string().max(40);
 
-// Whether the client said the case is outside the UK. Sent with ukJurisdiction null: true is outside
-// the UK, false is not known yet. Left out, a null ukJurisdiction means outside the UK, as it did for
-// apps that predate this field (ClientCaseSvc.regionOf). Can't be true alongside a UK jurisdiction.
-const outsideUk = Joi.boolean().when("ukJurisdiction", {
-  is: Joi.string().required(),
-  then: Joi.valid(false).messages({ "any.only": "outsideUk can't be true when ukJurisdiction is set" }),
-});
+// "Outside the UK" is no longer offered: there are no lawyers outside the UK to take the case. Only
+// false is taken (on an edit, alone, it clears the mark from an older case: ClientCaseSvc.regionOf).
+const outsideUk = Joi.boolean()
+  .valid(false)
+  .messages({ "any.only": "Pick England and Wales, Scotland or Northern Ireland." });
+
+/** The lawyer chosen before the case existed (Find a lawyer). */
+const chosenLawyerId = Joi.string().uuid().allow(null).optional();
+
+export const chooseLawyerSchema = Joi.object({ lawyerId: Joi.string().uuid().allow(null).required() });
 
 export const createClientCaseSchema = Joi.object({
   title: Joi.string().trim().min(1).max(CLIENT_CASE_TITLE_MAX_LENGTH).required(),
   areas,
   area,
-  // null: outside the UK, or not known yet (see outsideUk). The client still gets the AI, but no
-  // lawyer until it's set.
+  // null: not known yet. The client still gets the AI, but no lawyer until it's set.
   ukJurisdiction: Joi.string()
     .valid(...UK_JURISDICTIONS)
     .allow(null)
@@ -81,6 +83,7 @@ export const createClientCaseSchema = Joi.object({
     .optional(),
   others: otherParties.optional(),
   notes: notes.optional(),
+  chosenLawyerId,
 }).xor("areas", "area");
 
 /** Editing a case: any of the details the wizard asked for, but at least one. */
@@ -102,23 +105,6 @@ export const updateClientCaseSchema = Joi.object({
   .min(1)
   .oxor("areas", "area");
 
-// Asks the dummy payment provider to decline, to test the app's failure screen. A real provider
-// ignores it.
-const testOutcome = Joi.string().valid("decline").optional();
-
-const promoCode = Joi.string().trim().allow("").max(40).optional();
-
-export const quoteClientTopUpSchema = Joi.object({
-  packId: Joi.string().required(),
-  promoCode,
-});
-
-export const topUpClientCaseSchema = Joi.object({
-  packId: Joi.string().required(),
-  promoCode,
-  testOutcome,
-});
-
 export const sendClientMessageSchema = Joi.object({
   text: Joi.string().trim().min(1).max(CLIENT_MESSAGE_MAX_LENGTH).required(),
   // The case's documents to send with it. Repeats are folded in ClientCaseSvc.sendMessage.
@@ -130,8 +116,8 @@ export const startClientStorySchema = Joi.object({
     .trim()
     .min(CLIENT_STORY_MIN_LENGTH)
     .max(CLIENT_STORY_MAX_LENGTH)
-    .required()
-    .messages({ "string.min": "Tell us a little more: a sentence or two is enough." }),
+    .required(),
+  chosenLawyerId,
 });
 
 export const correctClientStorySchema = Joi.object({
@@ -217,5 +203,5 @@ export const addClientDocumentSchema = Joi.object({
  * files"). `lang` is the client app's language, for the document's own labels. */
 export const exportClientCaseSummarySchema = Joi.object({
   format: Joi.string().valid("pdf", "zip").default("pdf"),
-  lang: Joi.string().valid("en", "ko").default("en"),
+  lang: Joi.string().valid("en", "ko", "tl", "story").default("en"),
 });

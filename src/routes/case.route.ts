@@ -2,6 +2,7 @@ import express from "express";
 import asyncHandler from "../utils/async-handler";
 import requireConsent from "../middleware/require-consent.middleware";
 import validSession from "../middleware/valid-session.middleware";
+import requireLawyer from "../middleware/require-lawyer.middleware";
 import { resolveOrganizationAllowingGuests } from "../middleware/resolve-organization.middleware";
 import recordCaseItemDeletions from "../middleware/record-case-item-deletions.middleware";
 import { accountSpendLimit } from "../middleware/account-spend-limit.middleware";
@@ -9,13 +10,15 @@ import CaseCtrl from "../controllers/case.controller";
 import ClientRequestLawyerCtrl from "../controllers/client-request-lawyer.controller";
 import CaseTerminalCtrl from "../controllers/case-terminal.controller";
 import TraceCtrl from "../controllers/trace.controller";
+import { withAppLanguage } from "../context/app-language";
 import CaseEdgeCtrl from "../controllers/case-edge.controller";
 import CaseMindMapCtrl from "../controllers/case-mind-map.controller";
+import DraftingCtrl from "../controllers/drafting.controller";
 
 const router = express.Router();
 
 // Allows guests: a read-only share of a portfolio case reaches it here (see the middleware).
-router.use(validSession, asyncHandler(resolveOrganizationAllowingGuests));
+router.use(validSession, asyncHandler(requireLawyer), asyncHandler(resolveOrganizationAllowingGuests));
 // Every DELETE /:caseId/... below lands in the security audit log as case.item_deleted.
 router.use(recordCaseItemDeletions);
 // An account that has used its AI allowance (AccountLimitsSvc) starts no new AI work on any of its
@@ -45,15 +48,23 @@ router.delete("/", asyncHandler(CaseCtrl.deleteMany));
  */
 
 router.post("/:caseId/documents", asyncHandler(CaseCtrl.handleCreateCaseWithDocument));
+// A video's analysis status (VideoAnalysisSvc.statusForDocument), so the app can show it after a reload.
+router.get("/:caseId/documents/:documentId/video-analysis", asyncHandler(CaseCtrl.videoAnalysisStatus));
 router.post("/:caseId/relevant-chunks", asyncHandler(CaseCtrl.relevantChunks));
 
 router.get("/:caseId/snapshot", asyncHandler(CaseTerminalCtrl.snapshot));
 router.post("/:caseId/refresh", requireConsent("AI_PROCESSING"), asyncHandler(CaseTerminalCtrl.refresh));
+router.get("/:caseId/ai-jobs", asyncHandler(CaseTerminalCtrl.getAiJobStatuses));
 router.get("/:caseId/ai-jobs/:kind", asyncHandler(CaseTerminalCtrl.getAiJobStatus));
 router.get("/:caseId/change-summaries", asyncHandler(CaseTerminalCtrl.listChangeSummaries));
 router.get("/:caseId/change-summaries/days", asyncHandler(CaseTerminalCtrl.listChangeSummaryDays));
 router.get("/:caseId/change-summaries/:summaryId/edits-before", asyncHandler(CaseTerminalCtrl.listEditsBeforeRun));
 router.get("/:caseId/manual-edits", asyncHandler(CaseTerminalCtrl.listManualEdits));
+// "Draft a document" (PH lawyer features plan, feature 11): the templates, and a draft request,
+// which runs as a chat turn in the case.
+router.get("/:caseId/drafts/templates", asyncHandler(DraftingCtrl.templates));
+router.post("/:caseId/drafts", requireConsent("AI_PROCESSING"), asyncHandler(DraftingCtrl.request));
+router.get("/:caseId/ai-redactions", asyncHandler(CaseTerminalCtrl.listAiRedactions));
 
 router.get("/:caseId/approved-handoff", asyncHandler(CaseTerminalCtrl.approvedHandoff));
 router.get("/:caseId/client-conversation", asyncHandler(ClientRequestLawyerCtrl.clientConversation));
@@ -174,8 +185,8 @@ router.post("/:caseId/audio-overview/generate", requireConsent("AI_PROCESSING"),
 router.post("/:caseId/audio-overview/:overviewId/recording", asyncHandler(CaseTerminalCtrl.retryAudioOverviewRecording));
 router.get("/:caseId/decisions", asyncHandler(CaseTerminalCtrl.listDecisions));
 // Explanation (XAI) trace — what the AI did to answer each turn, for the Terminal trace pane
-router.get("/:caseId/trace/turns", asyncHandler(TraceCtrl.listTurns));
-router.get("/:caseId/trace/turns/:turnId", asyncHandler(TraceCtrl.listTurnEvents));
+router.get("/:caseId/trace/turns", withAppLanguage, asyncHandler(TraceCtrl.listTurns));
+router.get("/:caseId/trace/turns/:turnId", withAppLanguage, asyncHandler(TraceCtrl.listTurnEvents));
 router.post("/:caseId/decisions/:id/dispute", asyncHandler(CaseTerminalCtrl.disputeDecision));
 router.post("/:caseId/decisions/:id/reactivate", asyncHandler(CaseTerminalCtrl.reactivateDecision));
 

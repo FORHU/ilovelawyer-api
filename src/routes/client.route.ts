@@ -1,5 +1,7 @@
 import express from "express";
 import { supportTenant } from "../lib/support-tenant";
+import { withAppLanguage } from "../context/app-language";
+import recordCaseAppLanguage from "../middleware/record-case-app-language.middleware";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import multer from "multer";
 import rateLimit from "express-rate-limit";
@@ -8,9 +10,9 @@ import validSession from "../middleware/valid-session.middleware";
 import quotationsRemoved from "../middleware/quotations-removed.middleware";
 import requireClientAccount from "../middleware/require-client-account.middleware";
 import requireConsent from "../middleware/require-consent.middleware";
-import { requireClientAi, requireClientRequests } from "../middleware/require-client-site-feature.middleware";
-import { clientAiUnlimited } from "../constants/client-sites.constants";
+import { requireClientIntake, requireClientAi, requireClientRequests } from "../middleware/require-client-site-feature.middleware";
 import clientTimeline from "./client-timeline.route";
+import clientConversations from "./client-conversations.route";
 import ClientCaseCtrl from "../controllers/client-case.controller";
 import ClientUploadCtrl from "../controllers/client-upload.controller";
 import ClientRequestCtrl from "../controllers/client-request.controller";
@@ -21,6 +23,9 @@ import ClientGmailCtrl from "../controllers/client-gmail.controller";
 import SupportContentCtrl from "../controllers/support-content.controller";
 import SupportActionCtrl from "../controllers/support-action.controller";
 import SupportTicketCtrl from "../controllers/support-ticket.controller";
+import ClientDocumentGraphCtrl from "../controllers/client-document-graph.controller";
+import ClientCaseMapCtrl from "../controllers/client-case-map.controller";
+import PushDeviceCtrl from "../controllers/push-device.controller";
 
 // A spoken answer is a short clip (180s at most in the app); in memory, since it goes straight to S3
 // for the Transcribe job.
@@ -45,7 +50,7 @@ const gmailLimiter = rateLimit({
 
 const emailImportConsent = requireConsent("EMAIL_IMPORT");
 
-// Each story makes a case and starts an AI reading of it (no chat credit is spent), so a client can
+// Each story makes a case and starts an AI reading of it so a client can
 // only tell so many in a short time.
 const storyLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
@@ -61,6 +66,16 @@ const questionsLimiter = rateLimit({
   max: 30,
   keyGenerator: (req) => req.user.userId,
   message: { message: "That's a lot of tries just now. Wait a few minutes, then carry on with your questions." },
+});
+
+// Starting a case's proof suggestions writes them with the AI once; after that a start is a plain
+// read. Its own budget, apart from the questions', so a client who just went through the questions
+// isn't refused here, and a code so the app can say why (client#412). Rate limits keyed per account.
+export const evidenceLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 30,
+  keyGenerator: (req) => req.user.userId,
+  message: { message: "You've asked for suggestions a lot just now. Wait a few minutes and try again.", code: "EVIDENCE_RATE_LIMITED" },
 });
 
 // A typed or spoken answer can ask the AI whether it's complete. Generous: a case has at most six
@@ -87,14 +102,12 @@ const gmailSuggestLimiter = rateLimit({
   message: { message: "You've asked the AI for email suggestions a lot just now. Try again in a few minutes, or search yourself." },
 });
 
-// A KR client's chat takes no credits (clientAiUnlimited), so this is what bounds it: messages to
-// the AI per account, text and voice together. Other sites are bounded by their credits instead.
-// Must run after requireClientAccount, which sets the workspace it reads.
-export const krChatLimiter = rateLimit({
+// A client's chat takes no credits on any site, so this is what bounds it: messages to the AI per
+// account, text and voice together.
+export const chatLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   max: 30,
   keyGenerator: (req) => req.user.userId,
-  skip: (req) => !clientAiUnlimited(clientWorkspaceOf(req).tenantCode),
   message: { message: "You've sent a lot of messages just now. Wait a few minutes and try again.", code: "CHAT_RATE_LIMITED" },
 });
 
@@ -103,9 +116,13 @@ export const krChatLimiter = rateLimit({
 const router = express.Router();
 
 router.use(validSession, asyncHandler(requireClientAccount));
+router.use(withAppLanguage);
+// A change to a case keeps the app language on it, for the AI runs the change starts in the
+// background (ilovelawyer-api#920). Routes on this router only; sub-routers have their own params.
+router.param("caseId", (req, res, next, caseId) => void recordCaseAppLanguage(req, res, next, caseId));
+router.use(clientConversations);
 router.use("/support", (req, _res, next) => supportTenant.run(clientWorkspaceOf(req).tenantCode, next));
 
-router.get("/pricing", asyncHandler(ClientCaseCtrl.pricing));
 
 // The Support Chat's published content for a signed-in client (SupportContentSvc).
 router.get("/support/content", asyncHandler(SupportContentCtrl.forClient));
@@ -125,16 +142,22 @@ router.get("/support/ticket", asyncHandler(SupportTicketCtrl.getThread));
 router.post("/support/ticket/messages", ticketMessageLimiter, asyncHandler(SupportTicketCtrl.postMessage));
 router.post("/support/ticket/read", asyncHandler(SupportTicketCtrl.markRead));
 router.post("/support/outcomes", asyncHandler(SupportTicketCtrl.recordOutcomes));
-router.post("/payments/top-up/quote", asyncHandler(ClientCaseCtrl.quoteTopUp));
-// Removed with pay per case: 410 for a client app still open from before.
+// Removed with pay per case and with credit top-ups: 410 for a client app still open from before.
+router.post("/payments/top-up/quote", asyncHandler(ClientCaseCtrl.topUpGone));
 router.post("/payments/case/quote", asyncHandler(ClientCaseCtrl.casePaymentGone));
 router.post("/payments/case", asyncHandler(ClientCaseCtrl.casePaymentGone));
 router.get("/payments/:paymentId", asyncHandler(ClientCaseCtrl.paymentStatus));
 
 // Speaking instead of typing in a composer (AWS Transcribe): the clip is sent for transcribing, so
 // it needs AI-processing consent like the chat does. Nothing is kept once the text is returned.
-router.post("/dictations", requireClientAi, requireConsent("AI_PROCESSING"), dictationLimiter, dictationUpload.single("audio"), asyncHandler(ClientDictationCtrl.start));
+router.post("/dictations", requireClientIntake, requireConsent("AI_PROCESSING"), dictationLimiter, dictationUpload.single("audio"), asyncHandler(ClientDictationCtrl.start));
 router.get("/dictations/:id", asyncHandler(ClientDictationCtrl.result));
+
+// The mobile app's push notification registration: one row per installation (PushDevice).
+router.put("/push-devices", asyncHandler(PushDeviceCtrl.register));
+router.delete("/push-devices/:installationId", asyncHandler(PushDeviceCtrl.remove));
+router.get("/push-preferences", asyncHandler(PushDeviceCtrl.preferences));
+router.put("/push-preferences", asyncHandler(PushDeviceCtrl.savePreferences));
 
 router.get("/limits", asyncHandler(ClientCaseCtrl.limits));
 // The "Type of issue" choices: the switched-on case areas, in order.
@@ -146,10 +169,10 @@ router.post("/cases/:caseId/restore-deletion", asyncHandler(ClientCaseCtrl.resto
 router.post("/cases", asyncHandler(ClientCaseCtrl.create));
 // The story-first way in (the new-client flow): a case made from the client's story, which the AI
 // reads straight away, and their fix to it. Both start AI work, so both need AI-processing consent.
-router.post("/cases/story", requireClientAi, requireConsent("AI_PROCESSING"), storyLimiter, asyncHandler(ClientCaseCtrl.startStory));
-router.post("/cases/:caseId/story", requireClientAi, requireConsent("AI_PROCESSING"), storyLimiter, asyncHandler(ClientCaseCtrl.correctStory));
+router.post("/cases/story", requireClientIntake, requireConsent("AI_PROCESSING"), storyLimiter, asyncHandler(ClientCaseCtrl.startStory));
+router.post("/cases/:caseId/story", requireClientIntake, requireConsent("AI_PROCESSING"), storyLimiter, asyncHandler(ClientCaseCtrl.correctStory));
 // The story's key facts as chips, shown while it's read: one small AI call, nothing stored.
-router.post("/cases/:caseId/story/facts", requireClientAi, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.storyFacts));
+router.post("/cases/:caseId/story/facts", requireClientIntake, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.storyFacts));
 // The Questions step after the story: the details the case still needs, one at a time. Starting
 // writes the list with the AI, so it needs AI-processing consent.
 // The evidence step after the questions: proof suggested from the story and answers. Starting asks
@@ -167,11 +190,21 @@ router.patch("/cases/:caseId/evidence/drafts/:draftId/note", asyncHandler(Client
 router.post("/cases/:caseId/evidence/drafts/:draftId/confirm", asyncHandler(ClientCaseCtrl.confirmEvidenceDraft));
 router.delete("/cases/:caseId/evidence/drafts/:draftId", asyncHandler(ClientCaseCtrl.removeEvidenceDraft));
 router.get("/cases/:caseId/evidence-suggestions", asyncHandler(ClientCaseCtrl.evidence));
-router.post("/cases/:caseId/evidence-suggestions", requireClientAi, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.startEvidence));
+router.post("/cases/:caseId/evidence-suggestions", requireClientIntake, requireConsent("AI_PROCESSING"), evidenceLimiter, asyncHandler(ClientCaseCtrl.startEvidence));
 router.patch("/cases/:caseId/evidence-suggestions/:suggestionId", asyncHandler(ClientCaseCtrl.dismissEvidence));
 // Done reads the case again (the intake reading), so it needs AI-processing consent.
-router.post("/cases/:caseId/evidence/done", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.evidenceDone));
+router.post("/cases/:caseId/evidence/done", requireClientIntake, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.evidenceDone));
+// The case map (the Graph tab): documents, photos, missing items and dates with a status each, plus the
+// document graph's links. Graphify off or failing still returns the items. The visit stamp marks what's New.
+router.get("/cases/:caseId/map", asyncHandler(ClientCaseMapCtrl.caseMap));
+router.post("/cases/:caseId/map/visit", asyncHandler(ClientCaseMapCtrl.markVisit));
 // The client's own note on a document: no AI involved.
+// The document graph (ilovelawyer-graphify): which of the case's documents are linked, and why. Ahead of the
+// /documents/:documentId routes so "graph" is never read as a document id. 404 GRAPHIFY_DISABLED while it's off.
+router.get("/cases/:caseId/documents/graph", asyncHandler(ClientDocumentGraphCtrl.caseGraph));
+router.get("/cases/:caseId/documents/:documentId/local-graph", asyncHandler(ClientDocumentGraphCtrl.localGraph));
+router.get("/cases/:caseId/documents/:documentId/connections", asyncHandler(ClientDocumentGraphCtrl.connections));
+router.patch("/cases/:caseId/document-links/:linkId", asyncHandler(ClientDocumentGraphCtrl.setLinkHidden));
 router.get("/cases/:caseId/documents/folders", asyncHandler(ClientCaseCtrl.listDocumentFolders));
 router.post("/cases/:caseId/documents/folders", asyncHandler(ClientCaseCtrl.createDocumentFolder));
 router.patch("/cases/:caseId/documents/category", asyncHandler(ClientCaseCtrl.categorizeDocuments));
@@ -179,31 +212,34 @@ router.post("/cases/:caseId/documents/:documentId/note-review", asyncHandler(Cli
 router.patch("/cases/:caseId/documents/:documentId/note", asyncHandler(ClientCaseCtrl.setDocumentNote));
 // A plain read, for the case page's "questions left" banner: never writes a list or asks the AI.
 router.get("/cases/:caseId/questions", asyncHandler(ClientCaseCtrl.questions));
-router.post("/cases/:caseId/questions", requireClientAi, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.startQuestions));
+router.post("/cases/:caseId/questions", requireClientIntake, requireConsent("AI_PROCESSING"), questionsLimiter, asyncHandler(ClientCaseCtrl.startQuestions));
 // An answer may ask the AI whether it's complete, so it needs the same consent; a skip asks nothing,
 // but the questions are an AI step all the same.
-router.post("/cases/:caseId/questions/answer", requireClientAi, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.answerQuestion));
-router.post("/cases/:caseId/questions/conversation", requireClientAi, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.converse));
-router.post("/cases/:caseId/questions/skip", requireClientAi, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.skipQuestion));
+router.post("/cases/:caseId/questions/answer", requireClientIntake, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.answerQuestion));
+router.post("/cases/:caseId/questions/conversation", requireClientIntake, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.converse));
+router.post("/cases/:caseId/questions/skip", requireClientIntake, requireConsent("AI_PROCESSING"), answersLimiter, asyncHandler(ClientCaseCtrl.skipQuestion));
 router.get("/cases/:caseId", asyncHandler(ClientCaseCtrl.get));
 router.patch("/cases/:caseId", asyncHandler(ClientCaseCtrl.update));
+router.put("/cases/:caseId/chosen-lawyer", asyncHandler(ClientCaseCtrl.chooseLawyer));
 router.delete("/cases/:caseId", asyncHandler(ClientCaseCtrl.remove));
 router.post("/cases/:caseId/archive", asyncHandler(ClientCaseCtrl.archive));
 router.post("/cases/:caseId/unarchive", asyncHandler(ClientCaseCtrl.unarchive));
 router.get("/cases/:caseId/messages", asyncHandler(ClientCaseCtrl.listMessages));
-router.post("/cases/:caseId/messages", requireClientAi, krChatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendMessage));
-// Stop an answer (its credit comes back) and delete a message (#568). Neither asks the AI anything,
+router.post("/cases/:caseId/messages", requireClientIntake, chatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendMessage));
+// Stop an answer and delete a message (#568). Neither asks the AI anything,
 // so neither needs AI-processing consent.
 router.post("/cases/:caseId/messages/:messageId/cancel", asyncHandler(ClientCaseCtrl.cancelMessage));
+router.post("/cases/:caseId/messages/:messageId/add", requireClientIntake, chatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.addMessage));
 router.delete("/cases/:caseId/messages/:messageId", asyncHandler(ClientCaseCtrl.deleteMessage));
-router.post("/cases/:caseId/voice-messages/presign", requireClientAi, asyncHandler(ClientCaseCtrl.presignVoiceMessage));
-router.post("/cases/:caseId/voice-messages", requireClientAi, krChatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendVoiceMessage));
+router.post("/cases/:caseId/voice-messages/presign", requireClientIntake, asyncHandler(ClientCaseCtrl.presignVoiceMessage));
+router.post("/cases/:caseId/voice-messages", requireClientIntake, chatLimiter, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.sendVoiceMessage));
 router.post("/cases/:caseId/documents/presign", asyncHandler(ClientCaseCtrl.presignDocument));
 router.post("/cases/:caseId/documents", asyncHandler(ClientCaseCtrl.addDocument));
 // The Documents tab's row actions (#574). Retry reads the file again like an upload does, so like
 // an upload it needs no AI-processing consent.
 router.delete("/cases/:caseId/documents/:documentId", asyncHandler(ClientCaseCtrl.removeDocument));
 router.get("/cases/:caseId/documents/:documentId/url", asyncHandler(ClientCaseCtrl.documentUrl));
+router.get("/cases/:caseId/documents/:documentId/video-analysis", asyncHandler(ClientCaseCtrl.videoAnalysisStatus));
 
 // The same uploads and nested folders as the lawyer app (ClientUploadSvc): batch presign/confirm,
 // large files in parts, no size limit. The single-file routes above stay for the mobile app.
@@ -230,11 +266,11 @@ router.post("/cases/:caseId/overview/generate", requireClientAi, requireConsent(
 // The Intake tab (docs/plans/client-side-compressed-meteor.md): the Overview's traceable,
 // secretary-shaped replacement. Both tabs run side by side until the client app has moved over.
 router.get("/cases/:caseId/intake", asyncHandler(ClientCaseCtrl.intake));
-router.post("/cases/:caseId/intake/refresh", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.refreshIntake));
+router.post("/cases/:caseId/intake/refresh", requireClientIntake, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.refreshIntake));
 // "Download case summary" (ilovelawyer-client#137): the stored intake as a PDF. A plain read — no AI,
 // no credits, so no AI consent — but each one renders a PDF, so a client gets a bounded number.
 router.get("/cases/:caseId/export", caseSummaryLimiter, asyncHandler(ClientCaseCtrl.exportSummary));
-router.post("/cases/:caseId/top-ups", asyncHandler(ClientCaseCtrl.topUp));
+router.post("/cases/:caseId/top-ups", asyncHandler(ClientCaseCtrl.topUpGone));
 // A GET, but it asks Jev about the case, so it needs AI-processing consent like the chat does.
 router.get("/cases/:caseId/lawyer-readiness", requireClientAi, requireConsent("AI_PROCESSING"), asyncHandler(ClientCaseCtrl.lawyerReadiness));
 // #159: the case's open evidence gaps, plus CW's pick of which to ask for next — a GET, but it

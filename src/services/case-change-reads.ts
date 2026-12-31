@@ -4,6 +4,7 @@ import WitnessRepo from "../repositories/witness.repository";
 import DamageClaimRepo from "../repositories/damage-claim.repository";
 import CaseTheoryRepo from "../repositories/case-theory.repository";
 import MindMapRepo from "../repositories/mind-map.repository";
+import CaseAuthorityRepo from "../repositories/case-authority.repository";
 import { MindMapItem } from "../utils/response-parser";
 import { StrategyLike } from "../utils/case-change-delta";
 
@@ -25,6 +26,11 @@ const CaseChangeReads = {
   async theory(caseId: string) {
     const draft = await CaseTheoryRepo.findLatestAiDraft(caseId);
     return draft ? CaseTheoryRepo.findById(draft.id, caseId) : null;
+  },
+
+  /** Law & Precedent's AI-suggested authorities (the lawyer's own are left out: no run changes them). */
+  async lawPrecedent(caseId: string) {
+    return (await CaseAuthorityRepo.list(caseId)).filter((a) => a.source === "AI");
   },
 
   /** The case map's tree — null before the first build, and for a retired map (the app hides it). */

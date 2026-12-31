@@ -188,3 +188,70 @@ function normalizeIsoDate(value: unknown): string | null {
 export function attachKeyDateDocuments(dates: ParsedKeyDate[], ready: CaseDoc[]): ParsedKeyDate[] {
   return dates.map((item) => ({ ...item, documentId: item.documentId ? resolveDocumentRef(item.documentId, ready) : null }));
 }
+
+/** One row per event: the same event on the same date, titled alike, came back once for each
+ * document that mentions it (the KR test case's lease end date showed three times, from the lease,
+ * the demand letter and the landlord's reply). The first row is kept, with its source; titles
+ * match ignoring case, spacing and punctuation. Different events on one date all stay. */
+export function oncePerEvent(dates: ParsedKeyDate[]): ParsedKeyDate[] {
+  const seen = new Set<string>();
+  return dates.filter((item) => {
+    const key = `${item.date}|${item.title.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "")}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+const HANGUL_CHARS = /[가-힣ᄀ-ᇿ㄰-㆏]/gu;
+const LATIN_LETTERS = /[A-Za-z]/g;
+
+/** Whether a key date's title is in the language the run asked for (KR cases: "ko" or "en",
+ * ilovelawyer-api#920). An English title may keep a Korean name or a quoted Korean term
+ * ("Notice sent to 김철수"), so it only has to be mostly English: some English words, and no more
+ * Korean letters than English ones. A Korean title has Korean in it. No language asked: anything
+ * goes. */
+export function keyDateTitleFits(title: string, language: string | undefined): boolean {
+  if (language !== "en" && language !== "ko") return true;
+  const hangul = title.match(HANGUL_CHARS)?.length ?? 0;
+  if (language === "ko") return hangul > 0;
+  const latin = title.match(LATIN_LETTERS)?.length ?? 0;
+  return /[A-Za-z]{2,}/.test(title) && latin >= hangul;
+}
+
+/** How many of a reply's key dates have a title in another language than the one asked for. */
+export function wrongLanguageKeyDates(dates: ParsedKeyDate[] | undefined, language: string | undefined): number {
+  return (dates ?? []).filter((d) => !keyDateTitleFits(d.title, language)).length;
+}
+
+/** The key dates to keep after a retry: whichever reply has them, and when both do, the one with
+ * fewer titles in the wrong language (the first reply on a tie). */
+export function pickKeyDates(
+  first: ParsedKeyDate[] | undefined,
+  retry: ParsedKeyDate[] | undefined,
+  language: string | undefined,
+): ParsedKeyDate[] | undefined {
+  if (first === undefined) return retry;
+  if (retry === undefined) return first;
+  return wrongLanguageKeyDates(retry, language) < wrongLanguageKeyDates(first, language) ? retry : first;
+}
+
+/** The blocks a retry asks for again: the plan when strategyNeedsRetry says so, and the key dates
+ * when they were missing or titled in the wrong language. To-dos are never asked for alone, since
+ * a reply missing only them leaves nothing the panel can't keep. */
+export function strategyRetryBlocks(parsed: ParsedCaseStrategy, wrongLanguageDates: number): ("STRATEGY" | "DATES")[] {
+  const blocks: ("STRATEGY" | "DATES")[] = [];
+  if (strategyNeedsRetry(parsed)) blocks.push("STRATEGY");
+  if (parsed.dates === undefined || wrongLanguageDates > 0) blocks.push("DATES");
+  return blocks;
+}
+
+/** Added to the prompt for the retry, so it asks only for the blocks that need another try
+ * instead of rewriting all three: a shorter reply, and the rest of the first one is kept. */
+export function missingBlocksReminder(blocks: ("STRATEGY" | "DATES")[]): string {
+  const tags = blocks.map((b) => `[${b}]`).join(" and ");
+  return `
+
+## RETRY
+Your last reply needs ${blocks.length > 1 ? "these blocks" : "this block"} again: ${tags}. Reply now with only ${tags}, in the format above${blocks.includes("DATES") ? ", with every title in the language asked for" : ""}. Leave out every other block.`;
+}
