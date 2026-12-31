@@ -390,6 +390,8 @@ describe("UploadSvc.completeMultipart", () => {
 
   it("is reached from both the lawyer and the client controllers with an etag-less part", async () => {
     stub(ClientCaseRepo, "findById", async (caseId: string, orgId: string) => (caseId === "c1" && orgId === "org1" ? { id: "c1" } : null));
+    // Loading a client case also reads its filing reviews (main's client-filing-audit): no conversations here.
+    stub(prisma.clientConversation, "findMany", async () => []);
     const res = { statusCode: 0, status(code: number) { this.statusCode = code; return this; }, send() { return this; }, json() { return this; } };
     const body = { key: "k1", uploadId: "up1", parts: [{ partNumber: 1, etag: null }, { partNumber: 2, etag: "" }, { partNumber: 3 }] };
     await LawyerUploadCtrl.completeMultipart({ body, user: { userId: "u1" } } as any, res as any);
@@ -543,6 +545,7 @@ describe("mobile presign routes stay a single PUT over the multipart threshold",
   beforeEach(() => {
     multipartStarted = 0;
     stub(ClientCaseRepo, "findById", async (caseId: string) => ({ id: caseId }));
+    stub(prisma.clientConversation, "findMany", async () => []);
     stub(DocumentSvc, "assertCanUploadTo", async () => undefined);
     stub(prisma.documentUploadGrant, "create", async () => ({}));
     stub(s3, "getPresignedUploadUrl", async (key: string, _type: string, size: number) => `https://s3.example/${key}?size=${size}`);
