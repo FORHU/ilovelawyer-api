@@ -157,6 +157,19 @@ export default class FolderRepo {
   /** The top-level AI folder for a category, created when it doesn't exist yet. Several documents
    * finishing at once can return the same new category, so this inserts with ON CONFLICT DO
    * NOTHING against the partial unique index and then reads the row that won. */
+  /** The names of the owner's active top-level AI folders, oldest first: the AI is shown them when
+   * it labels a new document, so a document of a kind that already has a folder goes into it
+   * instead of a folder of its own (#929). */
+  static async listAiFolderNames(owner: FolderOwner, limit = 30): Promise<string[]> {
+    const folders = await prisma.folder.findMany({
+      where: { ...ownerWhere(owner), origin: "AI", parentId: null, status: "ACTIVE" },
+      orderBy: { createdAt: "asc" },
+      select: { name: true },
+      take: limit,
+    });
+    return folders.map((f) => f.name);
+  }
+
   static async findOrCreateAiFolder(owner: FolderOwner, name: string, createdById: string): Promise<string> {
     const id = randomUUID();
     if (owner.caseId) {

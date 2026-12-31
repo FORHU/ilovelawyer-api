@@ -133,7 +133,7 @@ ${input.recording ? "The recording" : "The document"}: ${input.name}${input.cate
 What it says:
 ${input.content || "(nothing could be read from it)"}
 
-Write one or two short sentences, ${NOTE_TARGET_CHARS} characters at most, in ${language} only, ${voice}, in plain everyday words with no legal terms, saying only what the ${input.recording ? "recording" : "document"} itself shows. Never a legal conclusion, an outcome, or advice. When nothing could be read from it, give an empty note.${fits}
+Write one or two short sentences, ${NOTE_TARGET_CHARS} characters at most, in ${language} only, ${voice}, in plain everyday words with no legal terms, saying only what the ${input.recording ? "recording" : "document"} itself shows. Name who must do something, or did it, exactly as the ${input.recording ? "recording" : "document"} names them: if it says the landlord must keep the home in repair, write the landlord, not an agent or another party named elsewhere. Never a legal conclusion, an outcome, or advice. When nothing could be read from it, give an empty note.${fits}
 
 Reply with only this JSON and nothing else:
 ${open.length ? '{"note": "", "fits": 0}' : '{"note": ""}'}`;
