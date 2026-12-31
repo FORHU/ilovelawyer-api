@@ -53,4 +53,8 @@ export interface RefreshProgress {
    * the next refresh reuses `used` only while the stamp still reads `end`, so a pane's own
    * Regenerate or a lawyer's edit since then reruns the steps that read other panes. */
   edits?: { used: string; end: string };
+  /** When each step last succeeded (ISO time): kept across refreshes, so a step skipped as
+   * unchanged keeps the time its pane's content was made. The app shows it as each pane's
+   * "last updated" (Legal Terminal plan, change 8 follow-up). */
+  ranAt?: Partial<Record<RefreshStep, string>>;
 }
