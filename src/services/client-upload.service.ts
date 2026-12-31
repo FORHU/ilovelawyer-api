@@ -4,7 +4,7 @@ import prisma from "../lib/prisma";
 import ClientCaseSvc, { toDocumentDto, type ClientWorkspace } from "./client-case.service";
 import DocumentSvc from "./document.service";
 import FolderSvc from "./folder.service";
-import UploadSvc, { type LawyerConfirmItem, type LawyerPresignFile } from "./upload.service";
+import UploadSvc, { type CompletedPartInput, type LawyerConfirmItem, type LawyerPresignFile } from "./upload.service";
 import FolderRepo from "../repositories/folder.repository";
 import ClientRequestRepo from "../repositories/client-request.repository";
 import { emitToUser } from "../lib/socket";
@@ -51,7 +51,7 @@ export default class ClientUploadSvc {
     return UploadSvc.presign(ClientUploadSvc.scope(workspace), userId, files, caseId);
   }
 
-  static async completeMultipart(workspace: ClientWorkspace, userId: string, caseId: string, key: string, uploadId: string, parts: { partNumber: number; etag: string }[]) {
+  static async completeMultipart(workspace: ClientWorkspace, userId: string, caseId: string, key: string, uploadId: string, parts: CompletedPartInput[]) {
     await ClientCaseSvc.load(workspace, caseId);
     await UploadSvc.completeMultipart(userId, key, uploadId, parts);
   }

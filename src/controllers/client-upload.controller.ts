@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import ClientUploadSvc from "../services/client-upload.service";
+import type { CompletedPartInput } from "../services/upload.service";
 import HttpError from "../utils/http-error";
 import { clientWorkspaceOf } from "../middleware/require-client-account.middleware";
 import {
@@ -31,7 +32,7 @@ export default class ClientUploadCtrl {
   }
 
   static async completeMultipart(req: Request, res: Response) {
-    const v = valid<{ key: string; uploadId: string; parts: { partNumber: number; etag: string }[] }>(lawyerCompleteMultipartSchema, req.body);
+    const v = valid<{ key: string; uploadId: string; parts: CompletedPartInput[] }>(lawyerCompleteMultipartSchema, req.body);
     await ClientUploadSvc.completeMultipart(clientWorkspaceOf(req), req.user.userId, req.params.caseId, v.key, v.uploadId, v.parts);
     res.status(204).send();
   }
