@@ -46,7 +46,7 @@ function fields<T>(row: T, keys: readonly string[], tr: LineTranslator): T {
 function nested<T>(row: T, keys: readonly string[], tr: LineTranslator): T {
   if (!isRow(row)) return row;
   const out: Row = { ...row };
-  for (const key of keys) out[key] = Array.isArray(row[key]) ? list<string>(row[key], (v) => text(v, tr) as string) : text(row[key], tr);
+  for (const key of keys) if (key in row) out[key] = Array.isArray(row[key]) ? list<string>(row[key], (v) => text(v, tr) as string) : text(row[key], tr);
   return out as unknown as T;
 }
 
@@ -87,8 +87,8 @@ function witness(row: unknown, language: TranslationLanguage, tr: LineTranslator
   const ai = row.source === "AI" ? fields(row, ["role", "summary"], tr) : row;
   return {
     ...ai,
-    aiRationale: list<Row>(row.aiRationale, (r) => nested(r, ["text"], tr)),
-    aiFactors: witnessFactors(row, language, tr),
+    ...("aiRationale" in row && { aiRationale: list<Row>(row.aiRationale, (r) => nested(r, ["text"], tr)) }),
+    ...("aiFactors" in row && { aiFactors: witnessFactors(row, language, tr) }),
   };
 }
 
@@ -98,10 +98,10 @@ function reconstruction(row: unknown, tr: LineTranslator): unknown {
   const narratives = row.narrativeEditedAt ? row : fields(row, ["narrative", "narrativeCourt", "narrativeOpposing"], tr);
   return {
     ...fields(narratives, ["gaps"], tr),
-    scenes: list<Row>(row.scenes, (scene) => ({
+    ...("scenes" in row && { scenes: list<Row>(row.scenes, (scene) => ({
       ...nested(scene, ["time", "location", "action", "unresolved"], tr),
       ...(Array.isArray(scene?.dialogue) && { dialogue: list<Row>(scene.dialogue, (d) => nested(d, ["line"], tr)) }),
-    })),
+    })) }),
   };
 }
 
@@ -110,9 +110,7 @@ function redTeam(row: unknown, tr: LineTranslator): unknown {
   const args = row.arguments;
   return {
     ...fields(row, ["content"], tr),
-    arguments: isRow(args)
-      ? { ...args, arguments: list<Row>(args.arguments, (a) => ({ ...nested(a, ["title", "gist", "reasoning"], tr), source: nested(a?.source, ["label"], tr) })) }
-      : args,
+    ...(isRow(args) && { arguments: { ...args, arguments: list<Row>(args.arguments, (a) => ({ ...nested(a, ["title", "gist", "reasoning"], tr), source: nested(a?.source, ["label"], tr) })) } }),
   };
 }
 
@@ -120,9 +118,9 @@ function theory(row: unknown, tr: LineTranslator): unknown {
   if (!isRow(row)) return row;
   return {
     ...fields(row, ["title", "thesis"], tr),
-    claims: list<Row>(row.claims, (c) => fields(c, ["statement"], tr)),
-    assumptions: list<Row>(row.assumptions, (a) => fields(a, ["statement"], tr)),
-    openQuestions: list<Row>(row.openQuestions, (q) => fields(q, ["question"], tr)),
+    ...("claims" in row && { claims: list<Row>(row.claims, (c) => fields(c, ["statement"], tr)) }),
+    ...("assumptions" in row && { assumptions: list<Row>(row.assumptions, (a) => fields(a, ["statement"], tr)) }),
+    ...("openQuestions" in row && { openQuestions: list<Row>(row.openQuestions, (q) => fields(q, ["question"], tr)) }),
   };
 }
 

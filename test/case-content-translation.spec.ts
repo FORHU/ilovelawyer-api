@@ -71,11 +71,12 @@ describe("KR Terminal panes in the app's language (#962, #963)", () => {
   });
 
   it("shows the translations with the same ids, scores, sources and order, and keeps the originals for edits", () => {
-    const tr = (line: string) => `EN(${line.length})`;
+    // As the service does: only lines with a saved translation change.
+    const tr = (line: string) => (needsTranslation(line, "en") ? `EN(${line.length})` : line);
     const before = snapshot();
     const after = mapCaseContent(before, "en", tr);
     assert.deepEqual(after.findings.map((f) => [f.id, f.impact, f.sourceLabel]), before.findings.map((f) => [f.id, f.impact, f.sourceLabel]));
-    assert.equal(after.findings[0]!.label, "EN(8)");
+    assert.equal(after.findings[0]!.label, tr("보증금 반환 의무"));
     assert.deepEqual((after.findings[0] as { originalText?: unknown }).originalText, { label: "보증금 반환 의무", detail: "임대인이 입증 책임을 집니다" });
     // A lawyer's edit and a line already in English are shown as they are.
     assert.equal(after.findings[1]!.label, "변호사가 고친 쟁점");
