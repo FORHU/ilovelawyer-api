@@ -4,7 +4,8 @@ name: Video analysis check (production)
 # the box that also serves uk.ilovelawyer.com): the settings the deploy wrote, the
 # documents bucket's encryption, the two queues, recent MediaConvert jobs with their
 # errors, the last video analysis jobs with their saved error, and the API's video
-# log lines. It changes nothing in AWS, the database or the server.
+# log lines, the Chat Wonder address on production and dev, and the dev API's video frame
+# requests. It changes nothing in AWS, the database or the servers.
 #
 # Run it from the Actions tab: "Video analysis check (production)" > Run workflow.
 # No GitHub environment: the production environment only lets the production branch
@@ -28,6 +29,9 @@ env:
   INSTANCE_ID: i-0a9a91eafe89b59bb
   CONTAINER: ilovelawyer-api
   ENV_PARAM: /forhu-dev/ilovelawyer-prod-api/env
+  DEV_INSTANCE_ID: i-0f95a93145ea25e7a
+  DEV_CONTAINER: ilovelawyer-api-dev
+  DEV_ENV_PARAM: /forhu-dev/ilovelawyer-api/env
 
 jobs:
   check:
@@ -48,7 +52,7 @@ jobs:
             || { echo "::error::Could not read $ENV_PARAM"; exit 0; }
           # Only names that hold no secret are printed, with their values.
           for name in VIDEO_ANALYSIS_QUEUE_URL VIDEO_ANALYSIS_DLQ_URL MEDIACONVERT_ROLE_ARN \
-                      VIDEO_ANALYSIS_FOR AWS_S3_BUCKET AWS_S3_REGION AWS_REGION; do
+                      VIDEO_ANALYSIS_FOR AWS_S3_BUCKET AWS_S3_REGION AWS_REGION CHAT_WONDER_API_URL; do
             value=$(sed -n "s/^${name}=//p" env.tmp | head -1)
             printf '%-26s %s\n' "$name" "${value:-(not set)}"
           done
@@ -60,6 +64,16 @@ jobs:
           echo "queue=$(sed -n 's/^VIDEO_ANALYSIS_QUEUE_URL=//p' env.tmp | head -1)" >> "$GITHUB_OUTPUT"
           echo "dlq=$(sed -n 's/^VIDEO_ANALYSIS_DLQ_URL=//p' env.tmp | head -1)" >> "$GITHUB_OUTPUT"
           rm -f env.tmp
+
+      - name: Chat Wonder address on dev
+        # Chat Wonder reads a video's frames back from the API at its own ILOVELAWYER_API_BASE.
+        # If production and dev call the same Chat Wonder, it reads them from one API only.
+        run: |
+          set -uo pipefail
+          aws ssm get-parameter --name "$DEV_ENV_PARAM" --with-decryption \
+            --query Parameter.Value --output text 2>/dev/null \
+            | sed -n 's/^CHAT_WONDER_API_URL=/CHAT_WONDER_API_URL (dev) /p' | head -1 \
+            || echo "Could not read $DEV_ENV_PARAM"
 
       - name: Documents bucket encryption
         env:
@@ -129,4 +143,37 @@ jobs:
           done
           echo "status: $STATUS"
           aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
+            --query '[StandardOutputContent,StandardErrorContent]' --output text || true
+
+      - name: Video frame requests the dev API received
+        # A production video's frames requested from the dev API mean Chat Wonder calls back the
+        # wrong API. Prints only the request lines for the video media routes.
+        env:
+          HOURS: ${{ github.event.inputs.hours || '72' }}
+        run: |
+          set -uo pipefail
+          case "$HOURS" in ''|*[!0-9]*) HOURS=72 ;; esac
+          COMMANDS=(
+            "echo '== CHAT_WONDER_API_URL the dev API runs with'"
+            "docker exec ${DEV_CONTAINER} printenv CHAT_WONDER_API_URL || true"
+            "echo '== Video frame requests (last ${HOURS}h)'"
+            "docker logs --since ${HOURS}h ${DEV_CONTAINER} 2>&1 | grep -E 'video-segments' | tail -n 40 || true"
+          )
+          PARAMS=$(printf '%s\n' "${COMMANDS[@]}" | jq -R . | jq -sc '{commands: .}')
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "$DEV_INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "video analysis check (read-only)" \
+            --timeout-seconds 60 \
+            --parameters "$PARAMS" \
+            --query Command.CommandId --output text) || { echo "Could not send the SSM command to dev."; exit 0; }
+          STATUS=Pending
+          for i in $(seq 1 20); do
+            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$DEV_INSTANCE_ID" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            case "$STATUS" in Success|Failed|Cancelled|TimedOut) break ;; esac
+            sleep 3
+          done
+          echo "status: $STATUS"
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$DEV_INSTANCE_ID" \
             --query '[StandardOutputContent,StandardErrorContent]' --output text || true
