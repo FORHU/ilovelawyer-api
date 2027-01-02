@@ -15,6 +15,7 @@ import SecurityAuditSvc from "./security-audit.service";
 import AccountLimitsSvc from "./account-limits.service";
 import { unsharedClientDocumentCount } from "../markets/kr/approved-handoff";
 import type { WorkspaceScope } from "../utils/workspace";
+import { partyDesignationFor } from "../utils/party-designation";
 
 export default class CaseSvc {
   /** Creating a case gives the creator the access their role doesn't: a MANAGER/MEMBER gets an
@@ -238,8 +239,9 @@ export default class CaseSvc {
    * details without the user re-explaining them each message. Re-run per message
    * (not cached) so edits to the Case are reflected immediately, never stale.
    * `caseAreaNames` names a client case's areas (CaseAreaSvc.refsOf); without it, their codes.
+   * `tenantCode` puts each party's designation in its site's words (UK: Claimant, not Plaintiff).
    */
-  static formatForAiContext(caseRecord: CaseWithParties, caseAreaNames: string[] = caseRecord.caseAreas ?? []): string {
+  static formatForAiContext(caseRecord: CaseWithParties, caseAreaNames: string[] = caseRecord.caseAreas ?? [], tenantCode?: string | null): string {
     const lines: string[] = [`Case: ${caseRecord.caseName}`];
 
     if (caseAreaNames.length) lines.push(`Kind of Problem: ${caseAreaNames.join(", ")}`);
@@ -250,7 +252,7 @@ export default class CaseSvc {
     if (caseRecord.parties && caseRecord.parties.length > 0) {
       lines.push("Parties:");
       for (const party of caseRecord.parties) {
-        lines.push(`- ${party.name} (${party.designation})`);
+        lines.push(`- ${party.name} (${partyDesignationFor(party.designation, tenantCode)})`);
       }
     }
 

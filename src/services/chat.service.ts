@@ -853,7 +853,7 @@ export default class ChatSvc {
       caseRecord = await CaseSvc.getById(effectiveCaseId, scope, userId);
     }
     const caseAreaNames = caseRecord?.caseAreas?.length ? (await CaseAreaSvc.refsOf(caseRecord.caseAreas)).map((a) => a.name) : [];
-    const caseContext = caseRecord ? CaseSvc.formatForAiContext(caseRecord, caseAreaNames) : "";
+    const caseContext = caseRecord ? CaseSvc.formatForAiContext(caseRecord, caseAreaNames, tenantCode) : "";
     // The lawyer's hand edits to the case's strategy map (added/reworded/removed points), so the
     // answer reflects their current view of the case. Empty unless they've edited it since its
     // last build; best-effort — a failed read just leaves it out of this turn.
