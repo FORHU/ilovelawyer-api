@@ -20,6 +20,7 @@ import RedTeamRepo from "../src/repositories/red-team.repository";
 import RedTeamSvc from "../src/services/red-team.service";
 import EvidenceIntelligenceSvc from "../src/services/evidence-intelligence.service";
 import CaseChangeReads from "../src/services/case-change-reads";
+import CaseAuthorityAiSvc from "../src/services/case-authority-ai.service";
 
 type Patch = [object, string, unknown];
 const restores: Patch[] = [];
@@ -277,4 +278,107 @@ describe("A pane's Regenerate updates the change summary", () => {
     expect(ran).to.equal(true);
     expect(summaries).to.have.length(0);
   });
+});
+
+describe("Law & Precedent's own Regenerate", () => {
+  let begun: string[];
+  let queued: { kind: string; caseId: string }[];
+  let running: string | null;
+  let tenant: string;
+
+  const req = () => ({ params: { caseId: "case-1" }, user: { userId: "user-1" }, body: {} }) as any;
+
+  beforeEach(() => {
+    begun = [];
+    queued = [];
+    running = null;
+    tenant = "UK";
+    patch([
+      [CaseAccess, "assertCanEdit", async () => ({ id: "case-1" })],
+      [CaseAccess, "resolveTenantCode", async () => tenant],
+      [
+        AiGenerationLockSvc,
+        "getStatus",
+        async (_c: string, kind: string) =>
+          kind === running ? { kind, status: "IN_PROGRESS", startedAt: new Date(), heartbeatAt: new Date() } : null,
+      ],
+      [AiGenerationLockSvc, "begin", async (_c: string, kind: string) => void begun.push(kind)],
+      [AiGenerationQueue, "enqueue", (job: any) => void queued.push({ kind: job.kind, caseId: job.caseId })],
+    ]);
+  });
+
+  afterEach(restoreAll);
+
+  for (const site of ["UK", "PH"]) {
+    it(`claims lawPrecedentRegenerate and queues it, without Legal Issues' job (${site})`, async () => {
+      tenant = site;
+      const res = response();
+      await CaseTerminalCtrl.regenerateLawPrecedent(req(), res);
+      expect(res.statusCode).to.equal(202);
+      expect(begun).to.deep.equal(["lawPrecedentRegenerate"]);
+      expect(queued).to.deep.equal([{ kind: "lawPrecedentRegenerate", caseId: "case-1" }]);
+    });
+  }
+
+  for (const kind of ["caseRefresh", "caseFinding", "legalIssueRegenerate"]) {
+    it(`is refused (409) while ${kind} rewrites the legal issues`, async () => {
+      running = kind;
+      let error: any;
+      await CaseTerminalCtrl.regenerateLawPrecedent(req(), response()).catch((err: unknown) => (error = err));
+      expect(error?.statusCode).to.equal(409);
+      expect(begun).to.deep.equal([]);
+      expect(queued).to.deep.equal([]);
+    });
+  }
+
+  it("is refused (422) on KR, whose authorities come from the lawyer's citation checks", async () => {
+    tenant = "KR";
+    let error: any;
+    await CaseTerminalCtrl.regenerateLawPrecedent(req(), response()).catch((err: unknown) => (error = err));
+    expect(error?.statusCode).to.equal(422);
+    expect(error?.code).to.equal("LAW_PRECEDENT_UNSUPPORTED");
+    expect(queued).to.deep.equal([]);
+  });
+});
+
+describe("Law & Precedent's own Regenerate run", () => {
+  let calls: string[];
+  let grounds: unknown[];
+  let outcome: string;
+
+  beforeEach(() => {
+    calls = [];
+    grounds = [{ id: "g1", category: "LEGAL_ISSUE", label: "Deposit not protected" }];
+    outcome = "saved";
+    patch([
+      [AiGenerationLockSvc, "finishWith", async (_c: string, kind: string, fn: () => Promise<unknown>) => (calls.push(`lock:${kind}`), fn())],
+      [CaseChangeReads, "lawPrecedent", async () => []],
+      [CaseChangeSummaryRepo, "create", async (data: unknown) => data],
+      [CaseFindingRepo, "list", async () => grounds],
+      [CaseAuthorityAiSvc, "suggestForGrounds", async (_c: string, opts: { force?: boolean }) => (calls.push(`suggest:force=${opts?.force}`), outcome)],
+      [CaseFindingAiSvc as any, "generateFromDocumentsInner", async (_c: string, only: string) => void calls.push(`findings:${only}`)],
+    ]);
+  });
+
+  afterEach(restoreAll);
+
+  it("suggests authorities for the legal issues as they are, without redoing them", async () => {
+    await CaseFindingAiSvc.runQueuedLawPrecedent("case-1", "user-1");
+    expect(calls).to.deep.equal(["lock:lawPrecedentRegenerate", "suggest:force=true"]);
+  });
+
+  it("drafts the legal issues first when the case has none", async () => {
+    grounds = [];
+    await CaseFindingAiSvc.runQueuedLawPrecedent("case-1", "user-1");
+    expect(calls).to.deep.equal(["lock:lawPrecedentRegenerate", "findings:LEGAL_ISSUE"]);
+  });
+
+  for (const failed of ["noUsableReply", "failed"]) {
+    it(`fails the job when the suggestion run ends ${failed}`, async () => {
+      outcome = failed;
+      let error: any;
+      await CaseFindingAiSvc.runQueuedLawPrecedent("case-1", "user-1").catch((err: unknown) => (error = err));
+      expect(error?.statusCode).to.equal(502);
+    });
+  }
 });

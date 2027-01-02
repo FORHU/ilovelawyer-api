@@ -110,6 +110,7 @@ router.post("/:caseId/citation-grounds", asyncHandler(CaseTerminalCtrl.createCit
 router.delete("/:caseId/citation-grounds/:id", asyncHandler(CaseTerminalCtrl.deleteCitationGround));
 
 router.post("/:caseId/authorities", asyncHandler(CaseTerminalCtrl.createAuthority));
+router.post("/:caseId/authorities/regenerate", requireConsent("AI_PROCESSING"), asyncHandler(CaseTerminalCtrl.regenerateLawPrecedent));
 router.patch("/:caseId/authorities/:id", asyncHandler(CaseTerminalCtrl.updateAuthority));
 router.delete("/:caseId/authorities/:id", asyncHandler(CaseTerminalCtrl.deleteAuthority));
 

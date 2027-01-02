@@ -54,6 +54,7 @@ export type QueuedAiGenerationKind =
   | "legalIssueRegenerate"
   | "attackRegenerate"
   | "defenseRegenerate"
+  | "lawPrecedentRegenerate"
   | "caseOutlookGenerate"
   | "witnessRefresh"
   | "damagesRefresh"
@@ -150,6 +151,8 @@ const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Pr
   legalIssueRegenerate: (job) => CaseFindingAiSvc.runQueuedCategory(job.caseId, "LEGAL_ISSUE", job.userId),
   attackRegenerate: (job) => CaseFindingAiSvc.runQueuedCategory(job.caseId, "ATTACK_STRATEGY", job.userId),
   defenseRegenerate: (job) => CaseFindingAiSvc.runQueuedCategory(job.caseId, "DEFENSE_STRATEGY", job.userId),
+  // Law & Precedent's Regenerate: the controller already claimed the lock (CaseFindingAiSvc.beginLawPrecedent).
+  lawPrecedentRegenerate: (job) => CaseFindingAiSvc.runQueuedLawPrecedent(job.caseId, job.userId),
   // A pane's own Regenerate for the panes that had no single-pane action (the controller already
   // claimed the lock): Case Summary's outlook, Witnesses, Damages, Audio Overview.
   caseOutlookGenerate: (job) => CaseOutlookAiSvc.runQueued(job.caseId, job.userId, job.sharedOutlookWorkspace && {

@@ -130,6 +130,58 @@ export default class CaseFindingAiSvc {
     await AiGenerationLockSvc.begin(caseId, CATEGORY_REGENERATE_KIND[category]);
   }
 
+  /**
+   * Law & Precedent's own "Regenerate": new authority suggestions for the Legal Issues as they
+   * are, the lawyer's edits included, instead of redoing the issues first (Legal Issues has its
+   * own Regenerate for that). Claims its lock before the job is queued, like beginCategory, and is
+   * refused while anything is rewriting the issues the authorities are pinned to. Refused (422) on
+   * a site whose Law & Precedent has no AI suggestions (KR).
+   */
+  static async beginLawPrecedent(caseId: string, userId: string): Promise<void> {
+    await CaseAccess.assertCanEdit(caseId, userId);
+    if (!CaseAuthorityAiSvc.suggestsFor(await CaseAccess.resolveTenantCode(caseId))) {
+      throw new HttpError("Law & Precedent has no AI suggestions on this site", 422, "LAW_PRECEDENT_UNSUPPORTED");
+    }
+    const [findings, refresh, legalIssues] = await Promise.all([
+      AiGenerationLockSvc.getStatus(caseId, "caseFinding"),
+      AiGenerationLockSvc.getStatus(caseId, "caseRefresh"),
+      AiGenerationLockSvc.getStatus(caseId, "legalIssueRegenerate"),
+    ]);
+    if ([findings, refresh, legalIssues].some((job) => job?.status === "IN_PROGRESS" && !isJobStale(job))) {
+      throw new HttpError("The case's legal issues are already updating", 409);
+    }
+    await AiGenerationLockSvc.begin(caseId, "lawPrecedentRegenerate");
+  }
+
+  /** Run by AiGenerationQueue's worker after beginLawPrecedent claimed the lock. */
+  static async runQueuedLawPrecedent(caseId: string, userId?: string): Promise<void> {
+    await AiGenerationLockSvc.finishWith(caseId, "lawPrecedentRegenerate", () =>
+      CaseChangeRun.regenerate(
+        caseId,
+        userId ?? null,
+        "lawPrecedent",
+        () => CaseChangeReads.lawPrecedent(caseId),
+        () => CaseFindingAiSvc.regenerateLawPrecedentInner(caseId),
+        (before, after) => diffLawPrecedent(before, after),
+      ),
+    );
+  }
+
+  /** The suggestion run itself. With no Legal Issues yet there is nothing to pin an authority to,
+   * so those are drafted first (which also suggests the authorities). A run that reads no usable
+   * answer fails the job, so the pane says it couldn't regenerate rather than "nothing changed". */
+  private static async regenerateLawPrecedentInner(caseId: string): Promise<void> {
+    if ((await CaseFindingRepo.list(caseId, "LEGAL_ISSUE")).length === 0) {
+      await CaseFindingAiSvc.generateFromDocumentsInner(caseId, "LEGAL_ISSUE");
+      return;
+    }
+    const outcome = await CaseAuthorityAiSvc.suggestForGrounds(caseId, { force: true });
+    logger.info("Law & Precedent regenerated on its own", { caseId, outcome });
+    if (outcome === "noUsableReply" || outcome === "failed") {
+      throw new HttpError("Chat Wonder returned no usable authorities", 502);
+    }
+  }
+
   /** Run by AiGenerationQueue's worker after beginCategory claimed the lock. */
   static async runQueuedCategory(caseId: string, category: RegenerableCategory, userId?: string): Promise<void> {
     // The "What changed" modal then describes this panel's run (CaseChangeRun).
