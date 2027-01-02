@@ -172,3 +172,24 @@ export function linesToTranslate(snapshot: unknown, language: TranslationLanguag
   });
   return [...lines];
 }
+
+/** A node of GET /graph-view, which the Witnesses, Legal Issues and timeline panes read in place of
+ * the snapshot: the same rows, so each is shown as the snapshot shows it, and its label with it. */
+type GraphNode = { type: string; label: string; data: Record<string, unknown> };
+
+function graphNode<T extends GraphNode>(node: T, language: TranslationLanguage, tr: LineTranslator): T {
+  if (!isRow(node.data)) return node;
+  if (node.type === "WITNESS") return { ...node, data: witness(node.data, language, tr) as Row };
+  const data = node.type === "FINDING" ? finding(node.data, tr) : node.type === "TIMELINE_EVENT" ? timelineEvent(node.data, tr) : null;
+  if (!data) return node;
+  // The label is the row's own headline (a finding's label, an event's title) unless it fell back to a placeholder.
+  const key = node.type === "FINDING" ? "label" : "title";
+  const label = node.label === node.data[key] && typeof data[key] === "string" ? (data[key] as string) : node.label;
+  return { ...node, data, label };
+}
+
+/** `view` (CaseGraphViewSvc.get) with its nodes' AI-written text shown through `tr`. Edges, ids and
+ * order are the saved ones. */
+export function mapGraphView<T extends { nodes: GraphNode[] }>(view: T, language: TranslationLanguage, tr: LineTranslator): T {
+  return { ...view, nodes: view.nodes.map((node) => graphNode(node, language, tr)) };
+}

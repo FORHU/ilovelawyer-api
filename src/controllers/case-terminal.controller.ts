@@ -803,7 +803,10 @@ export default class CaseTerminalCtrl {
     const { error, value } = graphViewSchema.validate(req.query);
     if (error) throw new HttpError(error.message, 400);
     const result = await CaseGraphViewSvc.get(req.params.caseId, req.user.userId, value.view_type as GraphViewType);
-    return res.status(200).json(result);
+    // Witnesses and Legal Issues read this view: on a KR case, in the app's language as the snapshot is (#963).
+    const shown = await CaseContentTranslationSvc.forGraphView(req.params.caseId,
+      await CaseAccess.resolveTenantCode(req.params.caseId).catch(() => null), result);
+    return res.set("Cache-Control", "private, no-store").status(200).json(shown);
   }
 
   static async getRedTeam(req: Request, res: Response) {

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import type { NextFunction, Request, Response } from "express";
 import { describe, it } from "mocha";
-import { linesToTranslate, mapCaseContent, needsTranslation } from "../src/utils/case-content-translation";
+import { linesToTranslate, mapCaseContent, mapGraphView, needsTranslation } from "../src/utils/case-content-translation";
 import { recomputeFromStored, type StoredFactors } from "../src/utils/witness-recompute";
 import { FACTOR_KEYS } from "../src/utils/witness-rubric";
 import type { FactorAudit } from "../src/utils/witness-factor-resolve";
@@ -105,6 +105,33 @@ describe("KR Terminal panes in the app's language (#962, #963)", () => {
     const after = mapCaseContent({ witnesses: [{ id: "w", source: "AI", aiFactors: stored, statementReceived: false }] }, "ko", (line) => line);
     const needs = (after.witnesses[0] as { aiFactors: StoredFactors }).aiFactors.needs;
     assert.equal(needs[0]!.text, "증인의 서명된 진술서를 받은 뒤 받음으로 표시하세요.");
+  });
+
+  it("shows the Witnesses and Legal Issues panes' graph view as the snapshot shows the same rows", () => {
+    const tr = (line: string) => (needsTranslation(line, "en") ? `EN(${line.length})` : line);
+    const before = snapshot();
+    const [issue, edited] = [before.findings[0]!, before.findings[1]!];
+    const view = {
+      viewType: "witnesses",
+      nodes: [
+        { id: "n1", type: "WITNESS", refId: "w1", label: "김민수", staleAt: null, data: koreanWitness() as unknown as Record<string, unknown> },
+        { id: "n2", type: "FINDING", refId: "f1", label: issue.label, staleAt: null, data: issue as Record<string, unknown> },
+        { id: "n3", type: "FINDING", refId: "f2", label: edited.label, staleAt: null, data: edited as Record<string, unknown> },
+        { id: "n4", type: "CLAIM", refId: "c1", label: "변호사의 청구", staleAt: null, data: { title: "변호사의 청구" } },
+      ],
+      edges: [{ id: "e1", source: "n1", target: "n2", relationType: "SUPPORTS", metadata: {} }],
+    };
+    const after = mapGraphView(view, "en", tr);
+    const fromSnapshot = mapCaseContent(before, "en", tr);
+    assert.deepEqual(after.nodes[0]!.data, fromSnapshot.witnesses[0]);
+    assert.equal(after.nodes[0]!.label, "김민수");
+    assert.equal(after.nodes[1]!.label, tr("보증금 반환 의무"));
+    assert.deepEqual(after.nodes[1]!.data, fromSnapshot.findings[0]);
+    // A lawyer's edit and rows the snapshot doesn't translate are shown as they are.
+    assert.equal(after.nodes[2]!.label, "변호사가 고친 쟁점");
+    assert.deepEqual(after.nodes[3], view.nodes[3]);
+    assert.deepEqual(after.edges, view.edges);
+    assert.deepEqual(after.nodes.map((n) => n.id), view.nodes.map((n) => n.id));
   });
 
   it("leaves out keys the snapshot didn't have", () => {
