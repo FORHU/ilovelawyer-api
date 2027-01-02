@@ -6,6 +6,7 @@
 // downstream markdown renderer.
 import type { RedTeamPromptData } from "../../ph/prompts";
 import { RED_TEAM_ARGUMENTS_INSTRUCTIONS, damagesSection } from "../../../constants/red-team.constants";
+import { partyDesignationFor } from "../../../utils/party-designation";
 
 interface UKJurisdictionFraming {
   roleLabel: string;
@@ -71,7 +72,7 @@ function formatDate(value?: string | Date | null): string {
 }
 
 export function buildUKRedTeamPrompt(data: RedTeamPromptData): string {
-  const partiesText = bulletList(data.parties.map((p) => `${p.name} (${p.designation})`));
+  const partiesText = bulletList(data.parties.map((p) => `${p.name} (${partyDesignationFor(p.designation, "UK")})`));
   const legalIssuesText = bulletList(data.legalIssues);
   const evidenceText = bulletList([
     ...data.documents.map((d) => `Document: ${d.name}`),
