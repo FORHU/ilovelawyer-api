@@ -20,6 +20,7 @@ import axios from "axios";
 import * as sqs from "../src/lib/sqs";
 import * as socketLib from "../src/lib/socket";
 import * as config from "../src/config";
+import VideoAnalysisRepo from "../src/repositories/video-analysis.repository";
 import ChatSvc from "../src/services/chat.service";
 import TierModelBudgetSvc from "../src/services/tier-model-budget.service";
 import ChatRepo from "../src/repositories/chat.repository";
@@ -476,6 +477,40 @@ describe("ChatSvc.processChatGenerationJob", () => {
       expect(e.payload.messageId).to.equal(baseJob.jobId);
       expect(e.payload.consultationId).to.equal(baseJob.consultationId);
     }
+  });
+
+  it("waits while a video sent with the message is still being analysed, and says so in the research steps", async function () {
+    this.timeout(15_000);
+    const original = VideoAnalysisRepo.countAnalysingByMessage;
+    const counts = [1, 0];
+    let asked = 0;
+    VideoAnalysisRepo.countAnalysingByMessage = async () => (asked++, counts.shift() ?? 0);
+    try {
+      await ChatSvc.processChatGenerationJob(baseJob);
+    } finally {
+      VideoAnalysisRepo.countAnalysingByMessage = original;
+    }
+    expect(asked).to.equal(2);
+    const chunks = emitted.filter((e) => e.event === "chat:chunk").map((e) => e.payload.chunk as string);
+    const frames = chunks.filter((c) => c.startsWith("[TRACE]")).map((c) => JSON.parse(c.slice(7, -8)));
+    expect(frames.map((f) => f.phase)).to.deep.equal(["start", "result"]);
+    expect(frames[0].tool).to.equal("video_analysis_wait");
+    expect(frames[0].label).to.equal("Waiting for the video's analysis to finish");
+    // The answer comes after the wait, and the wait's frames are never part of it.
+    expect(chunks.at(-1)).to.equal("The full answer.");
+    expect(requests).to.have.length(1);
+  });
+
+  it("doesn't wait when no video sent with the message is being analysed", async () => {
+    const original = VideoAnalysisRepo.countAnalysingByMessage;
+    VideoAnalysisRepo.countAnalysingByMessage = async () => 0;
+    try {
+      await ChatSvc.processChatGenerationJob(baseJob);
+    } finally {
+      VideoAnalysisRepo.countAnalysingByMessage = original;
+    }
+    const chunks = emitted.filter((e) => e.event === "chat:chunk").map((e) => e.payload.chunk as string);
+    expect(chunks.some((c) => c.includes("video_analysis_wait"))).to.equal(false);
   });
 
   it("keeps the Terminal script locale off ordinary KR chat and the Studio message-audio route", async () => {
