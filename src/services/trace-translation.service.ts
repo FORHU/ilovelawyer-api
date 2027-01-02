@@ -23,7 +23,7 @@ const lockOf = (turnId: string, language: TranslationLanguage) => `${turnId}:${l
 
 /** Whether this reader may start AI work on the case. Opening a run is a read, which the budget
  * middlewares let through, so what they refuse for a write is asked here instead. */
-async function maySpendAi(caseId: string, userId: string): Promise<boolean> {
+export async function maySpendAi(caseId: string, userId: string): Promise<boolean> {
   if ((await AuthRepo.isPreviewOnly(userId)) || (await freeCreditState(userId))?.spent) return false;
   try {
     await AccountLimitsSvc.assertAccountHasBudget(userId);
