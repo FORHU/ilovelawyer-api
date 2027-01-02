@@ -15,6 +15,9 @@ export const AI_GENERATION_KINDS = [
   "legalIssueRegenerate",
   "attackRegenerate",
   "defenseRegenerate",
+  // Law & Precedent's own Regenerate: new authorities for the Legal Issues as they stand
+  // (CaseFindingAiSvc.beginLawPrecedent), without redoing the issues.
+  "lawPrecedentRegenerate",
   // A pane's own Regenerate that runs two steps in a row (read new documents, then score or
   // re-rate) — its own kind, so only that pane shows it running.
   "witnessRefresh",
@@ -71,6 +74,7 @@ export const PANE_REGENERATE_KINDS = [
   "weaknessRegenerate",
   "attackRegenerate",
   "defenseRegenerate",
+  "lawPrecedentRegenerate",
   "witnessRefresh",
   "damagesRefresh",
   "caseReconstruction",

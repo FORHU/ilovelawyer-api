@@ -274,6 +274,17 @@ export default class CaseTerminalCtrl {
     return res.status(202).json(status);
   }
 
+  /** POST /:caseId/authorities/regenerate — Law & Precedent's own Regenerate, on the Legal Issues
+   * as they stand. 202 with the job's status; the pane follows it as "lawPrecedentRegenerate". */
+  static async regenerateLawPrecedent(req: Request, res: Response) {
+    const { caseId } = req.params;
+    const userId = req.user.userId;
+    await CaseFindingAiSvc.beginLawPrecedent(caseId, userId);
+    AiGenerationQueue.enqueueLawyerAction({ kind: "lawPrecedentRegenerate", caseId, userId });
+    const status = await AiGenerationLockSvc.getStatus(caseId, "lawPrecedentRegenerate");
+    return res.status(202).json(status);
+  }
+
   static async refreshStrategy(req: Request, res: Response) {
     const { caseId } = req.params;
     const userId = req.user.userId;
