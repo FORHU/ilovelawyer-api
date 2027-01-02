@@ -11,7 +11,7 @@ import { callChatWonderRest, getChatWonderSessionId } from "../utils/chatWonder"
 import { INTAKE_FILE_TAG } from "../utils/client-intake-extract";
 import { LANGUAGE_NAME } from "../utils/client-questions-plan";
 import { isFaithful, translationLanguage } from "../utils/intake-translation";
-import { linesToTranslate, mapCaseContent, type TranslationLanguage } from "../utils/case-content-translation";
+import { linesToTranslate, mapCaseContent, mapGraphView, needsTranslation, type TranslationLanguage } from "../utils/case-content-translation";
 import type { TenantCode } from "../types/tenant-code";
 import type { EvidenceActor } from "./engagement-evidence.service";
 
@@ -49,6 +49,21 @@ export default class CaseContentTranslationSvc {
     const workspace = evidenceActor && { organizationId: evidenceActor.organizationId, tenantCode: evidenceActor.tenantCode as TenantCode };
     const translation = await CaseContentTranslationSvc.start(caseId, userId, language, workspace);
     return (translation ? { ...shown, translation } : shown) as ShownSnapshot<T>;
+  }
+
+  /** `view` (GET /graph-view) as the KR app shows it in its language, with the translations saved for
+   * the snapshot: the same rows, so opening the case (which reads the snapshot) translates both. Lines
+   * with none yet show as saved until then. */
+  static async forGraphView<T extends { nodes: { type: string; label: string; data: Record<string, unknown> }[] }>(caseId: string, tenantCode: TenantCode | string | null, view: T): Promise<T> {
+    const language = translationLanguage(tenantCode);
+    if (!language) return view;
+    const lines = new Set<string>();
+    mapGraphView(view, language, (line) => {
+      if (needsTranslation(line, language)) lines.add(line);
+      return line;
+    });
+    const saved = lines.size ? await CaseContentTranslationRepo.find(caseId, language, [...lines]) : new Map<string, string>();
+    return mapGraphView(view, language, (line) => saved.get(line) ?? line);
   }
 
   /** Never throws: the panes then show as they were saved, which is also what a reader gets who hasn't
