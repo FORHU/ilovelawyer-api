@@ -25,11 +25,12 @@ import ClientOverviewSvc from "../services/client-overview.service";
 import ClientIntakeSvc from "../services/client-intake.service";
 import ClientIntakeTranslationSvc from "../services/client-intake-translation.service";
 import TraceTranslationSvc from "../services/trace-translation.service";
+import CaseContentTranslationSvc from "../services/case-content-translation.service";
 import ConsentSvc from "../services/consent.service";
 import { sendMessage, receiveMessages, deleteMessage, changeMessageVisibility, withVisibilityHeartbeat } from "../lib/sqs";
 import { AI_GENERATION_QUEUE_URL } from "../config";
 import logger from "../utils/logger";
-import { parseAppLanguage } from "../context/app-language";
+import { currentAppLanguage, parseAppLanguage, runWithAppLanguage } from "../context/app-language";
 
 export type QueuedAiGenerationKind =
   | "caseRefresh"
@@ -54,6 +55,7 @@ export type QueuedAiGenerationKind =
   | "legalIssueRegenerate"
   | "attackRegenerate"
   | "defenseRegenerate"
+  | "lawPrecedentRegenerate"
   | "caseOutlookGenerate"
   | "witnessRefresh"
   | "damagesRefresh"
@@ -66,7 +68,8 @@ export type QueuedAiGenerationKind =
   | "clientOverview"
   | "clientIntake"
   | "clientIntakeTranslation"
-  | "traceTranslation";
+  | "traceTranslation"
+  | "caseContentTranslation";
 
 export interface QueuedAiGenerationJob {
   /** Only set by lawyer-facing Generate actions. Old messages and automatic jobs inherit routing. */
@@ -90,7 +93,11 @@ export interface QueuedAiGenerationJob {
   // traceTranslation only — the run whose steps to translate, and the start time of the lock that queued it.
   turnId?: string;
   traceTranslationStartedAt?: string;
-  // clientIntake, clientIntakeTranslation and traceTranslation only — the app language chosen ("en" | "ko" | "tl"), when the request sent one.
+  // caseContentTranslation only — the start time of the lock that queued it.
+  contentTranslationStartedAt?: string;
+  // The app language chosen ("en" | "ko" | "tl") in the request that queued the job, when it sent one. The
+  // worker runs the job in it, so a KR pane written by a lawyer's Regenerate follows the app (#963).
+  // clientIntakeTranslation, traceTranslation and caseContentTranslation: the language translated into.
   language?: string;
   // clientIntake only — the run reads a new story (or a fix to it), so the client is told when it is done.
   storyRead?: boolean;
@@ -150,6 +157,8 @@ const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Pr
   legalIssueRegenerate: (job) => CaseFindingAiSvc.runQueuedCategory(job.caseId, "LEGAL_ISSUE", job.userId),
   attackRegenerate: (job) => CaseFindingAiSvc.runQueuedCategory(job.caseId, "ATTACK_STRATEGY", job.userId),
   defenseRegenerate: (job) => CaseFindingAiSvc.runQueuedCategory(job.caseId, "DEFENSE_STRATEGY", job.userId),
+  // Law & Precedent's Regenerate: the controller already claimed the lock (CaseFindingAiSvc.beginLawPrecedent).
+  lawPrecedentRegenerate: (job) => CaseFindingAiSvc.runQueuedLawPrecedent(job.caseId, job.userId),
   // A pane's own Regenerate for the panes that had no single-pane action (the controller already
   // claimed the lock): Case Summary's outlook, Witnesses, Damages, Audio Overview.
   caseOutlookGenerate: (job) => CaseOutlookAiSvc.runQueued(job.caseId, job.userId, job.sharedOutlookWorkspace && {
@@ -173,6 +182,8 @@ const RUNNERS: Record<QueuedAiGenerationKind, (job: QueuedAiGenerationJob) => Pr
   clientIntakeTranslation: (job) => ClientIntakeTranslationSvc.runQueued(job.caseId, job.userId, job.intakeStartedAt, job.language),
   // Opening the run in the AI Reasoning pane (TraceTranslationSvc.start) already claimed the lock.
   traceTranslation: (job) => TraceTranslationSvc.runQueued(job.caseId, job.userId, job.turnId, job.traceTranslationStartedAt, job.language),
+  // Opening a KR case's Terminal in the other language (CaseContentTranslationSvc.start) already claimed the lock.
+  caseContentTranslation: (job) => CaseContentTranslationSvc.runQueued(job.caseId, job.userId, job.contentTranslationStartedAt, job.language, job.sharedOutlookWorkspace),
 };
 
 // caseRefresh chains three sequential Chat Wonder calls (contradictions scan, case strategy,
@@ -242,9 +253,13 @@ export default class AiGenerationQueue {
   /** Delayed post-extraction retries also wait in the in-memory fallback, where an immediate
    * delivery would arrive before the persisted backoff has expired. */
   static enqueue(job: QueuedAiGenerationJob, delaySeconds?: number): void {
-    if ((job.kind === "clientIntake" || job.kind === "clientIntakeTranslation" || job.kind === "traceTranslation") && !AI_GENERATION_QUEUE_URL) {
+    if ((job.kind === "clientIntake" || job.kind === "clientIntakeTranslation" || job.kind === "traceTranslation" || job.kind === "caseContentTranslation") && !AI_GENERATION_QUEUE_URL) {
       throw new Error("This job's worker has no generation queue configured.");
     }
+    // A job queued while serving a request (a Regenerate, Refresh analysis, or a run queued by another job)
+    // keeps that request's app language.
+    const language = job.language ?? currentAppLanguage();
+    if (language) job = { ...job, language };
     const body = JSON.stringify(job);
     sendMessage(AI_GENERATION_QUEUE_URL, body, delaySeconds).catch((err) => {
       logger.error("Failed to enqueue AI generation job", { err, job });
@@ -364,7 +379,7 @@ export default class AiGenerationQueue {
         return;
       }
       const { job } = item;
-      const run = () => RUNNERS[job.kind](job);
+      const run = () => runWithAppLanguage(parseAppLanguage(job.language), () => RUNNERS[job.kind](job));
       if (!job.lawyerActionId) return run();
       return runLawyerTierAction({
         actionId: job.lawyerActionId, userId: job.userId, tenantCode: job.tenantCode, caseId: job.caseId, feature: job.kind,

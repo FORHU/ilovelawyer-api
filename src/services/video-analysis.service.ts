@@ -784,7 +784,7 @@ export default class VideoAnalysisSvc {
       {
         timelines: segments.map((s) => ({ index: s.segmentIndex, startSec: s.startSec, endSec: s.endSec, timeline: s.timeline ?? "" })),
         transcript,
-        caseContext: await VideoAnalysisSvc.caseContext(doc.caseId),
+        caseContext: await VideoAnalysisSvc.caseContext(doc.caseId, tenantCode),
         media: segments.map((s) => segmentMedia(doc, job, s, tenantCode)),
         filename: doc.name,
         idempotencyKey: `${jobId}:final`,
@@ -813,13 +813,13 @@ export default class VideoAnalysisSvc {
     return { kind: "done" };
   }
 
-  private static async caseContext(caseId: string | null): Promise<string> {
+  private static async caseContext(caseId: string | null, tenantCode: string | null): Promise<string> {
     if (!caseId) return "";
     try {
       const record = await VideoAnalysisRepo.findCaseForContext(caseId);
       if (!record) return "";
       const areaNames = record.caseAreas.length ? (await CaseAreaSvc.refsOf(record.caseAreas)).map((a) => a.name) : [];
-      return CaseSvc.formatForAiContext(record, areaNames);
+      return CaseSvc.formatForAiContext(record, areaNames, tenantCode);
     } catch (err) {
       logger.warn("Video analysis: could not build the case context", { err, caseId });
       return "";

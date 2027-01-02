@@ -54,6 +54,22 @@ export default class VideoAnalysisRepo {
     });
   }
 
+  /** How many videos sent with this chat message still have their picture analysis queued or
+   * under way. A job held (holdReason: consent, a monthly limit, a video that can't be analyzed)
+   * isn't counted: nothing will finish it while a chat turn waits. */
+  static async countAnalysingByMessage(messageId: string): Promise<number> {
+    return prisma.videoAnalysisJob.count({
+      where: {
+        document: { messageId },
+        OR: [
+          { status: VideoAnalysisStatus.RUNNING },
+          { status: VideoAnalysisStatus.RETRY_WAIT },
+          { status: VideoAnalysisStatus.PENDING, holdReason: null },
+        ],
+      },
+    });
+  }
+
   static async findByDocument(documentId: string) {
     return prisma.videoAnalysisJob.findUnique({ where: { documentId } });
   }

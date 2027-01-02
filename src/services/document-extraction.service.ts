@@ -22,6 +22,7 @@ import { embedTextsOrDefer } from "../utils/embedding-defer";
 import { categorizeDocument, describeImage, extractEvidenceFacts } from "../utils/chatWonder";
 import { krCaseAnalysisLanguage } from "../utils/case-analysis-language";
 import FolderSvc from "./folder.service";
+import FolderRepo from "../repositories/folder.repository";
 import { VISION_FALLBACK_MAX_BYTES } from "../utils/ocr";
 import logger from "../utils/logger";
 import LlmUsageSvc from "./llm-usage.service";
@@ -127,6 +128,42 @@ async function transcribeMedia(
  */
 export function imageWithoutTextPlaceholder(filename: string): string {
   return `[Image "${filename}": a photo or picture with no readable text in it, so what it shows isn't known from the file itself. Ask the client to describe it if it matters.]`;
+}
+
+/** The header on what's indexed for a photo when the AI couldn't describe it and only OCR text was
+ * read: QA's damp photos carried a "Fictional Test Data" watermark, and that text alone was read as
+ * the photo, named its folder and left its note empty (#929). The header tells the AI labelling the
+ * file and writing its note that the text may be only a mark on the picture. */
+export const OCR_ONLY_PHOTO_HEADER =
+  "[A photo the AI couldn't describe. The text below was read from it by OCR and may be only a watermark, label or sign on the picture, not what it shows]";
+
+type VisionUsage = Parameters<typeof describeImage>[2];
+
+/**
+ * #159, #929: what the AI reads from a case photo. Structured facts when it's an email or message
+ * screenshot, otherwise a description. When that call gives neither (a photo it returned nothing
+ * for, facts that are all empty, or a failed call), the plain description is asked for, so a photo
+ * of damage isn't left with only the text OCR found on it. Never throws; null when both give nothing.
+ */
+export async function readCasePhoto(s3Key: string, filename: string, usage: VisionUsage): Promise<string | null> {
+  const result = await extractEvidenceFacts(s3Key, filename, usage);
+  const facts = result?.facts;
+  const factLines = facts
+    ? [
+        facts.sender?.trim() ? `Sender: ${facts.sender.trim()}` : null,
+        facts.date?.trim() ? `Date: ${facts.date.trim()}` : null,
+        facts.amount?.trim() ? `Amount: ${facts.amount.trim()}` : null,
+        facts.agreement?.trim() ? `What was agreed: ${facts.agreement.trim()}` : null,
+      ].filter((line): line is string => line !== null)
+    : [];
+  if (factLines.length) return ["This is an email or message screenshot. Facts the AI read from it:", ...factLines].join("\n");
+  const description = result?.description?.trim();
+  if (description) return description;
+  logger.info("Document extraction: evidence facts gave nothing for a photo, asking for a plain description", {
+    caseId: usage?.caseId,
+    gotAnswer: Boolean(result),
+  });
+  return describeImage(s3Key, filename, usage);
 }
 
 /** Chunks embedded and stored per round (see process). A multiple of every chunking tier's
@@ -268,27 +305,15 @@ export default class DocumentExtractionSvc {
       if (isImage && doc.file.s3Key) {
         if (tenantCode !== "KR" && (doc.fileSize ?? 0) <= VISION_FALLBACK_MAX_BYTES) {
           // #159: a case-evidence image gets the structured extraction (sender/date/amount for an
-          // email screenshot, falling back to the same free-text description otherwise) instead of
-          // the plain describeImage call — same vision-fallback slot, richer result when the photo
-          // is an email/message screenshot. Non-case images (no caseId) keep the plain call.
+          // email screenshot, a free-text description otherwise), with the plain describeImage call
+          // when that gives nothing (#929, readCasePhoto). Non-case images (no caseId) keep the
+          // plain call.
           visionPromise = doc.caseId
-            ? extractEvidenceFacts(doc.file.s3Key, doc.name, {
+            ? readCasePhoto(doc.file.s3Key, doc.name, {
                 userId: doc.userId,
                 caseId: doc.caseId,
                 consultationId: doc.consultationId,
-              }).then((result) =>
-                result?.facts
-                  ? [
-                      "This is an email or message screenshot. Facts the AI read from it:",
-                      result.facts.sender ? `Sender: ${result.facts.sender}` : null,
-                      result.facts.date ? `Date: ${result.facts.date}` : null,
-                      result.facts.amount ? `Amount: ${result.facts.amount}` : null,
-                      result.facts.agreement ? `What was agreed: ${result.facts.agreement}` : null,
-                    ]
-                      .filter(Boolean)
-                      .join("\n")
-                  : (result?.description ?? null),
-              )
+              })
             : describeImage(doc.file.s3Key, doc.name, {
                 userId: doc.userId,
                 caseId: doc.caseId,
@@ -376,8 +401,16 @@ export default class DocumentExtractionSvc {
           logger.info("Document extraction: image has no readable text and no vision description, indexing it by name", { documentId, name: doc.name });
           trimmedPages = [{ pageNumber: 1, text: imageWithoutTextPlaceholder(doc.name) }];
         }
-        // else: OCR found text but vision produced no description (skipped, unavailable, or
-        // failed) — trimmedPages already holds that OCR text, method stays "ocr".
+        else {
+          // OCR found text but vision produced no description (skipped, as on KR, unavailable, or
+          // failed): the OCR text is indexed under a header saying so, method stays "ocr" (#929).
+          logger.warn("Document extraction: photo indexed with OCR text only, no AI description", {
+            documentId,
+            tenantCode,
+            ocrChars: ocrText.length,
+          });
+          trimmedPages = [{ pageNumber: 1, text: `${OCR_ONLY_PHOTO_HEADER}\n\n${ocrText}` }];
+        }
       }
 
       trimmedPages = trimmedPages.map(page => ({ ...page, text: maskResidentNumbers(page.text, tenantCode) }));
@@ -419,11 +452,23 @@ export default class DocumentExtractionSvc {
         const categoryLanguage = tenantCode === "KR"
           ? (doc.caseId ? await krCaseAnalysisLanguage(doc.caseId, "KR").catch(() => "ko" as const) : "ko")
           : undefined;
+        // #929: the case's AI folders go with it, so files of one kind share a folder.
+        const owner = doc.caseId
+          ? { caseId: doc.caseId, consultationId: null }
+          : doc.consultationId
+            ? { caseId: null, consultationId: doc.consultationId }
+            : null;
+        const existingCategories = owner
+          ? await FolderRepo.listAiFolderNames(owner).catch((err) => {
+              logger.warn("Document extraction: couldn't list the case's AI folders for categorization", { err, documentId });
+              return [];
+            })
+          : [];
         categoryPromise = categorizeDocument(leadingText(trimmedPages, 3000), doc.name, {
           userId: doc.userId,
           caseId: doc.caseId,
           consultationId: doc.consultationId,
-        }, categoryLanguage);
+        }, categoryLanguage, { existingCategories, isImage });
       }
 
       const totalChars = trimmedPages.reduce((sum, page) => sum + page.text.length, 0);

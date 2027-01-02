@@ -1,12 +1,14 @@
 import { workspaceOf, type WorkspaceScope } from "../utils/workspace";
 import { Request, Response } from "express";
-import { ClientSide } from "@prisma/client";
+import { ClientSide, VideoAnalysisStatus } from "@prisma/client";
 import CaseSvc from "../services/case.service";
 import DocumentChunkSvc from "../services/document-chunk.service";
 import HttpError from "../utils/http-error";
 import CaseAccess from "../utils/case-access";
 import prisma from "../lib/prisma";
 import VideoAnalysisSvc from "../services/video-analysis.service";
+import VideoAnalysisRepo from "../repositories/video-analysis.repository";
+import SecurityAuditSvc from "../services/security-audit.service";
 import { PartyInput } from "../repositories/case.repository";
 import { IncomingCaseDocument } from "../types/case.types";
 import { normalizeCaseBody } from "../utils/case.utils";
@@ -133,6 +135,27 @@ export default class CaseCtrl {
     await CaseAccess.loadAccessibleCase(caseId, req.user.userId);
     const doc = await prisma.document.findFirst({ where: { id: documentId, caseId }, select: { id: true } });
     if (!doc) throw new HttpError("Document not found", 404);
+    return res.status(200).json(await VideoAnalysisSvc.statusForDocument(doc.id));
+  }
+
+  /** POST /api/cases/:caseId/documents/:documentId/video-analysis/retry — the lawyer app's "Try
+   * again" on a failed video analysis. Puts the job back on the queue the way the admin re-drive
+   * does: it resumes from its first unfinished part, and a part whose cut failed is cut again.
+   * Only a failed job (DEAD_LETTER) can be retried, so one press starts one run. Anyone who could
+   * upload to the case may press it. */
+  static async retryVideoAnalysis(req: Request, res: Response) {
+    const { caseId, documentId } = req.params;
+    await CaseAccess.assertCanContribute(caseId, req.user.userId);
+    const doc = await prisma.document.findFirst({ where: { id: documentId, caseId }, select: { id: true } });
+    if (!doc) throw new HttpError("Document not found", 404);
+    const job = await VideoAnalysisRepo.findByDocument(doc.id);
+    if (!job) throw new HttpError("This document has no video analysis", 404);
+    if (job.status !== VideoAnalysisStatus.DEAD_LETTER) throw new HttpError("Only a failed video analysis can be tried again", 409);
+    await VideoAnalysisSvc.redrive(job.id);
+    await SecurityAuditSvc.record({
+      action: "case.video_analysis.retried", actorId: req.user.userId, organizationId: null,
+      targetType: "document", targetId: doc.id, payload: { jobId: job.id, caseId },
+    });
     return res.status(200).json(await VideoAnalysisSvc.statusForDocument(doc.id));
   }
 

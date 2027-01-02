@@ -15,6 +15,9 @@ export const AI_GENERATION_KINDS = [
   "legalIssueRegenerate",
   "attackRegenerate",
   "defenseRegenerate",
+  // Law & Precedent's own Regenerate: new authorities for the Legal Issues as they stand
+  // (CaseFindingAiSvc.beginLawPrecedent), without redoing the issues.
+  "lawPrecedentRegenerate",
   // A pane's own Regenerate that runs two steps in a row (read new documents, then score or
   // re-rate) — its own kind, so only that pane shows it running.
   "witnessRefresh",
@@ -50,6 +53,9 @@ export const AI_GENERATION_KINDS = [
   // Keyed by the run and language (`turnId:language`): an AI Reasoning run's steps put into the language the KR lawyer
   // app is switched to (TraceTranslationSvc).
   "traceTranslation",
+  // Keyed by the case and language (`caseId:language`): a KR case's saved pane text put into the language the
+  // lawyer app is switched to (CaseContentTranslationSvc, #963).
+  "caseContentTranslation",
   // Keyed by the document: the note drafted on one of a client's files (ClientEvidenceSvc).
   "clientDocumentNote",
 ] as const;
@@ -71,6 +77,7 @@ export const PANE_REGENERATE_KINDS = [
   "weaknessRegenerate",
   "attackRegenerate",
   "defenseRegenerate",
+  "lawPrecedentRegenerate",
   "witnessRefresh",
   "damagesRefresh",
   "caseReconstruction",

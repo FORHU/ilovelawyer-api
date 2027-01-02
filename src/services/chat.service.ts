@@ -5,6 +5,7 @@ import { consultationDeletionDueAt } from "../constants/consultation-deletion.co
 import AuthRepo from "../repositories/auth.repository";
 import { resolveAnalysisLanguage } from "../utils/case-analysis-language";
 import DocumentRepo from "../repositories/document.repository";
+import VideoAnalysisRepo from "../repositories/video-analysis.repository";
 import DocumentChunkRepo from "../repositories/document-chunk.repository";
 import CaseSvc from "./case.service";
 import CaseAreaSvc from "./case-area.service";
@@ -797,6 +798,34 @@ export default class ChatSvc {
     } catch (err) {
       logger.warn("Chat generation: attachment wait failed, continuing", { err, jobId: parentMessageId });
     }
+    // A video sent with this message is READY on its transcript, but its picture analysis goes on
+    // for a few minutes more. A question sent with the video was answered then and failed (UK dev,
+    // Dec 29); asked again once the analysis was done, it was answered from the whole timeline. So
+    // the reply also waits for that, within the same cap. A held analysis (consent, a monthly
+    // limit) isn't waited for, and a turn still waiting at the cap goes on: chat-wonder's video
+    // tool then answers from the transcript and says the picture analysis is coming.
+    // While it waits, the chat's research steps say so (a [TRACE] frame, read like chat-wonder's
+    // own), so the lawyer isn't left looking at "is thinking" for minutes with no reason given.
+    const videoWaitStep = `video-analysis-wait-${parentMessageId}`;
+    let waitingForVideo = false;
+    try {
+      while (
+        Date.now() - attachmentWaitStartedAt < ATTACHMENT_READY_MAX_WAIT_MS &&
+        (await VideoAnalysisRepo.countAnalysingByMessage(parentMessageId)) > 0
+      ) {
+        if (!waitingForVideo) {
+          waitingForVideo = true;
+          const label = job.uiLanguage === "ko" ? "영상 분석이 끝나기를 기다리는 중" : "Waiting for the video's analysis to finish";
+          emitEvent("chat:chunk", { chunk: `[TRACE]${JSON.stringify({ id: videoWaitStep, phase: "start", tool: "video_analysis_wait", label })}[/TRACE]` });
+        }
+        await new Promise((resolve) => setTimeout(resolve, ATTACHMENT_READY_POLL_MS));
+      }
+    } catch (err) {
+      logger.warn("Chat generation: video analysis wait failed, continuing", { err, jobId: parentMessageId });
+    }
+    if (waitingForVideo) {
+      emitEvent("chat:chunk", { chunk: `[TRACE]${JSON.stringify({ id: videoWaitStep, phase: "result", tool: "video_analysis_wait" })}[/TRACE]` });
+    }
     if (Date.now() - attachmentWaitStartedAt > ATTACHMENT_READY_POLL_MS) {
       logger.info("Chat generation: waited for attachments to finish indexing", {
         jobId: parentMessageId,
@@ -853,7 +882,7 @@ export default class ChatSvc {
       caseRecord = await CaseSvc.getById(effectiveCaseId, scope, userId);
     }
     const caseAreaNames = caseRecord?.caseAreas?.length ? (await CaseAreaSvc.refsOf(caseRecord.caseAreas)).map((a) => a.name) : [];
-    const caseContext = caseRecord ? CaseSvc.formatForAiContext(caseRecord, caseAreaNames) : "";
+    const caseContext = caseRecord ? CaseSvc.formatForAiContext(caseRecord, caseAreaNames, tenantCode) : "";
     // The lawyer's hand edits to the case's strategy map (added/reworded/removed points), so the
     // answer reflects their current view of the case. Empty unless they've edited it since its
     // last build; best-effort — a failed read just leaves it out of this turn.

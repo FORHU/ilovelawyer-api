@@ -5,6 +5,7 @@ import EngagementEvidenceSvc from "../services/engagement-evidence.service";
 import { studioOutlookEnabled } from "../utils/engagement-evidence-policy";
 import { studioEvidencePageSchema } from "../validation/client-request.validation";
 import CaseSnapshotSvc from "../services/case-snapshot.service";
+import CaseContentTranslationSvc from "../services/case-content-translation.service";
 import CaseTimelineSvc from "../services/case-timeline.service";
 import CaseRiskSvc from "../services/case-risk.service";
 import CaseRefreshSvc from "../services/case-refresh.service";
@@ -108,9 +109,12 @@ import { AnnotationKind, AnnotationTargetType, DecisionStatus } from "@prisma/cl
 export default class CaseTerminalCtrl {
   static async snapshot(req: Request, res: Response) {
     const workspace = workspaceOf(req);
-    const result = await CaseSnapshotSvc.getCached(req.params.caseId, req.user.userId,
-      workspace.guest ? undefined : { ...workspace, side: "LAWYER" });
-    return res.set("Cache-Control", "private, no-store").status(200).json(result);
+    const actor = workspace.guest ? undefined : { ...workspace, side: "LAWYER" as const };
+    const result = await CaseSnapshotSvc.getCached(req.params.caseId, req.user.userId, actor);
+    // On a KR case, in the app's language (X-App-Language): `translation` says when some lines aren't yet (#963).
+    const shown = await CaseContentTranslationSvc.forApp(req.params.caseId, req.user.userId,
+      await CaseAccess.resolveTenantCode(req.params.caseId).catch(() => null), result, actor);
+    return res.set("Cache-Control", "private, no-store").status(200).json(shown);
   }
 
   /** Queued via AiGenerationQueue (SQS) rather than run inline — the refresh chains three
@@ -271,6 +275,17 @@ export default class CaseTerminalCtrl {
     await CaseFindingAiSvc.beginCategory(caseId, userId, value.category);
     AiGenerationQueue.enqueueLawyerAction({ kind, caseId, userId });
     const status = await AiGenerationLockSvc.getStatus(caseId, kind);
+    return res.status(202).json(status);
+  }
+
+  /** POST /:caseId/authorities/regenerate — Law & Precedent's own Regenerate, on the Legal Issues
+   * as they stand. 202 with the job's status; the pane follows it as "lawPrecedentRegenerate". */
+  static async regenerateLawPrecedent(req: Request, res: Response) {
+    const { caseId } = req.params;
+    const userId = req.user.userId;
+    await CaseFindingAiSvc.beginLawPrecedent(caseId, userId);
+    AiGenerationQueue.enqueueLawyerAction({ kind: "lawPrecedentRegenerate", caseId, userId });
+    const status = await AiGenerationLockSvc.getStatus(caseId, "lawPrecedentRegenerate");
     return res.status(202).json(status);
   }
 
@@ -788,7 +803,10 @@ export default class CaseTerminalCtrl {
     const { error, value } = graphViewSchema.validate(req.query);
     if (error) throw new HttpError(error.message, 400);
     const result = await CaseGraphViewSvc.get(req.params.caseId, req.user.userId, value.view_type as GraphViewType);
-    return res.status(200).json(result);
+    // Witnesses and Legal Issues read this view: on a KR case, in the app's language as the snapshot is (#963).
+    const shown = await CaseContentTranslationSvc.forGraphView(req.params.caseId,
+      await CaseAccess.resolveTenantCode(req.params.caseId).catch(() => null), result);
+    return res.set("Cache-Control", "private, no-store").status(200).json(shown);
   }
 
   static async getRedTeam(req: Request, res: Response) {

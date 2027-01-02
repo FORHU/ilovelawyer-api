@@ -112,6 +112,12 @@ If you know none: leave the array empty.
 }
 
 export default class CaseAuthorityAiSvc {
+  /** Whether Law & Precedent gets AI-suggested authorities on this site (UK and PH; a KR case's
+   * authorities come from the lawyer's own citation checks). */
+  static suggestsFor(tenantCode: TenantCode): boolean {
+    return SUGGESTING_TENANTS.has(tenantCode);
+  }
+
   /**
    * Fills Law & Precedent with AI-suggested authorities for the case's current legal issues
    * (LEGAL_ISSUE findings), replacing the earlier AI suggestions and leaving the lawyer's own

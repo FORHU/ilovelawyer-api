@@ -1265,6 +1265,7 @@ model Case {
   clientIntakeRevisions       CaseClientIntakeRevision[]
   clientQuestions             CaseQuestions?
   intakeMessages              IntakeMessage[]
+  contentTranslations         CaseContentTranslation[]
 
   @@index([clientPurgeAt])
   lawyerInvites               CaseLawyerInvite[]
@@ -5672,4 +5673,25 @@ model VideoAnalysisSegment {
   job VideoAnalysisJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
 
   @@unique([jobId, segmentIndex])
+}
+
+/// A line of a KR case's Terminal panes (an outlook, a finding, a witness, the reconstruction...) in the
+/// other language the lawyer app switches to (CaseContentTranslationSvc, #963). The panes are written
+/// once, in one language; this keeps their translation so switching back and forth runs no AI. Keyed by
+/// the original line, so a regenerated or edited line has no translation until it is translated again.
+model CaseContentTranslation {
+  id         String   @id @default(uuid())
+  caseId     String
+  /// "en" or "ko": the language `text` is in.
+  language   String
+  /// sha256 of `source`, which can be too long for a unique index.
+  sourceHash String
+  source     String   @db.Text
+  /// The translation. A line that couldn't be translated safely is kept here as itself.
+  text       String   @db.Text
+  createdAt  DateTime @default(now())
+
+  case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@unique([caseId, language, sourceHash])
 }

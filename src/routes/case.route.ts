@@ -24,6 +24,9 @@ router.use(recordCaseItemDeletions);
 // An account that has used its AI allowance (AccountLimitsSvc) starts no new AI work on any of its
 // cases; reads and deletes pass.
 router.use(accountSpendLimit);
+// The app's language (X-App-Language): AI runs started here write in it, and on a KR case the
+// panes' saved text comes back in it (CaseContentTranslationSvc, #963). Other sites ignore it.
+router.use(withAppLanguage);
 
 router.post("/", asyncHandler(CaseCtrl.create));
 router.get("/", asyncHandler(CaseCtrl.list));
@@ -50,6 +53,8 @@ router.delete("/", asyncHandler(CaseCtrl.deleteMany));
 router.post("/:caseId/documents", asyncHandler(CaseCtrl.handleCreateCaseWithDocument));
 // A video's analysis status (VideoAnalysisSvc.statusForDocument), so the app can show it after a reload.
 router.get("/:caseId/documents/:documentId/video-analysis", asyncHandler(CaseCtrl.videoAnalysisStatus));
+// "Try again" on a failed video analysis (DEAD_LETTER only): puts it back on the queue.
+router.post("/:caseId/documents/:documentId/video-analysis/retry", requireConsent("AI_PROCESSING"), asyncHandler(CaseCtrl.retryVideoAnalysis));
 router.post("/:caseId/relevant-chunks", asyncHandler(CaseCtrl.relevantChunks));
 
 router.get("/:caseId/snapshot", asyncHandler(CaseTerminalCtrl.snapshot));
@@ -108,6 +113,7 @@ router.post("/:caseId/citation-grounds", asyncHandler(CaseTerminalCtrl.createCit
 router.delete("/:caseId/citation-grounds/:id", asyncHandler(CaseTerminalCtrl.deleteCitationGround));
 
 router.post("/:caseId/authorities", asyncHandler(CaseTerminalCtrl.createAuthority));
+router.post("/:caseId/authorities/regenerate", requireConsent("AI_PROCESSING"), asyncHandler(CaseTerminalCtrl.regenerateLawPrecedent));
 router.patch("/:caseId/authorities/:id", asyncHandler(CaseTerminalCtrl.updateAuthority));
 router.delete("/:caseId/authorities/:id", asyncHandler(CaseTerminalCtrl.deleteAuthority));
 
@@ -185,8 +191,8 @@ router.post("/:caseId/audio-overview/generate", requireConsent("AI_PROCESSING"),
 router.post("/:caseId/audio-overview/:overviewId/recording", asyncHandler(CaseTerminalCtrl.retryAudioOverviewRecording));
 router.get("/:caseId/decisions", asyncHandler(CaseTerminalCtrl.listDecisions));
 // Explanation (XAI) trace — what the AI did to answer each turn, for the Terminal trace pane
-router.get("/:caseId/trace/turns", withAppLanguage, asyncHandler(TraceCtrl.listTurns));
-router.get("/:caseId/trace/turns/:turnId", withAppLanguage, asyncHandler(TraceCtrl.listTurnEvents));
+router.get("/:caseId/trace/turns", asyncHandler(TraceCtrl.listTurns));
+router.get("/:caseId/trace/turns/:turnId", asyncHandler(TraceCtrl.listTurnEvents));
 router.post("/:caseId/decisions/:id/dispute", asyncHandler(CaseTerminalCtrl.disputeDecision));
 router.post("/:caseId/decisions/:id/reactivate", asyncHandler(CaseTerminalCtrl.reactivateDecision));
 
